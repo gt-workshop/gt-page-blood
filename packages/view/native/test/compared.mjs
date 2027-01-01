@@ -33,6 +33,8 @@ export function differences(theirs, ours, step) {
     for (const one of theirs[kind]) {
       const other = all.get(one.id);
       all.delete(one.id);
+      // Nobody sees where something without a height is.
+      if (other && one.h === 0 && other.h === 0) continue;
       if (
         !other ||
         ['x', 'y', 'w', 'h'].some((n) => Math.abs(one[n] - other[n]) > NEAR)

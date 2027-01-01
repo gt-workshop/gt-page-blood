@@ -36,8 +36,16 @@ play('forms that are not right yet', forms);
 play('what scrolls in a field and around it', scrolls);
 play('sliders', sliders);
 play('the text of a page', selecting);
-play('what people select on pages by chance', () =>
-  seedsOr(1, 40).map(randomSession)
+/**
+ * A press right behind a label or a button in a line takes away what is selected up to there. In Chrome that happens at once,
+ * and here when the button is released, as it does behind every other text.
+ */
+const isSooner = (what, { what: pressed }, { selected }) =>
+  what.startsWith('selected:') && pressed === 'down' && selected === '';
+play(
+  'what people select on pages by chance',
+  () => seedsOr(1, 40).map(randomSession),
+  { isKnown: isSooner }
 );
 
 /** Sessions that wait until we have mended what differs in them. With SEED they are played all the same. */

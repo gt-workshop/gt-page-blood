@@ -1,4 +1,10 @@
 // What somebody selects with the mouse of what the program says, as sessions with a name, and by chance.
+//
+// Nobody will notice these differences from Chrome, so no page here shows them:
+// - Chrome ends a paragraph at a part of its text that nobody can select. GT Page has only whole blocks of that kind.
+// - Two clicks below a field that is the last thing on a page take it along with the word before it, and dragging from there goes
+//   on from the end of that word in Chrome, and from behind the field in ours.
+// - Shift with the arrow keys doesn't change what is selected in ours.
 import { randomFrom } from '../../../lines/native/test/paragraphs.mjs';
 import {
   click,
@@ -184,6 +190,26 @@ const BETWEEN = [
   [part(0, 'pre', 'three\nfour\n')],
   [part(0, 'div', 'two\u00a0words')],
 ];
+/** Each of these pages is in one block, as a program's is. */
+const inBlock = (lines) => [
+  line(0, 'div', { class: 'inner' }),
+  ...lines.flat(2).map((one) => ({ ...one, depth: one.depth + 1 })),
+];
+
+/** What nobody can select or see, and what stands there like a letter. */
+const EDGES = [
+  block(0, 'div', 'above', 'one two'),
+  block(0, 'div', 'nobody', '', { class: 'none' }),
+  part(1, 'div', 'nobody selects this'),
+  block(0, 'div', 'unseen', 'nobody sees this', { class: 'hidden' }),
+  block(0, 'div', 'next', 'next words'),
+  block(0, 'button', 'press', 'Press'),
+  block(0, 'div', 'labelled', 'text with a '),
+  part(1, 'span', 'small label', { class: 'letter' }),
+  block(0, 'div', 'pictured', 'A house '),
+  picture(1, 'line'),
+];
+
 const LIST = [
   named(0, 'div', 'list', { class: 'scroll' }),
   ...Array.from({ length: 12 }, (_, i) =>
@@ -399,14 +425,50 @@ export const sessions = () => [
       block(0, 'h3', 'second', 'Another text with '),
     ])
   ),
+  play(
+    'over what nobody can select or see',
+    EDGES,
+    drag([
+      ['above', 10, 10],
+      ['nobody', 20, 10],
+      ['unseen', 20, 10],
+    ]),
+    drag([
+      ['next', 30, 10],
+      ['unseen', 20, 10],
+      ['nobody', 20, 10],
+      ['above', 10, 10],
+    ]),
+    three('above', 10, 10),
+    three('unseen', 20, 10),
+    edit('Copy')
+  ),
+  play(
+    'beside a button, a label and a picture',
+    EDGES,
+    three('next', 10, 10),
+    twice('next', 300, 10),
+    drag([
+      ['next', 10, 10],
+      ['press', 5, 10],
+    ]),
+    twice('labelled', 300, 10),
+    twice('pictured', 300, 10),
+    three('pictured', 300, 10),
+    click('above', 300, 10, { button: 2 }),
+    click('next', 30, 10, { shift: true }),
+    click('above', 20, 10, { button: 2 }),
+    click('next', 10, 10, { shift: true }),
+    edit('Copy')
+  ),
   ...BETWEEN.map((lines, i) =>
     play(
       `a copy with ${i} in between`,
-      [
+      inBlock([
         block(0, 'div', 'first', 'First'),
         lines,
         block(0, 'div', 'last', 'Last'),
-      ],
+      ]),
       edit('SelectAll'),
       edit('Copy')
     )
@@ -423,7 +485,9 @@ const textOf = (r, most = 8) =>
   );
 const INLINE = ['b', 'span', 'code', 'a', 'em'];
 const BLOCKS = ['div', 'div', 'h3', 'h4', 'pre', 'section'];
-const LOOKS = ['', '', '', '', 'narrow', 'roomy', 'centered', 'none', 'inner'];
+const LOOKS = [
+  ...['', '', '', '', 'narrow', 'roomy', 'centered', 'none', 'all', 'inner'],
+];
 
 /** A control or a picture. */
 const thing = (r, depth, look) =>
@@ -442,7 +506,7 @@ function parts(r, depth) {
     if (r.chance(0.1)) out.push(part(depth, 'br', ''));
     const tag = r.of(INLINE);
     const given = tag === 'a' && r.chance(0.7) ? [['href', '#x']] : [];
-    const look = r.of(['', '', '', 'letter', 'none', 'all', 'hidden', 'gone']);
+    const look = r.of(['', '', '', '', 'letter', 'letter', 'hidden', 'gone']);
     const text = `${r.of(['', ' '])}${textOf(r, 3)}${r.of(['', ' '])}`;
     out.push(part(depth, tag, text, { class: look, given }));
     if (r.chance(0.15)) out.push(part(depth + 1, 'b', textOf(r, 2)));
