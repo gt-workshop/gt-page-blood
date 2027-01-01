@@ -1,0 +1,78 @@
+namespace page.editor.notes
+
+/// A document with these paragraphs.
+priv fn document(lines: Vec<str>) -> library.Document { page.page_with("a", "", [("paragraph", line.clone()) for line in lines]) }
+/// The notes from the top, in a few words: what they quote, or `...` for one that says that Pangram is at work.
+priv fn notes(p: page.Person) -> str {
+    let t = p.tree()
+    let out: Vec<str> = []
+    for i in 0..t.nodes.len() {
+        let n = t.nodes[i]
+        if !n.class.starts_with("note ") { continue }
+        let quote = ""
+        for k in i..n.end.to_u64() { if t.nodes[k].tag == .Text && t.nodes[k].text.starts_with("“") { quote = t.nodes[k].text.replace("“", "").replace("”", "") } }
+        out.push("$quote${if n.class == "note note-checking" { "..." } else { "" }}")
+    }
+    std.text.join(out, " | ")
+}
+/// Types in the place of a range, and waits until that is graded.
+pub fn write(mut p: page.Person, from: u64, to: u64, text: str) needs { library.Store, page.Desk } {
+    let c = view.Commands<page.Msg, page.Job>.none()
+    let _ = page.editor.carry_out(mut p.s, mut c) { now, mut pool => now.edit { tr => try tr.insert_text_at(mut pool, text, from, to) } }
+    p.carry_out(move c)
+}
+
+test "each finding has a note, in the order of the text, until somebody dismisses it" {
+    provide { page.Desk, library.Store.Brief([document(["It was very cold.", "We quickly left the very old house."])]) } {
+        let p = page.open_page(1440.0)
+        assert !p.sees("margin-notes")
+        p.ring("grade")
+        assert notes(p) == "very | quickly | very"
+        assert p.press("Dismiss comment") && notes(p) == "quickly | very"
+        assert p.reads("tally") == "2 | 1 | 1"
+        // Somebody writes above the others, and what was dismissed stays away.
+        write(mut p, 1, 1, "Then ")
+        assert notes(p) == "quickly | very"
+        p.ring("grade")
+        assert notes(p) == "quickly | very"
+    }
+}
+
+test "a click on a note goes to its passage, and an edit lets go of it" {
+    provide { page.Desk, library.Store.Brief([document(["It was very cold."])]) } {
+        let p = page.open_page(1440.0)
+        p.ring("grade")
+        let _ = p.asks()
+        assert p.press("Intensifiers“very”Consider a stronger word that can stand on its own.")
+        let .Some(o) = p.s.editor.open else { assert false }
+        assert o.now.selection.from() == 8 && o.now.selection.to() == 12 && p.html().contains("data-match-selected=\"true\"")
+        assert p.html_of("note gt-english.intensifier").contains("aria-current=\"true\"")
+        write(mut p, 1, 1, "Then ")
+        assert !p.html().contains("data-match-selected") && !p.html().contains("aria-current=\"true\"")
+    }
+}
+
+test "Pangram's progress stands beside what it looks at, and then there is what it found" {
+    provide { page.Desk, library.Store.Brief([document(["It was very cold.", "We left.", "They came."])]) } {
+        host.Settings.set("pangram-account", "yes")?
+        host.Settings.set("pangram-automatic", "build")?
+        let p = page.Person { s: page.start(1440.0, false) }
+        page.connections.add(mut p.s, "build")
+        p.tell(.Start)
+        p.ring("grade")
+        assert notes(p) == "... | very" && p.reads("loading-shimmer") == pangram.CHECKING
+        p.tell(.Pangram(.Done(.Checked { run: 1, found: .Ok([.{ from: 18, to: 26, confidence: .Some(.High) }]) })))
+        assert notes(p) == "very | We left." && p.html_of("note gt-pangram.likelyAI").contains("with high confidence")
+        // While somebody writes in the passage, the last check says nothing about it any more.
+        write(mut p, 28, 28, " Then")
+        p.ring("grade")
+        assert notes(p) == "very | We left. Then..."
+        p.ring("pangram quiet")
+        p.tell(.Pangram(.Done(.Checked { run: 2, found: .Ok([]) })))
+        assert notes(p) == "very"
+        // Nobody checks an empty document.
+        write(mut p, 1, 45, "")
+        p.ring("grade")
+        assert notes(p) == ""
+    }
+}
