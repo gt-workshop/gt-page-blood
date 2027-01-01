@@ -317,6 +317,8 @@ export const DEEDS = {
     (c, desk) => {
       const { page, editable, busy } = desk.google;
       if (desk.front || !page || !editable || busy) return undefined;
+      // Only a document on this computer opens links, so nobody writes in one of Google's meanwhile.
+      if (desk.page.links.loading) return undefined;
       const kinds = c.is(0.9) ? TYPING : undefined;
       const edit = randomEdits(c, schema.nodeFromJSON(page.content), {
         count: 1 + c.below(2),

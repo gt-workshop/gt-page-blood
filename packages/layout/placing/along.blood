@@ -47,13 +47,15 @@ fn Along.onto(a: Along, b: ui.Box) -> ui.Box {
 }
 
 /// Writes all boxes inside of `i`, each with `put`, and the room between them. They are in the group that is open, which has
-/// the number `slot` in `ui`.
-fn Draft.write_along(mut d: Draft, p: Plan, looks: styles.Page, i: u32, a: Along, slot: u64, inside: [u32], put: |mut Draft, u32, u64| -> ()) {
+/// the number `slot` in `ui`. `sizes` are those of the boxes in a row, if they are known.
+fn Draft.write_along(
+    mut d: Draft, p: Plan, looks: styles.Page, i: u32, a: Along, slot: u64, inside: [u32], sizes: [f64], put: |mut Draft, u32, u64| -> ()
+) {
     if !a.has_margins {
         for n in 0..inside.len { put(mut d, inside[n], n) }
         return
     }
-    let free = Free { is_down: a.is_down }
+    let free = Free { is_down: a.is_down, taken: if sizes.len == inside.len { .Some(sum_of(sizes)) } else { .None } }
     if a.side is .Center | .End { d.leave_rest(mut free, 0) }
     for n in 0..inside.len {
         let own = d.margins(p, looks, inside[n])
@@ -79,12 +81,21 @@ struct Free {
     count: u64 = 0
     /// Before which boxes, by their order, a part of the room is that nobody else takes.
     rests: Vec<u64> = []
+    /// How much of a row the boxes and the room between them take, if that is known.
+    taken: Option<f64> = .None
+}
+priv fn sum_of(sizes: [f64]) -> f64 {
+    let out: f64 = 0.0
+    for size in sizes { out += size }
+    out
 }
 
 fn Draft.leave(mut d: Draft, mut f: Free, size: f64) {
     let left = size - f.owes
     f.owes = std.num.max(-left, 0.0)
-    if left > 0.0 { d.space(mut f, fixed(left)) }
+    if left <= 0.0 { return }
+    if f.taken is .Some(n) { f.taken = .Some(n + left) }
+    d.space(mut f, fixed(left))
 }
 /// Leaves a part of all the room that nobody else takes, before the box with this place in the order.
 fn Draft.leave_rest(mut d: Draft, mut f: Free, before: u64) {
@@ -101,15 +112,19 @@ priv fn Draft.shift(mut d: Draft, i: u32, by: f64, is_down: bool) {
     d.shifts.push(if is_down { Shift { box: i, x: 0.0, y: by } } else { Shift { box: i, x: by, y: 0.0 } })
 }
 
-/// What is still owed at the end is more room for those who share it. When nobody does, it's taken from the padding of
-/// the box, so that it isn't too large.
+/// What is still owed at the end is more room for those who share it, as far as the row isn't too full without that. When
+/// nobody does, it's taken from the padding of the box, so that it isn't too large.
 fn Draft.settle_up(mut d: Draft, f: Free, i: u32, slot: u64, inside: [u32]) {
     if f.owes <= 0.0 { return }
-    for n in 0..inside.len {
-        let before = [r for r in f.rests if r <= n].len()
-        if before > 0 { d.shift(inside[n], f.owes * before.to_f64() / f.rests.len().to_f64(), f.is_down) }
+    if !f.rests.is_empty() {
+        let over = if f.taken is .Some(n) { std.num.max(n - (d.room(i) ?? n), 0.0) } else { 0.0 }
+        let more = std.num.max(f.owes - over, 0.0)
+        for n in 0..inside.len {
+            let before = [r for r in f.rests if r <= n].len()
+            if before > 0 { d.shift(inside[n], more * before.to_f64() / f.rests.len().to_f64(), f.is_down) }
+        }
+        return
     }
-    if !f.rests.is_empty() { return }
     let pad = d.view.decl.pad[slot]
     let less = std.num.min(f.owes.to_f32(), if f.is_down { pad.bottom } else { pad.right })
     if f.is_down { pad.bottom -= less } else { pad.right -= less }
