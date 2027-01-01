@@ -9,27 +9,54 @@ priv struct Readers {
     news: Stale = .Places
     /// What was in the fields then.
     texts: Vec<str> = []
+    /// What a guest has said since, and what it was called then. They still know all of that as long as it is in this element.
+    guest: Option<Guest> = .None
+    whole: access.Thing = .{}
+    known: u32 = view.NOWHERE
 }
+/// What a guest shows: what stands for all of it, and what is different in there.
+priv struct Guest { whole: access.Thing, visit: access.live.Visit }
 
 /// Notes what will be different once everything has settled.
 fn Screen.note_news(mut s: Screen) { s.readers.news = std.num.max(s.readers.news, s.stale) }
 
+/// Whether there is one that has to hear of something.
+fn Screen.has_readers(mut s: Screen) -> bool needs { access.native.System } {
+    if s.readers.link is .None { s.readers.link = .Some(access.native.link(s.window.ui)) }
+    let .Some(link) = s.readers.link else { return false }
+    !(s.readers.news is .Nothing) && link.is_asked()
+}
+/// Whether they still know what the guest in this node has told before.
+fn Screen.knows_guest(s: Screen, node: u32) -> bool { s.readers.known == s.elements.of(node) }
+/// A guest says what stands for all that it shows, and what is different in there, see [[Ask.Read]].
+pub fn Screen.tell_of_guest(mut s: Screen, move whole: access.Thing, move visit: access.live.Visit) {
+    s.readers.guest = .Some(Guest { whole: move whole, visit: move visit })
+    s.readers.known = s.asked
+}
+
 /// Tells them what the window shows now.
 fn Screen.tell_readers(mut s: Screen) needs { access.native.System } {
-    if s.readers.link is .None { s.readers.link = .Some(access.native.link(s.window.ui)) }
     let .Some(link) = s.readers.link else { return }
-    if s.readers.news is .Nothing || !link.is_asked() { return }
     let fields = s.fields_for_readers()
     let plan = s.layout.plan()
     let texts = s.texts_in_fields()
-    if s.readers.news is .Looks | .Places || texts != s.readers.texts {
+    let guest = s.readers.guest.take()
+    let is_other = guest is .Some(g) && g.whole != s.readers.whole
+    if s.readers.news is .Looks | .Places || texts != s.readers.texts || is_other {
+        if guest is .Some(g) { s.readers.whole = g.whole.clone() }
         link.show(s.tree, access.seen.looks(s.tree, s.looks, s.scene, plan), s.for_readers(texts), s.title)
         link.write(access.seen.written(s.tree, s.looks, s.scene, plan, fields))
         s.readers.texts = move texts
+        // The link has forgotten what was in there.
+        if s.guest_nodes().is_empty() { s.readers.known = view.NOWHERE }
     }
     let room = paint.rect(0.0, 0.0, s.window.width, s.window.height)
     let places = access.live.Places { nodes: access.seen.places(s.tree, plan), sheets: access.seen.corners(plan, fields) }
     link.place(move places, room, s.window.scale, s.window.zoom, s.canvas)
+    if move guest is .Some(g) {
+        let Guest { visit, .. } = g
+        link.visit(visit)
+    }
     link.select(if s.field(s.focus.at) is .Some(f) { selection_of(f, s.elements.node(s.focus.at)) } else { .{} })
     link.tell(!s.controls.is_away)
     s.readers.news = .Nothing
@@ -38,7 +65,8 @@ fn Screen.tell_readers(mut s: Screen) needs { access.native.System } {
 priv fn Screen.for_readers(s: Screen, texts: [str]) -> access.Now {
     let fields: Map<u32, str> = Map.new()
     for i in 0..texts.len() { fields.insert(s.controls.nodes[i], texts[i].clone()) }
-    access.Now { focus: s.elements.node(s.focus.at), open: s.nodes_in_front(), fields: move fields }
+    let guest: Option<access.Thing> = if s.readers.known == view.NOWHERE { .None } else { .Some(s.readers.whole.clone()) }
+    access.Now { focus: s.elements.node(s.focus.at), open: s.nodes_in_front(), fields: move fields, guest }
 }
 priv fn Screen.texts_in_fields(s: Screen) -> Vec<str> {
     [if s.field(s.elements.of(node)) is .Some(f) { f.text.clone() } else { "" } for node in s.controls.nodes]
@@ -77,25 +105,39 @@ fn Screen.do_wishes(mut s: Screen) -> bool needs { access.native.System, lines.M
     !s.coming.is_empty()
 }
 priv fn Screen.grant(mut s: Screen, wish: access.live.Wish) needs { lines.Measure } {
+    if s.guest_of(wish) is .Some(guest) { return s.ask(guest, .Wish(wish.clone())) }
     match wish {
-        .Press(node) => s.press_as_mouse(s.elements.of(node))
-        .Focus(node) => s.focus_for_reader(s.elements.of(node))
-        .ShowMenu(node) => {
-            let element = s.elements.of(node)
+        .Press(at) => s.press_as_mouse(s.elements.of(at.node))
+        .Focus(at) => s.focus_for_reader(s.elements.of(at.node))
+        .ShowMenu(at) => {
+            let element = s.elements.of(at.node)
             s.tell(Happened { at: element, kind: .ContextMenu, event: .Pointer(s.middle_of(element, 2)) })
         }
-        .Reveal(node) => s.scroll_to(s.elements.of(node), .Nearest)
-        .More(node) => s.step_slider(s.elements.of(node), "ArrowRight")
-        .Less(node) => s.step_slider(s.elements.of(node), "ArrowLeft")
-        .Write { node, text } => {
-            s.rewrite(s.elements.of(node), text)
-            s.finish_field(s.elements.of(node))
+        .Reveal(at) => s.scroll_to(s.elements.of(at.node), .Nearest)
+        .More(at) => s.step_slider(s.elements.of(at.node), "ArrowRight")
+        .Less(at) => s.step_slider(s.elements.of(at.node), "ArrowLeft")
+        .Write { in, text } => {
+            s.rewrite(s.elements.of(in.node), text)
+            s.finish_field(s.elements.of(in.node))
         }
-        .Select { node, from, to } => {
-            s.focus_for_reader(s.elements.of(node))
-            s.select(s.elements.of(node), from, to)
+        .Select { from, to } => {
+            let element = s.elements.of(from.of)
+            s.focus_for_reader(element)
+            if from.of == to.of { s.select(element, from.at, to.at) }
         }
     }
+}
+
+/// The guest that a wish is for: it is about a section, or about what somebody writes or selects in all of the guest.
+priv fn Screen.guest_of(s: Screen, wish: access.live.Wish) -> Option<u32> {
+    let (node, section, is_text) = match wish {
+        .Press(at) | .Focus(at) | .ShowMenu(at) | .Reveal(at) | .More(at) | .Less(at) => (at.node, at.section, false)
+        .Write { in, .. } => (in.node, in.section, true)
+        .Select { from, .. } => (from.of, from.section, true)
+    }
+    let guests = s.guest_nodes()
+    if guests.is_empty() || section == view.NOWHERE && !(is_text && guests.contains(node)) { return .None }
+    .Some(s.elements.of(guests[0]))
 }
 
 /// The mouse in the middle of an element.
@@ -126,7 +168,8 @@ priv fn Screen.focus_for_reader(mut s: Screen, element: u32) needs { lines.Measu
     s.scroll_to(element, .Nearest)
 }
 
-/// A slider hears the keys that move it, without having the focus.
+/// A slider moves as with a key, without having the focus. One that the program has made itself hears the key.
 priv fn Screen.step_slider(mut s: Screen, element: u32, key: str) {
+    if s.slide_by_key(element, key) { return }
     s.tell(Happened { at: element, kind: .KeyDownFirst, event: .Key(view.Key { key: key.clone() }) })
 }

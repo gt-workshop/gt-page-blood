@@ -42,9 +42,12 @@ pub struct Written {
     pub letters: Vec<Option<Letters>> = []
 }
 
-/// A place in the text of something, as an offset into what it says.
+/// A place in the text of something, as an offset into what it says. What it is in can be a node of the window, or of a
+/// section of its guest.
 @derive(Copy, Eq, Show)
-pub struct Point { pub of: u32 = view.NOWHERE, pub at: u64 = 0 }
+pub struct Point { pub of: u32 = view.NOWHERE, pub at: u64 = 0, pub section: u32 = view.NOWHERE }
+/// The end of a text, for somebody who doesn't know how long it is.
+pub const END: u64 = 0xffff_ffff_ffff_ffff
 
 /// What is selected: from where somebody has begun to the end that moves. Nothing is between the two where only the cursor is.
 @derive(Copy, Eq, Show)
@@ -75,27 +78,43 @@ pub struct Stretch {
 priv struct Skip { at: u64, more: u64 }
 
 /// Takes over how the texts are laid out that the window shows now.
-pub fn Register.write(mut r: Register, move w: Written) {
-    for at in 0..r.entries.len() {
-        let node = r.entries[at].node
-        if node == view.NOWHERE { continue }
-        r.entries[at].part = w.parts[node.to_u64()]
-        r.entries[at].letters = w.letters[node.to_u64()]
-    }
-    r.sheets = w.sheets
-    for i in 0..r.bones.len() {
-        let part = w.parts[i]
-        if part.sheet != view.NOWHERE && r.bones[i].number == view.NOWHERE && r.bones[i].tag is .Text {
-            r.sheets[part.sheet.to_u64()].quiet.push(part)
+pub fn Register.write(mut r: Register, move w: Written) { r.write_in(0, move w) }
+/// The same for a section.
+fn Register.write_in(mut r: Register, slot: u32, move w: Written) {
+    let Written { sheets, parts, letters } = w
+    let found: Vec<u32> = [bone.number for bone in r.sections[slot.to_u64()].bones]
+    for i in 0..found.len() {
+        if found[i] != view.NOWHERE {
+            r.entries[found[i].to_u64()].part = parts[i]
+            r.entries[found[i].to_u64()].letters = letters[i]
+        } else if parts[i].sheet != view.NOWHERE && r.sections[slot.to_u64()].bones[i].tag is .Text {
+            sheets[parts[i].sheet.to_u64()].quiet.push(parts[i])
         }
     }
+    r.sections[slot.to_u64()].sheets = sheets
 }
-/// Notes what is selected now. Its places are in nodes of the tree that the window showed last, and nowhere when nothing is.
+/// The sheets of a section, and where the one with the text of something is in the window.
+fn Register.sheets_of(r: Register, section: u32) -> [Sheet] { r.sections[section.to_u64()].sheets }
+fn Register.corner_of_sheet(r: Register, e: Entry) -> Corner {
+    let (x, y) = r.corner_of(e.section)
+    let own = r.sections[e.section.to_u64()].corners[e.part.sheet.to_u64()]
+    Corner { x: own.x + x, y: own.y + y, ..own }
+}
+
+/// Notes what is selected now: what the window says, or else its guest. Nothing is where one of them has no such place.
 pub fn Register.select(mut r: Register, now: Selection) {
-    let (anchor, head) = (r.number_of(now.anchor.of), r.number_of(now.head.of))
-    r.selection = if anchor == view.NOWHERE || head == view.NOWHERE { .{} } else {
-        Selection { anchor: Point { of: anchor, ..now.anchor }, head: Point { of: head, ..now.head }, ..now }
-    }
+    let s = if now.head.of == view.NOWHERE { r.guest.selection } else { now }
+    let (anchor, head) = (r.point(s.anchor), r.point(s.head))
+    r.selection = if anchor.of == view.NOWHERE || head.of == view.NOWHERE { .{} } else { Selection { anchor, head, ..s } }
+}
+/// A place with the thing in which it is, instead of its node.
+priv fn Register.point(r: Register, p: Point) -> Point {
+    if p.section == view.NOWHERE || p.of == view.NOWHERE { return Point { of: r.number_of(p.of), at: p.at } }
+    if r.guest.whole == view.NOWHERE { return .{} }
+    let slot = r.guest.slots.lookup(p.section) ?? return .{}
+    let at = r.sections[slot.to_u64()].thing_at(p.of)
+    let of = if at == view.NOWHERE { r.guest.whole } else { at }
+    Point { of, at: if p.at == END { r.size(of).bytes } else { p.at } }
 }
 
 /// Where a thing says less than what was written.
@@ -147,7 +166,7 @@ pub fn Register.stretch(r: Register, thing: u32, size: u64, at: u64, is_before: 
     // What is in front of a list item stands in the first line of that.
     if e.thing.role is .ListMarker { return Stretch { to: size, has_after: true } }
     if e.part.sheet == view.NOWHERE { return Stretch { to: size } }
-    let l: view lines.Layout = r.sheets[e.part.sheet.to_u64()].lines
+    let l: view lines.Layout = r.sheets_of(e.section)[e.part.sheet.to_u64()].lines
     let n = line_of(l, e.written(at), is_before && at > 0)
     let all = e.stretches(l, n)
     // Only spaces that nobody sees can be in the line where a text begins or ends.
@@ -157,8 +176,8 @@ pub fn Register.stretch(r: Register, thing: u32, size: u64, at: u64, is_before: 
     let i: u64 = 0
     while i + 1 < all.len() && (all[i].to < at || all[i].to == at && !is_before) { i += 1 }
     let found = all[i]
-    found.has_before = i > 0 || found.from == 0 && r.stands_beside(e.part, n, false)
-    found.has_after = i + 1 < all.len() || found.to == size && r.stands_beside(e.part, n, true)
+    found.has_before = i > 0 || found.from == 0 && r.stands_beside(e, n, false)
+    found.has_after = i + 1 < all.len() || found.to == size && r.stands_beside(e, n, true)
     found
 }
 
@@ -181,12 +200,12 @@ fn line_of(l: lines.Layout, at: u64, is_before: bool) -> u64 {
 
 /// Whether something stands in the same line as a part of a sheet, before it or after it. What is in a box stands beside what
 /// that box stands beside. Chrome asks for no more than that, even where there are more lines in the box.
-priv fn Register.stands_beside(r: Register, part: Part, line: u64, is_after: bool) -> bool {
-    let sheet: view Sheet = r.sheets[part.sheet.to_u64()]
-    if sheet.has_beside(part, line, is_after) { return true }
+priv fn Register.stands_beside(r: Register, e: Entry, line: u64, is_after: bool) -> bool {
+    let sheet = r.sheets_of(e.section)[e.part.sheet.to_u64()]
+    if sheet.has_beside(e.part, line, is_after) { return true }
     let up = sheet.inside
     while up.sheet != view.NOWHERE {
-        let around: view Sheet = r.sheets[up.sheet.to_u64()]
+        let around = r.sheets_of(e.section)[up.sheet.to_u64()]
         if around.has_beside(up, line_of(around.lines, up.from, false), is_after) { return true }
         up = around.inside
     }
@@ -209,9 +228,10 @@ priv fn Sheet.has_beside(s: Sheet, part: Part, line: u64, is_after: bool) -> boo
 /// The same for something without a text, which stands in a line itself. There's nothing beside all of the window.
 pub fn Register.box_stretch(r: Register, thing: u32) -> Stretch {
     if thing == view.NOWHERE { return .{} }
-    let part = r.entries[thing.to_u64()].part
+    let e: view Entry = r.entries[thing.to_u64()]
+    let part = e.part
     if part.sheet == view.NOWHERE { return .{} }
-    let sheet: view Sheet = r.sheets[part.sheet.to_u64()]
+    let sheet = r.sheets_of(e.section)[part.sheet.to_u64()]
     let n = line_of(sheet.lines, part.from, false)
     Stretch { has_before: sheet.has_beside(part, n, false), has_after: sheet.has_beside(part, n, true) }
 }

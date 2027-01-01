@@ -1,0 +1,62 @@
+/// The document for people who use a screen reader: what they are told about it, and what they do there. See `packages/access`.
+namespace doc.native
+
+/// Says what the view shows, because a screen reader wants to know. `is_first` is for one that knows nothing of it yet.
+pub fn View.tell_readers(mut v: View, p: doc.Pool, mut screen: view.native.Screen, about: access.doc.About, is_first: bool) {
+    let was = std.mem.replace(mut v.reader, access.doc.Reader.new())
+    let reader = if is_first { access.doc.Reader.new() } else { was }
+    // Nothing is selected in the document before somebody has been there.
+    let selection: Option<doc.Selection> = if v.is_entered { .Some(v.shown.selection) } else { .None }
+    let visit = reader.read(v.for_reader(p, screen), about, selection)
+    v.reader = move reader
+    screen.tell_of_guest(access.doc.thing_for(about), move visit)
+}
+
+/// What one of them goes by.
+priv fn View.for_reader(v: View, p: doc.Pool, screen: view.native.Screen) -> access.doc.Shown {
+    access.doc.Shown { pool: p, paper: v.paper, looks: screen.looks, x: v.x, y: v.y, scale: screen.window.scale }
+}
+
+/// Does what somebody wants in a text with a screen reader. Nothing comes to where it is seen for that, unless they want it.
+pub fn View.grant_reader(
+    mut v: View, mut p: doc.Pool, mut screen: view.native.Screen, wish: access.live.Wish
+) -> Outcome needs { lines.Measure, std.sys.Fs } {
+    match wish {
+        .Reveal(at) => {
+            let (from, to) = v.reader.range(v.for_reader(p, screen), at) ?? return .Nothing
+            v.reveal(p, mut screen, from, to, .Near(0.0))
+            .Done
+        }
+        .Select { from, to } => {
+            let anchor = v.reader.position(v.for_reader(p, screen), from) ?? return .Nothing
+            let head = v.reader.position(v.for_reader(p, screen), to) ?? return .Nothing
+            let tr = v.shown.tr()
+            tr.set_selection(p.selection_between(p.resolve(v.shown.doc, anchor), p.resolve(v.shown.doc, head)))
+            .Edit(move tr)
+        }
+        .Write { text, .. } => if v.shown.editable { v.shown.rewrite(mut p, text) } else { .Nothing }
+        .Press(_) | .Focus(_) | .ShowMenu(_) | .More(_) | .Less(_) => .Nothing
+    }
+}
+/// Puts a text in the place of the whole document. In a browser that leaves one paragraph with the lines of the text.
+priv fn Shown.rewrite(s: Shown, mut p: doc.Pool, text: str) -> Outcome {
+    let (inside, is_first): (Vec<doc.Node>, bool) = ([], true)
+    for line in text.split("\n") {
+        if !std.mem.replace(mut is_first, false) { inside.push(p.node(.HardBreak, [])) }
+        if !line.is_empty() { inside.push(p.words(line)) }
+    }
+    let tr = s.tr()
+    let paragraph = p.node(.Paragraph, move inside)
+    let all = p.fragment([paragraph])
+    if (try tr.replace_with(mut p, 0, p.content(s.doc).size(), all)) is .Err(_) { return .Nothing }
+    .Edit(move tr)
+}
+
+/// The elements that somebody means, from the outermost one on, as [[View.clicked]] gives them for the mouse.
+pub fn View.path_to(v: View, p: doc.Pool, screen: view.native.Screen, at: access.live.Target) -> Vec<doc.native.paper.Element> {
+    if v.reader.element(v.for_reader(p, screen), at) is .Some(e) { v.paper.path_to(e) } else { [] }
+}
+/// The place of that in the window.
+pub fn View.place_to(v: View, p: doc.Pool, screen: view.native.Screen, at: access.live.Target) -> Option<paint.Rect> {
+    v.reader.place(v.for_reader(p, screen), at)
+}

@@ -1,0 +1,137 @@
+/// Tells what a window shows of a document, and after that only what is different.
+namespace access.doc
+
+/// What the program says about its document.
+@derive(Eq, Show)
+pub struct About {
+    pub label: str
+    pub can_edit: bool
+    /// What invites somebody to write while there is nothing in it.
+    pub hint: str
+    /// How the names begin under which the program draws the controls of components.
+    pub bars: str
+}
+
+/// The document as a window shows it now.
+@derive(Copy)
+pub struct Shown {
+    pub pool: view doc.Pool
+    pub paper: view doc.native.paper.Paper
+    pub looks: view styles.Page
+    /// The corner of the paper in the window, and how many pixels of the screen each of its points has.
+    pub x: f64
+    pub y: f64
+    pub scale: f64
+}
+
+pub struct Reader {
+    /// None before somebody has read anything.
+    priv about: Option<About> = .None
+    /// What was told about each block that isn't in another one, by the number of the block.
+    sections: Map<u32, Section> = Map.new()
+    /// The same blocks as the paper compares them with what it shows, and where all in them was.
+    priv versions: Map<u32, doc.native.paper.Version> = Map.new()
+    priv seats: Map<u32, Vec<Seat>> = Map.new()
+    priv order: Vec<access.live.Standing> = []
+    /// The block that had the hint, or 0 for none.
+    priv hinted: u32 = 0
+    /// What the paper has counted until then.
+    priv counted: Counted = .{}
+}
+/// One that knows nothing yet.
+pub fn Reader.new() -> Reader { Reader {} }
+@derive(Copy, Eq)
+priv struct Counted { turns: u32 = 0, makes: u32 = 0, shifts: u32 = 0 }
+
+/// What was told about a block.
+struct Section {
+    parts: Vec<Part>
+    bars: Vec<doc.native.paper.BarNode>
+    /// The element of the hint, if it has one, and how many nodes its tree has.
+    hint_at: u32
+    count: u64
+}
+
+/// What stands for all of a document in the window, see [[access.Now.guest]].
+pub fn thing_for(about: About) -> access.Thing {
+    access.read(tree_of_all(about), [access.Look { flow: .Block, keeps_spaces: true }], .{}).all[0].clone()
+}
+
+/// Says what is different since the last time. `selection` is none before somebody has been in the document.
+pub fn Reader.read(mut r: Reader, d: Shown, about: About, selection: Option<doc.Selection>) -> access.live.Visit {
+    let out = access.live.Visit { is_new: r.about is .None, at: d.paper.box().moved(d.x, d.y) }
+    let now = Counted { turns: d.paper.turns(), makes: d.paper.makes(), shifts: d.paper.shifts() }
+    // What everything is can depend on the element around all of it.
+    let is_other = !(r.about is .Some(was) && was == about)
+    if is_other {
+        r.about = .Some(about.clone())
+        r.versions = Map.new()
+    }
+    if is_other || now != r.counted {
+        r.counted = now
+        let told = r.tell_blocks(d, about)
+        let order = [access.live.Standing { section: b.id, x: b.at.x, y: b.at.y } for b in d.paper.blocks()]
+        for b in d.paper.blocks() { if r.lay_out(d, b) is .Some(one) { out.laid_out.push(move one) } }
+        if out.is_new || !told.is_empty() || order != r.order {
+            out.content = .Some(access.live.Content { order: order.clone(), told: move told, bars: r.bars(order, about.bars) })
+            r.forget_others(order)
+            r.order = move order
+        }
+    }
+    if selection is .Some(s) { out.selection = r.selected(d, s) }
+    out
+}
+
+/// Tells the blocks that are new or hold something else than before.
+priv fn Reader.tell_blocks(mut r: Reader, d: Shown, about: About) -> Vec<access.live.Told> {
+    let (was, hinted) = (r.hinted, empty_one(d))
+    if hinted != was {
+        for id in [was, hinted] { let _ = r.versions.remove(id) }
+        r.hinted = hinted
+    }
+    let out: Vec<access.live.Told> = []
+    for i in d.paper.others(d.pool, r.versions) {
+        let b = d.paper.whole(d.pool, i)
+        let s = set(d.pool, about, b, b.id == hinted)
+        let found = access.read(s.tree, s.looks(), .{})
+        s.widen_cells(mut found)
+        let Setter { tree, parts, bars, hint_at, .. } = s
+        r.versions.insert(b.id, d.paper.version(d.pool, i))
+        r.sections.insert(b.id, Section { parts, bars, hint_at, count: tree.nodes.len() })
+        let _ = r.seats.remove(b.id)
+        out.push(access.live.Told { section: b.id, tree, found })
+    }
+    out
+}
+/// The only block of a document in which nobody has written anything yet, or 0 if it has something in it.
+priv fn empty_one(d: Shown) -> u32 {
+    let all: view Vec<doc.native.paper.Block> = d.paper.blocks()
+    if all.len() == 1 && all[0].kind is .Paragraph && all[0].size == 2 { all[0].id } else { 0 }
+}
+/// Says where a block is with all that is in it, if that isn't known yet.
+priv fn Reader.lay_out(mut r: Reader, d: Shown, b: doc.native.paper.Block) -> Option<access.live.LaidOut> {
+    let seats = seats_of(d, b)
+    if r.seats.get_view(b.id) is .Some(known) && known == seats { return .None }
+    let out = r.sections.get_view(b.id)?.laid_out(d, b)
+    r.seats.insert(b.id, seats)
+    .Some(out)
+}
+priv fn Reader.bars(r: Reader, order: [access.live.Standing], name: str) -> Vec<access.live.Bar> {
+    let out: Vec<access.live.Bar> = []
+    for one in order {
+        let s = r.sections.get_view(one.section) ?? continue
+        for bar in s.bars { out.push(access.live.Bar { name: "$name${bar.id}", section: one.section, node: bar.node }) }
+    }
+    out
+}
+/// Forgets the blocks that aren't there any more.
+priv fn Reader.forget_others(mut r: Reader, order: [access.live.Standing]) {
+    if r.sections.len() == order.len() { return }
+    let there = Set.new<u32>()
+    for one in order { there.insert(one.section) }
+    for id in [id for id in r.sections.keys_view() if !there.contains(id)] {
+        let _ = r.sections.remove(id)
+        let _ = r.versions.remove(id)
+        let _ = r.seats.remove(id)
+    }
+}
