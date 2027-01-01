@@ -13,6 +13,7 @@ import {
   startFrom,
 } from '../../../../pangram/test/texts.mjs';
 import { Clock } from '../../../test/clock.mjs';
+import { troubleIn } from '../../../test/trouble.mjs';
 import { Life, PASSAGE } from './life.mjs';
 import { OurComputer } from './ours.mjs';
 import { TheirComputer } from './theirs.mjs';
@@ -61,15 +62,6 @@ test('the same happens in both', async (t) => {
     assert.ok(seen.get(what) >= least, what);
   assert.ok(problems.length >= LEAST_PROBLEMS, problems.join());
 });
-
-/** Fails as soon as something goes wrong in a timer, or in a promise that nobody waits for. */
-const troubleIn = (t) =>
-  new Promise((_, fail) => {
-    for (const kind of ['uncaughtException', 'unhandledRejection']) {
-      process.on(kind, fail);
-      t.after(() => process.off(kind, fail));
-    }
-  });
 
 async function begin(t, clock, directory, saw) {
   mood.calm = pick([2, 5, 20, 40]);

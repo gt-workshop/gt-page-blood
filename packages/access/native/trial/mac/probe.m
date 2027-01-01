@@ -1,7 +1,6 @@
 // Asks a view what it tells screen readers, by the same methods that their questions reach, but from inside of the program.
 // So nobody has to let it control the computer. The answers are JSON.
-#import <AppKit/AppKit.h>
-#import <ApplicationServices/ApplicationServices.h>
+#import "probe.h"
 
 extern void *blood_mac_nswindow(uint64_t host);
 
@@ -12,6 +11,12 @@ extern void *blood_mac_nswindow(uint64_t host);
 
 static BOOL is_element(id v) {
     return [v isKindOfClass:NSAccessibilityElement.class] || [v isKindOfClass:NSWindow.class] || [v isKindOfClass:NSView.class];
+}
+
+// A text that was cut in the middle of a character has half of it left, which JSON doesn't take.
+static NSString *whole(NSString *text) {
+    NSData *data = [text dataUsingEncoding:NSUTF8StringEncoding allowLossyConversion:YES];
+    return [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
 }
 
 @implementation Probe
@@ -35,7 +40,8 @@ static NSArray *numbers_of(const CGFloat *all, int count) {
 }
 - (id)json:(id)v {
     if (!v) return NSNull.null;
-    if ([v isKindOfClass:NSString.class] || [v isKindOfClass:NSNumber.class]) return v;
+    if ([v isKindOfClass:NSString.class]) return whole(v);
+    if ([v isKindOfClass:NSNumber.class]) return v;
     if ([v isKindOfClass:NSURL.class]) return [@"url " stringByAppendingString:[v absoluteString]];
     if ([v isKindOfClass:NSValue.class]) {
         const char *type = [v objCType];
@@ -58,7 +64,7 @@ static NSArray *numbers_of(const CGFloat *all, int count) {
         NSMutableArray *parts = [NSMutableArray array];
         [v enumerateAttributesInRange:NSMakeRange(0, [v length]) options:0 usingBlock:^(NSDictionary *with, NSRange at, BOOL *stop) {
             (void)stop;
-            [parts addObject:@{ @"text": [[v string] substringWithRange:at], @"with": [self json:with] }];
+            [parts addObject:@{ @"text": whole([[v string] substringWithRange:at]), @"with": [self json:with] }];
         }];
         return @{ @"attributed": parts };
     }
@@ -89,6 +95,8 @@ static NSArray *numbers_of(const CGFloat *all, int count) {
 
 @end
 
+id gt_probe_json(id value) { return [[Probe new] json:value]; }
+
 // The view that `ui` draws into, which is the one with an answer.
 static NSView *asked_view(NSView *in) {
     if ([in respondsToSelector:NSSelectorFromString(@"accessSource")]) return in;
@@ -118,6 +126,11 @@ size_t gt_probe_tree(uint64_t host) {
         for (id root in view_of(host).accessibilityChildren) [out addObject:[probe walk:root]];
         return answered(out);
     }
+}
+
+// All that a window says about its texts.
+size_t gt_probe_asked_texts(uint64_t host, uint64_t every) {
+    @autoreleasepool { return answered(gt_probe_texts(view_of(host).accessibilityChildren.firstObject, every)); }
 }
 
 // What came with a question: {"range": [a, n]}, {"point": [x, y]}, {"kept": "name"} for an earlier answer, or a value.

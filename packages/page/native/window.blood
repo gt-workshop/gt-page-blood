@@ -11,6 +11,8 @@ namespace page.native
 pub struct Window {
     priv program: view.native.Program<page.State, page.Msg, page.Job>
     priv opening: Opening
+    /// The view of the document.
+    priv paper: Paper = .{}
     /// What the numbers of its work start after, because nobody may take the work of a closed window for this one's.
     priv before: u32
 }
@@ -53,14 +55,23 @@ pub fn open(move o: Opening) -> Window needs { Errands, host.Settings, page.Shel
     let app = view.native.App<page.State, page.Msg, page.Job> { draw: page.draw, on: page.on }
     let state = first_state(o, window.width)
     let program = view.native.Program.new(app, move state, move window, move sheet, [name.clone() for name in FAMILIES])
-    program.send(.Start)
-    Window { program: move program, opening: move o, before: Errands.last() }
+    let w = Window { program: move program, opening: move o, before: Errands.last() }
+    w.begin()
+    w
+}
+/// Lets GT Page open what the person has.
+priv fn Window.begin(mut w: Window) {
+    w.program.send(.Start)
+    if w.opening.is_safe { return }
+    w.program.send(.Own(.HasEditor))
+    w.program.send(.Own(.HasRules))
 }
 /// What GT Page knows when somebody opens it.
 priv fn first_state(o: Opening, width: f64) -> page.State needs { host.Settings, page.Shell } {
     let s = page.start(width, o.is_safe)
     s.platform = match std.os.target() { .MacOs => .Mac, .Windows => .Windows, _ => .Other }
     s.frame.settings.versions = o.versions.clone()
+    if !o.is_safe { s.own.add(page.own.parts()) }
     page.Shell.equip(mut s)
     s
 }
@@ -74,6 +85,8 @@ pub fn Window.close(mut w: Window) needs { Errands, access.native.System, ui.Win
 pub fn Window.send(mut w: Window, move msg: page.Msg) { w.program.send(move msg) }
 /// Looks at what GT Page knows.
 pub fn Window.look<T>(w: Window, see: |page.State| -> T) -> T { see(w.program.desk.state) }
+/// What the window shows of it.
+pub fn Window.screen(w: Window) -> view view.native.Screen { w.program.screen }
 /// Whether something would be lost if the window closed now.
 pub fn Window.can_lose(w: Window) -> bool { w.program.can_lose() }
 /// The number that `ui.WindowHost` has for the window, for what only the app does with it.
@@ -83,8 +96,9 @@ pub fn Window.set_zoom(mut w: Window, factor: f64) needs { ui.WindowHost } { w.p
 /// Begins again in the same window, as if someone had just opened it.
 pub fn Window.start_over(mut w: Window, is_safe: bool) needs { Errands, host.Settings, page.Shell } {
     w.opening.is_safe = is_safe
+    w.paper = .{}
     w.program.start_over(first_state(w.opening, w.program.screen.size().width))
-    w.program.send(.Start)
+    w.begin()
     w.hand_over()
 }
 
@@ -93,10 +107,39 @@ pub fn Window.start_over(mut w: Window, is_safe: bool) needs { Errands, host.Set
 pub fn Window.step(mut w: Window, most: f64) -> Vec<ui.engine.HostEvent>
     needs { Errands, access.native.System, host.Clipboard, host.Window, lines.Measure, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
     for done in move Errands.take() { if done.number > w.before { w.program.done(done.number - w.before, move done.msg) } }
-    let others = w.program.step(most) { move ask, mut desk, mut screen => answer(move ask, mut desk, mut screen) }
+    let others = step_with(mut w.program, mut w.paper, most)
     for address in move std.mem.take(mut w.program.screen.addresses) { host.Window.open_beside(address) }
     w.hand_over()
     others
+}
+priv fn step_with(
+    mut program: view.native.Program<page.State, page.Msg, page.Job>, mut paper: Paper, most: f64
+) -> Vec<ui.engine.HostEvent> needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
+    program.step(most) { move ask, mut desk, mut screen => paper.answer(move ask, mut desk, mut screen) }
+}
+/// Whether GT Page has nothing to do until somebody does something or time passes.
+pub fn Window.is_calm(w: Window) -> bool { w.program.is_calm() }
+/// How many milliseconds it can wait then, and at most `most`.
+pub fn Window.time_left(w: Window, most: f64) -> f64 { w.program.time_left(most) }
+/// Scrolls until an element can be seen.
+pub fn Window.show_element(mut w: Window, element: u32, goal: view.native.Goal) { w.program.screen.show_element(element, goal) }
+/// Where the text between two positions of the document is, a rectangle for each piece of a line.
+pub fn Window.text_rects(w: Window, from: u64, to: u64) -> Vec<paint.Rect> { if w.paper.view is .Some(v) { v.rects(from, to) } else { [] } }
+/// The same for the whole block around a position.
+pub fn Window.block_at(w: Window, pos: u64) -> Option<paint.Rect> { if w.paper.view is .Some(v) { v.block_at(pos) } else { .None } }
+/// Scrolls until a place of the document is in the middle.
+pub fn Window.center(mut w: Window, at: paint.Rect) {
+    w.program.screen.show_rect(w.program.screen.named(page.editor.DOCUMENT), at, .To(.Center), 0.0)
+}
+/// Goes on in another window that nobody sees, because such a window keeps its size.
+pub fn Window.move_to_another(mut w: Window, width: f64, height: f64) needs { ui.WindowHost } {
+    let fonts = w.program.screen.looks.fonts()
+    let next = paint.native.open(paint.native.Opening {
+        title: NAME, width, height, fonts: move fonts, folder: w.opening.resources.clone(), is_hidden: true
+    }) ?? return
+    let before = std.mem.replace(mut w.program.screen.window, move next)
+    before.close()
+    let _ = w.program.screen.window.ui.post_event(ui.engine.EV_RESIZE, 0, (width * 16.0).to_i32(), (height * 16.0).to_i32())
 }
 /// Writes a picture of the window into a file, as a PNG. Says whether that worked.
 pub fn Window.keep_picture(w: Window, path: str) -> bool needs { ui.WindowHost } { w.program.screen.window.ui.screenshot(path) }

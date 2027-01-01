@@ -1,7 +1,7 @@
 /** The files that the program reads while it runs, in its folder of resources. */
 import { cpSync, globSync, mkdirSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, sep } from 'node:path';
 import type { About } from './about.ts';
 import { publicFiles, root } from './folders.ts';
 import { run, runWith } from './run.ts';
@@ -36,11 +36,10 @@ export function writeResources(folder: string, about: About) {
 function writeLicenses(folder: string) {
   const put = (from: string, to: string) => cpSync(from, join(folder, to));
   put(join(root, 'LICENSE.md'), 'GT Page.md');
-  for (const file of globSync('packages/**/LICENSE', { cwd: root }))
-    put(
-      join(root, file),
-      `${file.replace(/^packages\/|\/LICENSE$/g, '').replaceAll('/', '.')}.txt`
-    );
+  for (const file of globSync('packages/**/LICENSE', { cwd: root })) {
+    const [, ...names] = dirname(file).split(sep);
+    put(join(root, file), `${names.join('.')}.txt`);
+  }
   const blood = join(
     process.env.BLOOD_HOME ?? join(homedir(), '.blood'),
     'default'

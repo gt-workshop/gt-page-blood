@@ -50,15 +50,31 @@ export const scenes = [
     },
   },
   {
-    name: 'in the app',
+    // The original's app is a browser, so the editor runs in there. Ours has none: the one of GT Page opens at once, a
+    // notice says why, and the editor stays where it is. Both show the same after somebody goes back to the one of GT Page.
+    name: 'in the app, back to the one of GT Page',
     app: {},
     stored: mine(),
+    async play({ click, reload, capture }) {
+      await click(...file);
+      await click('button', 'Restore default editor', { in: ['banner'] });
+      await capture('without it');
+      await reload();
+      await capture('also after the page loads again');
+    },
+  },
+  {
+    // One that is too old opens in neither app.
+    name: 'in the app, from an older GT Page',
+    app: {},
+    stored: {
+      documents: few(),
+      ...withEditor(savedEditor({ documentVersion: 3 })),
+    },
     async play({ click, capture }) {
-      await capture('with a document');
-      await click('button', 'Ask another computer', inside);
-      await capture('what it can’t reach');
-      await click('button', 'Fail', inside);
-      await capture('it breaks');
+      await capture('it says so');
+      await click(...file);
+      await capture('the menu of the file');
     },
   },
   {

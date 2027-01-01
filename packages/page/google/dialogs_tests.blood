@@ -1,0 +1,113 @@
+/// What somebody reads in each dialog of Google Docs, and what Enter does there.
+namespace page.google
+
+/// A Google with this many documents.
+priv layer Shelf(n: u64): host.Net {
+    fn send(move _: host.Request) -> host.Response fails { host.NoAnswer } {
+        let files = std.text.join(["{\"id\":\"d$i\",\"name\":\"Document $i\"}" for i in 0..n], ",")
+        host.Response { status: 200, body: "{\"files\":[$files]}" }
+    }
+}
+
+/// What can be seen in an element. A button also has the other words that it can say, for its width.
+priv fn seen_in(t: view.Tree, at: u64) -> str {
+    let out = ""
+    let i = at
+    while i < t.nodes[at].end.to_u64() {
+        let n = t.nodes[i]
+        if t.attr(i.to_u32(), .AriaHidden) is .Some(_) { i = n.end.to_u64(); continue }
+        if n.tag == .Text { out.push(n.text) }
+        i += 1
+    }
+    out
+}
+/// What the button says that Enter presses, or nothing while it can't be pressed.
+priv fn on_enter(p: page.Person) -> str {
+    let t = p.tree()
+    for i in 0..t.nodes.len() {
+        let at = i.to_u32()
+        if t.attr(at, .Type) == .Some("submit") && t.attr(at, .Disabled) is .None { break seen_in(t, i) }
+    } else { "" }
+}
+/// What the buttons below a dialog say.
+priv fn actions_in(p: page.Person) -> str {
+    let t = p.tree()
+    seen_in(t, t.nodes.find_index { n => n.class == "dialog-actions" } ?? return "")
+}
+/// How many buttons or fields of this kind there are.
+priv fn count(p: page.Person, kind: str) -> u64 {
+    let t = p.tree()
+    let all = [i for i in 0..t.nodes.len() if t.attr(i.to_u32(), .Type) == .Some(kind.clone())]
+    all.len()
+}
+
+test "the settings list what one can do with Drive, and Enter opens a document" {
+    provide { page.Desk, library.Store.Brief([]) } { provide { Around } {
+        let p = page.open_page(1280.0)
+        assert presses(mut p, google.CONNECT) && p.press(google.SETTINGS)
+        assert p.reads("connection-action") == "${google.OPEN} | ${google.NEW} | ${google.RECENT}"
+        assert on_enter(p) == google.OPEN && count(p, "submit") == 1 && actions_in(p) == "DisconnectDone"
+        // The access can end while they are open.
+        std.sys.Clock.Test.advance(std.time.seconds(3600))
+        p.tell(.Nothing)
+        assert on_enter(p) == google.RECONNECT && actions_in(p) == "DoneReconnect Google"
+    } }
+}
+
+test "a new document and another name need something to be typed" {
+    provide { page.Desk, library.Store.Brief([]) } { provide { Around } {
+        let p = page.open_page(1280.0)
+        assert presses(mut p, google.CONNECT) && p.press(google.SETTINGS) && p.press(google.NEW)
+        assert on_enter(p) == "" && actions_in(p) == "CancelCreate"
+        assert p.types("Document name", "  ") && on_enter(p) == ""
+        assert p.types("Document name", "Ideas") && on_enter(p) == google.CREATE && p.press("Cancel")
+        opens(mut p)
+        p.tell(.Google(.Docs(.Rename)))
+        assert on_enter(p) == "" && actions_in(p) == "CancelRename" && p.html().contains("value=\"Plan\"")
+        assert p.types("Document name", "Plans") && on_enter(p) == page.ui.RENAME
+    } }
+}
+
+test "a recent document has to be chosen, and a long list can be searched" {
+    for (n, is_searched) in [(0u64, false), (10, false), (11, true)] {
+        provide { page.Desk, library.Store.Brief([]) } { provide { Ada, Shelf(n) } {
+            let p = page.open_page(1280.0)
+            assert presses(mut p, google.CONNECT)
+            p.tell(.Google(.Docs(.Recent)))
+            work(mut p)
+            if n == 0 {
+                assert p.html().contains(google.NO_RECENT) && on_enter(p) == google.CLOSE && actions_in(p) == google.CLOSE
+                continue
+            }
+            assert count(p, "radio") == n && p.html().contains("searchbox") == is_searched
+            assert on_enter(p) == "" && actions_in(p) == "CancelOpen"
+            p.tell(.Google(.Choose(page.ui.Choice.of("d3"))))
+            assert on_enter(p) == google.OPEN_RECENT
+        } }
+    }
+}
+
+test "the question before edits are thrown away names the document" {
+    provide { page.Desk, library.Store.Brief([]) } { provide { Around } {
+        let p = page.open_page(1280.0)
+        opens(mut p)
+        p.tell(.Google(.Docs(.AskDiscard)))
+        assert on_enter(p) == google.DISCARD && p.html().contains("<h2 id=\"google-discard-title\">${google.discard_title("Plan")}</h2>")
+        assert p.press("Cancel") && !p.s.has_dialog()
+    } }
+}
+
+test "a link asks for what it needs on Enter" {
+    provide { page.Desk, library.Store.Brief([page.page_with("a", "Notes", [])]) } { provide { Around } {
+        let p = page.open_page(1280.0)
+        // This build of GT Page knows who it is at Google.
+        p.s.google.docs = google.State.start(true)
+        assert page.links.pastes(mut p, "https://docs.google.com/document/d/plan/edit?tab=t.1")
+        work(mut p)
+        assert on_enter(p) == google.CONNECT && actions_in(p) == "Cancel${google.CONNECT}"
+        assert p.html().contains("href=\"https://docs.google.com/document/d/plan/edit?tab=t.1\"")
+        assert p.submits()
+        work(mut p)
+        assert p.s.google.docs.session.file is .Some(f) && f.document.id == "plan" && f.tab().id == "t.1"
+    } }
+}

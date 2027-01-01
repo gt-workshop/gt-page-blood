@@ -193,6 +193,20 @@ export const scenes = [
     },
   },
   {
+    name: 'the changes are taken back while it asks',
+    stored: { documents: guide() },
+    async play({ click, type, press, capture }) {
+      await click('button', 'Edit JSX source', { nth: 1 });
+      await type('x');
+      await press('Escape');
+      await press('Shift+Tab');
+      await press('Backspace');
+      await capture('still asks');
+      await press('Escape');
+      await capture('closed');
+    },
+  },
+  {
     name: 'it closes at once without changes',
     stored: { documents: guide() },
     async play({ click, press, clickAt, capture }) {

@@ -37,7 +37,7 @@ fn give(tests: Tests) { js.expr("(globalThis.ours = #0)") }
 
 fn start(root: js.Node) -> view.dom.Running<page.State, page.Msg, page.Job> needs { page.web.Browser, highlight.Painter, host.Settings } {
     let s = page.start_early(js.window_width(), false)
-    s.platform = .Mac
+    s.platform = doc.Platform.named(js.platform())
     s.frame.writing.is_open = false
     let program = page.web.show(root, move s)
     program.send(.Rest(.Load))

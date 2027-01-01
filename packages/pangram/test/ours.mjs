@@ -3,18 +3,13 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { call } from './servers.mjs';
 
-/** What both pages say. A browser gets one of them at the end of a sign-in. */
-export const ENDINGS = {
-  connected: 'Pangram connected {nonce}',
-  stopped: 'Pangram didn’t connect {nonce}',
-};
-
 export class Ours {
   opened = [];
   pages = [];
   timers = new Map();
-  /** What the app knows until it ends. */
+  /** What the app knows until it ends, and whether work on the account is under way. */
   #earlier;
+  #isAtWork = false;
   /** `services` are the network, the clock and chance, and `blood` has `start`, `on`, `perform` and what the screens show. */
   static async make(blood, folder, keychain, services) {
     const ours = new this();
@@ -51,6 +46,8 @@ export class Ours {
       memory: {
         earlier: () => ours.#earlier,
         keep: (now) => void (ours.#earlier = now),
+        takeAccount: () => !ours.#isAtWork && (ours.#isAtWork = true),
+        leaveAccount: () => void (ours.#isAtWork = false),
       },
       browser: { open: (url) => void ours.opened.push(url) },
       visits: {
@@ -69,6 +66,7 @@ export class Ours {
   /** Starts this build of the app, which knows nothing of the time before. */
   start(build) {
     this.#earlier = undefined;
+    this.#isAtWork = false;
     this.build = build;
     this.reload();
   }
@@ -85,7 +83,7 @@ export class Ours {
     this.hear(msg);
     while (this.jobs.length) {
       const { job } = this.jobs.shift();
-      this.hear(await call(this.blood.perform, [job, ENDINGS], this.services));
+      this.hear(await call(this.blood.perform, [job], this.services));
     }
   }
   /** A browser comes, which somebody has to wait for. */
