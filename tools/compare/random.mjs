@@ -261,6 +261,20 @@ const PASTED = [
   { text: '1\t2', html: '<table><tr><td>1</td><td>2</td></tr></table>' },
 ];
 
+/** What somebody can click. Links beside the document lead away from the page. */
+const CONTROLS = [
+  'button',
+  'select',
+  'input:not([type=file])',
+  'textarea',
+  '[role=menuitem]',
+  '.ProseMirror a',
+]
+  .map((one) => `${one}:visible`)
+  .join(', ');
+/** What can be open in front of the page. */
+const IN_FRONT = 'dialog[open], :popover-open, .menu:not([inert]):visible';
+
 const shown = (text) => JSON.stringify(text).slice(0, 40);
 const percent = (part) => `${Math.round(part * 100)} %`;
 const where = ([part, along]) =>
@@ -275,7 +289,13 @@ async function clickOne({ clickAt }, found, part, options) {
   const box = await one.boundingBox();
   if (!box) return 'it can’t be seen';
   const name = await one.evaluate(
-    (element) => element.ariaLabel || element.textContent
+    (element) =>
+      element.ariaLabel ||
+      element.labels?.[0]?.textContent ||
+      element.textContent ||
+      element.placeholder ||
+      element.title ||
+      element.localName
   );
   await clickAt(box.x + box.width / 2, box.y + box.height / 2, options);
   return shown(name.replaceAll(/\s+/g, ' ').trim());
@@ -391,17 +411,19 @@ function step(dice) {
       }),
     ],
     [
-      1,
-      () => ({
-        name: 'the library',
-        act: (person) =>
-          clickOne(
-            person,
-            person.find('complementary').getByRole('button'),
-            part,
-            { time }
-          ),
-      }),
+      6,
+      () => {
+        const isInFront = dice.isLucky(0.8);
+        return {
+          name: 'anything',
+          async act(person) {
+            const { page } = person;
+            const open = page.locator(IN_FRONT).last();
+            const from = isInFront && (await open.count()) ? open : page;
+            return clickOne(person, from.locator(CONTROLS), part, { time });
+          },
+        };
+      },
     ],
     [
       1,
@@ -440,6 +462,7 @@ const build = (number, look, blocks, steps) => ({
         : { title: 'Notes', content: blocks.length ? blocks : [p()] },
       { title: 'Groceries', content: 'Bread, milk and two lemons.' }
     ),
+    settings: { 'document-folders': [{ path: 'Letters', files: [] }] },
   },
   async play(person) {
     await person.capture('at first');
