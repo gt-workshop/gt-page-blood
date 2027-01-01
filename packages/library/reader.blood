@@ -2,85 +2,66 @@
 /// change.
 namespace library
 
-/// Knows the blocks of the page from the last time, and only reads the others. So a change takes no longer in a long
-/// document. There is a new one for each document that is opened.
+/// Knows the page from the last time, and only reads what is new in it. So a change takes no longer in a long document. There
+/// is a new one for each document that is opened.
 @derive(doc.Holder)
 pub struct Reader {
-    parts: Vec<Part> = []
-    /// What the page around them was, and how often somebody had changed the document by then.
-    kind: Option<doc.Kind> = .None
+    /// The page that the document has, and how often somebody had changed that by then.
+    page: Option<doc.Node> = .None
     changes: u32 = 0
+    /// What each block of the page says about the document.
+    parts: Vec<Part> = []
 }
 pub fn Reader.new() -> Reader { Reader {} }
-/// A block, as the editor has it and as it is saved, and what it says about the document.
-@derive(doc.Holder)
-struct Part { node: doc.Node, saved: json.Value, opening: Opening, has_jsx: bool, has_headings: bool }
-/// Where the blocks are that were read, and whether a heading is in them or in those that stood there before.
-@derive(Copy)
-priv struct Change { from: u64, to: u64, has_headings: bool }
+struct Part { opening: Opening, has_jsx: bool, has_headings: bool }
 
 /// Puts the page into its document after a change.
 pub fn Reader.follow(mut r: Reader, p: doc.Pool, page: doc.Node, mut e: Entry) {
-    let (was, kind, quiet) = (r.parts.len(), p.kind(page).to_owned(), e.quiet_changes)
-    let Change { from, to, has_headings } = r.read(p, p.content(page))
-    let after = r.parts.len() - to
-    // Unless somebody else has changed the document since then, it has all other blocks already.
-    let is_known = r.kind is .Some(known) && known == kind && r.changes == e.changes
-    let content = if is_known && e.body is .Some(own) {
-        own.content.with_items("content", from, was - after, saved_blocks(r.parts, from, to))
-    } else { r.whole(p, page) }
-    e.write(move content)
-    e.describe(Facts {
-        opening: r.opening()
-        is_empty: r.parts.len() == 1 && p.type_of(r.parts[0].node) is .Paragraph && p.content(r.parts[0].node).is_empty()
-        is_mdx: p.kind(page) is .Doc { format: .Mdx }
-        has_jsx: r.parts.any { part => part.has_jsx } && file_format(e.document) == .Some(.Md)
-    })
-    if is_known && !has_headings { e.quiet_changes = quiet + 1 }
-    r.kind = .Some(kind)
+    // Unless somebody else has changed the document since then, it has all that is the same already.
+    let edit: Option<Edit> = if r.changes == e.changes && r.page is .Some(was) { edit_between(p, was, page) } else { .None }
+    let quiet = e.quiet_changes
+    let has_headings = r.read(p, page)
+    e.write { move saved => if edit is .Some(known) { known.change(p, move saved) } else { p.to_json(page) } }
+    let facts = r.facts(p, page, e.document)
+    e.describe(move facts)
+    if edit is .Some && !has_headings { e.quiet_changes = quiet + 1 }
     r.changes = e.changes
 }
-/// The page with all its blocks as it is saved.
-priv fn Reader.whole(r: Reader, p: doc.Pool, page: doc.Node) -> json.Value {
-    let content = json.object()
-    content.put("type", json.text(p.type_of(page).name()))
-    if p.kind(page).attributes() is .Some(attributes) { content.put("attrs", attributes) }
-    content.put("content", json.list(saved_blocks(r.parts, 0, r.parts.len())))
-    content.done()
-}
 
-/// Reads the blocks that are new, and says where they are. Most changes are in one place, between blocks that stay.
-priv fn Reader.read(mut r: Reader, p: doc.Pool, blocks: doc.Fragment) -> Change {
-    let (was, now) = (r.parts.len(), blocks.count())
-    let most = std.num.min(was, now)
-    let before: u64 = 0
-    while before < most && r.parts[before].node == p.at(blocks, before) { before += 1 }
-    let after: u64 = 0
-    while after < most - before && r.parts[was - 1 - after].node == p.at(blocks, now - 1 - after) { after += 1 }
-    let (to, had_headings) = (now - after, r.has_headings(before, was - after))
-    if was == now { for i in before..to { r.parts[i] = read_part(p, p.at(blocks, i)) } } else { r.move_parts(p, blocks, before, after) }
-    Change { from: before, to, has_headings: had_headings || r.has_headings(before, to) }
+/// Reads the blocks that are new. Says whether a heading is in them, or was in those that stood there before.
+priv fn Reader.read(mut r: Reader, p: doc.Pool, page: doc.Node) -> bool {
+    let (was, blocks) = (if r.page is .Some(known) { p.content(known) } else { p.empty() }, p.content(page))
+    let gap = gap_between(p, was, blocks)
+    let had_headings = r.has_headings(gap.from, gap.was_to)
+    if gap.was_to == gap.to {
+        for i in gap.from..gap.to { r.parts[i] = read_part(p, p.at(blocks, i)) }
+    } else { r.move_parts(p, blocks, gap) }
+    r.page = .Some(page)
+    had_headings || r.has_headings(gap.from, gap.to)
 }
-/// Reads the blocks between those at the start and at the end that stay, when there are more or fewer than before.
-priv fn Reader.move_parts(mut r: Reader, p: doc.Pool, blocks: doc.Fragment, before: u64, after: u64) {
-    let (was, now) = (r.parts.len(), blocks.count())
+/// Does that when there are more or fewer blocks than before.
+priv fn Reader.move_parts(mut r: Reader, p: doc.Pool, blocks: doc.Fragment, gap: Gap) {
     let old = std.mem.replace(mut r.parts, [])
     let i: u64 = 0
     for part in move old {
-        if i == before { r.add(p, blocks, before, now - after) }
-        if i < before || i >= was - after { r.parts.push(move part) }
+        if i == gap.from { r.add(p, blocks, gap) }
+        if i < gap.from || i >= gap.was_to { r.parts.push(move part) }
         i += 1
     }
-    if before == was { r.add(p, blocks, before, now) }
+    if i == gap.from { r.add(p, blocks, gap) }
 }
-priv fn Reader.add(mut r: Reader, p: doc.Pool, blocks: doc.Fragment, from: u64, to: u64) {
-    for i in from..to { r.parts.push(read_part(p, p.at(blocks, i))) }
+priv fn Reader.add(mut r: Reader, p: doc.Pool, blocks: doc.Fragment, gap: Gap) {
+    for i in gap.from..gap.to { r.parts.push(read_part(p, p.at(blocks, i))) }
 }
-priv fn read_part(p: doc.Pool, node: doc.Node) -> Part {
-    let saved = p.to_json(node)
+priv fn Reader.has_headings(r: Reader, from: u64, to: u64) -> bool {
+    for i in from..to { if r.parts[i].has_headings { return true } }
+    false
+}
+
+priv fn read_part(p: doc.Pool, block: doc.Node) -> Part {
     let opening = Opening {}
-    opening.visit(saved)
-    Part { node, has_jsx: has_jsx(saved), has_headings: has_headings(p, node), opening, saved }
+    opening.read(p, block)
+    Part { opening, has_jsx: has_jsx_in(p, block), has_headings: has_headings(p, block) }
 }
 /// Whether a block is a heading or has one in it.
 priv fn has_headings(p: doc.Pool, block: doc.Node) -> bool {
@@ -91,15 +72,17 @@ priv fn has_headings(p: doc.Pool, block: doc.Node) -> bool {
     for i in 0..inside.count() { if has_headings(p, p.at(inside, i)) { return true } }
     false
 }
-priv fn Reader.has_headings(r: Reader, from: u64, to: u64) -> bool {
-    for i in from..to { if r.parts[i].has_headings { return true } }
-    false
+
+/// What the page says about its document.
+priv fn Reader.facts(r: Reader, p: doc.Pool, page: doc.Node, document: Head) -> Facts {
+    let first = p.at(p.content(page), 0)
+    Facts {
+        opening: r.opening()
+        is_empty: r.parts.len() == 1 && p.type_of(first) is .Paragraph && p.content(first).is_empty()
+        is_mdx: p.kind(page) is .Doc { format: .Mdx }
+        has_jsx: r.parts.any { part => part.has_jsx } && file_format(document) == .Some(.Md)
+    }
 }
-
-/// Some of the blocks as they are saved. Nothing changes JSON once it is made, so JavaScript can use the same again.
-/// js: #0.slice(#1, #2).map((part) => part.saved)
-priv fn saved_blocks(parts: Vec<Part>, from: u64, to: u64) -> Vec<json.Value> { [parts[i].saved.clone() for i in from..to] }
-
 /// What to call the document without a title.
 priv fn Reader.opening(r: Reader) -> str {
     let first = Opening {}

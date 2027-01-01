@@ -18,6 +18,7 @@ import { Ours } from './ours.mjs';
 import { selected } from './places.mjs';
 import { Theirs } from './theirs.mjs';
 
+export { pass };
 let view;
 /** Whether something comes late in this scene, as in all with a document of their own. It sets the cursor once more. */
 let isLate = false;
