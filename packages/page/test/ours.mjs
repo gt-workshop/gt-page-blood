@@ -1,0 +1,77 @@
+// Somebody who looks at what ours shows and presses what they read, as `Screen` in react.mjs does with the original.
+
+/** They have the app, unless a test says something else. */
+globalThis.IS_APP = true;
+
+/** Their part of a program for `build`, which has to say what is on the screen: `fn shown(mut v: view.View<page.Msg>, s: page.State)`. */
+export const PERSON = String.raw`
+pub fn html(s: page.State) -> str { tree_of(s).to_html() }
+fn tree_of(s: page.State) -> view.Tree { view.draw<page.Msg>({ mut v => shown(mut v, s) }) }
+
+/// What can be pressed, by the names that a screen reader says.
+pub fn controls(s: page.State) -> Vec<str> {
+    let t = tree_of(s)
+    let (from, end) = in_front(t)
+    [name_of(t, at) for at in from..end if press_of(t, at) is .Some(_)]
+}
+/// What GT Page hears when someone presses this. Without an answer it can't be pressed.
+pub fn press(s: page.State, name: str) -> Option<page.Msg> {
+    let t = tree_of(s)
+    let (from, end) = in_front(t)
+    let answer: Option<page.Msg> = .None
+    for at in from..end {
+        if press_of(t, at) is .Some((listener, event)) && name_of(t, at) == name { answer = .Some(told(s, listener, event)) }
+    }
+    answer
+}
+/// The same when they press Escape in the dialog that is open.
+pub fn dismiss(s: page.State) -> Option<page.Msg> {
+    let t = tree_of(s)
+    let listener = listener_of(t, in_front(t).0, .Dismiss) ?? return .None
+    .Some(told(s, listener, .Plain))
+}
+/// The elements that someone can reach. Nothing behind a dialog is.
+fn in_front(t: view.Tree) -> (u64, u64) {
+    let found = (0u64, t.nodes.len())
+    for at in 0..t.nodes.len() { if t.nodes[at].tag == .Dialog { found = (at, t.nodes[at].end.to_u64()) } }
+    found
+}
+fn told(s: page.State, listener: u32, event: view.Event) -> page.Msg {
+    let heard = view.hear<page.Msg>(listener, event.clone()) { mut v => shown(mut v, s) }
+    heard.sent ?? .Nothing
+}
+
+/// Who hears of a press on an element, and what.
+fn press_of(t: view.Tree, at: u64) -> Option<(u32, view.Event)> {
+    let n = t.nodes[at]
+    if t.attr(at.to_u32(), .Disabled) is .Some(_) { return .None }
+    if t.attr(at.to_u32(), .Role) == .Some("switch") {
+        let is_on = t.attr(at.to_u32(), .Checked) == .Some("true")
+        return .Some((listener_of(t, at, .Change) ?? return .None, .On(!is_on)))
+    }
+    if n.tag != .Button { return .None }
+    if t.attr(at.to_u32(), .Type) == .Some("submit") {
+        let form = at
+        while t.nodes[form].tag != .Form { form = t.nodes[form].parent.to_u64() }
+        return .Some((listener_of(t, form, .Submit) ?? return .None, .Plain))
+    }
+    .Some((listener_of(t, at, .Click) ?? return .None, .Plain))
+}
+fn listener_of(t: view.Tree, at: u64, kind: view.Event.Kind) -> Option<u32> {
+    let n = t.nodes[at]
+    for i in n.hears_from..n.hears_to { if t.hears[i.to_u64()] == kind { return .Some(i) } }
+    .None
+}
+fn name_of(t: view.Tree, at: u64) -> str {
+    if t.attr(at.to_u32(), .AriaLabel) is .Some(label) { return label }
+    if t.attr(at.to_u32(), .Id) is .Some(id) {
+        for i in 0..t.nodes.len() { if t.attr(i.to_u32(), .For) == .Some(id.clone()) { return text_in(t, i) } }
+    }
+    text_in(t, at)
+}
+fn text_in(t: view.Tree, at: u64) -> str {
+    let out = ""
+    for i in at..t.nodes[at].end.to_u64() { if t.nodes[i].tag == .Text { out.push(t.nodes[i].text) } }
+    out
+}
+`;

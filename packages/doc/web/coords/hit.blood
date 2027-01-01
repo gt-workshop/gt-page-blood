@@ -1,0 +1,223 @@
+/// Which position of the document is at a point of the window.
+namespace doc.web
+
+@derive(Copy)
+pub struct Hit {
+    pub pos: u64
+    /// The position before the innermost node that the point is in, or nothing when it is only in the document.
+    pub inside: Option<u64> = .None
+    /// Whether the point is at what comes before the position, which is below 0, or after it. A position where a line
+    /// breaks is at the end of that line and at the start of the next one.
+    pub side: i32 = 0
+}
+
+/// The position at a point, or nothing when the point isn't in the view.
+pub fn View.pos_at_point(v: View, x: f64, y: f64) -> Option<Hit> {
+    let tree = v.tree()?
+    let at = Point { x, y }
+    let n = element_hit(v.dom(), at)?
+    // Safari gives any place in what can be dragged.
+    let caret: Option<Spot> = if browser().safari && is_in_draggable(n) { .None } else { caret_at(at) }
+    let target = target_at(n, at)
+    let found: Option<Hit> = if caret is .Some(spot) { v.hit_from_caret(tree, mended(spot, at), at) } else { .None }
+    let hit = found ?? hit_in_element(tree, if tree.nearest_node(target) is .Some(t) { t.dom() } else { v.dom() }, at)
+    let inside: Option<u64> = if tree.nearest_node(target) is .Some(t) && t.parent() is .Some(_) { .Some(t.before()) }
+        else { .None }
+    .Some(Hit { inside, ..hit })
+}
+
+// What the browser says.
+
+/// The innermost element in the view at a point.
+priv fn element_hit(dom: js.Node, at: Point) -> Option<js.Node> {
+    if js.node_at(at.x, at.y) is .Some(n) && dom.contains(n) { return .Some(n) }
+    let r = dom.rect()
+    if is_near(r, at) { .Some(element_at_point(dom, at, r)) } else { .None }
+}
+/// The same when something else is in front of it. `r` is where the element is.
+priv fn element_at_point(n: js.Node, at: Point, r: js.Rect) -> js.Node {
+    let count = n.node_count()
+    if count == 0 || r.top >= r.bottom { return n }
+    // The nodes are about as high as each other.
+    let guess = (count.to_f64() * (at.y - r.top) / (r.bottom - r.top)).floor() - 2.0
+    let first = if guess > 0.0 { std.num.min(guess.to_u64(), count - 1) } else { 0 }
+    for i in 0..count {
+        let .Some(child) = n.at((first + i) % count) else { continue }
+        if !child.is_element() { continue }
+        for line in child.rects() { if is_near(line, at) { return element_at_point(child, at, line) } }
+    }
+    n
+}
+priv fn is_in_draggable(n: js.Node) -> bool {
+    let at: Option<js.Node> = .Some(n)
+    while at is .Some(around) {
+        if around.is_draggable() { return true }
+        at = around.parent()
+    }
+    false
+}
+/// To the left of what is in a list item, the point is in the item.
+priv fn target_at(n: js.Node, at: Point) -> js.Node {
+    if n.parent() is .Some(around) && around.tag() == "li" && at.x < n.rect().left { around } else { n }
+}
+
+/// The place where a browser would put the cursor for a point. Firefox can fail for no reason that one could know before.
+priv fn caret_at(at: Point) -> Option<Spot> {
+    if js.attempt({ => js.caret_position(at.x, at.y) }) is .Ok(.Some(c)) {
+        return .Some(clipped(c.offset_node, c.offset))
+    }
+    let r = js.caret_range(at.x, at.y)?
+    .Some(clipped(r.start(), r.start_offset()))
+}
+/// In a field, browsers count the characters of its value, which aren't in the page.
+priv fn clipped(n: js.Node, offset: u64) -> Spot { Spot { node: n, offset: std.num.min(offset, length(n)) } }
+
+/// The place without some mistakes of browsers.
+priv fn mended(from: Spot, at: Point) -> Spot {
+    let n = from.node
+    if !n.is_element() { return from }
+    let offset = from.offset
+    // Firefox puts the cursor before an image even if the point is behind it.
+    if browser().firefox && n.at(offset) is .Some(next) && next.tag() == "img" {
+        let r = next.rect()
+        if r.right <= at.x && r.bottom > at.y { offset += 1 }
+    }
+    // Chrome puts it after something that can't be edited if the point is above that.
+    if browser().webkit && offset > 0 && n.at(offset - 1) is .Some(before) && before.is_fixed()
+        && before.rect().top >= at.y { offset -= 1 }
+    Spot { node: n, offset }
+}
+
+/// The position for the browser's place, unless that can't be right.
+priv fn View.hit_from_caret(v: View, tree: Part, spot: Spot, at: Point) -> Option<Hit> {
+    let n = spot.node
+    // No browser ever gives the place at the end of the document.
+    if n.same(v.dom()) && spot.offset + 1 == n.node_count() && n.last() is .Some(last) && last.is_element()
+        && at.y > last.rect().bottom { return .Some(Hit { pos: pool().content(v.doc()).size() }) }
+    // A place after a `br` often stands for one before it.
+    if n.is_element() && spot.offset > 0 && n.at(spot.offset - 1) is .Some(before) && before.tag() == "br" {
+        return .None
+    }
+    // Browsers only give places in lines. So go up to the outermost block that the point is above or below.
+    let beside: Option<Hit> = .None
+    let cur = n
+    while !cur.same(v.dom()) {
+        let t = tree.nearest_node(cur)?
+        let dom = t.dom()
+        if dom.is_element() {
+            let r = dom.rect()
+            if r.width != 0.0 || r.height != 0.0 {
+                if t.inside() is .None && !(t.sort() is .Text) && is_in(r, at) { return .Some(hit_on(t, r, at)) }
+                if t.is_block() {
+                    if t.parent() is .None || at.y >= r.top && at.y <= r.bottom { break }
+                    if !(dom.tag() is "tr" | "tbody" | "thead" | "tfoot") {
+                        beside = .Some(if at.y < r.top { Hit { pos: t.before(), side: 1 } }
+                            else { Hit { pos: t.before() + t.size(), side: -1 } })
+                    }
+                }
+            }
+        }
+        cur = dom.parent()?
+    }
+    if beside is .Some(hit) { return .Some(hit) }
+    .Some(Hit { pos: tree.pos_at(spot, -1)?, side: side_at(spot, at) })
+}
+priv fn is_in(r: js.Rect, at: Point) -> bool { at.x >= r.left && at.x <= r.right && at.y >= r.top && at.y <= r.bottom }
+/// The closer side of something that holds no text.
+priv fn hit_on(t: Part, r: js.Rect, at: Point) -> Hit {
+    let is_before = if t.is_block() { at.y < (r.top + r.bottom) / 2.0 } else { at.x < (r.left + r.right) / 2.0 }
+    if is_before { Hit { pos: t.before(), side: 1 } } else { Hit { pos: t.before() + t.size(), side: -1 } }
+}
+
+/// Whether a point is at what comes before a place, or at what comes after it.
+priv fn side_at(spot: Spot, at: Point) -> i32 {
+    let .Some(before) = line_beside(spot, true) else { return 1 }
+    let .Some(after) = line_beside(spot, false) else { return -1 }
+    let is_before = if before.bottom <= after.top { at.y <= (before.bottom + after.top) / 2.0 }
+        else { distance_to(before, at.x) < distance_to(after, at.x) }
+    if is_before { -1 } else { 1 }
+}
+
+// Looking for it where the browser doesn't help.
+
+priv fn hit_in_element(tree: Part, n: js.Node, at: Point) -> Hit {
+    let spot = spot_near(n, at)
+    let side: i32 = -1
+    if spot.node.is_element() && spot.node.first() is .None {
+        let r = spot.node.rect()
+        if r.left != r.right && at.x > (r.left + r.right) / 2.0 { side = 1 }
+    }
+    Hit { pos: tree.pos_at(spot, side) ?? 0, side: side_at(spot, at) }
+}
+
+/// The closest of the nodes in an element to a point, as far as it is known.
+priv struct Closest {
+    at: Point
+    /// From where to where the lines are that are at the same height as the point.
+    top: f64
+    bottom: f64
+    node: Option<js.Node> = .None
+    distance: f64 = 200000000.0
+    /// The point to go on with in the node.
+    next: Point
+    /// The place in the element if it is in none of its nodes.
+    offset: u64 = 0
+    /// The closest line below the point.
+    below: Option<Below> = .None
+}
+priv struct Below { node: js.Node, index: u64, rect: js.Rect, distance: f64 }
+
+/// The place that is closest to a point, in an element or in a text inside.
+priv fn spot_near(around: js.Node, at: Point) -> Spot {
+    let c = Closest { at, top: at.y, bottom: at.y, next: at }
+    let i: u64 = 0
+    let child = around.first()
+    while child is .Some(n) {
+        if !n.is_fixed() { for r in lines_of(n) { c.compare(n, i, r) } }
+        child = n.next()
+        i += 1
+    }
+    if c.node is .None && c.below is .Some(below) {
+        c.node = .Some(below.node)
+        c.distance = below.distance
+        c.offset = below.index
+        c.next = Point { x: std.f64.max(below.rect.left, std.f64.min(below.rect.right, at.x)), y: below.rect.top }
+    }
+    let .Some(n) = c.node else { return Spot { node: around, offset: c.offset } }
+    if n.is_text() { return spot_in_text(n, c.next) }
+    if c.distance != 0.0 { Spot { node: around, offset: c.offset } } else { spot_near(n, c.next) }
+}
+/// Compares a line of a node with the closest one so far.
+priv fn Closest.compare(mut c: Closest, n: js.Node, i: u64, r: js.Rect) {
+    let (x, y) = (c.at.x, c.at.y)
+    let distance = distance_to(r, x)
+    if r.top <= c.bottom && r.bottom >= c.top {
+        c.bottom = std.f64.max(r.bottom, c.bottom)
+        c.top = std.f64.min(r.top, c.top)
+        if distance < c.distance {
+            c.node = .Some(n)
+            c.distance = distance
+            c.next = if distance != 0.0 && n.is_text() { Point { x: if r.right < x { r.right } else { r.left }, y } } else { c.at }
+            if distance != 0.0 && n.is_element() { c.offset = if x >= (r.left + r.right) / 2.0 { i + 1 } else { i } }
+            return
+        }
+    } else if r.top > y && c.is_closer_below(r, distance) {
+        c.below = .Some(Below { node: n, index: i, rect: r, distance })
+    }
+    if c.node is .None && (x >= r.right && y >= r.top || x >= r.left && y >= r.bottom) { c.offset = i + 1 }
+}
+priv fn Closest.is_closer_below(c: Closest, r: js.Rect, distance: f64) -> bool {
+    let .Some(old) = c.below else { return true }
+    if old.rect.top >= r.top - 20.0 { return false }
+    if (distance == 0.0) == (old.distance == 0.0) { old.rect.top > r.top } else { distance == 0.0 }
+}
+/// The place beside the character of a text that a point is on.
+priv fn spot_in_text(text: js.Node, at: Point) -> Spot {
+    for i in 0..length(text) {
+        let r = line_in_text(text, i, i + 1, 1)
+        if r.top != r.bottom && is_near(r, at) {
+            return Spot { node: text, offset: if at.x >= (r.left + r.right) / 2.0 { i + 1 } else { i } }
+        }
+    }
+    Spot { node: text, offset: 0 }
+}
