@@ -13,6 +13,12 @@ export const noise = {
     'img.ProseMirror-separator',
   ],
 
+  /**
+   * Elements that count themselves, but not with what is in them. The new version fills a menu only when it opens,
+   * because that saves time with thousands of documents, and nobody can see or reach what is in a closed one.
+   */
+  contents: ['.menu[inert]'],
+
   /** Attributes without a meaning of their own. `value`, `checked` and `selected` are read from the live field. */
   attributes: [
     'value',
@@ -25,7 +31,10 @@ export const noise = {
     'data-pm-slice',
   ],
 
-  /** Attributes that name other elements by their id. What counts is which element they name. */
+  /**
+   * Attributes that name other elements by their id. What counts is which element they name, so ./names.mjs looks
+   * for the same one in the other version.
+   */
   references: [
     'for',
     'form',
@@ -43,7 +52,10 @@ export const noise = {
     'aria-owns',
   ],
 
-  /** Ids that a framework makes up. They are left out unless something refers to them, and then they are numbered. */
+  /**
+   * Ids that a framework makes up. They say nothing, and neither does the id that the same element has in the other
+   * version, where it may be one that people can read.
+   */
   generatedIds: ['^[_«:][rR]', '^id-?\\d'],
 
   /** Files of our own are named after what is in them, so a name ends with a different hash in every build. */

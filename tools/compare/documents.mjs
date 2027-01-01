@@ -37,6 +37,37 @@ export const numbers = (...items) => ({
   content: items.map(item),
 });
 export const rule = { type: 'horizontal_rule' };
+export const br = { type: 'hard_break' };
+/** A component as it is in the source: component('Callout', 'type="tip"', p('Mind the gap.')). */
+export const component = (name, props = '', ...blocks) => ({
+  type: 'mdx_component',
+  attrs: {
+    name,
+    open: `<${[name, props].filter(Boolean).join(' ')}>`,
+    close: `</${name}>`,
+    compact: false,
+    indented: false,
+  },
+  content: blocks,
+});
+/** A component within a line. */
+export const span = (name, props, text) => ({
+  type: 'mdx_span',
+  attrs: {
+    name,
+    open: `<${[name, props].filter(Boolean).join(' ')}>`,
+    close: `</${name}>`,
+    compact: false,
+    indented: false,
+  },
+  content: [inline(text)],
+});
+/** Source that has no other form, such as an import or an expression. */
+export const source = (text) => ({
+  type: 'mdx_block',
+  attrs: { html: false },
+  content: [{ type: 'text', text }],
+});
 export const image = (src, alt = '', more = {}) => ({
   type: 'image',
   attrs: { src, alt, ...more },
@@ -57,22 +88,35 @@ export const id = (number) =>
   `00000000-0000-4000-8000-${String(number).padStart(12, '0')}`;
 const MINUTE = 60_000;
 
+/** A document that came from a file, or has components. */
+export const mdx = (...blocks) => ({
+  type: 'doc',
+  attrs: { format: 'mdx' },
+  content: blocks,
+});
+
+/** Earlier versions of a document, the newest first, each a text or a list of blocks. */
+export const versions = (number, title, ...contents) =>
+  contents.map((content, i) => ({
+    ...library({ title, content })[0],
+    id: id(number),
+    updatedAt: START - (i + 1) * 60 * MINUTE,
+  }));
+
 /**
- * Saved documents, the newest first. Each is `{ title, content, ...more }`, where `content` is a list of blocks or a
- * text, and more is what an import keeps, such as `importFormat`.
+ * Saved documents, the newest first. Each is `{ title, content, ...more }`, where `content` is a list of blocks, a
+ * text or a whole document, and more is what an import keeps, such as `importFormat`.
  */
 export function library(...documents) {
   return documents.map(({ title: name = '', content = [p()], ...more }, i) => ({
     id: id(i + 1),
     formatVersion: 4,
     title: name,
-    content: {
-      type: 'doc',
-      content:
-        typeof content === 'string'
-          ? content.split('\n\n').map((text) => p(text))
-          : content,
-    },
+    content: Array.isArray(content)
+      ? { type: 'doc', content }
+      : typeof content === 'string'
+        ? { type: 'doc', content: content.split('\n\n').map((text) => p(text)) }
+        : content,
     createdAt: START - (i + 1) * MINUTE,
     updatedAt: START - (i + 1) * MINUTE,
     ...more,
