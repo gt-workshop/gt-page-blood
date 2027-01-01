@@ -60,6 +60,41 @@ void gt_access_say(const uint8_t *json, size_t size) {
     return self.view.isFlipped ? p : NSMakePoint(p.x, self.view.bounds.size.height - p.y);
 }
 
+// A marker stands for a place in a text: the number of its thing, how far it is from the start, and which side it is on. Only
+// the window that made it knows what that means.
+typedef struct { uint64_t box; double spot[3]; } GTMarker;
+- (id)marker:(NSArray<NSNumber *> *)n from:(NSUInteger)i {
+    GTMarker m = { self.box, { n[i].doubleValue, n[i + 1].doubleValue, n[i + 2].doubleValue } };
+    return CFBridgingRelease(AXTextMarkerCreate(NULL, (const UInt8 *)&m, sizeof m));
+}
+static id range_between(id from, id to) {
+    return CFBridgingRelease(AXTextMarkerRangeCreate(NULL, (__bridge AXTextMarkerRef)from, (__bridge AXTextMarkerRef)to));
+}
+// The numbers of a marker, or none if it isn't one of this window.
+- (size_t)read:(AXTextMarkerRef)marker to:(double *)out {
+    if (!marker || AXTextMarkerGetLength(marker) != sizeof(GTMarker)) return 0;
+    GTMarker m;
+    memcpy(&m, AXTextMarkerGetBytePtr(marker), sizeof m);
+    if (m.box != self.box) return 0;
+    memcpy(out, m.spot, sizeof m.spot);
+    return 3;
+}
+
+// Texts with how they look, by the system's names for that.
+static NSAttributedString *styled(NSArray *texts) {
+    NSMutableAttributedString *all = [NSMutableAttributedString new];
+    for (NSArray *one in texts) {
+        NSMutableDictionary *looks = [one[1] mutableCopy];
+        for (NSString *name in @[ NSAccessibilityForegroundColorTextAttribute, NSAccessibilityBackgroundColorTextAttribute ]) {
+            NSArray<NSNumber *> *c = looks[name];
+            if (c) looks[name] = (__bridge id)[NSColor colorWithSRGBRed:c[0].doubleValue green:c[1].doubleValue
+                                                                   blue:c[2].doubleValue alpha:c[3].doubleValue].CGColor;
+        }
+        [all appendAttributedString:[[NSAttributedString alloc] initWithString:one[0] attributes:looks]];
+    }
+    return all;
+}
+
 // What the system wants for something that Blood has said.
 - (id)real:(id)value {
     if (!value || value == NSNull.null) return nil;
@@ -83,14 +118,38 @@ void gt_access_say(const uint8_t *json, size_t size) {
     if ((n = d[@"corner"])) return [NSValue valueWithPoint:[self onScreen:n].origin];
     if ((n = d[@"size"])) return [NSValue valueWithSize:NSMakeSize([n[0] doubleValue], [n[1] doubleValue])];
     if ((n = d[@"rect"])) return [NSValue valueWithRect:[self onScreen:n]];
+    if ((n = d[@"marker"])) return [self marker:n from:0];
+    if ((n = d[@"markers"])) return range_between([self marker:n from:0], [self marker:n from:3]);
+    if ((n = d[@"styled"])) return styled(n);
     return nil;
+}
+
+// What is looked for, as JSON with the numbers of things.
+static NSString *search_of(NSDictionary *asked) {
+    NSMutableDictionary *all = [NSMutableDictionary dictionary];
+    for (NSString *key in asked) {
+        id value = asked[key];
+        if ([value isKindOfClass:GTElement.class]) value = @(((GTElement *)value).item);
+        if ([NSJSONSerialization isValidJSONObject:@[ value ]]) all[key] = value;
+    }
+    return [[NSString alloc] initWithData:[NSJSONSerialization dataWithJSONObject:all options:0 error:nil] encoding:NSUTF8StringEncoding];
 }
 
 // Something that came with a question, as numbers and words, which is all that Blood needs of it.
 - (void)take:(id)value numbers:(NSMutableData *)numbers words:(NSMutableString *)words {
-    double n[4];
+    double n[6];
     size_t count = 0;
-    if ([value isKindOfClass:GTElement.class]) n[count++] = (double)((GTElement *)value).item;
+    CFTypeID type = value ? CFGetTypeID((__bridge CFTypeRef)value) : 0;
+    if (type == AXTextMarkerGetTypeID()) count = [self read:(__bridge AXTextMarkerRef)value to:n];
+    else if (type == AXTextMarkerRangeGetTypeID()) {
+        AXTextMarkerRef from = AXTextMarkerRangeCopyStartMarker((__bridge AXTextMarkerRangeRef)value);
+        AXTextMarkerRef to = AXTextMarkerRangeCopyEndMarker((__bridge AXTextMarkerRangeRef)value);
+        count = [self read:from to:n];
+        count += [self read:to to:n + count];
+        if (from) CFRelease(from);
+        if (to) CFRelease(to);
+    } else if ([value isKindOfClass:NSDictionary.class]) [words appendString:search_of(value)];
+    else if ([value isKindOfClass:GTElement.class]) n[count++] = (double)((GTElement *)value).item;
     else if ([value isKindOfClass:NSNumber.class]) n[count++] = [value doubleValue];
     else if ([value isKindOfClass:NSString.class]) [words appendString:value];
     else if ([value isKindOfClass:NSArray.class]) for (id one in value) [self take:one numbers:numbers words:words];
