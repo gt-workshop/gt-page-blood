@@ -142,7 +142,7 @@ const isSeen = (node) =>
 /** Whether a picture is a block of its own, and not in the line of a text. */
 const isBlock = (it) =>
   it.matches('img') &&
-  !view.state.doc.resolve(view.posAtDOM(it, 0)).parent.isTextblock;
+  !view.state.doc.resolve(view.posAtDOM(it, 0)).parent.inlineContent;
 /** What is in the lines of a document: texts, pictures and ends of lines, each with its rectangles. */
 function* inLines() {
   const walk = document.createTreeWalker(

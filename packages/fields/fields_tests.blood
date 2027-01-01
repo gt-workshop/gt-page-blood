@@ -23,7 +23,10 @@ priv fn press(mut f: Field, keys: str) -> str needs { lines.Measure } {
     for name in keys.split(" ") {
         let parts = [p.clone() for p in name.split("+")]
         let held = view.Held { shift: name.contains("Shift+"), ctrl: name.contains("Control+"), alt: name.contains("Alt+"), meta: name.contains("Meta+") }
-        if name.len() == 1 { let _ = f.write(name) } else { let _ = f.press_key(.Mac, parts[parts.len() - 1], held, mut killed) }
+        if name.len() == 1 { let _ = f.write(name) } else if f.press_key(.Mac, parts[parts.len() - 1], held, mut killed).scroll is .Some(s) {
+            // Nothing is around the field.
+            f.move_instead(s)
+        }
     }
     shown(f)
 }
@@ -52,6 +55,25 @@ test "a line feed starts a line in a long field, and up and down keep their plac
     }
 }
 
+test "what is selected grows line by line in a text that wraps" {
+    provide { lines.Measure.Even } {
+        let f = long("one two three four five six")
+        assert press(mut f, "Meta+ArrowUp Shift+ArrowDown") == "|one two ||three four five six"
+        assert press(mut f, "Shift+ArrowDown") == "|one two three four ||five six"
+        assert press(mut f, "Shift+ArrowUp Shift+ArrowUp") == "|one two three four five six"
+        // It is the same after the mouse has selected up to the end of the first line.
+        f.press(0.0, 8.0, 1, false)
+        f.drag(79.0, 8.0, 10, true)
+        let _ = f.release(79.0, 8.0)
+        assert shown(f) == "|one two |three four five six"
+        assert press(mut f, "Shift+ArrowDown") == "|one two three four ||five six"
+        // A cursor there is in the first line.
+        f.press(79.0, 8.0, 1, false)
+        let _ = f.release(79.0, 8.0)
+        assert press(mut f, "Shift+ArrowDown") == "one two |three fo||ur five six"
+    }
+}
+
 test "what was dropped is selected, also once it was undone and is done again" {
     provide { lines.Measure.Even } {
         let f = of("one two")
@@ -62,6 +84,19 @@ test "what was dropped is selected, also once it was undone and is done again" {
         assert f.drop("z") && shown(f) == "|z|" && !f.drop("")
         let fixed = of("one", Rules { is_fixed: true })
         assert !fixed.drop("x") && shown(fixed) == "one|"
+    }
+}
+
+test "in an area whose text the program says again, every change is undone alone" {
+    provide { lines.Measure.Even } {
+        let f = long("")
+        for name in ["a", "b", "c", "d", "Backspace"] {
+            let _ = press(mut f, name)
+            assert !f.set(f.text.clone())
+        }
+        assert press(mut f, "Meta+z") == "abc|d|" && press(mut f, "Meta+z") == "abc|"
+        // The first letter goes with the next one, because the area was empty before it.
+        assert press(mut f, "Meta+z") == "ab|" && press(mut f, "Meta+z") == "|"
     }
 }
 
@@ -103,6 +138,16 @@ test "a step ends where the cursor is moved, and with the last letter of a line"
         let h = long("ab")
         assert press(mut h, "x ArrowRight y Meta+z") == "ab|"
         assert press(mut h, "x Meta+ArrowDown y Meta+z") == "abx|"
+        // Nor does a press where the cursor is.
+        let g = long("")
+        let _ = press(mut g, "a b")
+        g.press(60.0, 8.0, 1, false)
+        let _ = g.release(60.0, 8.0)
+        assert press(mut g, "c Meta+z") == "|"
+        let _ = press(mut g, "a b")
+        g.press(1.0, 8.0, 1, false)
+        let _ = g.release(1.0, 8.0)
+        assert press(mut g, "c Meta+z") == "|ab"
     }
 }
 
@@ -200,7 +245,7 @@ test "the mouse selects, and goes on with the unit it has begun with" {
     provide { lines.Measure.Even } {
         let f = long("one two\nthree four")
         f.press(9.0, 8.0, 1, false)
-        f.drag(33.0, 8.0, 10)
+        f.drag(33.0, 8.0, 10, true)
         assert shown(f) == "o|ne |two\nthree four"
         assert f.release(33.0, 8.0).has_selected
         // Pressed on what is selected, it stays so until the button is released.
@@ -209,15 +254,88 @@ test "the mouse selects, and goes on with the unit it has begun with" {
         let _ = f.release(17.0, 8.0)
         assert shown(f) == "on|e two\nthree four"
         f.press(17.0, 8.0, 2, false)
-        f.drag(20.0, 24.0, 10)
+        f.drag(20.0, 24.0, 10, true)
         assert shown(f) == "|one two\nthree| four"
         let _ = f.release(20.0, 24.0)
         f.press(0.0, 8.0, 1, true)
         assert f.ends.head == 0 && f.ends.anchor == 13
+        let _ = f.release(0.0, 8.0)
         f.press(60.0, 24.0, 1, false)
         f.press(60.0, 24.0, 2, false)
         f.press(60.0, 24.0, 3, false)
         assert shown(f) == "one two\n|three four|"
+    }
+}
+
+test "the mouse begins anew where it is once the text scrolls and nothing is selected" {
+    provide { lines.Measure.Even } {
+        let f = of("a line with more letters")
+        f.press(74.0, 8.0, 1, false)
+        f.drag(48.0, 8.0, 10, true)
+        f.drag(40.0, 8.0, 10, true)
+        assert shown(f) == "a lin|e wi|th more letters" && !f.is_pulled()
+        f.drag(74.0, 8.0, 10, true)
+        assert shown(f) == "a line wi|th more letters" && f.is_pulled()
+        // What is selected follows in the frame after the one in which the text scrolls.
+        assert f.drag_on() && shown(f) == "a line wi|th more letters"
+        assert f.drag_on() && shown(f) == "a line with| more letters"
+        assert f.drag_on() && shown(f) == "a line with m|ore letters"
+    }
+}
+
+test "the mouse begins anew where it is when it has gone back over what it has selected with Shift" {
+    provide { lines.Measure.Even } {
+        let f = of("one two three")
+        let _ = press(mut f, "Meta+ArrowLeft ArrowRight")
+        f.press(40.0, 8.0, 1, true)
+        assert shown(f) == "o|ne t|wo three"
+        f.drag(8.0, 8.0, 10, true)
+        assert shown(f) == "o|ne two three"
+        f.drag(24.0, 8.0, 10, true)
+        assert shown(f) == "one| two three"
+        // It goes on from where the button was pressed.
+        f.drag(40.0, 8.0, 10, true)
+        f.drag(56.0, 8.0, 10, true)
+        assert shown(f) == "one t|wo| three"
+    }
+}
+
+test "the mouse goes on by words also after a moment in which nothing was selected" {
+    provide { lines.Measure.Even } {
+        let f = long("a Disconnected b")
+        f.press(4.0, 8.0, 1, false)
+        f.press(4.0, 8.0, 2, false)
+        // The long word goes on in the next line.
+        f.drag(79.0, 24.0, 10, true)
+        assert shown(f) == "|a Disconnected| b"
+        let _ = f.release(79.0, 24.0)
+        // The unit stays as long as nothing else is selected, also for Shift.
+        f.ends = Ends { by: .Word, ..Ends.at(16) }
+        f.press(60.0, 40.0, 1, false)
+        let _ = f.release(60.0, 40.0)
+        assert press(mut f, "ArrowRight") == "a Disconnected b|"
+        f.press(60.0, 40.0, 1, true)
+        assert shown(f) == "a Disconnected b|"
+        f.press(8.0, 24.0, 1, true)
+        assert shown(f) == "a |Disconnected b|"
+    }
+}
+
+test "a text scrolls for the mouse if that was over the field when it began to select" {
+    provide { lines.Measure.Even } {
+        for is_over in [true, false] {
+            let f = of("a line with more letters")
+            f.press(20.0, 8.0, 1, false)
+            f.drag(40.0, 8.0, 10, is_over)
+            f.drag(90.0, 8.0, 20, true)
+            assert f.is_pulled() == is_over
+        }
+        // Somebody takes the mouse away from what was selected before. That selects nothing until it stays in a place.
+        let f = of("a line with more letters")
+        let _ = f.select_all()
+        f.press(20.0, 8.0, 1, false)
+        f.drag(90.0, 8.0, 10, true)
+        assert !f.ends.is_range() && !f.is_pulled()
     }
 }
 
@@ -235,6 +353,51 @@ test "a text that is longer than its room scrolls with the cursor" {
         assert g.scroll(.PageUp) && !g.scroll(.PageUp)
         g.scroll_to(0.0, 1000.0)
         assert g.top == 48.0
+    }
+}
+
+test "what is around a field follows its cursor, and scrolls before a key moves the cursor" {
+    provide { lines.Measure.Even } {
+        let f = of("a line with more letters")
+        assert f.take_revealed() is .None
+        f.enter()
+        assert f.take_revealed() is .Some(.Center) && f.take_revealed() is .None && f.left > 0.0
+        // Selecting everything shows nothing else, and neither does a key that has nowhere to go.
+        assert press(mut f, "ArrowRight") == "a line with more letters|" && f.take_revealed() is .None
+        assert press(mut f, "ArrowLeft") == "a line with more letter|s" && f.take_revealed() is .Some(.Center)
+        assert press(mut f, "Meta+a") == "|a line with more letters|" && f.take_revealed() is .None
+        assert press(mut f, "x") == "x|" && f.take_revealed() is .Some(.Nearest)
+        let killed = Killed {}
+        assert f.press_key(.Mac, "Home", .{}, mut killed).scroll is .Some(.ToStart) && shown(f) == "x|"
+        f.move_instead(.ToStart)
+        assert shown(f) == "|x"
+        // The program can give it the focus without showing its cursor.
+        let g = of("a line with more letters")
+        g.enter(false)
+        assert g.left == 0.0 && g.take_revealed() is .None
+    }
+}
+
+test "who comes back to a field begins anew" {
+    provide { lines.Measure.Even } {
+        let f = of("one two")
+        f.press(56.0, 8.0, 1, false)
+        f.drag(32.0, 8.0, 10, true)
+        let _ = f.release(32.0, 8.0)
+        f.leave()
+        f.enter()
+        // The mouse has selected it backward, and now it counts from its start.
+        assert f.ends.anchor == 4 && f.ends.head == 7
+        assert press(mut f, "Shift+ArrowLeft Shift+ArrowLeft") == "on||e two|"
+        f.leave()
+        f.enter()
+        assert shown(f) == "on||e two|"
+        // How far from the left the cursor was before it came to a shorter line is forgotten.
+        let g = long("abcdef\n\nabcdef")
+        assert press(mut g, "ArrowUp") == "abcdef\n|\nabcdef"
+        g.leave()
+        g.enter()
+        assert press(mut g, "ArrowUp") == "|abcdef\n\nabcdef"
     }
 }
 
