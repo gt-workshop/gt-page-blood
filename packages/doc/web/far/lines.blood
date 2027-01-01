@@ -1,0 +1,81 @@
+/// Where the lines are that somebody wants to know about, such as those with notes beside them. A browser would have to
+/// lay out a block for that, so this remembers how far down they are in it.
+namespace doc.web.far
+
+/// What was asked about a block: positions after its start, in their order, and how far down they are as of a turn.
+priv struct Lines { node: Option<doc.Node>, turn: u32, at: Vec<u64>, tops: Vec<f64> }
+priv fn lines_of(t: doc.web.Part) -> Option<js.Ref<Lines>> { lines_in(t.dom()) }
+priv fn lines_in(block: js.Node) -> Option<js.Ref<Lines>> { js.expr("#0.docLines") }
+priv fn set_lines(block: js.Node, lines: js.Ref<Lines>) { js.expr("#0.docLines = #1") }
+/// Whether nobody knows yet where they are. What was asked about the text that a block had before says nothing any
+/// more.
+priv fn lacks_lines(t: doc.web.Part, turn: u32) -> bool { lines_of(t) is .Some(own) && lacks_places(t, own, turn) }
+priv fn lacks_places(t: doc.web.Part, own: js.Ref<Lines>, turn: u32) -> bool {
+    own.use { mut k => k.turn != turn && is_same(k.node, t.node()) }
+}
+
+/// Answers [[doc.web.View.tops_at]]. In a block that is far away it may be a guess, and then better places come later.
+priv fn tops_at(own: js.Ref<Following>, positions: Vec<u64>) -> Vec<f64> {
+    let (v, turn) = own.use { mut k => (k.v, k.turn) }
+    let tops: Vec<f64> = []
+    let .Some(tree) = v.tree() else { return tops }
+    let (i, start, at): (u64, u64, u64) = (0, 0, 0)
+    let is_guess = false
+    while at < positions.len() {
+        // They are in order, so that one walk finds all of them.
+        if positions[at] < start {
+            i = 0
+            start = 0
+        }
+        while i < tree.count() && start + tree.child(i).size() <= positions[at] {
+            start += tree.child(i).size()
+            i += 1
+        }
+        let from = at
+        let end = if i < tree.count() { start + tree.child(i).size() } else { start + 1 }
+        while at < positions.len() && positions[at] >= start && positions[at] < end { at += 1 }
+        // Right before a block, or at the end of the document.
+        if i == tree.count() || positions[from] == start {
+            at = from + 1
+            tops.push(v.top_beside(tree, i, start, positions[from]))
+            continue
+        }
+        let t = tree.child(i)
+        let asked = [pos - start for pos in positions[from..at]]
+        let lines = ask_for(t, asked)
+        if !is_out(t) {
+            for pos in asked { tops.push(v.top_beside(tree, i, start, start + pos)) }
+            continue
+        }
+        let r = t.dom().rect()
+        if !lacks_places(t, lines, turn) {
+            lines.use { mut k => for top in k.tops { tops.push(r.top + top) } }
+            continue
+        }
+        is_guess = true
+        for pos in asked { tops.push(r.top + r.height * pos.to_f64() / t.size().to_f64()) }
+    }
+    if is_guess { wait_for_calm(own) }
+    tops
+}
+/// Notes what somebody wants to know about a block. What is known already stays.
+priv fn ask_for(t: doc.web.Part, asked: Vec<u64>) -> js.Ref<Lines> {
+    if lines_of(t) is .Some(was) && was.use({ mut k => is_same(k.node, t.node()) && k.at == asked }) { return was }
+    let made = js.Ref.of(Lines { node: t.node(), turn: 0, at: asked.clone(), tops: [] })
+    set_lines(t.dom(), made)
+    made
+}
+/// Finds the lines in some blocks that are laid out now. `tops` are those of the blocks from the one before them on.
+priv fn find_lines(v: doc.web.View, tree: doc.web.Part, blocks: Blocks, tops: Vec<f64>, turn: u32) {
+    let start = start_of(tree, blocks.from)
+    for i in blocks.from..blocks.to {
+        let t = tree.child(i)
+        if lines_of(t) is .Some(own) && lacks_places(t, own, turn) {
+            let top = tops[i + 1 - blocks.from]
+            let at = own.use { mut k => k.at.clone() }
+            let found = [v.top_beside(tree, i, start, start + pos) - top for pos in at]
+            set_lines(t.dom(), js.Ref.of(Lines { node: t.node(), turn, at: move at, tops: move found }))
+        }
+        start += t.size()
+    }
+}

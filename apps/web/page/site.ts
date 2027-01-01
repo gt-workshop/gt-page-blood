@@ -25,8 +25,10 @@ export const SHEETS = [
   'editor/page.css',
   'editor/surfaces.css',
 ].map(style);
-/** What the editor has besides, so that a large library is fast. */
-export const ROWS = join(import.meta.dirname, 'rows.css');
+/** What the editor has besides, so that a large library and a long document are fast. */
+export const LARGE = ['rows.css', 'far.css'].map((name) =>
+  join(import.meta.dirname, name)
+);
 
 /** What the original makes in its folder of public files. */
 const MADE = ['vendor.js', 'celsus.png', 'oauth/logo.png'];
@@ -196,7 +198,7 @@ export const site: Site = {
         path: '/',
         also: EDITOR,
         has,
-        styles: [...SHEETS, ROWS],
+        styles: [...SHEETS, ...LARGE],
         more,
         first,
         html: (styles) => writePage({ ...head, early, styles, scripts }, body),

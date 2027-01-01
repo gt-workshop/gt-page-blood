@@ -27,9 +27,9 @@ const [DOCUMENTS, AT_ONCE, STEPS] = [process.env.SEED ? 1 : 80 * times, 4, 20];
 console.log(`SEED=${seed}`);
 
 const script = await bundle('person.mjs');
-/** Edits one document at random. */
+/** Edits one document at random. Some of them are longer than many windows, and ours leaves out what is far away. */
 async function edit(browser, both, own) {
-  await both.show({ seed: own });
+  await both.show({ seed: own, long: own % 5 === 0 });
   await use(both, new Chance(own), deedsIn(browser.name), STEPS);
 }
 const node = (type, content, attrs) => ({ type, content, attrs });

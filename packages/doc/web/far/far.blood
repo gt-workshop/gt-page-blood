@@ -1,0 +1,210 @@
+/// Follows the window over a long document. The browser lays out the blocks around it as it always does, and leaves out
+/// those that are far away. They take exactly the room that they would take otherwise, so that nobody can tell.
+///
+/// A block comes back while it is still two windows away, because one that is left out cuts off whatever reaches out of
+/// it. How much room the others take is measured a few at a time, whenever there is nothing else to do.
+namespace doc.web.far
+
+/// What is known about the document of one view.
+priv struct Following {
+    v: doc.web.View
+    /// Another number whenever every block may take another room than before, such as in a window of another width.
+    turn: u32 = 1
+    size: Size = Size {}
+    /// How far somebody has come who looks at all blocks, and what ends the wait until they go on.
+    walk: Option<Walk> = .None
+    stop_waiting: Option<js.Fn<fn() -> ()>> = .None
+    /// Whether the program has to hear of better places for its lines, and how high the document was after the last
+    /// blocks below the window were measured.
+    has_news: bool = false
+    height: f64 = -1.0
+    /// Ends what this listens to.
+    stops: Vec<js.Fn<fn() -> ()>> = []
+}
+/// What the heights of all blocks depend on: how wide the document is, how fine the screen, which zooming changes, and
+/// how large the text.
+@derive(Eq)
+priv struct Size { width: f64 = 0.0, fineness: f64 = 0.0, text: str = "", line: str = "" }
+priv fn size_of(v: doc.web.View) -> Size {
+    let dom = v.dom()
+    let (text, line) = (dom.computed("font-size"), dom.computed("line-height"))
+    Size { width: dom.rect().width, fineness: fineness(), text, line }
+}
+priv fn fineness() -> f64 { js.expr("devicePixelRatio") }
+
+/// Within how many windows above and below the one that people see all blocks are laid out, and how far away they have
+/// to be to be left out again.
+priv const NEAR: f64 = 2.0
+priv const FAR: f64 = 3.0
+
+/// Follows the window over the document of a view, until the view is gone.
+pub fn follow(v: doc.web.View) {
+    if v.is_gone() { return }
+    let own = js.Ref.of(Following { v, size: size_of(v) })
+    let stops = [
+        // In the frame that shows it. Once something changes the page and measures it during the event itself, Safari
+        // no longer keeps what somebody reads in its place.
+        js.document().listen("scroll", true) { _ => let _ = js.next_frame { => look(own) } }
+        js.document().listen("selectionchange", false) { _ => bring_selected(own) }
+        js.window().listen("resize", false) { _ => take_size(own) }
+        js.watch_sizes([v.dom()], js.on_done { => take_size(own) })
+        // A picture that arrives makes its block higher.
+        v.dom().listen("load", true) { event => measure_again(own, event.target()) }
+        on_fonts { => start_over(own) }
+    ]
+    own.use { mut k => for stop in stops { k.stops.push(stop) } }
+    v.set_follower(doc.web.Follower {
+        changed: js.on_done { => change(own) }
+        pressed: js.on { event => bring_for_key(own, event) }
+        sought: js.on { pos => seek(own, pos) }
+        tops: js.answer { positions => tops_at(own, positions) }
+        is_measuring: js.getter { => own.use { mut k => k.v.dom().height() == k.height } }
+        stop: js.on_done { => stop(own) }
+    })
+    look(own)
+    wait(own, 0)
+}
+priv fn stop(own: js.Ref<Following>) {
+    let stops = own.use { mut k =>
+        let all = std.mem.take(mut k.stops)
+        if k.stop_waiting is .Some(stop) { all.push(stop) }
+        all
+    }
+    for stop in stops { stop.call() }
+}
+/// Calls `f` whenever fonts have arrived, until someone calls what this returns.
+priv fn on_fonts(f: () -> ()) -> js.Fn<fn() -> ()> {
+    js.expr("((f) => { const hear = () => f(); document.fonts.addEventListener('loadingdone', hear); return () => document.fonts.removeEventListener('loadingdone', hear); })(#0)")
+}
+
+// What happens.
+
+/// The view has drawn something else.
+priv fn change(own: js.Ref<Following>) {
+    let v = own.use { mut k =>
+        k.height = -1.0
+        k.v
+    }
+    bring_changed(v)
+    wait_for_calm(own)
+}
+/// The document or the window has another size.
+priv fn take_size(own: js.Ref<Following>) {
+    let v = own.use { mut k => k.v }
+    if v.is_gone() || !is_shown(v) { return }
+    let is_other = has_other_size(own)
+    look(own)
+    if is_other { wait_for_calm(own) }
+}
+/// Nobody knows any more how much room the blocks take. What was measured before is still the best guess.
+priv fn start_over(own: js.Ref<Following>) {
+    own.use { mut k => k.turn += 1 }
+    look(own)
+    wait_for_calm(own)
+}
+/// Whether all blocks can take another room now, because the document has another width or its text another size.
+priv fn has_other_size(own: js.Ref<Following>) -> bool {
+    let now = size_of(own.use({ mut k => k.v }))
+    let is_same = own.use { mut k => std.mem.replace(mut k.size, now.clone()) == now }
+    if is_same && !is_text_different(own) { return false }
+    own.use { mut k => k.turn += 1 }
+    true
+}
+/// Measures the block around something once more, because it has arrived only now.
+priv fn measure_again(own: js.Ref<Following>, n: js.Node) {
+    let v = own.use { mut k => k.v }
+    if block_around(v, n) is .Some(block) { forget_room(block) }
+    wait_for_calm(own)
+}
+/// Lets the browser lay out what has come near the window, and sees to what has gone away from it a moment later.
+priv fn look(own: js.Ref<Following>) {
+    let v = own.use { mut k => k.v }
+    if v.is_gone() || !is_shown(v) { return }
+    let has_come = false
+    // Blocks of which nobody knew the height move the others, and then more of them can be near.
+    for _ in 0..5 {
+        let out = blocks_out(v, blocks_within(v, NEAR))
+        if out.is_empty() { break }
+        has_come = true
+        if bring(own, out) { break }
+    }
+    if has_come || own.use({ mut k => k.stop_waiting is .None }) { wait_for_calm(own) }
+}
+/// Before the browser does what a key is for, lets it lay out what the cursor may go to.
+priv fn bring_for_key(own: js.Ref<Following>, event: js.Event) {
+    let v = own.use { mut k => k.v }
+    let goes_far = (event.ctrl() || event.meta()) && event.key() is "Home" | "End" | "ArrowUp" | "ArrowDown"
+    let out = blocks_out(v, around(index_at(v, v.selection().head()), REACH))
+    if goes_far { for some in both_ends(v) { for t in blocks_out(v, some) { out.push(t) } } }
+    if out.is_empty() { return }
+    let _ = bring(own, out)
+    wait_for_calm(own)
+}
+/// Lets the browser lay out the blocks with the ends of its own selection, which a dictionary can put far away. It
+/// would write at the start of a block that is left out, wherever the cursor is in it.
+priv fn bring_selected(own: js.Ref<Following>) {
+    let v = own.use { mut k => k.v }
+    let .Some(s) = js.selection() else { return }
+    let out: Vec<doc.web.Part> = []
+    for end in [s.anchor(), s.focus()] {
+        let .Some(n) = end else { continue }
+        if block_around(v, n) is .Some(block) && part_of(v, block) is .Some(t) && is_out(t) { out.push(t) }
+    }
+    if out.is_empty() { return }
+    let _ = bring(own, out)
+    wait_for_calm(own)
+}
+/// Somebody wants to know where a position is. That depends on all blocks between it and the window.
+priv fn seek(own: js.Ref<Following>, pos: u64) {
+    let v = own.use { mut k => k.v }
+    if !is_shown(v) { return }
+    let (here, near) = (around(index_at(v, pos), 2), blocks_within(v, NEAR))
+    if here.from >= near.from && here.to <= near.to && blocks_out(v, here).is_empty() { return }
+    // The browser may not have said yet that the document has another size.
+    let _ = has_other_size(own)
+    measure_all(own, Blocks { from: std.num.min(near.from, here.from), to: std.num.max(near.to, here.to) })
+    let _ = bring(own, blocks_out(v, here))
+    wait_for_calm(own)
+}
+
+// Going through all blocks.
+
+/// Looks at all blocks again once nothing has happened for a moment.
+priv fn wait_for_calm(own: js.Ref<Following>) { wait(own, own.use({ mut k => k.v }).calm()) }
+priv fn wait(own: js.Ref<Following>, ms: u32) {
+    let was = own.use { mut k =>
+        k.walk = .None
+        k.stop_waiting.take()
+    }
+    if was is .Some(stop) { stop.call() }
+    let stop = js.after(ms) { => walk(own) }
+    own.use { mut k => k.stop_waiting = .Some(stop) }
+}
+/// Leaves out blocks for a moment, and goes on after the next frame until all of them were looked at.
+priv fn walk(own: js.Ref<Following>) {
+    let (v, was) = own.use { mut k =>
+        k.stop_waiting = .None
+        (k.v, k.walk)
+    }
+    // A document that is hidden has no sizes. Once it is shown, it gets one.
+    if v.is_gone() || !is_shown(v) { return }
+    // Nothing may change around a text that somebody writes with an input method.
+    if v.is_composing() {
+        wait_for_calm(own)
+        return
+    }
+    let at = leave_out_some(own, was ?? walk_from(blocks_within(v, NEAR)))
+    own.use { mut k => k.walk = at }
+    if at is .Some(_) {
+        let stop = js.after_paint { => walk(own) }
+        own.use { mut k => k.stop_waiting = .Some(stop) }
+        return
+    }
+    if has_other_size(own) {
+        look(own)
+        wait_for_calm(own)
+        return
+    }
+    note_near(own)
+    if own.use({ mut k => std.mem.replace(mut k.has_news, false) }) { v.tell_moved() }
+}

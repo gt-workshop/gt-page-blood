@@ -19,10 +19,13 @@ function onlyOther(a, b) {
 /** The original broke, so there is nothing more to compare with. */
 export class Broken extends Error {}
 
+/** So low is a window in which most of a long document is far away. */
+const LOW = 200;
 /** Both views, each in a page of its own. */
 export class Both {
   constructor(pages) {
     this.pages = pages;
+    this.size = pages[0].viewportSize();
     this.story = [];
     /** What is left of something to compare without what doesn't count in it. */
     this.plain = (text) => text;
@@ -34,9 +37,11 @@ export class Both {
   static async open(browser, open, script) {
     return new Both(await Promise.all([0, 1].map(() => open(browser, script))));
   }
-  /** Shows a document in both, in the place of the one before. */
+  /** Shows a document in both, in the place of the one before. The window is low for a long one. */
   async show(options) {
     this.story = [];
+    const size = { ...this.size, ...(options.long && { height: LOW }) };
+    await Promise.all(this.pages.map((page) => page.setViewportSize(size)));
     const shown = await Promise.all(
       this.pages.map((page, i) =>
         page.evaluate(
@@ -68,17 +73,40 @@ export class Both {
     const seen = await this.inBoth(after, (page) =>
       page.evaluate((ms) => window.tests.look(ms), ms)
     );
-    const [ours, theirs] = seen.map(({ box, ...one }, i) => {
-      const all = { ...one, answer: JSON.stringify(answers[i] ?? null) };
+    const places = await this.settle(after);
+    const [ours, theirs] = seen.map((one, i) => {
+      const all = {
+        ...one,
+        'how far it is scrolled': String(places[i].scrolled),
+        answer: JSON.stringify(answers[i] ?? null),
+      };
       return Object.fromEntries(
         Object.entries(all).map(([what, text]) => [what, this.plain(text)])
       );
     });
-    this.box = seen[1].box;
+    this.box = places[1].box;
     for (const what in theirs)
       if (ours[what] !== theirs[what])
         throw new Error(this.tell(after, what, ours, theirs));
     this.last = theirs;
+  }
+  /**
+   * Where both documents are, once they are in the same place. Ours finds out a moment later how high the blocks are that
+   * are far away, and browsers don't keep what somebody sees in its place at once.
+   */
+  async settle(after) {
+    for (let i = 0; ; i++) {
+      const places = await this.inBoth(after, (page) =>
+        page.evaluate(() => window.tests.place())
+      );
+      const [ours, theirs] = places.map(({ scrolled }) => scrolled);
+      if (ours === theirs || i > 40) return places;
+      // Browsers scroll by whole pixels, and ours may go there in several steps.
+      const isClose = Math.abs(ours - theirs) === 1;
+      if (isClose)
+        await this.pages[0].evaluate((top) => window.tests.scroll(top), theirs);
+      else await new Promise((done) => setTimeout(done, 50));
+    }
   }
   /** Says what is different, and what came before it. */
   tell(after, what, ours, theirs) {

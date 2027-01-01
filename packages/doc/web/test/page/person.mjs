@@ -14,6 +14,7 @@ import {
   transferOf,
 } from './clipboard.mjs';
 import { randomFeatures, randomLongDocument } from './draw.mjs';
+import { anchor, plain, randomVeryLongDocument } from './far.mjs';
 import { Ours } from './ours.mjs';
 import { selected } from './places.mjs';
 import { Theirs } from './theirs.mjs';
@@ -21,6 +22,13 @@ import { Theirs } from './theirs.mjs';
 let view;
 /** Whether something comes late in this scene, as in all with a document of their own. It sets the cursor once more. */
 let isLate = false;
+/** Whether the document is so long that ours leaves out what is far from the window. */
+let isLong = false;
+
+/** Whether an input method is open. */
+let isWriting = false;
+addEventListener('compositionstart', () => (isWriting = true), true);
+addEventListener('compositionend', () => (isWriting = false), true);
 
 /** What the view has asked the program since somebody looked, and what the program does itself in the next step. */
 let told = [];
@@ -54,14 +62,19 @@ addEventListener(
 );
 
 const VIEWS = { ours: Ours, theirs: Theirs };
-/** Shows a document in the place of the last one: a random one for a seed, or that of `json`, which has no marks. */
-export async function start(kind, { seed = 1, json, editable = true }) {
-  const c = new Chance(seed);
-  const doc = json
-    ? schema.nodeFromJSON(json)
+const randomFor = (c) =>
+  isLong
+    ? randomVeryLongDocument(c)
     : c.is(0.5)
       ? randomDocument(c)
       : randomLongDocument(c);
+/** Shows a document in the place of the last one: a random one for a seed, or that of `json`, which has no marks. */
+export async function start(kind, { seed = 1, json, editable = true, long }) {
+  isLong = Boolean(long);
+  isWriting = false;
+  document.documentElement.style.overflowAnchor = anchor;
+  const c = new Chance(seed);
+  const doc = json ? schema.nodeFromJSON(json) : randomFor(c);
   const marks = json ? [] : randomFeatures(c, doc);
   isLate = Boolean(json);
   // The original breaks when its view is gone before the end of what it has put off.
@@ -72,7 +85,9 @@ export async function start(kind, { seed = 1, json, editable = true }) {
   document.getSelection().removeAllRanges();
   document.body.replaceChildren(document.createElement('div'));
   const root = document.body.firstChild;
-  view = new VIEWS[kind](root, doc, { editable, marks, program });
+  const far = { from: 0, calm: 1 };
+  const options = { editable, marks, program, far: isLong ? far : undefined };
+  view = new VIEWS[kind](root, doc, options);
   return String(doc);
 }
 /** Points from which something can be dragged: on what is selected, and on pictures. */
@@ -97,17 +112,33 @@ function grips() {
  */
 function html() {
   const { className, classList, outerHTML } = view.dom;
-  return outerHTML.replace(className, [...classList].sort().join(' '));
+  const all = outerHTML.replace(className, [...classList].sort().join(' '));
+  return isLong ? plain(all) : all;
 }
-/** What there is to see and to know some time after something was done, and where the document is in the window. */
+/** Where somebody can use the document with a mouse, and what can be dragged there. */
+function box() {
+  const { left, top, width, height } = view.dom.getBoundingClientRect();
+  if (!isLong)
+    return { left, top, width, height: Math.min(height, 700), grips: grips() };
+  const seen = Math.max(top, 0);
+  const bottom = Math.min(top + height, innerHeight);
+  return { left, top: seen, width, height: bottom - seen, grips: grips() };
+}
+/** Where the document is in the window, and how far that is scrolled if it is a long one. */
+export function place() {
+  return { box: box(), scrolled: isLong ? Math.round(scrollY) : 0 };
+}
+/** Scrolls the window to there. */
+export function scroll(top) {
+  scrollTo(scrollX, top);
+}
+/** What there is to see and to know some time after something was done. */
 export async function look(ms = 30) {
   await pass(ms);
   const { selection, storedMarks } = view.state;
   const asked = told.join('\n');
   told = [];
-  const { left, top, width, height } = view.dom.getBoundingClientRect();
   return {
-    box: { left, top, width, height: Math.min(height, 700), grips: grips() },
     document: JSON.stringify(nodeNow()),
     selection: JSON.stringify(selection),
     'marks for the next text': JSON.stringify(storedMarks ?? null),
@@ -199,7 +230,10 @@ export function format(seed) {
   return `${how}: ${document.execCommand(how)}`;
 }
 
-/** Puts another word in the place of one, as a browser does when somebody chooses a correction. */
+/**
+ * Puts another word in the place of one, as a browser does when somebody chooses a correction. An input method would be
+ * closed by that first.
+ */
 export function correct(seed) {
   const c = new Chance(seed);
   const words = [];
@@ -210,7 +244,8 @@ export function correct(seed) {
     ))
       if (walker.currentNode.parentNode.isContentEditable)
         words.push([walker.currentNode, index, word.length]);
-  if (!words.length || document.activeElement !== view.dom) return 'nothing';
+  const canCorrect = document.activeElement === view.dom && !isWriting;
+  if (!words.length || !canCorrect) return 'nothing';
   const [node, start, length] = c.pick(words);
   document.getSelection().setBaseAndExtent(node, start, node, start + length);
   const dataTransfer = transferOf({

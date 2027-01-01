@@ -1,6 +1,8 @@
 // Browsers with a page that has both views.
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { after } from 'node:test';
-import { require } from './build.mjs';
+import { require, root } from './build.mjs';
 
 const { chromium, devices, firefox, webkit } = require('playwright-core');
 /** How each of them is started. WebKit is the engine of Safari. A phone is a browser that says it is on one. */
@@ -35,13 +37,15 @@ export const STYLE = `
   .ProseMirror table { width: 100%; border-collapse: collapse; table-layout: fixed }
   .ProseMirror pre { white-space: pre-wrap }
 `;
+/** What a page has for long documents. */
+const FAR = readFileSync(join(root, 'apps/web/page/far.css'), 'utf8');
 /** A page with a script. What goes wrong there is an error here. */
 export async function open(browser, script) {
   const page = await browser.newPage();
   const errors = [];
   page.on('pageerror', (error) => errors.push(error));
   await page.setContent(
-    `<!doctype html><title>Test</title><style>${STYLE}</style><body>`
+    `<!doctype html><title>Test</title><style>${STYLE}${FAR}</style><body>`
   );
   await page.addScriptTag({ content: script });
   if (errors.length) throw errors[0];
