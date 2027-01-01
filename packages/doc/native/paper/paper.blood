@@ -11,6 +11,10 @@ pub struct Paper {
     what: What
     /// Where the block was that has to stay where it is seen, when the document has changed.
     anchor: Option<Anchor> = .None
+    /// The same for one that the view holds on to, which comes first.
+    held: Option<Anchor> = .None
+    /// Whether the end has to stay there, see [[Paper.hold_end]].
+    holds_end: bool = false
     /// What was seen last.
     seen: Reach = Reach { from: 0.0, to: 0.0 }
     /// Where the element around the document starts and ends, without the margins that go out of it.
@@ -88,20 +92,32 @@ pub fn Paper.set_focus(mut s: Paper, has_focus: bool) {
 /// blocks start in the document.
 priv fn Block.anchor_at(b: Block, y: f64, start: u64) -> Option<Anchor> {
     let i = first_below(b.inside, y)
+    while i < b.inside.len() && b.inside[i].is_gone { i += 1 }
     if i >= b.inside.len() { return .None }
     let c: view Block = b.inside[i]
     let own = Anchor { id: c.id, top: c.at.y, pos: start + c.from }
     // What is in it can still go down, such as the text of a component that gets its controls.
-    if c.at.y >= y { return .Some(own) }
+    if c.at.y >= y || c.is_closed { return .Some(own) }
     let inner = c.anchor_at(y - c.at.y, start + c.from + 1) ?? return .Some(own)
     .Some(Anchor { top: inner.top + c.at.y, ..inner })
 }
 /// Keeps the block with this number where it is the next time that something is laid out.
 pub fn Paper.hold(mut s: Paper, id: u32) {
-    if s.place_of(id) is .Some(at) { s.anchor = .Some(Anchor { id, top: at.y - s.root.at.y, pos: 0 }) }
+    if s.place_of(id) is .Some(at) { s.held = .Some(Anchor { id, top: at.y - s.root.at.y, pos: 0 }) }
 }
-/// The same for the first block, so that everything below one that becomes higher goes down.
-pub fn Paper.hold_start(mut s: Paper) { if !s.root.inside.is_empty() { s.hold(s.root.inside[0].id) } }
+/// The same for the top of the paper, so that everything below a block that becomes higher goes down.
+pub fn Paper.hold_start(mut s: Paper) { s.hold(s.root.id) }
+/// How far the block has moved down that stays where it is seen. That is the one that the view holds on to. If there is none,
+/// or nobody can see it any more, it is the first one in sight.
+priv fn Paper.moved(s: Paper, held: Option<Anchor>, first: Option<Anchor>) -> Option<f64> {
+    for a in [held, first] {
+        if a is .Some(one) && s.root.find_shown(one.id) is .Some(now) { return .Some(now.y - s.root.at.y - one.top) }
+    }
+    .None
+}
+/// The same for the end, unless a block has to stay where it is already. So somebody who goes there is at the end, whatever
+/// turns out about the blocks that come into sight.
+pub fn Paper.hold_end(mut s: Paper) { s.holds_end = s.anchor is .None && s.held is .None }
 /// Where a block is, counted from the corner of the paper.
 pub fn Paper.place_of(s: Paper, id: u32) -> Option<paint.Rect> { s.root.find(id) }
 
@@ -120,16 +136,19 @@ pub fn Paper.fit(
     let f = body.frame
     let style = looks.look_at(body.looks[0]).style
     let room = width - f.margin.left - f.margin.right - f.left() - f.right()
-    let anchor: Option<Anchor> = if s.anchor is .Some(one) { .Some(one) } else { s.root.anchor_at(seen.from, 0) }
+    let first: Option<Anchor> = if s.anchor is .Some(one) { .Some(one) } else { s.root.anchor_at(seen.from, 0) }
+    let held = s.held.take()
     s.anchor = .None
     s.root.at = paint.rect(f.margin.left, f.margin.top, width - f.margin.left - f.margin.right, s.root.at.h)
-    for i in 0..s.root.inside.len() { s.root.inside[i].guess(a.pool, room, style.letters.size, a.window.scale) }
+    s.root.guess_inside(a.pool, Setting { size: style.letters.size, scale: a.window.scale }, room, false)
     let inner = Outer { scene: body.scene, tree: body.elements.tree, node: body.elements.inside }
     let least = if style.frame.min_height is .Is(l) { cut(l.within(0.0), a.window.scale) } else { 0.0 }
     let _ = s.settle(f, least)
-    let moved: f64 = 0.0
-    for _ in 0..MOST_ROUNDS {
-        if anchor is .Some(one) && s.root.find(one.id) is .Some(now) { moved = now.y - s.root.at.y - one.top }
+    let holds_end = std.mem.replace(mut s.holds_end, false)
+    let (moved, end): (f64, f64) = (0.0, s.stacked + s.below)
+    for round in 0..MOST_ROUNDS {
+        moved = if holds_end && round > 0 { moved + s.stacked + s.below - end } else { s.moved(held, first) ?? moved }
+        end = s.stacked + s.below
         s.bench.made = 0
         let reaches: Vec<Reach> = [Reach { from: seen.from + moved - MARGIN, to: seen.to + moved + MARGIN }]
         for id in also { if s.root.find(id) is .Some(one) { reaches.push(Reach { from: one.y - s.root.at.y, to: one.y - s.root.at.y }) } }
@@ -147,18 +166,19 @@ pub fn Paper.fit(
 priv const MOST_ROUNDS: u32 = 12
 
 /// Puts the blocks one below the other. The margins of the first and the last one are outside of the element around them.
-/// Below a document that is shorter than that element has to be, Chrome leaves no margin. Says whether the blocks are higher
-/// or lower together than before.
+/// Below a document that is shorter than that element has to be, Chrome leaves no margin. Says whether the blocks end
+/// somewhere else than before, with that margin or without it.
 priv fn Paper.settle(mut s: Paper, f: Framing, least: f64) -> bool {
     let done = s.root.stack(f.left(), f.top(), Open { above: false, below: true })
     let over = if s.root.inside.find({ b => !b.is_gone }) is .Some(first) { first.over.size() } else { 0.0 }
     let height = done.height - over + f.top() + f.bottom()
     s.own = Reach { from: over, to: over + std.num.max(height, least) }
     s.root.at.h = s.own.to
-    s.below = if height >= least { done.under.size() } else { 0.0 }
+    let below = if height >= least { done.under.size() } else { 0.0 }
+    let has_other_margin = std.mem.replace(mut s.below, below) != below
     let is_other = std.mem.replace(mut s.stacked, done.height) != done.height
     if is_other { s.bench.shifts += 1 }
-    is_other
+    is_other || has_other_margin
 }
 
 priv fn Paper.make_root(mut s: Paper, mut looks: styles.Page, a: Around, outer: Outer, width: f64) -> Body needs { lines.Measure } {
@@ -214,6 +234,20 @@ pub fn Paper.each_block(s: Paper, visit: |Block, paint.Rect, u64| -> ()) { s.roo
 /// Goes through the blocks that are laid out, in the same way.
 pub fn Paper.each_body(s: Paper, visit: |Block, Body, paint.Rect, u64| -> ()) {
     s.each_block { b, at, start => if s.bench.bodies.get(b.id) is .Some(body) { visit(b, body, at, start) } }
+}
+/// Where all blocks of a sort are that are shown. For one that nobody has seen yet, that is a guess.
+pub fn Paper.all_of(s: Paper, kind: doc.Type) -> Vec<(doc.Node, paint.Rect)> {
+    let out: Vec<(doc.Node, paint.Rect)> = []
+    s.root.gather(kind, s.root.at, mut out)
+    out
+}
+priv fn Block.gather(b: Block, kind: doc.Type, at: paint.Rect, mut out: Vec<(doc.Node, paint.Rect)>) {
+    for c in b.inside {
+        if c.is_gone { continue }
+        let place = c.at.moved(at.x, at.y)
+        if c.kind == kind { out.push((c.node, place)) }
+        if !c.is_closed { c.gather(kind, place, mut out) }
+    }
 }
 priv fn Block.each(b: Block, at: paint.Rect, start: u64, visit: |Block, paint.Rect, u64| -> ()) {
     for c in b.inside {

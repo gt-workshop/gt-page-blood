@@ -38,7 +38,9 @@ priv fn ends_between(p: doc.Pool, d: doc.Node, hidden: Hidden, anchor: u64, head
     }
     let to = end ?? from
     if from == to { return Ends { anchor: from, head: from, is_put: true } }
-    let (from, to) = (from.as_start(p, d), to.as_end(p, d))
+    // Chrome leaves a start alone that it has put into a component with no text.
+    if p.count(p.resolve(d, first).parent()) > 0 { from = from.as_start(p, d) }
+    to = to.as_end(p, d)
     let (start, end): (Stop, Stop) = if head < anchor { (to, from) } else { (from, to) }
     Ends { anchor: start, head: end, is_directed: true, is_put: true }
 }
@@ -48,7 +50,7 @@ priv fn stop_at(p: doc.Pool, d: doc.Node, hidden: Hidden, pos: u64) -> Option<St
     if holds_text(p, d, pos) && !hidden.holds(here) { .Some(.Inside(settled(p, d, pos))) } else { stop_between(p, d, hidden, pos) }
 }
 /// The ends that a move begins with. One that is in something hidden is first brought to where somebody can see it.
-priv fn Ends.seen(e: Ends, p: doc.Pool, d: doc.Node, hidden: Hidden) -> Option<Ends> {
+fn Ends.seen(e: Ends, p: doc.Pool, d: doc.Node, hidden: Hidden) -> Option<Ends> {
     if !hidden.holds(e.anchor) && !hidden.holds(e.head) { return .Some(e) }
     let ends = ends_between(p, d, hidden, e.anchor.pos(), e.head.pos())
     ends.x = e.x
@@ -90,7 +92,7 @@ priv fn Ends.grown(e: Ends, p: doc.Pool, d: doc.Node) -> Ends {
         let stop = e.head.as_cursor(p, d)
         return Ends { anchor: stop, head: stop, is_directed: true }
     }
-    let (from, to) = (e.start().as_start(p, d), e.end().as_end(p, d))
+    let (from, to) = (e.start().as_start(p, d), e.end().as_last(p, d))
     // Only the controls of a component were between them, which nobody can select.
     if to.is_before(from) { return Ends { anchor: to, head: to, is_directed: true } }
     let (anchor, head) = if e.is_back() { (to, from) } else { (from, to) }
@@ -172,15 +174,14 @@ priv fn Move.out_of_paragraph<S: Places>(m: Move, mut s: S, p: doc.Pool, d: doc.
 priv fn Move.over_page<S: Places>(m: Move, mut s: S, p: doc.Pool, d: doc.Node, hidden: Hidden, from: Place) -> Option<Place> {
     let is_back = m.way.is_back()
     let step = s.page_step()
-    let start = middle_at(mut s, p, from)?
+    let start = middle_at(mut s, p, d, from)?
     let far = 0.0
     let at = from
     let found: Option<Place> = .None
     loop {
         let .Some(next) = line_beside(mut s, p, d, hidden, at, m.x, is_back) else { break }
-        // Chrome has no cursor behind a rule at the end.
-        if next.stop == at.stop || !is_back && is_beside_rule(p, d, next.stop) { break }
-        let .Some(y) = middle_at(mut s, p, next) else { break }
+        if next.stop == at.stop { break }
+        let .Some(y) = middle_at(mut s, p, d, next) else { break }
         let way = if is_back { start - y } else { y - start }
         if way > step { break }
         if way >= far {
@@ -193,12 +194,17 @@ priv fn Move.over_page<S: Places>(m: Move, mut s: S, p: doc.Pool, d: doc.Node, h
 }
 /// How far down the middle of the cursor is at a place, in whole pixels, as Chrome counts pages. In front of a component it
 /// doesn't know that if a line break or a picture is before it.
-priv fn middle_at<S: Places>(mut s: S, p: doc.Pool, place: Place) -> Option<f64> {
+priv fn middle_at<S: Places>(mut s: S, p: doc.Pool, d: doc.Node, place: Place) -> Option<f64> {
     if place.stop is .Ahead(_) { return .None }
     let r = s.cursor(p, place)
+    if place.stop.in_text() is .None {
+        if is_beside_rule(p, d, place.stop) { r.top += IN_RULE }
+        r.bottom = r.top + LETTER
+    }
     let top = r.top.floor()
-    let bottom = if place.stop.in_text() is .Some(_) { r.bottom } else { r.top + LETTER }
-    .Some(top + ((bottom.ceil() - top) / 2.0).floor())
+    .Some(top + ((r.bottom.ceil() - top) / 2.0).floor())
 }
 /// How high a cursor is that is beside a picture, a rule or a table, and not in a line. It is at the top of it.
 priv const LETTER: f64 = 20.0
+/// How much lower it is beside a rule. Chrome draws it there as in a line of text inside of the rule, below its own line.
+priv const IN_RULE: f64 = 5.6

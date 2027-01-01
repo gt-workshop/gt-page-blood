@@ -9,29 +9,40 @@ pub struct Component {
     pub pos: u64
 }
 
-/// The components of a document whose blocks reach into a part of the paper, in the order of the document.
-pub fn Paper.components(s: Paper, seen: Reach) -> Vec<Component> {
-    let out: Vec<Component> = []
-    s.root.collect_components(.None, s.root.at.y, 0, seen, mut out)
+/// One that is in a part of the paper or close to it.
+@derive(Copy, Eq)
+pub struct Neighbor {
+    pub component: Component
+    /// How far its block is from that part.
+    pub far: f64
+    /// Whether it is hidden, such as in a closed accordion, as far as anybody has laid that out. Then it is where it was
+    /// before.
+    pub is_hidden: bool
+}
+
+/// All components of a document, in its order.
+pub fn Paper.components(s: Paper) -> Vec<Component> {
+    let out: Vec<Neighbor> = []
+    s.root.collect_components(EVERYWHERE, 0.0, s.root.at.y, 0, false, mut out)
+    [one.component for one in out]
+}
+/// Those whose blocks reach into a part of the paper, or that are at most so `far` from it.
+pub fn Paper.components_near(s: Paper, seen: Reach, far: f64) -> Vec<Neighbor> {
+    let out: Vec<Neighbor> = []
+    s.root.collect_components(seen, far, s.root.at.y, 0, false, mut out)
     out
 }
-/// The same without those in something that is closed, such as an accordion, as far as anybody has laid that out.
-pub fn Paper.shown_components(s: Paper, seen: Reach) -> Vec<Component> {
-    let out: Vec<Component> = []
-    s.root.collect_components(.Some(s.bench.bodies), s.root.at.y, 0, seen, mut out)
-    out
-}
-/// `bodies` is only there if what is hidden doesn't count.
-priv fn Block.collect_components(b: Block, bodies: Option<view Bodies>, top: f64, start: u64, seen: Reach, mut out: Vec<Component>) {
-    for i in first_below(b.inside, seen.from - top)..b.inside.len() {
+priv fn Block.collect_components(b: Block, seen: Reach, most: f64, top: f64, start: u64, is_hidden: bool, mut out: Vec<Neighbor>) {
+    for i in first_below(b.inside, seen.from - most - top)..b.inside.len() {
         let c: view Block = b.inside[i]
-        if top + c.at.y > seen.to { return }
-        if bodies is .Some(_) && c.is_gone { continue }
-        let pos = start + c.from
-        if c.kind is .MdxComponent { out.push(Component { id: c.id, node: c.node, pos }) }
-        for one in c.spans { out.push(Component { id: one.id, node: one.node, pos: pos + 1 + one.from }) }
-        if bodies is .Some(all) && all.get(c.id) is .Some(body) && body.room_inside() is .None { continue }
-        c.collect_components(bodies, top + c.at.y, pos + 1, seen, mut out)
+        let (y, pos, is_gone) = (top + c.at.y, start + c.from, is_hidden || c.is_gone)
+        let far = std.num.max(std.num.max(y - seen.to, seen.from - y - c.at.h), 0.0)
+        if y - seen.to > most { return }
+        if c.kind is .MdxComponent { out.push(Neighbor { component: Component { id: c.id, node: c.node, pos }, far, is_hidden: is_gone }) }
+        for one in c.spans {
+            out.push(Neighbor { component: Component { id: one.id, node: one.node, pos: pos + 1 + one.from }, far, is_hidden: is_gone })
+        }
+        c.collect_components(seen, most, y, pos + 1, is_gone || c.is_closed, mut out)
     }
 }
 /// Where a component is, wherever that is in the document.
@@ -53,13 +64,14 @@ pub fn Paper.component_news(mut s: Paper) -> News { std.mem.take(mut s.ids.news)
 pub fn Paper.dress(mut s: Paper, id: u32, move dress: Dress) -> bool {
     if (s.dresses.get_cloned(id) ?? .{}) == dress { return false }
     let _ = s.dresses.put(id, move dress)
+    s.bench.redressed.insert(id)
     true
 }
 
 /// The components whose controls were needed and that nobody has measured yet. They are only told once.
 pub fn Paper.wanted_bars(mut s: Paper) -> Vec<Wanted> { std.mem.take(mut s.bench.known.wanted_bars) }
-/// Those whose controls were measured before. They can have another size when the program has drawn.
-pub fn Paper.known_bars(s: Paper) -> Vec<Wanted> { s.bench.known.measured() }
+/// The same for a component whose controls were measured before. They can have another size when the program has drawn.
+pub fn Paper.known_bar(s: Paper, id: u32) -> Option<Wanted> { s.bench.known.measured(id) }
 /// Takes in how large the controls of a component are. Says whether the paper has to be laid out again for that.
 pub fn Paper.learn_bar(mut s: Paper, w: Wanted, size: BarSize) -> bool {
     if !s.bench.known.learn_bar(w, size) { return false }
@@ -70,9 +82,10 @@ pub fn Paper.learn_bar(mut s: Paper, w: Wanted, size: BarSize) -> bool {
 /// Forgets what is known of components that aren't there any more.
 pub fn Paper.forget_components(mut s: Paper) {
     let there = Set.new<u32>()
-    for c in s.components(EVERYWHERE) { there.insert(c.id) }
+    for c in s.components() { there.insert(c.id) }
     s.bench.known.forget_bars { id => there.contains(id) }
     for id in s.dresses.keys_view().to_vec() { if !there.contains(id) { let _ = s.dresses.remove(id) } }
+    s.bench.redressed.retain { id => there.contains(id) }
 }
 /// All of a paper.
 pub const EVERYWHERE: Reach = Reach { from: -styles.ENDLESS, to: styles.ENDLESS }

@@ -119,6 +119,13 @@ const alike = (line) =>
     'half'
   );
 
+/** Whatever shows an error says where it comes from too. */
+const withStack = (text) =>
+  text.replaceAll(
+    "v.name + ': ' + v.message",
+    "v.name + ': ' + v.message + ' ' + String(v.stack).slice(0, 300)"
+  );
+
 /** Programs for which `engine.test.mjs` compares the JavaScript with the original. */
 function* compared(count) {
   for (const { programs } of CASES) yield* programs;
@@ -135,6 +142,8 @@ test('random programs and calls do the same', async () => {
     ...[program, `(() => { ${SHOW} return show })()`, EDGES],
     ...programs(steps),
     ...Array.from(compared(steps), (program) => `\u{2}${program}`),
-  ].join('\u{1}');
+  ]
+    .map(withStack)
+    .join('\u{1}');
   await play({ seed, steps, given, alike });
 });

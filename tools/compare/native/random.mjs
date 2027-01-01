@@ -68,16 +68,16 @@ export const followed = (scene, notes) => ({
   },
 });
 
-const isAlike = (a, b) =>
+const isAlike = (a, b, scale) =>
   !comparePlaces(a.places, b.places).said.length &&
   (a.message ?? '') === (b.message ?? '') &&
-  areFew(comparePictures(a.picture, b.picture, {}).areas);
+  areFew(comparePictures(a.picture, b.picture, { scale }).areas);
 
 /** The first moment that somebody would notice, or the one after the last if one of both stopped there. */
-export function firstDifference(original, native) {
+export function firstDifference(original, native, scale) {
   const { captures } = original;
   const at = captures.findIndex(
-    (one, i) => !native.captures[i] || !isAlike(one, native.captures[i])
+    (one, i) => !native.captures[i] || !isAlike(one, native.captures[i], scale)
   );
   if (at >= 0) return at;
   return original.failure || native.failure ? captures.length : undefined;

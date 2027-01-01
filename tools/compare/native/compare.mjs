@@ -24,9 +24,10 @@ import { explore, recipe } from '../random.mjs';
 import { loadScenes } from '../scenes.mjs';
 import { buildProgram, places as ready } from './build.mjs';
 import { inWindow, openBrowser, playInChrome } from './chrome.mjs';
+import { compareCopied } from './copied.mjs';
 import { makeHome } from './home.mjs';
 import { NotPlayed, person } from './person.mjs';
-import { comparePictures } from './pictures.mjs';
+import { comparePictures, readWhole } from './pictures.mjs';
 import { below, called, comparePlaces, rectsOf } from './places.mjs';
 import { firstDifference, followed, madeUp, noted } from './random.mjs';
 import {
@@ -58,9 +59,19 @@ const { values: options, positionals: words } = parseArgs({
     without: { type: 'string', multiple: true },
     program: { type: 'string' },
     resources: { type: 'string' },
+    scale: { type: 'string', default: '2' },
     random: { type: 'string' },
   },
 });
+/**
+ * How many pixels both versions draw for each point. A Mac's own display has two and others have one. Windows can show
+ * everything larger, such as 1.25 times, and so can people who zoom, with 2.4 after two steps on a Mac.
+ */
+const scale = Number(options.scale);
+if (!(scale >= 0.5 && scale <= 4)) {
+  console.error('A point can have half a pixel up to four here.');
+  process.exit(1);
+}
 /** Only makes what plays need, for other machines. */
 if (options.build) {
   await buildProgram();
@@ -162,14 +173,19 @@ const source = (name) =>
   readFileSync(new URL(`${name}.mjs`, import.meta.url), 'utf8');
 const kept = await openKept(
   app.url,
-  { native: source('chrome') + source('read') },
+  { native: source('chrome') + source('read'), ...(scale !== 2 && { scale }) },
   options.fresh
 );
 
+/** What a window has copied, as the browser says it. */
+const byType = (copied) =>
+  copied ? { 'text/plain': copied.text, 'text/html': copied.html } : undefined;
 /** Plays a scene in a native window. Gives its captures, why it ended early, and what the program complained about. */
 async function playNatively(scene, folder) {
   const captures = [];
   const windows = [];
+  /** What was copied before, so that the next capture only has what is new. */
+  let known;
   const stored =
     typeof scene.stored === 'function' ? await scene.stored() : scene.stored;
   const world = await new World(scene, folder).open();
@@ -183,6 +199,7 @@ async function playNatively(scene, folder) {
         home: folder,
         size: scene.size ?? [1280, 800],
         world: world.url,
+        scale,
         isSafe: address === SAFE,
       });
       windows.push(window);
@@ -190,12 +207,21 @@ async function playNatively(scene, folder) {
     },
     async keep(name = scene.name, window) {
       const path = join(folder, `${captures.length}.png`);
-      const { places, message } = await window.ask({
+      const { places, message, copied } = await window.ask({
         places: true,
         message: true,
+        copied: true,
         picture: path,
       });
-      captures.push({ name, places, message, picture: readFileSync(path) });
+      const isNew = JSON.stringify(copied) !== JSON.stringify(known);
+      known = copied;
+      const picture = await readWhole(path, () =>
+        window.ask({ picture: path })
+      );
+      captures.push({
+        ...{ name, places, message, picture },
+        ...{ copied: byType(copied), isNew },
+      });
     },
   });
   let failure;
@@ -224,8 +250,12 @@ const inWords = (places) =>
     })
     .join('');
 
-/** Both captures of one moment, compared. */
-function compareOne(scene, number, a, b) {
+/** What to say about what was copied before a moment. Somebody can copy the same again, which is only known of Chrome. */
+const compareCopies = ({ copied: theirs }, { copied: ours, isNew }, open) =>
+  compareCopied(theirs, theirs || isNew ? ours : undefined, open);
+
+/** Both captures of one moment, compared. `copies` is what there is to say about what was copied. */
+function compareOne(scene, number, a, b, copies) {
   const { differs: why, without: own = '' } = scene;
   const classes = [...without, ...own.split(',').map(classIn)].filter(Boolean);
   const places = comparePlaces(a.places, b.places, classes);
@@ -234,8 +264,10 @@ function compareOne(scene, number, a, b) {
     places.said.push(
       `The message beside a field says “${ours}” and should say “${theirs}”`
     );
+  places.said.push(...copies);
   const pictures = comparePictures(a.picture, b.picture, {
     without: rectsOf(places.tree, classes),
+    scale,
   });
   const path = [
     file(scene.group),
@@ -248,7 +280,7 @@ function compareOne(scene, number, a, b) {
       writeFileSync(join(results, `${path}.${kind}`), content);
     mkdirSync(dirname(join(results, path)), { recursive: true });
     keep('original.png', a.picture);
-    keep('native.png', b.picture);
+    keep('native.png', b.picture.file);
     if (pictures.picture) keep('difference.png', pictures.picture());
     // The report shows these, and has no time to cut them out of all the large ones.
     if (pictures.areas.length)
@@ -257,6 +289,12 @@ function compareOne(scene, number, a, b) {
     keep('differences.txt', `${places.said.join('\n')}\n`);
     keep('original.txt', inWords(a.places));
     keep('native.txt', inWords(b.places));
+    if (copies.length)
+      for (const [side, { copied }] of Object.entries({
+        original: a,
+        native: b,
+      }))
+        keep(`${side}.copied.txt`, Object.values(copied ?? {}).join('\n\n'));
   }
   return {
     group: scene.group,
@@ -299,7 +337,7 @@ async function compareScene(scene, browser, number) {
   const folder = join(home, String(number));
   if (scene.isRandom) {
     const found = await explore(scene, (one) => playBoth(one, browser, folder));
-    return report(found.scene, ...found.both);
+    return report(found.scene, ...found.both, browser);
   }
   let original = kept?.find(scene);
   if (!original) {
@@ -308,7 +346,7 @@ async function compareScene(scene, browser, number) {
   }
   const native = await playNatively(scene, folder);
   rmSync(folder, { recursive: true, force: true });
-  report(scene, original, native);
+  await report(scene, original, native, browser);
 }
 /** Plays a scene that chance has made up. Gives both plays, and the first moment that differs. */
 async function playBoth(scene, browser, folder) {
@@ -318,13 +356,22 @@ async function playBoth(scene, browser, folder) {
   const native = await playNatively(followed(scene, notes), folder);
   rmSync(folder, { recursive: true, force: true });
   if (native.problems) native.failure ??= new Error(native.problems);
-  return { both: [original, native], at: firstDifference(original, native) };
+  const at = firstDifference(original, native, scale);
+  return { both: [original, native], at };
 }
 /** Compares both plays of a scene, and says what differs. */
-function report(scene, original, native) {
-  const own = original.captures
-    .slice(0, native.captures.length)
-    .map((one, i) => compareOne(scene, i + 1, one, native.captures[i]));
+async function report(scene, original, native, browser) {
+  const openPage = async () =>
+    (await browser()).browser.newPage({
+      viewport: { width: 1280, height: 800 },
+    });
+  const own = [];
+  for (const [i, theirs] of original.captures.entries()) {
+    const ours = native.captures[i];
+    if (!ours) break;
+    const copies = await compareCopies(theirs, ours, openPage);
+    own.push(compareOne(scene, i + 1, theirs, ours, copies));
+  }
   moments.push(...own);
   // Chance is no help to find what nobody would notice.
   const odd = own.filter((one) => !(scene.isRandom && isSlight(one)));
@@ -353,7 +400,7 @@ const tasks = [...scenes.entries()];
 async function lane() {
   // What the original shows is mostly known already, and then nobody needs a browser.
   let opened;
-  const browser = () => (opened ??= openBrowser());
+  const browser = () => (opened ??= openBrowser(scale));
   for (let task; (task = tasks.shift()); ) {
     const [number, scene] = task;
     try {
