@@ -19,16 +19,19 @@ Read the Blood section of [the root instructions](../AGENTS.md) first. This page
 | `doc.markdown`, `doc.html`                     | Documents as Markdown, MDX and HTML: files, copying and pasting                            |
 | `doc.decorations`                              | Highlights and other marks over a document, which follow its changes                       |
 | `doc.web`                                      | The view in which people edit a document in a browser                                      |
+| `doc.native`, `doc.native.paper`               | The same view in a window, and what the document looks like there                          |
 | `markdown`                                     | Markdown, GFM, front matter and MDX as a tree with positions                               |
 | `highlight`                                    | Colors for code                                                                            |
+| `highlight.regex`                              | Regular expressions as the grammars for code have them                                     |
 | `highlight.web`, `highlight.native`            | Find them in a worker, and with the files of the app                                       |
-| `script`                                       | A JavaScript parser and a small interpreter for saved rules                                |
+| `script`                                       | JavaScript: a parser for MDX, and an interpreter for saved rules                           |
 | `library`, `library.web`, `library.native`     | The documents on this machine: saving, versions, folders, links                            |
 | `library.files`                                | Documents from the files that people have, and as files                                    |
 | `library.native.electron`                      | Reads what GT Page kept on a computer when it was an Electron app                          |
 | `github`, `google`, `chatgpt`, `pangram`       | What each connection does, without its screens                                             |
+| `google.web`, `google.native`                  | Sign in to Google, in a page and with the browser of a computer                            |
 | `updates`, `updates.native`                    | New versions of the app: which ones it accepts, what happens until one runs, installing    |
-| `grading`                                      | Grades the document in the editor with `grader`, and keeps the marks in place              |
+| `grading`, `grading.web`                       | Grades the document in the editor with `grader`, and keeps the marks in place              |
 | `rules`, `rules.web`                           | Runs people's own writing checks, and does that in a worker of a page                      |
 | `grader.*`                                     | gt-grader                                                                                  |
 | `view`                                         | A screen as a tree of typed elements                                                       |
@@ -37,13 +40,13 @@ Read the Blood section of [the root instructions](../AGENTS.md) first. This page
 | `lines`, `lines.native`                        | Puts text into lines where Chrome breaks them, and measures it with the fonts of a window  |
 | `layout`                                       | Where every element and every line of text goes in the window, as Chrome puts it           |
 | `paint`, `paint.native`                        | What a window shows, as plain data, and the window that shows it                           |
-| `access`                                       | What a screen reader finds in a window: what things are, their names and their states      |
+| `access`, `access.*`                           | What a screen reader finds in a window: what things are, their names and their states      |
 | `icons`                                        | Icons                                                                                      |
-| `page`, `page.web`                             | GT Page: its state, its messages and its screens, and how it starts in a browser           |
+| `page`, `page.web`, `page.native`              | GT Page: its state, its messages and its screens, and how it starts in a page or a window  |
 | `app.native`                                   | GT Page as an app on a computer: one copy at a time, its window, its menus, its updates    |
 | `site`, `site.web`, `site.node`, `site.google` | The other pages of gt.page, what its server answers, and the page that signs in to Google  |
 | `docs`, `docs.web`                             | The documentation: its guides, its search, and what its pages do in a browser              |
-| `js`, `npm.*`                                  | What only JavaScript needs: bindings, and gt-grader's npm packages                         |
+| `js`, `npm`, `npm.*`                           | What only JavaScript needs: bindings, and gt-grader's npm packages                         |
 
 A package that only works in a browser is named after the one it serves, with `.web` at the end, and one that only works in an app on a computer ends in `.native`. One that ends in `.trial` is a small program that tests talk to. Everything else compiles both ways.
 
@@ -102,7 +105,7 @@ for row in list.rows { v.keep(.Div, "row", row.id, row, draw_row) }
 **Tests** beside the code are `*_tests.blood`. Those that run JavaScript or compare with the original are `test/*.test.mjs`. Random tests print their seed and use another one each time. What is rare only shows up after many runs: for a branch that has been pushed, `gh workflow run random.yml --ref BRANCH` plays those of `twins` below on GitHub for 20 minutes, and [the workflow](../.github/workflows/random.yml) says how to name others.
 
 - `page.Person` is somebody who uses GT Page in a Blood test: `let p = page.open_page(1280.0)`, then `p.press("New document")`, `p.types(..)`, `p.keys(..)`, `p.reads("class")` and `p.sees("class")`. The layers `page.Desk` and `library.Store.Brief([..])` are their computer.
-- `build` in [tools/bloodjs/test/build.mjs](../tools/bloodjs/test/build.mjs) makes a small program in JavaScript around the packages that you name, and `native.mjs` beside it asks a native one. They find out themselves what these packages need.
+- `build` in [tools/bloodjs/test/build.mjs](../tools/bloodjs/test/build.mjs) makes a small program in JavaScript around the packages that you name, and `native.mjs` beside it asks a native one. They find out themselves what these packages need. Where the tests ask the checked build a lot already, `remembered` there lets native code repeat all its answers at the end, as in [packages/google/test/ours.mjs](google/test/ours.mjs).
 - Tests that compare a window of ours with Chrome need a Mac, because other systems have other fonts and keys. `ON_A_MAC` in [scripts/check-blood.mjs](../scripts/check-blood.mjs) names their folders, and `pnpm check:blood js --mac` runs them.
 - `twins` in [tools/bloodjs/test/twins.mjs](../tools/bloodjs/test/twins.mjs) proves that the app and the website do the same. You write one program that plays with a seed, step by step, and says after each step what is so. It runs natively and as JavaScript, and where the two say something else, the test shows the step, both lines and the seed. The random lives in `*_tests.blood` are good programs for it, see [packages/github/test/twins.test.mjs](github/test/twins.test.mjs). Say places in a text in the units of JavaScript, `chars.units(text[0..at])`, because natively they are bytes.
 - [packages/page/test](page/test) runs the original's React components in Node and compares what they show, and what their buttons do, with ours. `packages/page/editor/test` does that for the toolbar and the keys, with the original's plugins.

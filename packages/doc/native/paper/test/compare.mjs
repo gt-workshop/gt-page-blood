@@ -28,12 +28,17 @@ export function compare(ours, theirs) {
   const said = [];
   if (ours.wrong) return [`ours says ${ours.wrong}`];
   const blocks = new Map(ours.blocks.map(([pos, ...rect]) => [pos, rect]));
+  const check = (name, pos, own, rect) => {
+    if (!own || !isNear(own, rect))
+      said.push(`${name} at ${pos}: ${show(own)} and not ${show(rect)}`);
+  };
   for (const [pos, ...rest] of theirs.blocks) {
     const name = rest.pop();
-    const own = blocks.get(pos);
-    if (!own || !isNear(own, rest))
-      said.push(`${name} at ${pos}: ${show(own)} and not ${show(rest)}`);
+    check(name, pos, blocks.get(pos), rest);
   }
+  const bars = new Map(ours.bars.map(([pos, ...rect]) => [pos, rect]));
+  for (const [pos, ...rect] of theirs.bars)
+    check('controls', pos, bars.get(pos), rect);
   if (Math.abs(ours.height - theirs.height) > NEAR)
     said.push(`height: ${ours.height} and not ${theirs.height}`);
   for (const [i, [text, rects]] of theirs.texts.entries()) {

@@ -37,7 +37,7 @@ export async function build(name: string, quick: boolean, folder = name) {
     return made;
   };
   for (const [address, path] of files) output.file(address, readFileSync(path));
-  const fonts = new Fonts(files, site.letters, (address, content) =>
+  const fonts = new Fonts(files, site, (address, content) =>
     output.file(address, content)
   );
   /** One stylesheet out of several, in this order. */
