@@ -1,0 +1,222 @@
+/// Choosing a file to open, or a repository.
+namespace github
+
+pub struct Picker {
+    /// Where the files are. Without it, the list has repositories.
+    workspace: Option<Workspace> = .None
+    login: str = ""
+    /// Whether the repository is imported as a whole.
+    pub is_import: bool = false
+    /// Those that were imported before.
+    recent: Vec<library.Repo> = []
+    repos: Vec<library.Repo> = []
+    files: Vec<str> = []
+    /// How many pages are here, and which one was asked for last.
+    page: u32 = 0
+    asked: u32 = 0
+    /// Whether there are more repositories, and whether the person can let the app see others.
+    pub has_more: bool = false
+    pub can_install: bool = false
+    pub picked: Picked = .{}
+    waits: Option<u32> = .None
+    /// Whether the job only keeps what was chosen, which takes no time.
+    is_keeping: bool = false
+    /// Whether the person went to GitHub, so that there may be other repositories when they come back.
+    is_away: bool = false
+    error: str = ""
+}
+
+pub fn Picker.has_files(p: Picker) -> bool { p.workspace is .Some }
+pub fn Picker.is_busy(p: Picker) -> bool { p.waits is .Some && !p.is_keeping }
+fn Picker.waiting(p: Picker) -> str { if p.page > 0 || !p.is_busy() { "" } else if p.has_files() { LOADING_FILES } else { LOADING_REPOS } }
+
+/// The repositories to choose from. Those that were imported before come first.
+priv fn Picker.available(p: Picker) -> Vec<library.Repo> {
+    if !p.is_import { return p.repos.clone() }
+    let out = [named(p.repos, own.name) ?? own.clone() for own in p.recent]
+    for r in p.repos { if named(p.recent, r.name) is .None { out.push(r.clone()) } }
+    out
+}
+priv fn named(repos: [library.Repo], name: str) -> Option<library.Repo> { for r in repos { if r.name == name { break .Some(r.clone()) } } else { .None } }
+
+/// Whether the first page didn't come, and whether there is nothing to choose from.
+priv fn Picker.has_failed(p: Picker) -> bool { p.page == 0 && !p.error.is_empty() }
+priv fn Picker.is_empty(p: Picker) -> bool { !p.has_files() && !p.has_more && p.repos.is_empty() && !(p.is_import && !p.recent.is_empty()) }
+
+// What it shows.
+
+pub fn Picker.window(p: Picker) -> Window {
+    let (has_failed, is_empty) = (p.has_failed(), p.is_empty())
+    let command = if has_failed { RETRY } else if is_empty { REFRESH_REPOS } else if p.has_files() { OPEN_FILE } else if p.is_import { IMPORT } else { CHOOSE_REPO }
+    Window {
+        title: if p.workspace is .Some(w) { w.repo.clone() } else if p.is_import { IMPORT } else { OPEN_FROM_GITHUB }
+        size: .Medium, error: p.error.clone(), labels: [OPENING, command.clone(), REFRESH_REPOS], command, working: if p.is_busy() { OPENING } else { "" }
+        is_disabled: p.is_busy() || p.picked.value.is_empty() && !has_failed && !is_empty
+    }
+}
+/// What the list has, above it.
+pub fn Picker.intro(p: Picker) -> str {
+    if p.workspace is .Some(w) {
+        return if w.pull is .Some(pull) { "Markdown files changed in ${pull.repo}#${pull.number}" } else { "Markdown files on ${w.branch}" }
+    }
+    if p.is_import { ABOUT_IMPORT } else { "@${p.login}" }
+}
+/// What the list is called.
+pub fn Picker.label(p: Picker) -> str { if p.has_files() { OPEN_FILE } else { REPOS } }
+/// The files with Markdown, or the repositories.
+pub fn Picker.rows(p: Picker) -> Vec<Listed> {
+    if p.has_files() { return [Listed { value: path.clone() } for path in p.files] }
+    [Listed { value: r.name.clone(), note: if p.is_import && named(p.recent, r.name) is .Some { RESUME_WORKSPACE } else if r.private { PRIVATE } else { "" } } for r in p.available()]
+}
+/// What to say where there is nothing to choose from.
+pub fn Picker.nothing(p: Picker) -> str {
+    if p.has_failed() { return "" }
+    if p.workspace is .Some(w) { if w.pull is .Some { NO_CHANGED_FILES } else { NO_FILES } } else if p.can_install { INSTALL_HELP } else { NO_REPOS }
+}
+/// What comes of the choice, below everything else.
+pub fn Picker.help(p: Picker) -> str {
+    if p.workspace is .Some(w) { return schedule_help(w) }
+    if p.is_import { "@${p.login}" } else if p.is_empty() { "" } else { CHOOSE_HELP }
+}
+
+// What happens in it.
+
+fn State.files_of(mut s: State, w: Workspace) -> Picker {
+    let p = Picker { workspace: .Some(w.clone()) }
+    p.load(1, mut s.work)
+    p
+}
+fn State.repositories(mut s: State, is_import: bool) -> Picker {
+    let p = Picker { login: s.name(), is_import, recent: s.recent.clone() }
+    p.load(1, mut s.work)
+    p
+}
+/// Lets a repository from the same list be imported, or only chosen.
+fn State.change_picker(mut s: State, is_import: bool) {
+    match move s.dialog.take() {
+        .Some(.Picker(p)) => {
+            p.is_import = is_import
+            s.dialog = .Some(.Picker(p))
+        }
+        .Some(other) => s.dialog = .Some(other)
+        .None => ()
+    }
+}
+
+/// Loads a page in place of whatever is loading. The files come all at once.
+priv fn Picker.load(mut p: Picker, page: u32, mut w: Work) {
+    w.stop(p.waits)
+    p.asked = page
+    p.is_away = false
+    p.error = ""
+    p.waits = .Some(w.start(if p.workspace is .Some(own) { .ListFiles(own.clone()) } else { .ListRepos(page) }))
+}
+
+fn State.on_picker(mut s: State, move p: Picker, move msg: DialogMsg, docs: [library.Entry], now: Now) {
+    match move msg {
+        .Choose(picked) => {
+            let is_free = p.waits is .None
+            p.picked = if is_free { picked } else { Picked { value: p.picked.value, ..picked } }
+            if is_free { p.error = "" }
+        }
+        .More => if p.waits is .None && p.has_more { p.load(p.page + 1, mut s.work) }
+        .Install => p.is_away = true
+        .Submit => if p.waits is .None {
+            if p.has_failed() || p.is_empty() { p.load(1, mut s.work) } else if p.has_files() { return s.open_picked(move p) } else if named(p.available(), p.picked.value) is .Some(source) {
+                if !p.is_import {
+                    s.dialog = .Some(.Picker(p))
+                    return s.go(.Repo(source), docs, now)
+                }
+                p.is_keeping = true
+                p.waits = .Some(s.work.save(.Import { login: s.name(), source, is_fresh: false }))
+            }
+        }
+        _ => ()
+    }
+    s.dialog = .Some(.Picker(p))
+}
+/// Opens the file. A draft with edits is left as it is.
+priv fn State.open_picked(mut s: State, move p: Picker) {
+    let path = p.picked.value.clone()
+    for d in s.drafts { if d.path == path && d.is_dirty { s.work.ask(.Open(d.id.clone())); return s.close() } }
+    if !path.is_empty() && p.workspace is .Some(w) {
+        p.error = ""
+        p.waits = .Some(s.work.start(.OpenFile { workspace: w.clone(), path }))
+    }
+    s.dialog = .Some(.Picker(p))
+}
+
+/// The window has the focus again, perhaps because the person is back from GitHub.
+fn State.come_back(mut s: State) {
+    match move s.dialog.take() {
+        .Some(.Picker(p)) => {
+            if p.is_away { p.load(1, mut s.work) }
+            s.dialog = .Some(.Picker(p))
+        }
+        .Some(other) => s.dialog = .Some(other)
+        .None => ()
+    }
+}
+
+fn State.hear_picker(mut s: State, move p: Picker, move done: Done, docs: [library.Entry], now: Now) {
+    p.waits = .None
+    p.is_keeping = false
+    match move done {
+        .Files(files) => {
+            p.files = move files
+            p.page = p.asked
+        }
+        .Repos(found) => p.add(move found)
+        .Opened(d) => return s.open_read(move d, docs)
+        .Selected(home) => return s.enter(move home, docs, now)
+        .Failed(why) => p.error = why.text()
+        _ => ()
+    }
+    s.dialog = .Some(.Picker(p))
+}
+/// Takes a page of repositories. The first one begins the list anew.
+priv fn Picker.add(mut p: Picker, move found: Repos) {
+    p.page = p.asked
+    p.can_install = found.can_install
+    p.has_more = found.more
+    if p.page == 1 {
+        p.picked.value = ""
+        p.repos = move found.repos
+        return
+    }
+    for r in move found.repos {
+        if p.repos.find_index({ own => own.name == r.name }) is .Some(at) { p.repos[at] = r } else { p.repos.push(r) }
+    }
+}
+/// Opens the draft of a file, with what the file says now, or a new one.
+priv fn State.open_read(mut s: State, move d: library.Document, docs: [library.Entry]) {
+    let path = if d.github_target is .Some(t) { t.path.clone() } else { "" }
+    if draft_at(s.drafts, path) is .Some(id) {
+        for own in docs {
+            if own.document.id != id || own.document.github_source == d.github_source { continue }
+            let document = library.Document { content: d.content.clone(), github_source: d.github_source.clone(), ..own.document.clone() }
+            s.work.ask(.Replace { document, is_edit: false, is_other: true })
+        }
+        s.work.ask(.Open(id))
+    } else { s.work.ask(.Add(d)) }
+    s.close()
+}
+
+pub const MORE_REPOS: str = "More repositories"
+pub const INSTALL: str = "Choose repositories on GitHub"
+pub const INSTALL_PAGE: str = "https://github.com/apps/gt-page/installations/new"
+priv const LOADING_FILES: str = "Loading Markdown files"
+priv const LOADING_REPOS: str = "Loading repositories"
+priv const OPEN_FILE: str = "Open file"
+priv const OPENING: str = "Opening"
+priv const REPOS: str = "Repositories"
+priv const PRIVATE: str = "Private"
+priv const CHOOSE_REPO: str = "Choose repository"
+priv const REFRESH_REPOS: str = "Refresh repositories"
+priv const RESUME_WORKSPACE: str = "Resume workspace"
+priv const CHOOSE_HELP: str = "Choose a repository to set the branch and push schedule."
+priv const ABOUT_IMPORT: str = "Browse every Markdown and MDX file by folder. Edits stay local until you push to a separate branch."
+priv const INSTALL_HELP: str = "To see repositories here, install GT Page on GitHub or ask the repository owner for access."
+priv const NO_REPOS: str = "GitHub returned no repositories for this account. Check your repository access on GitHub."
+priv const NO_FILES: str = "This branch has no Markdown or MDX files."
+priv const NO_CHANGED_FILES: str = "This pull request has no changed Markdown or MDX files."

@@ -21,6 +21,23 @@ pub fn Workspace.drafts(w: Workspace, entries: [library.Entry]) -> Vec<Draft> {
     }
     out
 }
+/// Whether these are the drafts that it has now, which is quicker to say than to make the list.
+fn Workspace.has_drafts(w: Workspace, drafts: [Draft], entries: [library.Entry]) -> bool {
+    let at: u64 = 0
+    for e in entries {
+        let .Some(t) = e.document.github_target else { continue }
+        if !w.is_target(t) { continue }
+        if at == drafts.len() { return false }
+        let own = drafts[at]
+        if own.path != t.path || own.id != e.document.id || own.is_dirty != (e.document.github_dirty == .Some(true)) { return false }
+        at += 1
+    }
+    at == drafts.len()
+}
+/// The drafts with edits that aren't on GitHub.
+fn Workspace.dirty_entries(w: Workspace, entries: [library.Entry]) -> Vec<library.Entry> {
+    [e.clone() for e in entries if e.document.github_dirty == .Some(true) && w.covers(e.document)]
+}
 /// The document with the file at `path`. Its edits and the version that they began with stay, whatever GitHub has by now.
 priv fn draft_at(drafts: [Draft], path: str) -> Option<str> {
     for d in drafts { if d.path == path { break .Some(d.id.clone()) } } else { .None }
@@ -35,8 +52,25 @@ pub fn project_files(w: Workspace) -> Vec<str> needs { host.Net, host.Secrets, S
 /// Opens one of them as a new draft.
 pub fn open_project_file(w: Workspace, path: str) -> library.Document needs { host.Net, host.Secrets, Session, std.sys.Clock, std.sys.Random } fails { Failure } {
     if !w.is_project { fail .BadTarget }
+    open_file(w, path)?
+}
+/// The same for a file of any workspace.
+fn open_file(w: Workspace, path: str) -> library.Document needs { host.Net, host.Secrets, Session, std.sys.Clock, std.sys.Random } fails { Failure } {
     let file = read(w.place(path))?
     let d = private_draft(Place { repo: w.repo.clone(), branch: w.branch.clone(), path: path.clone() }, file.text)?
+    w.attach(move d, path)?
+}
+/// A draft of a file that GitHub doesn't have yet, with this content or none. It says so until it is pushed.
+fn make_file(w: Workspace, path: str, move content: Option<json.Value>) -> library.Document
+    needs { host.Net, host.Secrets, Session, std.sys.Clock, std.sys.Random } fails { Failure } {
+    match try read(w.place(path)) {
+        .Ok(_) => fail .Duplicate
+        .Err(.Missing) => ()
+        .Err(why) => fail why
+    }
+    let d = library.new_document(title_of(path), content ?? library.blank_page())
+    d.import_format = .Some(library.markdown_format(path))
+    d.github_dirty = .Some(true)
     w.attach(move d, path)?
 }
 

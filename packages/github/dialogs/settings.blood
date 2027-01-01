@@ -1,0 +1,157 @@
+/// Choosing what in a repository gets the edits, and how often.
+namespace github
+
+/// js: lower
+@derive(Copy, Eq, Show)
+pub enum TargetKind { New, Existing, Pull }
+/// The kinds in order, with what they are called.
+pub const TARGETS: [(TargetKind, str); 3] = [(.New, "New writing branch"), (.Existing, "Existing branch"), (.Pull, "Pull request")]
+
+pub struct SettingsForm {
+    source: library.Repo
+    /// What is set now, if that is about this repository.
+    current: Option<Workspace>
+    /// What was chosen at first, and what is chosen now.
+    first: TargetKind
+    pub kind: TargetKind
+    /// The writing branch, the name of another branch, and a pull request by its number or address.
+    writing: str
+    branch: str
+    pull: str
+    /// How often edits go to a writing branch and to another one.
+    new_interval: u32
+    existing_interval: u32
+    /// The list of branches, while that is open in place of all this.
+    pub branches: Option<BranchList> = .None
+    waits: Option<u32> = .None
+    /// Whether it waits for what was saved, and not for a list.
+    is_saving: bool = false
+    error: Option<Failure> = .None
+}
+
+/// The settings of a repository as they are, or as people start with one.
+fn State.settings_of(s: State, source: library.Repo) -> SettingsForm {
+    let current: Option<Workspace> = if s.workspace is .Some(w) && w.source.name == source.name { .Some(w.clone()) } else { .None }
+    let f = SettingsForm { source: source.clone(), current, first: .New, kind: .New, writing: s.spare.clone(), branch: source.branch.clone(), pull: "", new_interval: 5, existing_interval: 0 }
+    let .Some(w) = f.current else { return f }
+    if w.pull is .Some(pull) {
+        f.pull = "${pull.number}"
+        f.first = .Pull
+    } else if w.base is .Some {
+        f.writing = w.branch.clone()
+        f.new_interval = w.interval
+    } else {
+        f.branch = w.branch.clone()
+        f.existing_interval = w.interval
+        f.first = .Existing
+    }
+    f.kind = f.first
+    f
+}
+
+/// Whether there is nothing to save, or something is missing.
+priv fn SettingsForm.is_same(f: SettingsForm) -> bool {
+    let name = if f.kind == .New { f.writing.clone() } else { trimmed(f.branch) }
+    if f.kind == .Pull {
+        let text = trimmed(f.pull)
+        let number = if f.current is .Some(w) && w.pull is .Some(pull) { "${pull.number}" } else { "" }
+        return text.is_empty() || (text.strip_prefix("#") ?? text.clone()) == number
+    }
+    name.is_empty() || f.kind == f.first && f.current is .Some(w) && w.branch == name && w.interval == f.interval()
+}
+priv fn SettingsForm.choice(f: SettingsForm) -> Choice {
+    match f.kind {
+        .New => .New { branch: f.writing.clone(), interval: f.new_interval }
+        .Existing => .Existing { branch: trimmed(f.branch), interval: f.existing_interval }
+        .Pull => .Pull(trimmed(f.pull))
+    }
+}
+
+// What it shows.
+
+pub fn SettingsForm.window(f: SettingsForm) -> Window {
+    Window {
+        title: SETTINGS, has_mark: true, subtitle: f.source.name.clone(), size: .Medium, command: SAVE_SETTINGS, labels: [SAVE_SETTINGS, SAVING]
+        working: if f.waits is .Some && f.is_saving { SAVING } else { "" }, is_busy: f.waits is .Some, is_disabled: f.is_same()
+        error: problem_in(f.error), is_invalid: f.error is .Some(.BadPull | .Invalid | .Missing)
+    }
+}
+/// What to say about other branches, once there is one that gets edits.
+pub fn SettingsForm.switch_help(f: SettingsForm) -> str { if f.current is .Some { SWITCH_HELP } else { "" } }
+/// What the field has: the name of a branch or a pull request. A writing branch has no field, only its name.
+pub fn SettingsForm.text(f: SettingsForm) -> str { match f.kind { .New => f.writing.clone(), .Existing => f.branch.clone(), .Pull => f.pull.clone() } }
+/// Where a writing branch comes from.
+pub fn SettingsForm.origin(f: SettingsForm) -> str { "Your first push creates this branch from ${if f.current is .Some(w) && w.base is .Some(base) { base.clone() } else { f.source.branch.clone() }}." }
+/// The pull request that gets the edits now, and its title alone.
+pub fn SettingsForm.active_pull(f: SettingsForm) -> Option<(str, str)> {
+    if f.current is .Some(w) && w.pull is .Some(pull) { .Some(("Current pull request #${pull.number} · ${pull.title}", pull.title.clone())) } else { .None }
+}
+/// How often the edits are pushed, out of [[INTERVALS]].
+pub fn SettingsForm.interval(f: SettingsForm) -> u32 { if f.kind == .New { f.new_interval } else { f.existing_interval } }
+pub fn SettingsForm.push_help(f: SettingsForm) -> str { if f.source.private { PUSH_HELP } else { PUBLIC_HELP } }
+/// Whether the list of branches is on its way.
+pub fn SettingsForm.is_browsing(f: SettingsForm) -> bool { f.waits is .Some && !f.is_saving }
+
+// What happens in it.
+
+fn State.on_settings(mut s: State, move f: SettingsForm, move msg: DialogMsg) {
+    if f.branches is .Some { f.on_list(move msg, mut s.work) } else if f.waits is .None {
+        match move msg {
+            .Kind(kind) => {
+                f.error = .None
+                f.kind = kind
+            }
+            .Schedule(minutes) => if is_interval(minutes) {
+                f.error = .None
+                if f.kind == .New { f.new_interval = minutes } else { f.existing_interval = minutes }
+            }
+            .Type(text) => if f.kind == .Pull {
+                f.error = .None
+                f.pull = text
+            } else if f.kind == .Existing { f.name_branch(text) }
+            .Browse => {
+                f.error = .None
+                f.is_saving = false
+                f.waits = .Some(s.work.start(.ListBranches { repo: f.source.name.clone(), page: 1 }))
+            }
+            .Submit => if !f.is_same() {
+                f.error = .None
+                f.is_saving = true
+                f.waits = .Some(s.work.start(.Decide { login: s.name(), source: f.source.clone(), choice: f.choice() }))
+            }
+            _ => ()
+        }
+    }
+    s.dialog = .Some(.Settings(f))
+}
+/// Another branch never gets edits on its own because the one before did.
+fn SettingsForm.name_branch(mut f: SettingsForm, text: str) {
+    f.error = .None
+    if trimmed(text) != trimmed(f.branch) { f.existing_interval = 0 }
+    f.branch = text.clone()
+}
+
+fn State.hear_settings(mut s: State, move f: SettingsForm, move done: Done, docs: [library.Entry], now: Now) {
+    f.waits = .None
+    match move done {
+        .Branches(found) => f.add_branches(move found)
+        .Decided(w) => f.waits = .Some(s.work.save(.Select(w)))
+        .Selected(home) => return s.enter(move home, docs, now)
+        .Failed(why) => if f.branches is .Some { f.fail_list(why) } else { f.error = .Some(why) }
+        _ => ()
+    }
+    s.dialog = .Some(.Settings(f))
+}
+
+pub const CHANGE_REPO: str = "Change repository"
+pub const TARGET: str = "Target"
+pub const PULL_FIELD: str = "Pull request URL or number"
+pub const PULL_HELP: str = "GT Page keeps edits on this device until you make a manual push. Pushing may run GitHub checks."
+pub const BRANCH_NAME: str = "Branch name"
+pub const PUSH_CHANGES: str = "Push changes"
+pub const LOADING: str = "Loading"
+priv const SWITCH_HELP: str = "When you switch branches, unpushed edits stay on this device with their original branch."
+priv const PUSH_HELP: str = "Each push includes your edited files on this branch and may run GitHub checks."
+priv const PUBLIC_HELP: str = "This repository is public. Each push publishes your edits and may run GitHub checks."
+priv const SAVE_SETTINGS: str = "Save settings"
+priv const SAVING: str = "Saving"

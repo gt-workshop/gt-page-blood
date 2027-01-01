@@ -1,0 +1,92 @@
+/// Pushing edits to the workspace, every few minutes or after a review.
+namespace github
+
+priv const PUSH_TIMER: str = "github push"
+/// The message of a commit that nobody wrote one for.
+priv const OWN_MESSAGE: str = "Save writing from GT Page"
+
+struct Sync {
+    /// The job that prepares or sends a push.
+    waits: Option<u32> = .None
+    /// What went wrong with the last one.
+    error: str = ""
+    /// When the last commit was pushed, as people read it.
+    last: str = ""
+}
+
+/// Whether there are edits to push.
+fn State.is_pending(s: State) -> bool { s.drafts.any({ d => d.is_dirty }) }
+
+/// Takes another workspace, or what has changed in the same one. Its edits are pushed every few minutes from now on, if it
+/// says so.
+fn State.set_workspace(mut s: State, move next: Option<Workspace>) {
+    s.workspace = move next
+    s.set_push_timer()
+}
+priv fn State.set_push_timer(mut s: State) {
+    let minutes = if s.workspace is .Some(w) && w.pull is .None { w.interval } else { 0 }
+    s.work.ask(if minutes == 0 { .Forget(PUSH_TIMER) } else { .After { name: PUSH_TIMER, ms: minutes * 60000, msg: .Due(.Push) } })
+}
+
+/// Takes and saves what a push has changed in the workspace. GitHub has the commit whether that works or not, so a failure
+/// must not look as if the edits had to be pushed again.
+priv fn State.keep_workspace(mut s: State, move next: Workspace) {
+    let _ = s.work.save(.Save(next.clone()))
+    s.set_workspace(.Some(next))
+}
+
+/// Pushes what there is, without a review. The time between two pushes is the same, whatever someone does meanwhile, and
+/// nothing is pushed early when the app closes or the workspace changes.
+fn State.push_on_its_own(mut s: State, docs: [library.Entry], now: Now) {
+    s.set_push_timer()
+    let .Some(w) = s.workspace.clone() else { return }
+    let is_busy = s.is_pushing() || s.action is .Some || now.is_asking
+    if is_busy || !s.is_pending() || w.pull is .Some || w.interval == 0 { return }
+    s.sync.error = ""
+    s.sync.waits = .Some(s.work.start(.Prepare { drafts: w.dirty_entries(docs), workspace: w, has_lines: false }))
+}
+
+/// Pushes edits that someone has reviewed.
+fn State.push_reviewed(mut s: State, move edits: Vec<Edit>, message: str) -> u32 fails { Failure } {
+    let .Some(w) = s.workspace.clone() else { fail .BadTarget }
+    if s.is_pushing() { fail .BadTarget }
+    s.sync.error = ""
+    let turn = s.work.start(.Push { workspace: w, edits, message: message.clone(), is_automatic: false })
+    s.sync.waits = .Some(turn)
+    turn
+}
+
+fn State.hear_push(mut s: State, done: Done, docs: [library.Entry]) {
+    s.sync.waits = .None
+    let .Some(w) = s.workspace.clone() else { return }
+    match done {
+        .Prepared { edits, .. } => {
+            s.acknowledge(edits.undone, docs)
+            if edits.list.is_empty() { return }
+            s.sync.waits = .Some(s.work.start(.Push { workspace: w, edits: edits.list.clone(), message: OWN_MESSAGE, is_automatic: true }))
+        }
+        .Pushed { commit, time, edits } => {
+            s.acknowledge(edits, docs)
+            if w.base is .Some { s.keep_workspace(Workspace { base: .None, ..w }) }
+            if !commit.is_empty() { s.sync.last = time.clone() }
+        }
+        .Failed(why) => s.sync.error = why.text()
+        _ => ()
+    }
+}
+
+/// Marks what GitHub has by now in the drafts, unless one begins with another version since then.
+priv fn State.acknowledge(mut s: State, edits: [Edit], docs: [library.Entry]) {
+    for e in edits {
+        for own in docs {
+            if own.document.id != e.id || own.document.github_source != e.original { continue }
+            let d = if own.is_whole { own.document.clone() } else { library.Document { content: e.content.clone(), ..own.document.clone() } }
+            s.work.ask(.Replace { document: e.settle(move d), is_edit: false, is_other: false })
+        }
+    }
+}
+
+/// An imported repository has a pull request now.
+fn State.publish(mut s: State, number: u32) {
+    if s.workspace.clone() is .Some(w) && w.is_project { s.keep_workspace(Workspace { base: .None, published: .Some(number), ..w }) }
+}
