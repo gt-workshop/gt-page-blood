@@ -7,55 +7,78 @@ priv const MARKS: str = " _-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$"
 /// Compares two names or paths: `page 2` comes before `page 10`, and accents and capitals only matter between names
 /// that are otherwise the same.
 pub fn compare(a: str, b: str) -> std.Ordering {
-    let x = apart(a)
-    let y = apart(b)
-    let i: u64 = 0
-    let j: u64 = 0
-    let by_accent: std.Ordering = .Equal
-    let by_capital: std.Ordering = .Equal
-    while i < x.len() && j < y.len() {
-        let c = chars.at(x, i)
-        let d = chars.at(y, j)
-        if is_number(c) && is_number(d) {
-            let by_value = compare_numbers(x, mut i, y, mut j)
-            if by_value != .Equal { return by_value }
-            continue
-        }
-        let by_letter = rank(c).cmp(rank(d))
-        if by_letter != .Equal { return by_letter }
-        if by_capital == .Equal && c != d { by_capital = if chars.is_upper(c) { .Greater } else { .Less } }
-        i += chars.width(c)
-        j += chars.width(d)
-        let accents = x[i..chars.skip(x, i, { m => chars.is_mark(m) })].clone()
-        let others = y[j..chars.skip(y, j, { m => chars.is_mark(m) })].clone()
-        if by_accent == .Equal { by_accent = accents.cmp(others) }
-        i += accents.len()
-        j += others.len()
-    }
-    if i < x.len() { return .Greater }
-    if j < y.len() { return .Less }
-    if by_accent != .Equal { by_accent } else { by_capital }
+    // Long lists are sorted by this. Their names often begin alike, and few of them have accents.
+    let start = shared_start(a, b)
+    if compare_from(a, b, start, false) is .Some(order) { return order }
+    compare_from(chars.decomposed(a[start..a.len()].clone()), chars.decomposed(b[start..b.len()].clone()), 0, true) ?? .Equal
 }
 
-/// The text with its accents as characters of their own.
-priv fn apart(text: str) -> str { if text.is_ascii() { text.clone() } else { chars.decomposed(text) } }
+/// How far two names are the same, as far as that says nothing about their order: a number counts as a whole, and so
+/// does a letter with its accents.
+priv fn shared_start(a: str, b: str) -> u64 {
+    let end = std.num.min(a.len(), b.len())
+    let i: u64 = 0
+    while i < end && a.byte(i) == b.byte(i) && a.byte(i) < 128 { i += 1 }
+    if i > 0 && (i < a.len() && a.byte(i) >= 128 || i < b.len() && b.byte(i) >= 128) { i -= 1 }
+    while i > 0 && is_number(a.byte(i - 1).to_u32()) { i -= 1 }
+    i
+}
+
+/// Compares what two names have from `start` on. Unless their accents are characters of their own, it gives up at the
+/// first letter that could have one.
+priv fn compare_from(x: str, y: str, start: u64, is_apart: bool) -> Option<std.Ordering> {
+    let i = start
+    let j = start
+    let by_accent: std.Ordering = .Equal
+    let by_capital: std.Ordering = .Equal
+    loop {
+        let c = chars.at(x, i)
+        let d = chars.at(y, j)
+        if !is_apart && (c >= 128 && c != chars.END || d >= 128 && d != chars.END) { return .None }
+        if c == chars.END || d == chars.END {
+            return .Some(if c != d { if d == chars.END { .Greater } else { .Less } } else if by_accent != .Equal { by_accent } else { by_capital })
+        }
+        if is_number(c) && is_number(d) {
+            let (from, other) = (after_zeros(x, i), after_zeros(y, j))
+            i = after_number(x, from)
+            j = after_number(y, other)
+            if i - from != j - other { return .Some((i - from).cmp(j - other)) }
+            for k in from..i { if x.byte(k) != y.byte(k - from + other) { return .Some(x.byte(k).cmp(y.byte(k - from + other))) } }
+            continue
+        }
+        if c != d {
+            let by_letter = rank(c).cmp(rank(d))
+            if by_letter != .Equal { return .Some(by_letter) }
+            if by_capital == .Equal { by_capital = if chars.is_upper(c) { .Greater } else { .Less } }
+        }
+        i += chars.width(c)
+        j += chars.width(d)
+        if is_apart {
+            let (from, other) = (i, j)
+            i = chars.skip(x, from, { m => chars.is_mark(m) })
+            j = chars.skip(y, other, { m => chars.is_mark(m) })
+            if by_accent == .Equal { by_accent = x[from..i].cmp(y[other..j]) }
+        }
+    }
+}
 
 priv fn is_number(c: u32) -> bool { c >= '0' && c <= '9' }
-
-/// Compares two whole numbers by their value, and steps past them.
-priv fn compare_numbers(x: str, mut i: u64, y: str, mut j: u64) -> std.Ordering {
-    let from = chars.skip(x, i, { c => c == '0' })
-    let other = chars.skip(y, j, { c => c == '0' })
-    i = chars.skip(x, from, { c => is_number(c) })
-    j = chars.skip(y, other, { c => is_number(c) })
-    let by_length = (i - from).cmp(j - other)
-    if by_length != .Equal { by_length } else { x[from..i].cmp(y[other..j]) }
+priv fn after_zeros(text: str, at: u64) -> u64 {
+    let i = at
+    while chars.at(text, i) == '0' { i += 1 }
+    i
+}
+priv fn after_number(text: str, at: u64) -> u64 {
+    let i = at
+    while is_number(chars.at(text, i)) { i += 1 }
+    i
 }
 
 /// Where a character comes among others.
 priv fn rank(c: u32) -> u32 {
-    if c < 128 && !is_number(c) && !chars.is_letter(c) { return mark_rank(c) }
+    if c >= 'a' && c <= 'z' { return 400 + c }
     if is_number(c) { return 200 + c }
+    if c < 128 && !chars.is_letter(c) { return mark_rank(c) }
     let small = if chars.is_upper(c) { chars.at(chars.lower(std.text.from_scalar(c)), 0) } else { c }
     400 + small
 }
