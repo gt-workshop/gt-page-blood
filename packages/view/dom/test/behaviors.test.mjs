@@ -4,7 +4,7 @@ import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
-import { after, test } from 'node:test';
+import { after, test as once } from 'node:test';
 import { build, root } from './build.mjs';
 
 const { chromium } = createRequire(join(root, 'apps/desktop/package.json'))(
@@ -55,6 +55,16 @@ const line = (depth, tag, more = {}) => ({
   ...more,
 });
 const id = (name) => ({ key: name, given: [['id', name]] });
+
+let keeps = false;
+/** Plays twice: with ordinary elements, and with all that have a key as ones that are kept. */
+function test(name, play) {
+  for (const kept of [false, true])
+    once(kept ? `${name}, in elements that are kept` : name, () => {
+      keeps = kept;
+      return play();
+    });
+}
 const LOG = line(0, 'p', id('log'));
 
 async function open() {
@@ -65,7 +75,11 @@ async function open() {
   page.on('pageerror', (error) => errors.push(error.message));
   await page.goto(`http://localhost:${server.address().port}/`);
   await page.waitForFunction(() => window.show);
-  const show = (lines) => page.evaluate((all) => window.show(all), lines);
+  const show = (lines) =>
+    page.evaluate(
+      (all) => window.show(all),
+      lines.map((own) => ({ ...own, kept: keeps && own.key !== '' }))
+    );
   const focused = () => page.evaluate(() => document.activeElement?.id);
   const log = () => page.locator('#log').textContent();
   const end = async () => {
