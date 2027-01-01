@@ -1,0 +1,189 @@
+/// Writing imports and exports without what is only there for types.
+namespace script.types
+
+/// Writes the part of an import or an export that can have types in it, and says whether it did. What follows, such as
+/// `from "a"`, is like other code.
+priv fn write_module(mut w: Writer) -> bool fails { Error } {
+    if current(w) == .Import { return write_import(mut w)? }
+    if current(w) != .Export { return false }
+    match kind_at(w, w.at + 1) {
+        .Equals => replace(mut w, "module.exports")?
+        .Import => {
+            if !is_type_import_equals(w, w.at + 1) { return false }
+            leave_out(mut w)?
+            remove_up_to(mut w, w.at + 8)?
+        }
+        .Default => {
+            if !exports_type(w)? { return false }
+            leave_out(mut w)?
+            remove_up_to(mut w, w.at + 2)?
+        }
+        .BraceL => write_exports(mut w)?
+        .Name => {
+            if word_at(w, w.at + 1) != .Type { return false }
+            remove_exported_types(mut w)?
+        }
+        _ => return false
+    }
+    true
+}
+
+// Imports.
+
+priv fn write_import(mut w: Writer) -> bool fails { Error } {
+    let then = kind_at(w, w.at + 1)
+    if then == .Name && kind_at(w, w.at + 2) == .Equals {
+        if !w.names.used.contains(text_at(w, w.at + 1)) { remove_import_equals(mut w)? } else { replace(mut w, "const")? }
+        return true
+    }
+    if is_type_import_equals(w, w.at) {
+        leave_out(mut w)?
+        // Sucrase takes `require("a")` for granted here.
+        remove_up_to(mut w, w.at + 7)?
+        return true
+    }
+    if then == .ParenL { return false }
+    let (start, length) = (w.at, w.out.len())
+    if write_bindings(mut w)? { return true }
+    // Nothing is left of it, so it goes as a whole.
+    w.at = start
+    w.out = w.out[0..length].clone()
+    while current(w) != .Text { remove(mut w)? }
+    remove(mut w)?
+    remove_attributes(mut w)?
+    if current(w) == .Semicolon { remove(mut w)? }
+    true
+}
+/// Whether `import type a = ..` starts at the token `i`.
+priv fn is_type_import_equals(w: Writer, i: u64) -> bool {
+    word_at(w, i + 1) == .Type && kind_at(w, i + 2) == .Name && kind_at(w, i + 3) == .Equals
+}
+/// `import a = require("b")` or `import a = b.c`
+priv fn remove_import_equals(mut w: Writer) -> () fails { Error } {
+    leave_out(mut w)?
+    remove_up_to(mut w, w.at + 3)?
+    if current(w) == .ParenL { return remove_up_to(mut w, w.at + 3)? }
+    while current(w) == .Dot { remove_up_to(mut w, w.at + 2)? }
+}
+
+/// Writes the names that an import brings, and says whether the program needs it at all.
+priv fn write_bindings(mut w: Writer) -> bool fails { Error } {
+    copy(mut w)?
+    if word_at(w, w.at) == .Type && kind_at(w, w.at + 1) != .Comma && word_at(w, w.at + 1) != .From { return false }
+    if current(w) == .Text {
+        copy(mut w)?
+        return true
+    }
+    if word_at(w, w.at) == .Module && word_at(w, w.at + 2) == .From { copy(mut w)? }
+    let is_needed = false
+    // The comma after the first name is only written when something follows.
+    let comma = ""
+    if current(w) == .Name {
+        is_needed = w.names.used.contains(text_at(w, w.at))
+        if is_needed { copy(mut w)? } else { remove(mut w)? }
+        if current(w) == .Comma {
+            remove(mut w)?
+            if is_needed { comma = "," }
+        }
+    }
+    if current(w) == .Star {
+        let _ = token_at(w, w.at + 2)?
+        if !w.names.used.contains(text_at(w, w.at + 2)) {
+            remove_up_to(mut w, w.at + 3)?
+            return is_needed
+        }
+        w.out.push(comma)
+        copy(mut w)?
+        copy_mark(mut w, .Name)?
+        copy_mark(mut w, .Name)?
+        return true
+    }
+    if current(w) != .BraceL { return is_needed }
+    w.out.push(comma)
+    copy(mut w)?
+    while current(w) != .BraceR {
+        let names = names_at(w, w.at)?
+        let is_kept = !names.is_type && w.names.used.contains(text_at(w, names.end - 1))
+        if is_kept { is_needed = true }
+        write_names(mut w, names, is_kept)?
+    }
+    copy(mut w)?
+    is_needed
+}
+
+/// The names between two commas: `a`, `type a`, `a as b` or `type a as b`. Their number says which of these it is.
+@derive(Copy)
+priv struct NamesInRow { end: u64, is_type: bool }
+priv fn names_at(w: Writer, first: u64) -> NamesInRow fails { Error } {
+    for count: u64 in 1..5 {
+        let _ = token_at(w, first + count)?
+        if kind_at(w, first + count) is .BraceR | .Comma {
+            return NamesInRow { end: first + count, is_type: count % 2 == 0 }
+        }
+    }
+    fail .Wrong
+}
+/// Writes or removes names, with the comma after them.
+priv fn write_names(mut w: Writer, names: NamesInRow, is_kept: bool) -> () fails { Error } {
+    let end = if kind_at(w, names.end) == .Comma { names.end + 1 } else { names.end }
+    if !is_kept { return remove_up_to(mut w, end)? }
+    while w.at < end { copy(mut w)? }
+}
+/// `with { type: "json" }` after the name of a module
+priv fn remove_attributes(mut w: Writer) -> () fails { Error } {
+    if current(w) != .With && word_at(w, w.at) != .Assert || kind_at(w, w.at + 1) != .BraceL { return }
+    remove_up_to(mut w, w.at + 2)?
+    let open: u64 = 0
+    while current(w) != .BraceR || open > 0 {
+        if current(w) == .BraceL { open += 1 } else if current(w) == .BraceR { open -= 1 }
+        remove(mut w)?
+    }
+    remove(mut w)?
+}
+
+// Exports.
+
+/// Whether `export default a` gives others something that is only a type here.
+priv fn exports_type(w: Writer) -> bool fails { Error } {
+    let .Some(end) = w.tokens[w.at].until else { fail .Wrong }
+    let count = end - w.at
+    if count != 3 && (count != 4 || kind_at(w, end - 1) != .Semicolon) { return false }
+    kind_at(w, w.at + 2) == .Name && w.names.type_only.contains(text_at(w, w.at + 2))
+}
+
+/// Writes `export { a, type b }`, which can have a `from "c"` after it.
+priv fn write_exports(mut w: Writer) -> () fails { Error } {
+    copy(mut w)?
+    copy(mut w)?
+    let close = w.at
+    while token_at(w, close)?.kind != .BraceR { close += 1 }
+    let is_from = word_at(w, close + 1) == .From && kind_at(w, close + 2) == .Text
+    let has_values = false
+    while current(w) != .BraceR {
+        let names = names_at(w, w.at)?
+        let is_kept = !names.is_type && (is_from || !w.names.type_only.contains(text_at(w, w.at)))
+        if is_kept { has_values = true }
+        write_names(mut w, names, is_kept)?
+    }
+    copy(mut w)?
+    if !is_from || has_values { return }
+    remove_up_to(mut w, w.at + 2)?
+    remove_attributes(mut w)?
+}
+
+/// `export type { a }`, `export type * from "b"` and `export type * as a from "b"`. A declaration, `export type T = U`,
+/// loses its first words here and the others as types.
+priv fn remove_exported_types(mut w: Writer) -> () fails { Error } {
+    leave_out(mut w)?
+    remove(mut w)?
+    if current(w) == .BraceL {
+        while current(w) != .BraceR { remove(mut w)? }
+        remove(mut w)?
+    } else {
+        remove(mut w)?
+        if current(w) == .As { remove_up_to(mut w, w.at + 2)? }
+    }
+    if word_at(w, w.at) != .From || kind_at(w, w.at + 1) != .Text { return }
+    remove_up_to(mut w, w.at + 2)?
+    remove_attributes(mut w)?
+}

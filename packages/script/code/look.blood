@@ -25,9 +25,11 @@ priv fn look_at(mut p: Plan, t: script.syntax.Tree, mut names: script.machine.Na
                 look_at(mut p, t, mut names, template)
                 node = tag
             }
-            .Call { callee, arguments, .. } => {
+            .Call { callee, arguments, optional } => {
                 look_at_all(mut p, t, mut names, arguments)
-                if t.nodes[callee] is .Name(name) && name == "eval" { look_from_eval(mut p, node, t.start(node)) }
+                if !optional && t.nodes[without_parens(t, callee)] is .Name(name) && name == "eval" {
+                    look_from_eval(mut p, node, t.start(node))
+                }
                 if t.nodes[callee] is .Super {
                     refer(mut p, NO_NODE, script.machine.NEW_TARGET, t.start(node), .Read)
                 }
@@ -200,9 +202,11 @@ priv fn look_at_target(mut p: Plan, t: script.syntax.Tree, mut names: script.mac
 @derive(Copy)
 priv struct Outside { function: u32, open: u64 }
 /// Goes into a function.
-priv fn enter_function(mut p: Plan, is_arrow: bool) -> Outside {
+priv fn enter_function(mut p: Plan, shape: script.syntax.FunctionShape) -> Outside {
     let outside = Outside { function: p.function, open: p.scopes[p.scope.to_u64()].open.len() }
-    p.functions.push(FunctionPlan { parent: p.function, is_arrow })
+    p.functions.push(FunctionPlan {
+        parent: p.function, is_arrow: shape == .Arrow, inside: if shape == .Method { .Method } else { .Function }
+    })
     p.function = (p.functions.len() - 1).to_u32()
     outside
 }
@@ -222,7 +226,7 @@ priv fn look_at_function(
         refer(mut p, name, key, at, .Declare)
         p.scopes[p.scope.to_u64()].declared.push(node)
     }
-    let outside = enter_function(mut p, f.shape == .Arrow)
+    let outside = enter_function(mut p, f.shape)
     p.function_of[node] = p.function + 1
     let _ = enter(mut p, .Own)
     if !f.is_declaration && f.name is .Some(name) {
@@ -268,7 +272,12 @@ priv fn look_at_class(
         if find_variable(p, p.scope.to_u64(), key) == NONE { let _ = declare(mut p, key, .Private, 0) }
     }
     look_at_maybe(mut p, t, mut names, c.parent)
-    for member in c.members { look_at_member(mut p, t, mut names, member) }
+    for member in c.members {
+        look_at_member(mut p, t, mut names, member)
+        if c.parent is .Some && t.nodes[member] is .Method { value, kind: .Constructor, .. } {
+            p.functions[p.function_of[value].to_u64() - 1].inside = .Constructor
+        }
+    }
     // What a class sets up for each object is a function of its own, and so is what it sets up once for itself.
     let for_objects = look_at_fields(mut p, t, mut names, node, c, false)
     p.function_of[node] = for_objects + 1
@@ -304,7 +313,7 @@ priv fn keep_for_objects(mut p: Plan, member: u64) -> () {
 priv fn look_at_fields(
     mut p: Plan, t: script.syntax.Tree, mut names: script.machine.Names, node: u64, c: script.syntax.Class, statics: bool
 ) -> u32 {
-    let outside = enter_function(mut p, false)
+    let outside = enter_function(mut p, .Method)
     let function = p.function
     let _ = enter(mut p, .Function)
     for member in c.members {
