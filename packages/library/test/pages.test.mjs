@@ -4,7 +4,6 @@ import { test } from 'node:test';
 import { createIntegrations } from '../../../apps/page/src/library/integrations.ts';
 import { readMarkdownFile } from '../../../apps/page/src/library/documents.ts';
 import { both } from './both.mjs';
-import { library } from './program.mjs';
 import { chance, pick, seed, some } from './random.mjs';
 
 const [ask, askNatively] = await both(
@@ -56,7 +55,7 @@ fn read(name: str, text: str, unreadable: Vec<Vec<str>>) -> Option<library.Docum
     .Some(library.Document { id: "", title: name.clone(), import_format: .Some(format), content: library.blank_page(), created_at: 0.0, updated_at: 0.0 })
 }
 `,
-  library
+  ['library']
 );
 
 const registry = createIntegrations();
