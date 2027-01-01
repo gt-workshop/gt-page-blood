@@ -1,9 +1,9 @@
 /** The built website as a visitor gets it. */
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { root } from '../build/folders.ts';
+import { dist, root } from '../build/folders.ts';
 import { linked, visit } from './visit.ts';
 
 const { get, read: html } = await visit('page');
@@ -78,6 +78,30 @@ test('the editor loads nothing for the colors of code before there is some', asy
   assert.match(grammar.headers.get('cache-control')!, /immutable/);
   assert.ok(Object.keys((await grammar.json()) as object).length);
   assert.match(await (await get(`${folder}/LICENSE`)).text(), /shikijs\/shiki/);
+});
+
+/** All scripts of a built website, the ones that load later too. */
+const scriptsOf = (site: string) => {
+  const folder = join(dist, site, 'static/assets');
+  return readdirSync(folder)
+    .filter((name) => name.endsWith('.js'))
+    .map((name) => readFileSync(join(folder, name), 'utf8'))
+    .join('\n');
+};
+
+test('the website has nothing of the accounts that only the app has', () => {
+  const [app, website] = [scriptsOf('app'), scriptsOf('page')];
+  for (const text of [
+    'https://github.com/login/device',
+    'Reconnect GitHub in the Library.',
+    'Review and push',
+    'https://auth.openai.com',
+    'https://api.openai.com',
+    'https://mcp.pangram.com',
+  ]) {
+    assert.ok(app.includes(text), `the app has “${text}”`);
+    assert.ok(!website.includes(text), `the website has no “${text}”`);
+  }
 });
 
 test('a page can be drawn after one request', async () => {

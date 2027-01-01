@@ -1,0 +1,64 @@
+/// Transitions: what starts to change slowly when an element gets another look, and where that is at each moment.
+namespace styles
+
+/// A value on its way, of an element or of a part of one.
+@derive(Eq, Show)
+struct Run {
+    part: Part
+    what: Moving
+    from: Level
+    to: Level
+    /// When it begins and how long it takes, in milliseconds.
+    begin: f64
+    ms: f64
+    ease: Ease
+    /// Where the value comes from when this is a way back, and how much of the whole way that is. Somebody who leaves a
+    /// button before it has lit up doesn't have to wait as long as for all of it.
+    back: Level
+    share: f64 = 1.0
+}
+/// How much of it is done, from 0 to 1.
+fn Run.done(r: Run, time: f64) -> f64 { r.ease.after(std.num.clamp((time - r.begin) / r.ms, 0.0, 1.0)) }
+fn Run.level(r: Run, time: f64) -> Level { r.from.toward(r.to, r.done(time)) }
+fn Run.is_over(r: Run, time: f64) -> bool { time >= r.begin + r.ms }
+
+/// All that is on its way in an element from now on. `was` is how it has looked until now, and `running` what was on its
+/// way in there.
+fn runs_to(was: Look, running: [Run], goal: Look, time: f64) -> Vec<Run> {
+    let out = part_runs_to(.Whole, was, goal.start, goal.style, running, time)
+    // Nothing of what nobody can see any more has to change.
+    if !is_shown(goal.style) && !out.any({ r => r.what is .Display }) { return [] }
+    for one in goal.parts { out.append_move(move part_runs_to(one.part, was, one.start, one.style, running, time)) }
+    out
+}
+priv fn is_shown(s: Style) -> bool { !(s.frame.display is .None) }
+
+/// The same for a part. What nobody could see until now starts as the stylesheet says for that, or is there at once.
+priv fn part_runs_to(part: Part, was: Look, start: Option<Style>, goal: Style, running: [Run], time: f64) -> Vec<Run> {
+    let before: Option<view Style> = if !is_shown(was.style) { .None } else if part is .Whole { .Some(was.style) } else { was.part(part) }
+    let seen: Option<view Style> = if before is .Some(s) && is_shown(s) { .Some(s) } else { .None }
+    let .Some(from) = seen else {
+        let .Some(first) = start else { return [] }
+        return changes(part, first, [], goal, time)
+    }
+    changes(part, from, running, goal, time)
+}
+priv fn changes(part: Part, from: Style, running: [Run], goal: Style, time: f64) -> Vec<Run> {
+    let out: Vec<Run> = []
+    for t in goal.paint.transitions {
+        let (now, to) = (from.level(t.what), goal.level(t.what))
+        let old = running.find_index({ r => r.part == part && r.what == t.what })
+        if old is .Some(i) && running[i].to == to { out.push(running[i].clone()); continue }
+        if now == to || t.ms + t.delay <= 0.0 { continue }
+        let run = Run { part, what: t.what, from: now, to, begin: time + t.delay, ms: t.ms, ease: t.ease, back: now }
+        if old is .Some(i) && running[i].back == to { run.turn_back(running[i], time) }
+        out.push(move run)
+    }
+    if is_shown(goal) || out.any({ r => r.what is .Display }) { out } else { [] }
+}
+/// A way back takes as long as the way until here did.
+priv fn Run.turn_back(mut r: Run, old: Run, time: f64) {
+    r.share = std.num.clamp(std.f64.abs(old.done(time) * old.share + 1.0 - old.share), 0.0, 1.0)
+    r.ms *= r.share
+    r.back = old.to
+}

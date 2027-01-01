@@ -1,5 +1,5 @@
-// Writes emoji_table.blood: which characters are emoji, and which of them are shown in color when nothing else is asked
-// for. It reads the data file of the Unicode version that the Node running it has:
+// Writes emoji_table.blood: which characters are emoji, which of them are shown in color when nothing else is asked for,
+// and which can have a skin color. It reads the data file of the Unicode version that the Node running it has:
 //
 //   node packages/lines/native/scripts/emoji.mjs          from unicode.org
 //   node packages/lines/native/scripts/emoji.mjs ~/ucd    from a folder that has the file
@@ -52,5 +52,8 @@ ${list('EMOJI', runs('Emoji'))}
 
 /// Those that are shown in color when nothing else is asked for, and those that can have a skin color.
 ${list('COLORED', runs('Emoji_Presentation', 'Emoji_Modifier_Base'))}
+
+/// Only those that can have a skin color.
+${list('SKINNED', runs('Emoji_Modifier_Base'))}
 `
 );
