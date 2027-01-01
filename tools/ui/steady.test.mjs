@@ -14,9 +14,15 @@ test('what a processor draws the plain way is what the shaders make of it', (t) 
   const source = fileURLToPath(new URL('steady.c', import.meta.url));
   const program = join(dir, 'program');
   const warnings = ['-Wall', '-Wextra', '-Werror'];
+  // A number that doesn't fit ends the program. An ARM processor makes 0 of a negative one, and Intel's four billion.
+  const fits = [
+    '-fsanitize=float-cast-overflow',
+    '-fsanitize-trap=float-cast-overflow',
+  ];
   const ui = uiIn(dir);
   execFileSync('clang', [
-    ...['-std=c23', '-O1', ...warnings, '-I', join(ui, 'linux'), '-I', ui],
+    ...['-std=c23', '-O1', ...warnings, ...fits],
+    ...['-I', join(ui, 'linux'), '-I', ui],
     ...[source, '-lm', '-o', program],
   ]);
   const lines = execFileSync(program, { encoding: 'utf8' }).trim().split('\n');
