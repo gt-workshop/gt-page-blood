@@ -33,11 +33,14 @@ function noise(c, width, height, isPhoto) {
   const block = c.pick([1, 1, 2, 5]);
   const across = Math.ceil(width / block);
   const tint = [c.below(60), c.below(60), c.below(60)];
-  const colors = Array.from({ length: across * Math.ceil(height / block) }, (_, i) => {
-    if (!isPhoto) return [c.below(256), c.below(256), c.below(256)];
-    const light = c.below(196);
-    return tint.map((by) => light + Math.round((by * (i % across)) / across));
-  });
+  const colors = Array.from(
+    { length: across * Math.ceil(height / block) },
+    (_, i) => {
+      if (!isPhoto) return [c.below(256), c.below(256), c.below(256)];
+      const light = c.below(196);
+      return tint.map((by) => light + Math.round((by * (i % across)) / across));
+    }
+  );
   const shines = c.below(3) === 0;
   const alphas = colors.map(() => (shines ? c.below(256) : 255));
   const pixels = Buffer.alloc(width * height * 4);
@@ -60,7 +63,8 @@ const convert = (page, address, format) =>
       [canvas.width, canvas.height] = [image.naturalWidth, image.naturalHeight];
       const context = canvas.getContext('2d');
       context.fillStyle = 'white';
-      if (format === 'jpeg') context.fillRect(0, 0, canvas.width, canvas.height);
+      if (format === 'jpeg')
+        context.fillRect(0, 0, canvas.width, canvas.height);
       context.drawImage(image, 0, 0);
       return canvas.toDataURL(`image/${format}`, 0.9);
     },
@@ -72,9 +76,7 @@ function onWhite(pixels) {
   const out = Buffer.from(pixels);
   for (let i = 0; i < out.length; i += 4)
     for (let c = 0; c < 3; c++)
-      out[i + c] = Math.round(
-        255 + ((out[i + c] - 255) * pixels[i + 3]) / 255
-      );
+      out[i + c] = Math.round(255 + ((out[i + c] - 255) * pixels[i + 3]) / 255);
   return out;
 }
 
@@ -92,14 +94,23 @@ test('pictures look as in Chrome', { timeout: 300_000 }, async () => {
     for (let i = 0; i < 40 * TIMES; i++) {
       const own = (seed + i * 7919) >>> 0;
       const c = new Chance(own);
-      const size = [1 + c.below(c.pick([60, 1500, 3000])), 1 + c.below(c.pick([60, 900]))];
+      const size = [
+        1 + c.below(c.pick([60, 1500, 3000])),
+        1 + c.below(c.pick([60, 900])),
+      ];
       const format = c.pick(['png', 'png', 'jpeg', 'webp']);
       const png = `data:image/png;base64,${encode(noise(c, ...size, format === 'jpeg')).toString('base64')}`;
       await page.setContent('<body style="margin: 0; background: white">');
       const address = format === 'png' ? png : await convert(page, png, format);
       // As wide as a document, or in any other size.
       const width = c.pick([624, 1 + c.below(700)]);
-      const height = Math.max(1, Math.min(480, c.pick([Math.round((width * size[1]) / size[0]), 1 + c.below(400)])));
+      const height = Math.max(
+        1,
+        Math.min(
+          480,
+          c.pick([Math.round((width * size[1]) / size[0]), 1 + c.below(400)])
+        )
+      );
       await page.evaluate(
         async ([src, width, height]) => {
           const image = new Image(width, height);
@@ -111,14 +122,26 @@ test('pictures look as in Chrome', { timeout: 300_000 }, async () => {
             image.src = src;
           });
           document.body.append(image);
-          await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+          await new Promise((done) =>
+            requestAnimationFrame(() => requestAnimationFrame(done))
+          );
         },
         [address, width, height]
       );
       const clip = { x: 8, y: 8, width, height };
-      shown.push({ own, format, size, width: width * SCALE, height: height * SCALE, address, theirs: decode(await page.screenshot({ clip, scale: 'device' })) });
+      shown.push({
+        own,
+        format,
+        size,
+        width: width * SCALE,
+        height: height * SCALE,
+        address,
+        theirs: decode(await page.screenshot({ clip, scale: 'device' })),
+      });
     }
-    const answers = scaled(shown.map(({ width, height, address }) => `${width} ${height} ${address}`));
+    const answers = scaled(
+      shown.map(({ width, height, address }) => `${width} ${height} ${address}`)
+    );
     const wrong = [];
     for (const [i, one] of shown.entries()) {
       const { own, format, size, width, height, theirs } = one;
@@ -140,7 +163,10 @@ test('pictures look as in Chrome', { timeout: 300_000 }, async () => {
       if (process.env.SHOW) console.log(told);
       if (most > NEAR[format]) wrong.push(told);
     }
-    if (wrong.length) throw new Error(`${wrong.length} of ${shown.length} pictures:\n  ${wrong.join('\n  ')}`);
+    if (wrong.length)
+      throw new Error(
+        `${wrong.length} of ${shown.length} pictures:\n  ${wrong.join('\n  ')}`
+      );
   } finally {
     await browser.close();
   }
