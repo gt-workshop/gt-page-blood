@@ -147,3 +147,41 @@ pub fn kind(c: u32) -> u32 {
     );
   }
 });
+
+test('each arm of a match is a case of one switch when some of them return', async () => {
+  const { checked, fast, text } = await build(`
+pub fn run(steps: Vec<u32>, move seen: Vec<u32>) -> Vec<u32> {
+    let pc: u64 = 0
+    loop {
+        match steps[pc] {
+            0 => seen.push(10)
+            1 | 2 => {
+                if seen.len() > 3 { return seen }
+                seen.push(11)
+            }
+            3 | 4 => {
+                if seen.len() > 2 { return seen }
+                seen.push(12)
+            }
+            5 => seen.push(13)
+            6 => {
+                seen.push(14)
+                return seen
+            }
+            _ => return []
+        }
+        pc += 1
+    }
+    seen
+}`);
+  assert.equal(
+    text.match(/case \d+:|default:/g).join(' '),
+    'case 0: case 1: case 2: case 3: case 4: case 5: case 6: default:'
+  );
+  for (const { run } of [checked, fast]) {
+    assert.deepEqual(run([0, 1, 3, 5, 6], []), [10, 11, 12, 13, 14]);
+    assert.deepEqual(run([2, 4, 5, 4, 6], []), [11, 12, 13]);
+    assert.deepEqual(run([5, 5, 5, 5, 1, 6], []), [13, 13, 13, 13]);
+    assert.deepEqual(run([0, 7, 6], []), []);
+  }
+});
