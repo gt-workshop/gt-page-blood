@@ -37,6 +37,14 @@ export function now() {
     undo: [undoDepth(state), redoDepth(state)],
   };
 }
+/** Whether the cursor in the page isn't where the editor takes it to be. */
+export function isLost() {
+  const { view } = last;
+  const { selection } = view.state;
+  if (!view.hasFocus() || !(selection instanceof TextSelection)) return false;
+  const { focusNode, focusOffset } = getSelection();
+  return view.posAtDOM(focusNode, focusOffset) !== selection.head;
+}
 export function edit({ kind, from, to = from, content }) {
   const { state } = last.view;
   const { doc, tr } = state;
