@@ -3,6 +3,7 @@
 import { test } from 'node:test';
 import { twins } from '../../../tools/bloodjs/test/twins.mjs';
 import { CASES } from './cases.mjs';
+import { Losses } from './losses.mjs';
 import { program } from './player.mjs';
 import { Programs } from './programs.mjs';
 import { Chance, seed } from './random.mjs';
@@ -122,7 +123,10 @@ const alike = (line) =>
 function* compared(count) {
   for (const { programs } of CASES) yield* programs;
   const chance = new Chance();
-  for (let i = 0; i < count; i++) yield new Stories(chance).program();
+  for (let i = 0; i < count; i++) {
+    yield new Stories(chance).program();
+    yield new Losses(chance).program();
+  }
 }
 
 test('random programs and calls do the same', async () => {

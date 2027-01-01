@@ -28,6 +28,13 @@ async function rested() {
   await painted();
   for (let left; (left = focused + AFTER_FOCUS - performance.now()) > 0; )
     await new Promise((done) => setTimeout(done, left));
+  // When a dialog has closed, the document can have the focus without a cursor anywhere. Chrome puts one at the start as
+  // soon as the window gets the focus, which each click and key of a test gives it, and the editors put it back a moment
+  // later. So that comes here, and not at the same time as what somebody does next.
+  if (getSelection().anchorNode || !document.activeElement.isContentEditable)
+    return;
+  getSelection().collapse(document.activeElement, 0);
+  await painted();
 }
 /** The same with the keys of every object in order. */
 const ordered = (value) =>
@@ -53,8 +60,9 @@ export async function look() {
   await rested();
   const { page, focus, selection } = await read({ noise, within: PARTS });
   const { document: content, ...rest } = now();
-  // In a document without any text, Chrome keeps or drops the selection of everything by chance, in both versions.
-  const isByChance = rest.selection.type === 'all' && !`${getSelection()}`;
+  // Where nothing of what is selected can be seen, such as in a document without any text or in a closed tab, Chrome keeps
+  // or drops the selection by chance, in both versions.
+  const isByChance = rest.selection.type !== 'text' && !`${getSelection()}`;
   // A double click also selects the word on a button.
   const isOnButton = selection[0]?.startsWith('page: outside');
   return {
@@ -79,10 +87,12 @@ export const hasLooseTab = () =>
     )
   );
 
-/** Whether the cursor is in a tab that isn't the open one. */
-export const isCursorHidden = () =>
+/** Whether the component with this number in the document is in a tab that isn't the open one. */
+export const isHidden = (n) =>
   Boolean(
-    getSelection().anchorNode?.parentElement?.closest('.jsx-body > [hidden]')
+    document
+      .querySelectorAll('.ProseMirror :is(.jsx-block, .jsx-inline)')
+      [n]?.closest('.jsx-body > [hidden]')
   );
 
 /** Links to other files are left out, because opening one belongs to the workspace. */
@@ -143,10 +153,10 @@ export const isNaming = () =>
   Boolean(
     document.activeElement?.closest('.jsx-controls :is(input, textarea)')
   );
-/** How far the page is scrolled, and whether that is as far as it goes. */
+/** How far the page is scrolled, and how much further it goes. */
 export function scrolled() {
   const { scrollTop: top, scrollHeight, clientHeight } = scroller();
-  return { top, isAtEnd: top + clientHeight > scrollHeight - 1 };
+  return { top, rest: scrollHeight - clientHeight - top };
 }
 export function scrollTo(top) {
   scroller().scrollTop = top;
@@ -154,15 +164,26 @@ export function scrollTo(top) {
 /** Where the toolbar's button for components is. */
 export const insert = () => middle(document.querySelector(INSERT));
 /**
- * Makes an edit that isn't typed. When a text gets the focus, Chrome puts the cursor before everything in it by itself, and
- * there it stays when an edit puts something at the start. Only the next letter shows that, because it comes before that
- * too. Whether the original or Chrome was the last to put the cursor there depends on what came first, so the test does.
+ * Puts the cursor at the start of a text there once more. When the document gets the focus, Chrome puts it before everything
+ * in that by itself, and there it stays when something comes in front of that text. Only the next key shows that. Whether
+ * the original or Chrome was the last to put it there depends on what came first, so the test does.
  */
-export function edit(given) {
+export function placeCursor() {
   const { anchorNode, anchorOffset, isCollapsed } = getSelection();
-  if (isCollapsed && document.activeElement?.matches('.ProseMirror'))
-    getSelection().collapse(anchorNode, anchorOffset);
-  return change(given);
+  const isInDocument = document.activeElement?.matches('.ProseMirror');
+  if (isCollapsed && anchorOffset === 0 && isInDocument)
+    getSelection().collapse(anchorNode, 0);
+}
+/**
+ * Makes an edit that isn't typed. While the name of a tab is written, the original selects all of it again at every edit in
+ * the group, because React hands over the field again. Nobody can make such an edit without leaving the field, so the test
+ * selects it in ours too.
+ */
+export async function edit(given) {
+  change(given);
+  await painted();
+  const field = isNaming() && document.activeElement;
+  if (field?.localName === 'input') field.select();
 }
 /** Scrolls to a part of the way down. */
 export function scroll(share) {

@@ -1,4 +1,5 @@
-/// The pictures in a document. The file of one is in its address, and the canvas gets it when the picture is seen.
+/// The pictures in a document. The file of one is in its address, and the canvas gets it when the picture is seen. Of those in
+/// a Google Doc there is only the address. Somebody else fetches them, and puts them into the canvas under that name.
 namespace doc.native
 
 /// What was read of a document, in the order in which it was needed.
@@ -23,24 +24,53 @@ priv const MOST_BYTES: u64 = 32 << 20
 /// Finds out what the pictures are that are needed for the first time. Says whether there are any.
 fn View.find_pictures(mut v: View, p: doc.Pool, mut screen: view.native.Screen) -> bool needs { lines.Measure, std.sys.Fs } {
     if v.photos.waits { return false }
-    let wanted = v.paper.wanted_pictures()
-    if wanted.is_empty() { return false }
+    let wanted = v.wanted_files(p)
+    let is_any_here = v.find_fetched(p, mut screen)
     let new: Vec<doc.Node> = []
-    for n in wanted { if v.photos.has_file(p, n) { v.learn_picture(p, n, mut screen) } else { new.push(n) } }
+    for n in wanted {
+        if v.photos.has_file(p, n) {
+            v.read_picture(p, n, mut screen)
+            is_any_here = true
+        } else { new.push(n) }
+    }
     // A browser shows a picture at once that it has shown before. It reads a new one only after it has gone to the cursor,
     // which can be out of sight below it then.
     if !new.is_empty() && v.wish is .Some(w) && w.sight is .Selected && w.goal is .Near(_) {
         v.photos.waits = true
         v.grant(p, mut screen)
         v.photos.waits = false
-        for n in v.paper.wanted_pictures() { if !new.contains(n) { new.push(n) } }
+        for n in v.wanted_files(p) { if !new.contains(n) { new.push(n) } }
     }
-    for n in new { v.learn_picture(p, n, mut screen) }
+    for n in new { v.read_picture(p, n, mut screen) }
     v.forget_photos(mut screen)
-    true
+    is_any_here || !new.is_empty()
 }
-priv fn View.learn_picture(mut v: View, p: doc.Pool, n: doc.Node, mut screen: view.native.Screen) needs { std.sys.Fs } {
-    let found = v.photos.read(p, n, mut screen)
+/// The pictures that are needed for the first time and have their file in the document. Those of Google Docs are awaited.
+priv fn View.wanted_files(mut v: View, p: doc.Pool) -> Vec<doc.Node> {
+    let out: Vec<doc.Node> = []
+    for n in v.paper.wanted_pictures() {
+        if p.kind(n) is .GoogleImage { .. } { v.paper.await_picture(n) } else { out.push(n) }
+    }
+    out
+}
+/// Takes those that somebody has fetched since they were needed. Says whether there are any.
+pub fn View.find_fetched(mut v: View, p: doc.Pool, mut screen: view.native.Screen) -> bool needs { std.sys.Fs } {
+    let is_any_here = false
+    for n in v.paper.awaited() {
+        let number: Option<u32> = if p.kind(n) is .GoogleImage { src, .. } { screen.canvas.pictures.named(src) } else { .None }
+        let .Some(own) = number else { continue }
+        let size = screen.window.picture_size(screen.canvas.pictures, own)
+        let found: Option<doc.native.paper.Picture> = if size is .Some((width, height)) { .Some(.{ size: .{ width, height }, number }) } else { .None }
+        v.learn(n, found, mut screen)
+        is_any_here = true
+    }
+    is_any_here
+}
+priv fn View.read_picture(mut v: View, p: doc.Pool, n: doc.Node, mut screen: view.native.Screen) needs { std.sys.Fs } {
+    v.learn(n, v.photos.read(p, n, mut screen), mut screen)
+}
+/// Takes in what a picture is. One that can't be shown needs the small one that stands for it.
+priv fn View.learn(mut v: View, n: doc.Node, found: Option<doc.native.paper.Picture>, mut screen: view.native.Screen) {
     if found.is_none() { v.photos.need_missing(mut screen) }
     v.paper.learn_picture(n, found)
 }

@@ -189,6 +189,11 @@ static Face *choice_of_system(Face *face, uint32_t c) {
   return face_in(face, family, weight, style);
 }
 
+// Whether the edges of letters are smoothed with colors. Chrome only likes Consolas for `monospace` then.
+static bool has_clear_type(void) {
+  UINT kind = 0;
+  return SystemParametersInfoW(SPI_GETFONTSMOOTHINGTYPE, 0, &kind, 0) && kind == FE_FONTSMOOTHINGCLEARTYPE;
+}
 static Face *substitute_for(Face *face, uint32_t c, const WCHAR *names) {
   uint32_t script = names ? 0 : script_of(c);
   Face *other = first_of(face, names ? names : names_for(c, script));
@@ -209,7 +214,8 @@ uint64_t lines_other(uint64_t handle, uint32_t c, uint32_t kind) {
   Face *face = (Face *)(uintptr_t)handle;
   if (!face) return 0;
   if (kind == 4) return (uint64_t)(uintptr_t)first_of(face, L"Times New Roman\0Arial\0");
-  // Nobody has worked out yet which fonts Chrome takes for those here.
-  if (kind > 4) return 0;
+  // Arial is also what Chrome's settings have for `sans-serif` here.
+  if (kind == 5 || kind == 6) return (uint64_t)(uintptr_t)face_called(face, L"Arial");
+  if (kind == 7) return (uint64_t)(uintptr_t)face_called(face, has_clear_type() ? L"Consolas" : L"Courier New");
   return (uint64_t)(uintptr_t)substitute_for(face, c, kind == 3 ? COLORED_EMOJI : kind == 2 ? PLAIN_EMOJI : NULL);
 }
