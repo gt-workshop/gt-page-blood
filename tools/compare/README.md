@@ -66,7 +66,23 @@ random › 4711 › press Enter
   …
 ```
 
-`pnpm compare:app "random 4711"` plays that scene again, as long as nobody changes what scenes are made of. What it finds deserves a scene of its own in [scenes](scenes) or a test of the package. The documents and steps are made in [random.mjs](random.mjs).
+`pnpm compare:app "random 4711"` plays that scene again, as long as nobody changes what scenes are made of. What it finds deserves a scene of its own in [scenes](scenes) or a test of the package. A difference has to be there with a little more time between the steps as well: when a color has faded one frame later than in the original, nobody sees it. The documents and steps are made in [random.mjs](random.mjs).
+
+## In the engines of Safari and Firefox
+
+All scenes play in Chrome, because only there a tool can stop the clock. In the other two engines, somebody does things by chance in both versions side by side, while time goes by as it does for people:
+
+```sh
+pnpm compare:engines                      # a minute in each
+pnpm compare:engines firefox --minutes 5  # five minutes in one
+pnpm compare:engines webkit 4711          # that walk again
+```
+
+Each walk has a library that chance makes up, and twenty things that somebody does in it: clicks, words and keys in the document, names, drags, files to import, and windows of another size. After each step both versions have five seconds to show the same. That's everything that scenes compare, apart from requests, the clipboard and what a screen reader gets. A busy computer can hold up one of the two, so only what differs three times in a row counts. Then the tool leaves out what isn't needed to see it, as above, and shows what remains.
+
+What is known to differ in one of these engines has its reason in [engines/known.mjs](engines/known.mjs). A walk ends there, and doesn't count.
+
+Every night, two of GitHub's machines walk for five minutes each, always somewhere else, and the report has what they found. `gh workflow run compare.yml --ref BRANCH -f engines=5` does only that for a branch.
 
 ## What is compared
 
@@ -183,4 +199,4 @@ Measures both versions in the same browser, one after the other, and says what e
 
 ## Changing the tool
 
-`node --test tools/compare/test/*.test.mjs` breaks the original in small ways, one at a time, and expects each mistake to be found in the right places and nowhere else. Then play all scenes with `--same` a few times.
+`node --test tools/compare/test/*.test.mjs` breaks the original in small ways, one at a time, in Chrome and in both other engines, and expects each mistake to be found in the right places and nowhere else. Then play all scenes with `--same` a few times.

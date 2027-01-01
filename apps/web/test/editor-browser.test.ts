@@ -100,6 +100,48 @@ test('the rest comes in one piece once the document is there, and nobody waits f
   assert.ok(there! < wanted!, `${wanted} ms, and the document at ${there}`);
 });
 
+test('the HTML makes the same databases as the program', async () => {
+  const databases = async (prepare: (page: Page) => Promise<unknown>) => {
+    const page = await browser.newPage();
+    await prepare(page);
+    await page.goto(origin);
+    const made = await page.evaluate(async () => {
+      let all: IDBDatabaseInfo[] = [];
+      while (all.length < 2) all = await indexedDB.databases();
+      const about = all.map(async ({ name, version }) => {
+        const request = indexedDB.open(name!);
+        await new Promise((resolve) => (request.onsuccess = resolve));
+        const open = request.result;
+        const stores = [...open.objectStoreNames].map((store) => {
+          const { keyPath, autoIncrement, indexNames } = open
+            .transaction(store)
+            .objectStore(store);
+          return { store, keyPath, autoIncrement, indexes: [...indexNames] };
+        });
+        return { name, version, stores };
+      });
+      return Promise.all(about);
+    });
+    await page.close();
+    return made.sort((a, b) => a.name!.localeCompare(b.name!));
+  };
+  const byHtml = await databases((page) =>
+    page.route('**/assets/editor-*.js', (route) => route.abort())
+  );
+  const byProgram = await databases((page) =>
+    page.addInitScript(() => {
+      const { open } = IDBFactory.prototype;
+      IDBFactory.prototype.open = () => {
+        throw new Error('The program has to do it');
+      };
+      // The first time it changes is between the scripts in the HTML and the program.
+      const allow = () => (IDBFactory.prototype.open = open);
+      document.addEventListener('readystatechange', allow, { once: true });
+    })
+  );
+  assert.deepEqual(byHtml, byProgram);
+});
+
 test('a browser that allows no workers grades in the page', async () => {
   const { page, asked } = await open((page) =>
     page.addInitScript(() => {

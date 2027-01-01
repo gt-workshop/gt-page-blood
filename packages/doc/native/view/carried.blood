@@ -1,0 +1,91 @@
+/// What follows the pointer while somebody drags something out of the document, as in Chrome: of a text only its letters,
+/// which are a little faint, and of a node all that is in its box.
+namespace doc.native
+
+/// How much is seen of a text.
+priv const FAINT: f64 = 0.75
+
+/// A picture of what somebody drags, painted where it is in the window, and the part of the window that has it. Only what
+/// can be seen now is there.
+pub fn View.picture_of_dragged(
+    v: View, p: doc.Pool, screen: view.native.Screen
+) -> Option<(paint.Canvas, paint.Rect)> needs { lines.Measure } {
+    let dragged = v.hands.dragged?
+    let chosen = v.shown.selection
+    let (from, to) = if dragged.node is .Some(n) { (n.pos, n.pos + p.size(n.node)) } else { (chosen.from(), chosen.to()) }
+    if dragged.node is .None && !(chosen is .Node { .. }) { return v.picture_of_text(screen, from, to) }
+    let box = if v.paper.block_at(from) is .Some(f) { f.at.moved(v.x, v.y) } else { around_all(v.rects(from, to))? }
+    let at = box.shared(v.seen)
+    if at.is_empty() { .None } else { .Some((all_in(screen.canvas, box, at), at)) }
+}
+priv fn around_all(rects: Vec<paint.Rect>) -> Option<paint.Rect> {
+    let all: Option<paint.Rect> = .None
+    for r in rects { all = .Some(if all is .Some(a) { a.joined(r) } else { r }) }
+    all
+}
+
+/// The letters between two positions, and the pictures among them.
+priv fn View.picture_of_text(
+    v: View, screen: view.native.Screen, from: u64, to: u64
+) -> Option<(paint.Canvas, paint.Rect)> needs { lines.Measure } {
+    let paper = paint.Canvas.new()
+    v.paper.paint(mut paper, screen.looks, doc.native.paper.Sight {
+        x: v.x, y: v.y, seen: v.seen, scale: screen.window.scale, selected: .Some((from, to)), wrong: v.proof.marks()
+    })
+    let parts = [r.shared(v.seen) for r in v.rects(from, to) if r.meets(v.seen)]
+    let pictures: Vec<paint.Rect> = []
+    let out = paint.Canvas.new()
+    out.begin_change(paint.Change { seen: FAINT })
+    for mark in paper.marks {
+        match mark {
+            .Text(t) => for r in parts { copy_part(mut out, paper, t, r) }
+            .Picture(one) => if v.has_between(screen, one.at, from, to) {
+                out.repeat(paper, mark)
+                pictures.push(one.at)
+            }
+            _ => ()
+        }
+    }
+    out.end_change()
+    parts.append_move(move pictures)
+    .Some((move out, around_all(parts)?.shared(v.seen)))
+}
+/// Paints a piece of a text, as far as it is in a part of a line.
+priv fn copy_part(mut out: paint.Canvas, paper: paint.Canvas, t: paint.Text, part: paint.Rect) {
+    let (left, right) = (t.x, t.x + t.width)
+    if t.baseline < part.y || t.baseline >= part.bottom() || right <= part.x || left >= part.right() { return }
+    let is_whole = left >= part.x - NOTHING && right <= part.right() + NOTHING
+    // Letters can be higher than their line.
+    if !is_whole { out.begin_clip(paint.rect(part.x, t.baseline - 2.0 * t.size, part.w, 4.0 * t.size), paint.round(0.0)) }
+    out.repeat(paper, .Text(t.clone()))
+    if !is_whole { out.end_clip() }
+}
+/// What nobody sees, in points.
+priv const NOTHING: f64 = 0.1
+/// Whether the element in a box starts between two positions.
+priv fn View.has_between(v: View, screen: view.native.Screen, box: paint.Rect, from: u64, to: u64) -> bool {
+    let path = v.elements_at(screen, box.x + box.w / 2.0, box.y + box.h / 2.0)
+    if path.is_empty() { return false }
+    let pos = v.start_of(path[path.len() - 1])
+    from <= pos && pos < to
+}
+
+/// What is painted in a box, without what is behind it, as far as it can be seen.
+priv fn all_in(painted: paint.Canvas, box: paint.Rect, seen: paint.Rect) -> paint.Canvas {
+    let out = paint.Canvas.new()
+    let room = box.grown(0.5)
+    out.begin_clip(seen, paint.round(0.0))
+    for mark in painted.marks {
+        let is_in = match mark {
+            .Fill(f) => room.shared(f.at) == f.at
+            .Shadow(s) => room.shared(s.at) == s.at
+            .Picture(p) => room.shared(p.at) == p.at
+            .Text(t) => room.holds(t.x, t.baseline)
+            .Clip(_) | .End => true
+            .Spot(_) => false
+        }
+        if is_in { out.repeat(painted, mark) }
+    }
+    out.end_clip()
+    out
+}

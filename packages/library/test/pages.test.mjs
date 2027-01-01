@@ -10,7 +10,7 @@ const [ask, askNatively] = await both(
 pub fn answer(q: Vec<str>) -> str {
     match q[0] {
         "link" => if library.link_text(q[1], q[2]) is .Some(text) { link(library.markdown_link(text)) } else { "null" }
-        "follow" => link(library.follow_markdown(library.Document { id: "a", markdown_url: if q[1].is_empty() { .None } else { .Some(q[1].clone()) }, content: library.blank_page(), created_at: 0.0, updated_at: 0.0 }, q[2]))
+        "follow" => link(library.follow_markdown(library.Document { id: "a", markdown_url: if q[1].is_empty() { .None } else { .Some(q[1].clone()) }, content: library.blank_page(), created_at: 0.0, updated_at: 0.0 }.parts().0, q[2]))
         "open" => open(q[1], json.try_decode<Vec<Turn>>(q[2]) ?? [])
         _ => "null"
     }

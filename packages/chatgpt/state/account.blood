@@ -4,7 +4,7 @@ namespace chatgpt
 
 /// Something that needs the account.
 enum Turn {
-    /// The app starts, and the document could get fixes.
+    /// The app starts, or its window was loaded again.
     Look
     /// The person pressed the button in the library.
     Press { is_other: bool }
@@ -41,8 +41,7 @@ fn State.work(mut s: State, move turn: Turn, move job: Job, mut asks: Vec<Ask>) 
 priv fn State.begin(mut s: State, move turn: Turn, mut asks: Vec<Ask>) needs { std.sys.Clock } {
     let .Some(p) = s.profile.clone() else {
         // Nothing else comes before one of them.
-        if turn is .Look { s.work(.Look, .Open { is_quiet: true }, mut asks) }
-        if turn is .Press { is_other } { s.work(.Press { is_other }, .Open { is_quiet: false }, mut asks) }
+        if turn is .Look | .Press { .. } { s.work(move turn, .Open(s.build.clone()), mut asks) }
         return
     }
     match move turn {
@@ -50,8 +49,8 @@ priv fn State.begin(mut s: State, move turn: Turn, mut asks: Vec<Ask>) needs { s
         .Press { is_other } => s.enter(is_other, mut asks)
         .Return { visit, query } => s.come_back(p, visit, query, mut asks)
         .Choose { is_on, model } => s.choose(p, is_on, model, mut asks)
-        .Leave => s.leave(.Leave, p, true, mut asks)
-        .Refused { token } => if p.active is .Some(c) && c.access_token == token { s.leave(.Refused { token }, p, false, mut asks) }
+        .Leave => s.leave(.Leave, p, mut asks)
+        .Refused { token } => if p.active is .Some(c) && c.access_token == token { s.leave(.Refused { token }, p, mut asks) }
         .Pass(reader) => s.let_in(p, reader, mut asks)
         .Keep(id) => if s.request is .Some(r) && r.id == id { s.work(.Keep(id), .Keep { profile: p, fixes: s.saved.clone() }, mut asks) }
     }
@@ -59,7 +58,7 @@ priv fn State.begin(mut s: State, move turn: Turn, mut asks: Vec<Ask>) needs { s
 
 fn State.end_turn(mut s: State, move turn: Turn, move done: Done, mut asks: Vec<Ask>) needs { std.sys.Clock } {
     match move done {
-        .Opened { profile, fixes } => s.opened(turn, move profile, move fixes, mut asks)
+        .Opened { profile, fixes, notice } => s.opened(turn, move profile, move fixes, notice, mut asks)
         .Begun(attempt) => s.begun(move attempt, mut asks)
         .Exchanged { profile, account } => s.exchanged(move turn, profile, move account, mut asks)
         .Entered { profile, trouble } => s.entered(turn, move profile, trouble, mut asks)
@@ -72,15 +71,17 @@ fn State.end_turn(mut s: State, move turn: Turn, move done: Done, mut asks: Vec<
 }
 
 /// The profile was read, or the system doesn't give it.
-priv fn State.opened(mut s: State, turn: Turn, move profile: Result<Profile, Trouble>, move fixes: Cache, mut asks: Vec<Ask>) needs { std.sys.Clock } {
+priv fn State.opened(mut s: State, turn: Turn, move profile: Result<Profile, Trouble>, move fixes: Cache, notice: Option<Trouble>, mut asks: Vec<Ask>)
+    needs { std.sys.Clock } {
     match move profile {
         .Ok(p) => {
             s.profile = .Some(p)
             s.saved = fixes
+            s.notice = notice
             if turn is .Press { is_other } { s.enter(is_other, mut asks) }
         }
         .Err(why) => {
-            // A look only helps who doesn't have to be asked. Everybody else presses the button for it.
+            // Nobody has asked for a look, so nothing is said about it.
             if turn is .Press { .. } { s.fail(why) } else { s.hint = .Nobody }
         }
     }
@@ -93,10 +94,11 @@ fn State.fail(mut s: State, why: Trouble) {
 
 // Ending the session.
 
-/// Removes the account from this computer. `is_asked` says that the session has to end at OpenAI too.
-priv fn State.leave(mut s: State, move turn: Turn, p: Profile, is_asked: bool, mut asks: Vec<Ask>) {
-    let account: Option<Credentials> = if is_asked { p.active.clone() } else { .None }
-    s.work(move turn, .SignOut { profile: p.signed_out(false), account }, mut asks)
+/// Removes the account from this computer. When it was the person who wanted that, the session has to end at OpenAI too.
+priv fn State.leave(mut s: State, move turn: Turn, p: Profile, mut asks: Vec<Ask>) {
+    let is_over = turn is .Refused { .. }
+    let account: Option<Credentials> = if is_over { .None } else { p.active.clone() }
+    s.work(move turn, .SignOut { profile: p.signed_out(false), account, why: if is_over { .Some(.Renew) } else { .None } }, mut asks)
 }
 priv fn State.left(mut s: State, turn: Turn, trouble: Option<Trouble>, mut asks: Vec<Ask>) {
     if s.profile is .Some(p) { s.lose_account(p.signed_out(false), mut asks) }

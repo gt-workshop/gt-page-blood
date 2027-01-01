@@ -66,7 +66,7 @@ pub fn pull_number(repo: str, text: str) -> str { try { "\${github.pull_number(r
 /// Whether a document belongs to a workspace, both as JSON.
 pub fn covers(space: str, document: str) -> bool {
     let w = json.try_decode<Space>(space) ?? return false
-    w.open().covers(read(json.parse(document) ?? return false))
+    w.open().covers(read(json.parse(document) ?? return false).parts().0)
 }
 /// What is read of a setting, as the workspace of an account or as its list of repositories.
 pub fn saved(login: str, text: str, is_list: bool) -> str {
@@ -144,7 +144,7 @@ fn act(move s: Step) -> json.Value needs { host.Net, host.Browser, host.Secrets,
             if github.opened_before(entries, l.url) is .Some(id) { json.text(id) } else { library.Document.to_json(github.open_link(l, s.page_login is .Some)?) }
         }
         _ => {
-            let d = read(s.doc ?? nothing)
+            let (d, _) = read(s.doc ?? nothing).parts()
             let entries = [library.Entry.of(read(v)) for v in s.docs]
             let .Some(t) = github.Trail.of(d, s.text, entries, s.page_login is .Some) else { return nothing }
             if d.github_target is .Some(target) && w.is_project && s.page_login == .Some(w.login.clone()) && w.covers(d) {
@@ -161,7 +161,6 @@ fn act(move s: Step) -> json.Value needs { host.Net, host.Browser, host.Secrets,
   ['github'],
   { onlyFast: true }
 );
-console.log(`seed ${seed}`);
 
 /** What a function gives, or the text of what it throws. */
 const attempt = (f) => {

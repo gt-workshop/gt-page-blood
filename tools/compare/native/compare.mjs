@@ -87,6 +87,9 @@ function missing(scene) {
   // The website signs in with a window of Google's, and the app with the person's browser.
   if (scene.google && !scene.app && !scene.native) return 'Google’s own window';
   if (scene.clipboard === false) return 'clipboard';
+  // Nothing of a native window is still on its way.
+  if (scene.holds?.some((what) => /^(later )?scripts$/.test(what)))
+    return 'parts that load later';
   // The native app keeps files, and no browser counts how much room they have.
   const stored = typeof scene.stored === 'function' ? {} : scene.stored;
   for (const name of ['newer', 'full', 'space', 'session'])

@@ -556,10 +556,20 @@ export const scenes = [
     await wait(3000);
     await capture('the next one works');
   }),
-  scene('a broken character', ['Half \ud83d a character.'], async (person) => {
-    await settings(person);
-    await person.capture();
-  }),
+  scene(
+    'a broken character',
+    ['Half \ud83d a character.'],
+    async (person) => {
+      await settings(person);
+      await person.capture();
+    },
+    {
+      native: {
+        differs:
+          'Text in the app can’t hold half of a character. So there is a replacement sign instead, and Pangram can check it.',
+      },
+    }
+  ),
   scene(
     'a text that is too long',
     Array.from({ length: 50 }, (_, i) => `${walk(i)} `.repeat(15)),
