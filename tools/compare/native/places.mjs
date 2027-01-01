@@ -4,14 +4,19 @@ import { noise } from '../noise.mjs';
 /** Both sides count in 128ths of a point, so what is closer than half of that is the same place. */
 const NEAR = 0.004;
 
-/** Elements that only divide others into groups, by their class and those of the ones that can be around them. */
-const WRAPPERS = noise.wrappers
-  .map((selector) => selector.match(/^(.+) > \.([\w-]+)$/))
-  .filter(Boolean)
-  .map(([, around, own]) => ({
-    around: [...around.matchAll(/\.([\w-]+)/g)].map(([, one]) => one),
-    own,
-  }));
+/** Selectors by their class and those of the ones that can be around them. */
+const byClass = (selectors) =>
+  selectors
+    .map((selector) => selector.match(/^(.+) > \.([\w-]+)$/))
+    .filter(Boolean)
+    .map(([, around, own]) => ({
+      around: [...around.matchAll(/\.([\w-]+)/g)].map(([, one]) => one),
+      own,
+    }));
+/** Elements that only divide others into groups. */
+const WRAPPERS = byClass(noise.wrappers);
+/** Those that count as the last ones in what is around them. */
+const LAST = byClass(noise.last);
 const classesOf = (text) =>
   text
     .split(' ')
@@ -19,6 +24,10 @@ const classesOf = (text) =>
     .map((one) => noise.names[one] ?? one);
 const has = ({ tag, text }, name) =>
   Boolean(tag) && classesOf(text).includes(name);
+const isOneOf = (list, node, outer) =>
+  list.some(
+    ({ around, own }) => has(node, own) && around.some((one) => has(outer, one))
+  );
 
 /** What somebody sees or clicks, whatever is drawn for it. */
 const THINGS = new Set(
@@ -45,13 +54,7 @@ function grow(lines) {
       before.rect = joinedRect(before.rect, rect);
       continue;
     }
-    const isWrapper = WRAPPERS.some(
-      ({ around: lists, own }) =>
-        tag &&
-        classesOf(text).includes(own) &&
-        lists.some((one) => has(around, one))
-    );
-    if (isWrapper) {
+    if (isOneOf(WRAPPERS, { tag, text }, around)) {
       path.push(around);
       continue;
     }
@@ -68,6 +71,9 @@ function grow(lines) {
   }
   takeControls(tree);
   (function look(node) {
+    const isLast = (child) => isOneOf(LAST, child, node);
+    if (node.children.some(isLast))
+      node.children.sort((a, b) => isLast(a) - isLast(b));
     for (const child of node.children) look(child);
     const all = inside(node);
     node.holds = all.some((one) => (one.isSeen && one.rect) || one.holds);
