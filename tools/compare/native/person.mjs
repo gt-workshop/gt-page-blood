@@ -17,6 +17,8 @@ const MODIFIERS = 14;
 const RELEASE = 18;
 
 const HELD = { Meta: 1, Shift: 2, Alt: 4, Control: 8 };
+/** Two fingers begin to scroll. In the browser each step of a scene does that anew. */
+const BEGINS = 2 << 16;
 /** A key that comes again because it is held down. */
 const AGAIN = 16;
 const BUTTONS = { left: 0, right: 1, middle: 2 };
@@ -371,7 +373,7 @@ export function person({ open, keep, world }) {
     },
     async scroll(target, by, options = {}) {
       await move(await place(target));
-      await window.post(SCROLL, 0, 0, -by * 16);
+      await window.post(SCROLL, BEGINS, 0, -by * 16);
       await after(options);
     },
     async resize(width, height, options) {
