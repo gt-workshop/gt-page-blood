@@ -44,11 +44,16 @@ export async function openChrome() {
   await page.route('**/*', (route) =>
     route.fulfill({ contentType: 'text/html', body: PAGE })
   );
-  await page.goto('http://access.test/');
+  const begin = () => page.goto('http://access.test/');
+  await begin();
   return {
     close: () => browser.close(),
-    /** What Chrome knows about a page, as capture of written.mjs takes it. */
-    async look(made) {
+    /**
+     * What Chrome knows about a page, as `written` of written.mjs takes it. In a tab that has shown many pages, it says something
+     * else about one in some thousands. `isNew` gives a page a document of its own.
+     */
+    async look(made, isNew = false) {
+      if (isNew) await begin();
       await page.evaluate(show, made);
       return capture(devtools);
     },

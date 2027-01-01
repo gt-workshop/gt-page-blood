@@ -9,9 +9,9 @@ import { madeUp } from './pages.mjs';
 import { written } from './written.mjs';
 
 /** What is different about pages, for those of them where something is. */
-async function compare(pages, chrome, read) {
+async function compare(pages, look, read) {
   const seen = [];
-  for (const page of pages) seen.push(await chrome.look(page));
+  for (const page of pages) seen.push(await look(page));
   const both = seen.map((one, i) => written(one, `${i}`));
   const ours = read(both.map(({ lines }) => lines));
   const different = pages.flatMap((page, i) => {
@@ -30,12 +30,12 @@ test('random pages', { timeout: 600_000 }, async (t) => {
   const chrome = await openChrome();
   t.after(chrome.close);
   const read = reader();
-  const { things, different } = await compare(pages, chrome, read);
-  // About once in a thousand pages Chrome leaves out a name that it knows when it's asked again.
+  const { things, different } = await compare(pages, chrome.look, read);
+  // Chrome sometimes remembers what it said about a page before. What counts is what it says about a new document.
   const again = different.length
     ? await compare(
         different.map(({ page }) => page),
-        chrome,
+        (page) => chrome.look(page, true),
         read
       )
     : { different };
