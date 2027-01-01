@@ -36,7 +36,8 @@ static void leave(struct window *w) {
 
 // What is dragged over the window.
 
-static struct window *of(IDropTarget *target) { return CONTAINING_RECORD(target, struct window, target); }
+// Without the system's `CONTAINING_RECORD`, which looks for the place of `target` in a window at NULL. C doesn't allow that.
+static struct window *of(IDropTarget *target) { return (struct window *)((char *)target - offsetof(struct window, target)); }
 static HRESULT STDMETHODCALLTYPE target_query(IDropTarget *this, REFIID id, void **out) {
   bool is_it = IsEqualIID(id, &IID_IUnknown) || IsEqualIID(id, &IID_IDropTarget);
   *out = is_it ? this : NULL;
