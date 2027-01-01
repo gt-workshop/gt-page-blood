@@ -98,6 +98,11 @@ uint32_t shade_of(uint32_t color) {
   const bool is_blue_first = settings_now()->is_blue_first;
   return ((is_blue_first ? blue : red) >> 5) << 9 | (green >> 5) << 6 | ((is_blue_first ? red : blue) >> 5) << 3 | light >> 5;
 }
+Color color_of(uint32_t shade) {
+  const float left = (float)shade_at(shade >> 9 & 7) / 255, middle = (float)shade_at(shade >> 6 & 7) / 255;
+  const float right = (float)shade_at(shade >> 3 & 7) / 255;
+  return settings_now()->is_blue_first ? (Color){ right, middle, left, 1 } : (Color){ left, middle, right, 1 };
+}
 
 // Whether the outlines have instructions how to fit them to the pixels.
 static bool is_hinted(Letters *letters) {
@@ -167,7 +172,7 @@ static bool read_pixels(Pixels *drawn, int kind, const RECT *edges, Covered *out
   if (is_read && kind == STRIPED) is_read = SUCCEEDED(drawn->table->CreateAlphaTexture(drawn, kind, edges, room.stripes, count * 3));
   else if (is_read) is_read = SUCCEEDED(drawn->table->CreateAlphaTexture(drawn, kind, edges, room.grey, count));
   RELEASE(drawn);
-  *out = (Covered){ edges->left, edges->top, width, height, room.grey, NULL };
+  *out = (Covered){ edges->left, edges->top, width, height, .grey = room.grey };
   return is_read;
 }
 

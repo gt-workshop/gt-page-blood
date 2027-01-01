@@ -1,0 +1,123 @@
+/// Signs that our font draws higher beside capital letters and digits, such as those in `A-B` and `10:30`. Its rules
+/// look past spaces and over several signs. When a line ends between a sign and a letter that it looks at, both sides
+/// of that place are measured again.
+namespace lines
+
+/// What a letter is for the signs around it.
+@derive(Copy, Eq)
+priv enum Rank { Capital, Small, Sign, Raised, Space, Other }
+@derive(Copy)
+priv struct Letter { of: u32, rank: Rank = .Other }
+
+/// The letters that a sign looks at, from the first to the last one, and whether they raise it.
+@derive(Copy)
+priv struct Sight { first: u64, last: u64, raises: bool = false }
+
+/// The signs that have a higher form.
+priv const SIGNS: str = "()[]{}@-–‒—•◦⁃‣⁌⁍▪:<>≤≥=≠+−×÷±≈~*←⟵🡐⇐⟸→⟶🡒⇒⟹↖↗↘↙↔⟷⇔⟺"
+/// What counts as a capital letter besides letters and digits.
+priv const CAPITAL_SIGNS: str = "!$%&?|¡¢£¥¶¼½¾¿ƒƻ‰‱‼‽⁇⁈⁉₡₢₣₤₥₦₧₨₩₪€₭₮₯₱₲₳₴₵₸₹₺₼₽₾⸘"
+priv const CAPITAL_SYMBOLS: str = "℀℁℅℆№⅍⅓⅚⅛⅜⅝⅞⅟↺↻⇧⇪∆⌃⌅⌘⌥⌦⌧⌫⎇⎋⏏▲▶►▼◀◄◆◇○●☀☼♡♥⚠❖❤⬆"
+
+/// No sign looks further than this, in letters.
+priv const FAR: u64 = 7
+/// How many letters on both sides of a place are looked at. A raised sign raises the next one, so more of them count.
+priv const AROUND: u64 = 32
+
+/// Whether a sign around a place looks at a letter on the other side of it.
+fn Content.looks_across(c: Content, item: Item, at: u64) -> bool {
+    let look = c.look(item.span)
+    if !look.features.ligatures || look.spacing != 0.0 || look.font.family == MONO { return false }
+    let (from, to) = (c.go_back(item, at, FAR), c.go_on(item, at, FAR))
+    if !chars.any(c.text, from, to, is_raisable) { return false }
+
+    // Nothing stands on either side of these letters.
+    let near: Vec<Letter> = Vec.filled(FAR, Letter { of: 0 })
+    c.add_letters(c.go_back(item, at, AROUND), at, mut near)
+    let middle = near.len()
+    c.add_letters(at, c.go_on(item, at, AROUND), mut near)
+    for _ in 0..FAR { near.push(Letter { of: 0 }) }
+    if item.is_leftward() {
+        // Signs from the right look around as they are seen.
+        near.reverse()
+        middle = near.len() - middle
+    }
+    for i in FAR..near.len() - FAR {
+        if !(near[i].rank is .Sign) { continue }
+        let .Some(s) = sight(near, i) else { continue }
+        if s.raises { near[i].rank = .Raised }
+        if s.first < middle && middle <= s.last { return true }
+    }
+    false
+}
+priv fn Content.go_back(c: Content, item: Item, at: u64, count: u64) -> u64 {
+    let i = at
+    for _ in 0..count { if i > item.run { i -= chars.width(chars.before(c.text, i)) } }
+    i
+}
+priv fn Content.go_on(c: Content, item: Item, at: u64, count: u64) -> u64 {
+    let i = at
+    for _ in 0..count { if i < item.to { i += chars.width(chars.at(c.text, i)) } }
+    i
+}
+/// Adds the letters that take room. Several that are drawn as one, such as `->`, are a single sign.
+priv fn Content.add_letters(c: Content, from: u64, to: u64, mut near: Vec<Letter>) {
+    let i = from
+    while i < to {
+        let of = chars.at(c.text, i)
+        if c.steps[i] != 0 && !c.is_inside(i) { near.push(Letter { of, rank: rank_of(of) }) }
+        i += chars.width(of)
+    }
+}
+
+priv fn is_raisable(c: u32) -> bool { !chars.is_ascii_letter(c) && has_char(SIGNS, c) }
+priv fn rank_of(c: u32) -> Rank {
+    if c >= 'a' && c <= 'z' { return .Small }
+    if c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' { return .Capital }
+    if chars.is_blank(c) { return .Space }
+    if has_char(SIGNS, c) { return .Sign }
+    if has_char(CAPITAL_SIGNS, c) || has_char(CAPITAL_SYMBOLS, c) || chars.is_capital(c) { return .Capital }
+    if chars.is_lower(c) { .Small } else { .Other }
+}
+priv fn has_char(text: str, c: u32) -> bool { chars.any(text, 0, text.len(), { one => one == c }) }
+
+/// What the sign at `i` looks at, by the first of the font's rules that fits. Those before it have been looked at.
+priv fn sight(near: [Letter], i: u64) -> Option<Sight> {
+    // A bracket is as high as the one that it closes, if only a few letters are between them.
+    if opener(near, i, .Sign) is .Some(first) { return .Some(Sight { first, last: i }) }
+    if near[i - 1].rank is .Capital {
+        let n = after_spaces(near, i)
+        if near[n].rank is .Small { return .Some(Sight { first: i - 1, last: n }) }
+        return .Some(Sight { first: i - 1, last: i, raises: true })
+    }
+    if near[i + 1].rank is .Capital {
+        let n = i - 1
+        while n > i - 5 && near[n].rank is .Sign { n -= 1 }
+        if near[n].rank is .Small { return .Some(Sight { first: n, last: i + 1 }) }
+    }
+    if near[i - 1].rank is .Small && near[i + 1].rank is .Sign && near[i + 2].rank is .Capital {
+        return .Some(Sight { first: i - 1, last: i + 2 })
+    }
+    let last = i + 1
+    while last < i + 5 && near[last].rank is .Sign { last += 1 }
+    if near[last].rank is .Capital { return .Some(Sight { first: i, last, raises: true }) }
+    let first = i - 1
+    while first > i - 3 && near[first].rank is .Space { first -= 1 }
+    last = after_spaces(near, i)
+    if near[first].rank is .Capital && near[last].rank is .Capital { return .Some(Sight { first, last, raises: true }) }
+    if near[i - 1].rank is .Raised { return .Some(Sight { first: i - 1, last: i, raises: true }) }
+    let raised = opener(near, i, .Raised)?
+    .Some(Sight { first: raised, last: i, raises: true })
+}
+/// The first letter behind a sign and up to two spaces.
+priv fn after_spaces(near: [Letter], i: u64) -> u64 {
+    let n = i + 1
+    while n < i + 3 && near[n].rank is .Space { n += 1 }
+    n
+}
+/// The bracket that the one at `i` closes, with two to six letters between them.
+priv fn opener(near: [Letter], i: u64, rank: Rank) -> Option<u64> {
+    let of: u32 = match near[i].of { ')' => '(', ']' => '[', '}' => '{', _ => return .None }
+    for n in 3u64..8 { if near[i - n].of == of && near[i - n].rank == rank { return .Some(i - n) } }
+    .None
+}

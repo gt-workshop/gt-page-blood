@@ -319,13 +319,14 @@ export const scenes = [
     await capture('open');
   }),
   scene('declining the sign-in for a link', async (person) => {
-    const { capture, click, google, wait } = person;
+    const { capture, click, google, press, wait } = person;
     await pasteLink(person);
     await click('button', 'Connect Google Docs', { in: ['dialog'] });
     await google.deny();
     await wait(1000);
     await capture('declined');
-    await click('button', 'Cancel', { in: ['dialog'] });
+    // Chrome forgets where the cursor was after a click on a button, so it's the key here.
+    await press('Escape');
     await capture('given up');
   }),
   scene(

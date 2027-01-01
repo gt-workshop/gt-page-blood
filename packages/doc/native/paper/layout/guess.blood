@@ -1,26 +1,40 @@
 /// About how high the blocks are that nobody has seen yet.
 namespace doc.native.paper
 
+/// What a block takes its look from: how large the letters around it are, with so many pixels to a point, which block comes
+/// before it, and whether a list is somewhere around it.
+@derive(Copy)
+struct Setting { size: f64, scale: f64, before: Option<doc.Type> = .None, is_in_list: bool = false }
+
 /// How wide a letter is and how high a line, both for letters of one pixel, and the margins above and below for them.
 @derive(Copy)
 priv struct Usual { size: f64, letter: f64, line: f64, over: f64, under: f64 }
 
-priv fn usual(b: Block, p: doc.Pool, size: f64) -> Usual {
+priv fn usual(b: Block, p: doc.Pool, s: Setting) -> Usual {
     match b.kind {
-        .Title => Usual { size: size * 2.6, letter: 0.45, line: 1.12, over: 0.0, under: 0.55 }
+        .Title => Usual { size: s.size * 2.6, letter: 0.45, line: 1.12, over: 0.0, under: 0.55 }
         .Heading => {
             let level = if p.kind(b.node) is .Heading { level } { level } else { 3 }
-            Usual { size: size * (match level { 1 => 1.9, 2 => 1.52, _ => 1.25 }), letter: 0.46, line: 1.25, over: 1.38, under: 0.55 }
+            let times = match level { 1 => 1.9, 2 => 1.52, 3 => 1.25, 4 => 1.0, 5 => 0.83, _ => 0.67 }
+            Usual { size: s.size * times, letter: 0.46, line: 1.25, over: 1.38, under: 0.55 }
         }
         .CodeBlock | .MdxBlock => Usual { size: 13.0, letter: 0.6, line: 1.7, over: 1.0, under: 1.0 }
-        _ => Usual { size, letter: 0.47, line: 1.72, over: 1.07, under: 1.07 }
+        _ => {
+            let beside = if s.is_in_list { 0.2 } else { 1.07 }
+            Usual { size: s.size, letter: 0.47, line: 1.72, over: beside, under: beside }
+        }
     }
+}
+/// How high a line is. Chrome rounds the size of the letters for that.
+priv fn Usual.high(u: Usual, scale: f64) -> f64 {
+    let steps = 64.0 * scale
+    cut(std.f64.round(u.size * steps) / steps * u.line, scale)
 }
 
 /// Guesses how high a block is that is new, or whose room has another width now. What is in it and isn't new keeps its
-/// height as long as the room is as wide as before. `size` is that of the letters around it, and there are `scale` pixels to
-/// a point. Lines and margins are as high as Chrome makes them, so that the guess is right wherever the number of lines is.
-fn Block.guess(mut b: Block, p: doc.Pool, room: f64, size: f64, scale: f64) {
+/// height as long as the room is as wide as before. Lines and margins are as high as Chrome makes them, so that the guess is
+/// right wherever the number of lines is.
+fn Block.guess(mut b: Block, p: doc.Pool, s: Setting, room: f64) {
     let is_as_wide = b.room == room
     if is_as_wide && !b.has_new { return }
     b.room = room
@@ -28,40 +42,61 @@ fn Block.guess(mut b: Block, p: doc.Pool, room: f64, size: f64, scale: f64) {
     b.is_exact = false
     b.left = 0.0
     b.at.w = room
-    if b.is_whole() { return b.guess_whole(p, size, scale) }
-    let edges = edges_of(b, size, scale)
+    if b.is_whole() { return b.guess_whole(p, s) }
+    let edges = edges_of(b, s.size, s.scale)
     let inner = std.num.max(room - edges.left - edges.right, 0.0)
-    let letters = if b.kind is .GoogleTable { size * 0.94 } else { size }
-    for i in 0..b.inside.len() {
-        // The cells of a table can have another width although that has the same one.
-        let keeps = is_as_wide && b.inside[i].room > 0.0 && b.role is .None
-        b.inside[i].guess(p, if keeps { b.inside[i].room } else { b.room_for(i, inner, scale) }, letters, scale)
-    }
+    let is_list = b.kind is .BulletList | .OrderedList
+    let letters = if b.kind is .GoogleTable { s.size * 0.94 } else { s.size }
+    b.guess_inside(p, Setting { size: letters, is_in_list: s.is_in_list || is_list, ..s }, inner, is_as_wide)
     if b.role is .Row { .. } { return }
-    b.set_rows(inner, scale)
+    b.set_rows(inner, s.scale)
     if b.role is .Cell { .. } { b.join_paragraphs() }
     if b.kind is .MdxComponent { b.join_ends() }
     let done = b.stack(edges.left, edges.top, Open { above: edges.top == 0.0, below: edges.bottom == 0.0 })
-    let own = margin(match b.kind { .GoogleTable => 1.2 * letters, .MdxComponent => cut(1.1 * size, scale), _ => 0.0 })
+    let own = margin(match b.kind {
+        .GoogleTable => 1.2 * letters
+        .MdxComponent => cut(1.1 * s.size, s.scale)
+        .Blockquote => cut(s.size, s.scale)
+        // One that is in another has none.
+        .BulletList | .OrderedList if !s.is_in_list => cut(s.size, s.scale)
+        _ => 0.0
+    })
     b.at.h = edges.top + done.height + edges.bottom
     b.over = own.and(done.over)
     b.under = own.and(done.under)
     b.keep_height()
 }
-/// The same for one without other blocks in it.
-priv fn Block.guess_whole(mut b: Block, p: doc.Pool, size: f64, scale: f64) {
-    b.is_guess = true
-    if b.kind.is_leaf() {
-        b.at.h = if b.kind is .HorizontalRule { 1.0 } else { b.room * 0.6 }
-        b.over = margin(2.0 * size)
-        b.under = margin(2.0 * size)
-        return
+/// Guesses that for the blocks in a block. `keeps` says whether those that aren't new have as much room as before.
+fn Block.guess_inside(mut b: Block, p: doc.Pool, s: Setting, room: f64, keeps: bool) {
+    for i in 0..b.inside.len() {
+        // The cells of a table can have another width although that has the same one.
+        let has_kept = keeps && b.inside[i].room > 0.0 && b.role is .None
+        let own = if has_kept { b.inside[i].room } else { b.room_for(i, room, s.scale) }
+        let before: Option<doc.Type> = if i > 0 { .Some(b.inside[i - 1].kind) } else { .None }
+        b.inside[i].guess(p, Setting { before, ..s }, own)
     }
-    let u = usual(b, p, size)
-    let count = lines_in(p, b.node, std.num.max(b.room / (u.letter * u.size), 1.0))
-    b.at.h = count * cut(u.line * u.size, scale) + (if b.kind.is_code() { 30.0 } else { 0.0 })
-    b.over = margin(cut(u.over * u.size, scale))
-    b.under = margin(cut(u.under * u.size, scale))
+}
+/// The same for one without other blocks in it.
+priv fn Block.guess_whole(mut b: Block, p: doc.Pool, s: Setting) {
+    b.is_guess = true
+    if b.kind is .HorizontalRule {
+        b.at.h = 1.0
+        b.over = margin(2.0 * s.size)
+        b.under = margin(2.0 * s.size)
+    } else if b.kind.is_leaf() {
+        b.at.h = b.room * 0.6
+        b.over = margin(cut(1.3 * s.size, s.scale))
+        b.under = margin(cut(1.55 * s.size, s.scale))
+    } else {
+        let u = usual(b, p, s)
+        let count = lines_in(p, b.node, std.num.max(b.room / (u.letter * u.size), 1.0))
+        b.at.h = count * u.high(s.scale) + (if b.kind.is_code() { 30.0 } else { 0.0 })
+        b.over = margin(cut(u.over * u.size, s.scale))
+        b.under = margin(cut(u.under * u.size, s.scale))
+    }
+    // Below the title, and between a heading and its first paragraph, only the margin of the one above counts.
+    let is_joined = match s.before { .Some(.Title) => true, .Some(.Heading) => b.kind is .Paragraph, _ => false }
+    if is_joined { b.over = Margin {} }
 }
 /// About how much room a block has around those in it.
 priv fn edges_of(b: Block, size: f64, scale: f64) -> styles.Edges<f64> {
@@ -93,8 +128,19 @@ priv fn Block.join_ends(mut b: Block) {
 }
 /// About how many lines the text of a block has when so many letters go into each.
 priv fn lines_in(p: doc.Pool, n: doc.Node, wide: f64) -> f64 {
-    if !p.type_of(n).is_code() { return std.num.max(std.f64.ceil((p.size(n) - 2).to_f64() / wide), 1.0) }
-    let count: f64 = 0.0
-    for line in p.text_content(n).split("\n") { count += std.num.max(std.f64.ceil(line.len().to_f64() / wide), 1.0) }
-    std.num.max(count, 1.0)
+    let (count, letters): (f64, u64) = (0.0, 0)
+    if p.type_of(n).is_code() {
+        for line in p.text_content(n).split("\n") { count += lines_for(line.len(), wide) }
+        return std.num.max(count, 1.0)
+    }
+    let content = p.content(n)
+    for k in 0..content.count() {
+        let one = p.at(content, k)
+        if p.type_of(one) is .HardBreak {
+            count += lines_for(letters, wide)
+            letters = 0
+        } else { letters += p.size(one) }
+    }
+    count + lines_for(letters, wide)
 }
+priv fn lines_for(letters: u64, wide: f64) -> f64 { std.num.max(std.f64.ceil(letters.to_f64() / wide), 1.0) }

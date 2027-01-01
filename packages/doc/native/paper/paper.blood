@@ -152,21 +152,21 @@ pub fn Paper.fit(
     let held = s.held.take()
     s.anchor = .None
     s.root.at = paint.rect(f.margin.left, f.margin.top, width - f.margin.left - f.margin.right, s.root.at.h)
-    for i in 0..s.root.inside.len() { s.root.inside[i].guess(a.pool, room, style.letters.size, a.window.scale) }
+    s.root.guess_inside(a.pool, Setting { size: style.letters.size, scale: a.window.scale }, room, false)
     s.root.has_new = false
     let inner = Outer { scene: body.scene, tree: body.elements.tree, node: body.elements.inside }
     let least = if style.frame.min_height is .Is(l) { cut(l.within(0.0), a.window.scale) } else { 0.0 }
     let _ = s.settle(f, least)
     let holds_end = std.mem.replace(mut s.holds_end, false)
-    let (moved, high): (f64, f64) = (0.0, s.stacked)
+    let (moved, end): (f64, f64) = (0.0, s.stacked + s.below)
     for round in 0..MOST_ROUNDS {
         // Chrome lets go of a block when there is another margin around it now, such as after a heading.
         if round > 0 && edges is .Some(_) && first is .Some(one) && s.edges_around(s.root, one.id) != edges {
             first = .None
             moved = 0.0
         }
-        moved = if holds_end && round > 0 { moved + s.stacked - high } else { s.moved(held, first, seen, a.window.scale) ?? moved }
-        high = s.stacked
+        moved = if holds_end && round > 0 { moved + s.stacked + s.below - end } else { s.moved(held, first, seen, a.window.scale) ?? moved }
+        end = s.stacked + s.below
         s.bench.made = 0
         let reaches: Vec<Reach> = [Reach { from: seen.from + moved - MARGIN, to: seen.to + moved + MARGIN }]
         for id in also { if s.root.find(id) is .Some(one) { reaches.push(Reach { from: one.y - s.root.at.y, to: one.y - s.root.at.y }) } }
@@ -184,18 +184,19 @@ pub fn Paper.fit(
 priv const MOST_ROUNDS: u32 = 12
 
 /// Puts the blocks one below the other. The margins of the first and the last one are outside of the element around them.
-/// Below a document that is shorter than that element has to be, Chrome leaves no margin. Says whether the blocks are higher
-/// or lower together than before.
+/// Below a document that is shorter than that element has to be, Chrome leaves no margin. Says whether the blocks end
+/// somewhere else than before, with that margin or without it.
 priv fn Paper.settle(mut s: Paper, f: Framing, least: f64) -> bool {
     let done = s.root.stack(f.left(), f.top(), Open { above: false, below: true })
     let over = if s.root.inside.find({ b => !b.is_gone }) is .Some(first) { first.over.size() } else { 0.0 }
     let height = done.height - over + f.top() + f.bottom()
     s.own = Reach { from: over, to: over + std.num.max(height, least) }
     s.root.at.h = s.own.to
-    s.below = if height >= least { done.under.size() } else { 0.0 }
+    let below = if height >= least { done.under.size() } else { 0.0 }
+    let has_other_margin = std.mem.replace(mut s.below, below) != below
     let is_other = std.mem.replace(mut s.stacked, done.height) != done.height
     if is_other { s.bench.shifts += 1 }
-    is_other
+    is_other || has_other_margin
 }
 
 priv fn Paper.make_root(mut s: Paper, mut looks: styles.Page, a: Around, outer: Outer, width: f64) -> Body needs { lines.Measure } {
@@ -251,6 +252,20 @@ pub fn Paper.each_block(s: Paper, visit: |Block, paint.Rect, u64| -> ()) { s.roo
 /// Goes through the blocks that are laid out, in the same way.
 pub fn Paper.each_body(s: Paper, visit: |Block, Body, paint.Rect, u64| -> ()) {
     s.each_block { b, at, start => if s.bench.bodies.get(b.id) is .Some(body) { visit(b, body, at, start) } }
+}
+/// Where all blocks of a sort are that are shown. For one that nobody has seen yet, that is a guess.
+pub fn Paper.all_of(s: Paper, kind: doc.Type) -> Vec<(doc.Node, paint.Rect)> {
+    let out: Vec<(doc.Node, paint.Rect)> = []
+    s.root.gather(kind, s.root.at, mut out)
+    out
+}
+priv fn Block.gather(b: Block, kind: doc.Type, at: paint.Rect, mut out: Vec<(doc.Node, paint.Rect)>) {
+    for c in b.inside {
+        if c.is_gone { continue }
+        let place = c.at.moved(at.x, at.y)
+        if c.kind == kind { out.push((c.node, place)) }
+        if !c.is_closed { c.gather(kind, place, mut out) }
+    }
 }
 priv fn Block.each(b: Block, at: paint.Rect, start: u64, visit: |Block, paint.Rect, u64| -> ()) {
     for c in b.inside {
