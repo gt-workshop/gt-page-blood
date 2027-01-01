@@ -1,11 +1,44 @@
 diff --git a/ui/linux/shell_linux.c b/ui/linux/shell_linux.c
-index a577c1a..aa18921 100644
+index c10372d..7576b85 100644
 --- a/ui/linux/shell_linux.c
 +++ b/ui/linux/shell_linux.c
-@@ -2055,6 +2055,21 @@ uint64_t blood_linux_toggle_fullscreen(uint64_t host) {
+@@ -230,6 +230,7 @@ static bool push_core_locked(LinuxShell *s, HostEvent ev) {
+ }
+ 
+ static bool push_locked(LinuxShell *s, HostEvent ev) {
++    if (s->is_deaf && (ev.kind == EV_DOWN || ev.kind == EV_SCROLL)) return false; // GT Page
+     if (ev.kind == EV_QUIT) {
+         if (!s->quit_pending && push_core_locked(s, ev)) return true;
+         ui_inbox_latch_quit(&s->quit_pending, &s->quit_pending_mods, &s->quit_pending_ns, ev.mods, ev.t_ns);
+@@ -830,7 +831,7 @@ static void push_text(LinuxShell *s, uint32_t ch, uint32_t mods, uint64_t ts) {
+ 
+ // One resolved keysym (with its Unicode scalar for plain text, or 0) as a HostEvent.
+ UI_LINUX_INTERNAL void key_down_sym_repeat(LinuxShell *s, xkb_keysym_t sym, uint32_t text_ch, bool is_repeat) {
+-    if (!s->xkb_st) return;
++    if (!s->xkb_st || s->is_deaf) return; // GT Page
+     uint32_t mods = xkb_mods(s->xkb_st);
+     uint32_t ev_mods = linux_key_event_mods(mods, is_repeat);
+     uint64_t ts = mono_ns();
+@@ -2055,6 +2056,37 @@ uint64_t blood_linux_toggle_fullscreen(uint64_t host) {
      BORROW_SHELL(s, host);
      return s ? toggle_fullscreen(s) : 0;
  }
++// GT Page: hears the desktop while something else has the thread, such as a dialog of GTK. A desktop of Wayland offers to end a window
++// that gives it no answer, and lets go of one that reads nothing. What somebody does in the window meanwhile is forgotten, as in one
++// behind a question.
++void blood_linux_attend(uint64_t host) {
++    BORROW_SHELL(s, host);
++    if (!s || atomic_load_explicit(&s->dead, memory_order_acquire)) return;
++    s->is_deaf = true;
++    if (s->kind == UI_SURFACE_WAYLAND) {
++        if (wayland_wait(s, 0u, 0)) wayland_dispatch_pending(s);
++        else shell_die(s);
++    } else if (s->kind == UI_SURFACE_XCB) {
++        pump_x11(s);
++        if (xcb_connection_has_error(s->xcb)) shell_die(s);
++    }
++    s->is_deaf = false;
++}
 +// GT Page: what an app's menu for its window does besides that, and whether the window fills the screen now.
 +void blood_linux_minimize(uint64_t host) {
 +    BORROW_SHELL(s, host);
@@ -24,7 +57,7 @@ index a577c1a..aa18921 100644
  
  uint64_t blood_linux_font(uint64_t host, uint64_t face, const uint8_t *spec, uint64_t spec_len, uint64_t weight) {
      BORROW_SHELL(s, host);
-@@ -2839,6 +2854,9 @@ uint64_t blood_linux_toggle_fullscreen(uint64_t host) {
+@@ -2840,6 +2872,9 @@ uint64_t blood_linux_toggle_fullscreen(uint64_t host) {
      errno = ENOSYS;
      return 0;
  }
@@ -34,19 +67,28 @@ index a577c1a..aa18921 100644
  
  uint64_t blood_linux_font(uint64_t host, uint64_t face, const uint8_t *spec, uint64_t spec_len, uint64_t weight) {
      (void)host; (void)face; (void)spec; (void)spec_len; (void)weight;
+@@ -2892,6 +2927,7 @@ uint64_t blood_linux_close(uint64_t host) {
+     return 0;
+ }
+ 
++void blood_linux_attend(uint64_t host) { (void)host; } // GT Page
+ void blood_linux_wake_ui(void) {}
+ 
+ // Unified WindowHost ABI (blood_ui_*, headless build without Wayland/XCB headers).
 diff --git a/ui/linux/shell_linux.h b/ui/linux/shell_linux.h
-index 86b6a20..5db7c68 100644
+index 86b6a20..536f526 100644
 --- a/ui/linux/shell_linux.h
 +++ b/ui/linux/shell_linux.h
-@@ -180,6 +180,7 @@ typedef struct LinuxShell {
+@@ -180,6 +180,8 @@ typedef struct LinuxShell {
      int32_t               pending_w, pending_h;
      bool                  pending_full;
      bool                  acked_full; // the last acked configure was fullscreen
 +    bool                  is_maximized; // GT Page: what the last configure said
++    bool                  is_deaf; // GT Page: while blood_linux_attend hears the desktop
      double                ptr_x, ptr_y;
      bool                  axis_fine;
      int32_t               axis_discrete_y;
-@@ -347,6 +348,8 @@ UI_LINUX_INTERNAL bool     wayland_frame_ready(LinuxShell *s);
+@@ -347,6 +349,8 @@ UI_LINUX_INTERNAL bool     wayland_frame_ready(LinuxShell *s);
  UI_LINUX_INTERNAL uint64_t wayland_set_visible(LinuxShell *s);
  UI_LINUX_INTERNAL void     wayland_clear_remap_backoff(LinuxShell *s);
  UI_LINUX_INTERNAL uint64_t wayland_toggle_fullscreen(LinuxShell *s);
@@ -55,7 +97,7 @@ index 86b6a20..5db7c68 100644
  UI_LINUX_INTERNAL void     wayland_set_title(LinuxShell *s);
  UI_LINUX_INTERNAL uint64_t wayland_set_cursor(LinuxShell *s, uint32_t kind);
  UI_LINUX_INTERNAL uint64_t fill_wayland_display(const LinuxShell *s, UiDisplayMetrics *out);
-@@ -366,6 +369,8 @@ UI_LINUX_INTERNAL void     x11_wait(LinuxShell *s, uint64_t host, int timeout);
+@@ -366,6 +370,8 @@ UI_LINUX_INTERNAL void     x11_wait(LinuxShell *s, uint64_t host, int timeout);
  UI_LINUX_INTERNAL void     x11_set_visible(LinuxShell *s);
  UI_LINUX_INTERNAL uint64_t x11_set_window_level(LinuxShell *s, uint64_t level);
  UI_LINUX_INTERNAL uint64_t x11_toggle_fullscreen(LinuxShell *s);
@@ -65,10 +107,10 @@ index 86b6a20..5db7c68 100644
  UI_LINUX_INTERNAL uint64_t x11_set_cursor(LinuxShell *s, uint32_t kind);
  UI_LINUX_INTERNAL uint64_t fill_x11_display(LinuxShell *s, bool at_pointer, UiDisplayMetrics *out);
 diff --git a/ui/linux/wayland_linux.c b/ui/linux/wayland_linux.c
-index fdfa8bd..5f1a2a4 100644
+index 319c76d..8b4a4b2 100644
 --- a/ui/linux/wayland_linux.c
 +++ b/ui/linux/wayland_linux.c
-@@ -1082,9 +1082,11 @@ static void top_configure(void *d, struct xdg_toplevel *t, int32_t w, int32_t h,
+@@ -1089,9 +1089,11 @@ static void top_configure(void *d, struct xdg_toplevel *t, int32_t w, int32_t h,
      s->pending_w = w;
      s->pending_h = h;
      s->pending_full = false;
@@ -80,7 +122,7 @@ index fdfa8bd..5f1a2a4 100644
      }
  }
  static void top_close(void *d, struct xdg_toplevel *t) {
-@@ -1779,6 +1781,18 @@ UI_LINUX_INTERNAL uint64_t wayland_toggle_fullscreen(LinuxShell *s) {
+@@ -1786,6 +1788,18 @@ UI_LINUX_INTERNAL uint64_t wayland_toggle_fullscreen(LinuxShell *s) {
      wl_display_flush(s->wl_dpy);
      return 1;
  }
