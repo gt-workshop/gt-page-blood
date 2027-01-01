@@ -1,0 +1,159 @@
+/// Tests of fields. Letters are 8 pixels wide, and lines are 16 high. What a field does is also compared with Chrome, by
+/// test/fields.test.mjs.
+namespace fields
+
+/// A field with room for ten letters, and three lines if it has several.
+priv fn of(text: str, rules: Rules = .{}) -> Field needs { lines.Measure } {
+    let height = if rules.is_long { 48.0 } else { 16.0 }
+    Field.new(text, rules, Room { rules: lines.Rules { scale: 1.0 }, width: 80.0, height })
+}
+priv fn long(text: str) -> Field needs { lines.Measure } { of(text, Rules { is_long: true }) }
+
+/// The text with `|` at the cursor, or around what is selected, with the sign twice at the end that moves.
+priv fn shown(f: Field) -> str {
+    let e = f.ends
+    let (start, end) = (f.text[0..e.from()].clone(), f.text[e.to()..f.text.len()].clone())
+    if !e.is_range() { return "$start|$end" }
+    let (before, behind) = if !e.is_directed { ("|", "|") } else if e.is_back() { ("||", "|") } else { ("|", "||") }
+    "$start$before${f.selected()}$behind$end"
+}
+/// Presses keys with names such as `Meta+a`, and gives what there is then. A name of one character is typed.
+priv fn press(mut f: Field, keys: str) -> str needs { lines.Measure } {
+    let killed = Killed {}
+    for name in keys.split(" ") {
+        let parts = [p.clone() for p in name.split("+")]
+        let held = view.Held { shift: name.contains("Shift+"), ctrl: name.contains("Control+"), alt: name.contains("Alt+"), meta: name.contains("Meta+") }
+        if name.len() == 1 { let _ = f.write(name) } else { let _ = f.press_key(.Mac, parts[parts.len() - 1], held, mut killed) }
+    }
+    shown(f)
+}
+
+test "keys write, delete and move" {
+    provide { lines.Measure.Even } {
+        let f = of("one two")
+        assert shown(f) == "one two|"
+        assert press(mut f, "! Backspace Alt+Backspace") == "one |"
+        assert press(mut f, "Meta+ArrowLeft Delete Alt+ArrowRight s") == "nes| "
+        assert press(mut f, "Alt+Shift+ArrowLeft") == "||nes| "
+        assert press(mut f, "ArrowRight Shift+ArrowRight") == "nes| ||"
+        assert press(mut f, "Meta+a x Enter") == "x|"
+    }
+}
+
+test "a line feed starts a line in a long field, and up and down keep their place" {
+    provide { lines.Measure.Even } {
+        let f = long("abcdef")
+        assert press(mut f, "Enter x Enter") == "abcdef\nx\n|"
+        assert press(mut f, "y z 1 2 ArrowUp") == "abcdef\nx|\nyz12"
+        assert press(mut f, "ArrowUp") == "abcd|ef\nx\nyz12"
+        assert press(mut f, "ArrowUp") == "|abcdef\nx\nyz12"
+        assert press(mut f, "Meta+Shift+ArrowDown") == "|abcdef\nx\nyz12||"
+    }
+}
+
+test "what was typed together is undone together" {
+    provide { lines.Measure.Even } {
+        let f = of("")
+        assert press(mut f, "a b c ArrowLeft d Backspace Backspace") == "a|c"
+        assert press(mut f, "Meta+z") == "a|bd|c"
+        assert press(mut f, "Meta+z") == "ab|c"
+        assert press(mut f, "Meta+z Meta+z") == "|"
+        assert press(mut f, "Meta+Shift+z Meta+Shift+z Meta+Shift+z Meta+Shift+z") == "a|c"
+        assert !f.can_redo() && f.can_undo()
+    }
+}
+
+test "what was cut with keys comes back" {
+    provide { lines.Measure.Even } {
+        let f = of("one two three")
+        assert press(mut f, "Control+a Control+k Control+y Control+y") == "one two threeone two three|"
+        assert press(mut f, "Alt+Backspace Alt+Backspace Control+a Control+y") == "two three|one two threeone "
+        assert press(mut f, "Control+a Control+f Control+t") == "wt|o threeone two threeone "
+    }
+}
+
+test "words that were clicked twice go with a space, and come with two" {
+    provide { lines.Measure.Even } {
+        let f = of("one two three")
+        f.press(40.0, 8.0, 1, false)
+        let _ = f.release(40.0, 8.0)
+        f.press(40.0, 8.0, 2, false)
+        assert shown(f) == "one |two| three" && f.has_words()
+        assert f.cut() && shown(f) == "one| three"
+        assert f.paste("two", true) && shown(f) == "one two| three"
+        assert press(mut f, "Meta+ArrowLeft ArrowRight") == "o|ne two three"
+        assert f.paste("two", true) && shown(f) == "o two |ne two three"
+        assert f.paste("two", false) && shown(f) == "o two two|ne two three"
+    }
+}
+
+test "the mouse selects, and goes on with the unit it has begun with" {
+    provide { lines.Measure.Even } {
+        let f = long("one two\nthree four")
+        f.press(9.0, 8.0, 1, false)
+        f.drag(33.0, 8.0, 10)
+        assert shown(f) == "o|ne |two\nthree four"
+        assert f.release(33.0, 8.0).has_selected
+        // Pressed on what is selected, it stays so until the button is released.
+        f.press(17.0, 8.0, 1, false)
+        assert shown(f) == "o|ne |two\nthree four"
+        let _ = f.release(17.0, 8.0)
+        assert shown(f) == "on|e two\nthree four"
+        f.press(17.0, 8.0, 2, false)
+        f.drag(20.0, 24.0, 10)
+        assert shown(f) == "|one two\nthree| four"
+        let _ = f.release(20.0, 24.0)
+        f.press(0.0, 8.0, 1, true)
+        assert f.ends.head == 0 && f.ends.anchor == 13
+        f.press(60.0, 24.0, 1, false)
+        f.press(60.0, 24.0, 2, false)
+        f.press(60.0, 24.0, 3, false)
+        assert shown(f) == "one two\n|three four|"
+    }
+}
+
+test "a text that is longer than its room scrolls with the cursor" {
+    provide { lines.Measure.Even } {
+        let f = of("a line with more letters")
+        f.enter()
+        assert f.left == f.most_left() && f.left > 0.0
+        assert press(mut f, "Meta+ArrowLeft").starts_with("|") && f.left == 0.0
+        f.leave()
+        let g = long("1\n2\n3\n4\n5\n6")
+        g.enter()
+        assert g.top == 48.0
+        assert g.scroll(.PageUp) && g.top == 6.0 && g.ends.head == 11
+        assert g.scroll(.PageUp) && !g.scroll(.PageUp)
+        g.scroll_to(0.0, 1000.0)
+        assert g.top == 48.0
+    }
+}
+
+test "what the program sets" {
+    provide { lines.Measure.Even } {
+        let f = of("one")
+        let _ = f.select(0, 1)
+        f.set("one")
+        assert shown(f) == "|o|ne"
+        f.set("two\nlines")
+        assert shown(f) == "twolines|" && !f.can_undo()
+        f.allow(Rules { most: .Some(10) })
+        assert press(mut f, "a b c") == "twolinesab|"
+        assert f.paste("x", false) && shown(f) == "twolinesab|"
+        f.allow(Rules { is_fixed: true })
+        assert press(mut f, "a Backspace Meta+a") == "|twolinesab|" && !f.cut()
+    }
+}
+
+test "text from an input method" {
+    provide { lines.Measure.Even } {
+        let f = of("a")
+        assert f.mark("に", 3, 3) && shown(f) == "aに|"
+        assert f.mark("にほん", 9, 9) && f.marked == .Some(Marked { from: 1, to: 10 })
+        assert f.commit("日本") && shown(f) == "a日本|" && f.marked is .None
+        // What it has finished is a step of its own.
+        assert press(mut f, "b Meta+z") == "a日本|"
+        assert press(mut f, "Meta+z") == "a|"
+        assert f.mark("´", 2, 2) && f.mark("", 0, 0) && !f.mark("", 0, 0) && shown(f) == "a|"
+    }
+}

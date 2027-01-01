@@ -12,6 +12,7 @@ Read the Blood section of [the root instructions](../AGENTS.md) first. This page
 | `urls`                                         | Web addresses, read as browsers read them                                                  |
 | `segments`                                     | Where the characters, words and sentences of a text begin and end                          |
 | `typing`                                       | What the keys of a computer do in a text: moving, deleting, words                          |
+| `fields`                                       | A text that somebody writes in a window, in one line or several, as Chrome has it          |
 | `diff`                                         | What changed between two texts                                                             |
 | `host`, `host.web`, `host.native`              | Services of the machine: requests, settings, secrets, files, clipboard, window, browser    |
 | `doc`                                          | The document: nodes, marks, the schema, changes, selections, history and commands          |
@@ -44,7 +45,7 @@ Read the Blood section of [the root instructions](../AGENTS.md) first. This page
 | `docs`, `docs.web`                             | The documentation: its guides, its search, and what its pages do in a browser              |
 | `js`, `npm.*`                                  | What only JavaScript needs: bindings, and gt-grader's npm packages                         |
 
-A package that only works in a browser is named after the one it serves, with `.web` at the end, and one that only works in an app on a computer ends in `.native`. Everything else compiles both ways.
+A package that only works in a browser is named after the one it serves, with `.web` at the end, and one that only works in an app on a computer ends in `.native`. One that ends in `.trial` is a small program that tests talk to. Everything else compiles both ways.
 
 ## How the app fits together
 
