@@ -147,38 +147,49 @@ fn Program.work_off<S, Msg: std.Storable, Job: std.Storable>(
         match move next {
             .Tell(h) => {
                 p.screen.turn_switch(mut h)
-                let is_prevented = p.tell(h, ask)
-                p.screen.go_on(Happened { is_prevented, ..h })
+                p.screen.watch_first(mut h)
+                p.work_off(ask)
+                if !h.is_stopped { p.tell(mut h, ask) }
+                p.screen.watch_last(mut h)
+                p.work_off(ask)
+                p.screen.go_on(move h)
             }
             .Ask { guest, input } => { let _ = p.ask_guest(guest, move input, ask) }
-            .Do(deed) => p.screen.carry_on(deed)
+            .Do(deed) => p.screen.carry_on(move deed)
         }
         // What came of this happens before anything else.
         p.work_off(ask)
     }
 }
 
-/// Tells of something all who listen, and says whether one of them keeps the window from doing its part.
+/// Tells of something all who listen, and notes whether one of them keeps the window from doing its part.
 priv fn Program.tell<S, Msg: std.Storable, Job: std.Storable>(
-    mut p: Program<S, Msg, Job>, h: Happened, ask: |move Ask<Job>, mut Desk<S, Msg, Job>, mut Screen| -> Answer<Job>
-) -> bool needs { host.Clipboard, lines.Measure, ui.WindowHost } {
-    let is_prevented = h.is_prevented
+    mut p: Program<S, Msg, Job>, mut h: Happened, ask: |move Ask<Job>, mut Desk<S, Msg, Job>, mut Screen| -> Answer<Job>
+) needs { host.Clipboard, lines.Measure, ui.WindowHost } {
     for element in p.screen.listeners(h) {
-        if element == h.guest && !(h.kind is .KeyDownFirst) && h.input is .Some(input) && !(is_prevented && input.is_from_part()) {
-            if p.ask_guest(element, input.clone(), ask) { is_prevented = true }
+        if element == h.guest && !(h.kind is .KeyDownFirst) && h.input is .Some(input) && !(h.is_prevented && input.is_from_part()) {
+            if p.ask_guest(element, input.clone(), ask) { h.is_prevented = true }
         }
-        if !p.screen.listens(element, h.kind) { continue }
-        // Which listener it is depends on what the window shows, so nothing can be left for later.
-        if !p.is_busy { p.catch_up(ask) }
-        let listener = p.screen.listener(element, h.kind)
-        let heard = view.hear<Msg>(listener, h.event_for(element)) { mut v => (p.draw)(p.desk.state, mut v) }
-        if heard.prevented { is_prevented = true }
-        if move heard.sent is .Some(msg) {
-            p.send(move msg)
-            p.follow(ask)
-        }
+        p.tell_element(element, mut h, ask)
+        p.screen.watch_at(element, mut h)
+        p.work_off(ask)
     }
-    is_prevented
+}
+/// The same for one of them.
+priv fn Program.tell_element<S, Msg: std.Storable, Job: std.Storable>(
+    mut p: Program<S, Msg, Job>, element: u32, mut h: Happened,
+    ask: |move Ask<Job>, mut Desk<S, Msg, Job>, mut Screen| -> Answer<Job>
+) needs { host.Clipboard, lines.Measure, ui.WindowHost } {
+    if !p.screen.listens(element, h.kind) { return }
+    // Which listener it is depends on what the window shows, so nothing can be left for later.
+    if !p.is_busy { p.catch_up(ask) }
+    let listener = p.screen.listener(element, h.kind)
+    let heard = view.hear<Msg>(listener, h.event_for(element)) { mut v => (p.draw)(p.desk.state, mut v) }
+    if heard.prevented { h.is_prevented = true }
+    if move heard.sent is .Some(msg) {
+        p.send(move msg)
+        p.follow(ask)
+    }
 }
 
 /// Asks a guest about something that has happened there. Says whether it has used that.
@@ -257,10 +268,11 @@ priv fn Program.carry_out<S, Msg: std.Storable, Job: std.Storable>(
             p.screen.settle()
             p.screen.scroll_to(p.screen.named(name), to)
         }
-        .Step { .. } | .Complain { .. } => ()
+        .Step { name, to } => p.screen.step_in(p.screen.named(name), to)
+        .Complain { .. } => ()
         .Capture { name, .. } => p.screen.catch_mouse(p.screen.named(name))
-        .ShowPopover(name) => p.screen.bring_in_front(p.screen.named(name))
-        .HidePopover(name) => p.screen.send_back(p.screen.named(name))
+        .ShowPopover(name) => p.screen.show_popover(p.screen.named(name))
+        .HidePopover(name) => p.screen.hide_popover(p.screen.named(name), true)
     }
 }
 
