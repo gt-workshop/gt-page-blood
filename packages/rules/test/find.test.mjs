@@ -1,52 +1,48 @@
-// One rule on one text, beside the engine of the original. Each run has other rules and texts.
+// One rule on one text, beside the engine of the original. Most of the rules and texts are random.
+//
+// A rule has 150 milliseconds, and both engines look at the clock after every few thousand steps. Here the time passes with these
+// looks, so a rule gets as far on a slow or a busy computer as on any other.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { both } from '../../library/test/both.mjs';
-import { SLOWER, computed, original } from '../../script/test/rules.mjs';
+import { original } from '../../script/test/rules.mjs';
 import { seed } from './chance.mjs';
 import { rule, text } from './programs.mjs';
 
+/**
+ * How many milliseconds a look takes. So a rule has 1,000 looks: of 10,000 random ones, those that ended needed 605 at most, and
+ * those that went on forever had filled the memory after 369.
+ */
+const LOOK = 0.15;
 const [ask, askNatively] = await both(
   `
-/// A clock that only goes on while a rule computes, however busy the computer is.
-layer Steady: script.machine.World {
+/// Time that passes with each look at the clock, as it does for the original.
+layer Counted: script.machine.World {
     let looks: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
-    fn now() -> u64 { computed(looks.fetch_add(1, .Relaxed)) }
+    fn now() -> u64 { looks.fetch_add(1, .Relaxed) * ${LOOK * 1e6} }
     fn date() -> f64 { 0.0 }
     fn zone(_date: f64) -> f64 { 0.0 }
     fn chance() -> f64 { 0.5 }
 }
-/// Natively this is how often the machine looked at the clock, which it does after every few thousand steps.
-/// js: globalThis.computed()
-fn computed(looks: u64) -> u64 { looks * ${300_000 / SLOWER} }
 /// What a rule marks in a text, such as \`0-3\`, or why it can't.
 pub fn answer(question: Vec<str>) -> str {
-    match try { provide { Steady } { rules.find(question[0], question[1])? } } {
+    match try { provide { Counted } { rules.find(question[0], question[1])? } } {
         .Ok(spans) => json.encode(["\${span.start}-\${span.end}" for span in spans])
         .Err(why) => json.encode("$why")
     }
 }`,
   ['json', 'rules', 'script']
 );
-globalThis.computed = () => Math.round(computed() * 1e6);
 
-/** Milliseconds. A rule that fails for a reason of its own does so in less than 5 in the original. */
-const LONG = 30;
-/** One that goes on forever may run out of memory or of time, whichever comes first. */
-const ended = (answer) =>
-  answer === 'Trouble.Failed' ? 'Trouble.Limit' : answer;
 /** Asks the original, which has to say what the test knows already, and then ours. */
 function same(source, text, known) {
-  const start = computed();
-  const { matches, trouble } = original(source, text);
-  const isLong = computed() - start > LONG;
+  let looks = 0;
+  const { matches, trouble } = original(source, text, () => looks++ * LOOK);
   const answer = trouble
     ? `Trouble.${trouble}`
     : matches.map(({ start, end }) => `${start}-${end}`);
   if (known) assert.deepEqual(answer, known, source);
-  const where = `${source}\non ${JSON.stringify(text)}`;
-  const read = isLong ? ended : (said) => said;
-  ask([source, text], read(answer), where, true, read);
+  ask([source, text], answer, `${source}\non ${JSON.stringify(text)}`);
   return trouble ?? 'Found';
 }
 

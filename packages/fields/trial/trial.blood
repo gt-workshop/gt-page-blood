@@ -9,6 +9,8 @@ priv struct Session {
     text: str
     is_long: bool
     is_fixed: bool
+    /// Whether the program says what it holds, and says so again after every change.
+    is_given: bool
     most: Option<u64>
     is_mono: bool
     size: f64
@@ -18,7 +20,9 @@ priv struct Session {
     align: str
     width: f64
     height: f64
-    /// The padding above and below.
+    /// The padding beside the text, above and below.
+    before: f64
+    after: f64
     over: f64
     under: f64
     scale: f64
@@ -90,6 +94,9 @@ priv fn run(path: str) -> u8 needs { std.sys.Stdio, std.sys.Fs, lines.Measure } 
     0
 }
 
+/// How wide the border around a field is.
+priv const BORDER: f64 = 1.0
+
 priv fn room_of(s: Session) -> fields.Room {
     // Where a single line has more room than its height, Chrome leaves that out. It counts the height in parts of a pixel.
     let unit = 64.0 * s.scale
@@ -99,7 +106,7 @@ priv fn room_of(s: Session) -> fields.Room {
         size: s.size, spacing: s.spacing, height: if s.line_height is .Some(h) && has_height { .Px(h) } else { .Normal }
     }
     let align: lines.TextAlign = match s.align { "center" => .Center, "right" => .Right, _ => .Start }
-    fields.Room { look, rules: lines.Rules { align, scale: s.scale }, width: s.width, height: s.height, over: s.over, under: s.under, border: 1.0 }
+    fields.Room { look, rules: lines.Rules { align, scale: s.scale }, width: s.width, height: s.height, over: s.over, under: s.under, border: BORDER }
 }
 
 priv fn play(s: Session) -> Vec<Seen> needs { lines.Measure } {
@@ -109,10 +116,20 @@ priv fn play(s: Session) -> Vec<Seen> needs { lines.Measure } {
     let clipboard = "copied"
     let out: Vec<Seen> = []
     for act in s.steps {
-        let done = act.done(mut f, mut killed, mut clipboard)
+        let done = if act is .Drag { x, y, ms } { s.drag(mut f, x, y, ms) } else { act.done(mut f, mut killed, mut clipboard) }
+        if s.is_given && done.has_changed { let _ = f.set(f.text.clone()) }
         out.push(Seen.of(f, done))
     }
     out
+}
+/// As in chrome.mjs, where the mouse moves twice, with a frame between.
+priv fn Session.drag(s: Session, mut f: fields.Field, x: f64, y: f64, ms: u64) -> fields.Done {
+    let is_over = x >= -s.before - BORDER && x < s.width + s.after + BORDER && y >= -s.over - BORDER && y < s.height + s.under + BORDER
+    f.drag(x, y, ms, is_over)
+    let _ = f.drag_on()
+    f.drag(x, y, ms + 1, is_over)
+    while f.drag_on() {}
+    .{}
 }
 priv fn changed(has_changed: bool) -> fields.Done { fields.Done { is_used: true, has_changed } }
 
@@ -126,7 +143,12 @@ priv fn Act.done(act: Act, mut f: fields.Field, mut killed: fields.Killed, mut c
                 .Some(.Cut) => changed(f.cut())
                 // The clipboard of a Chrome without a window doesn't know whether whole words were copied.
                 .Some(.Paste) => changed(f.paste(clipboard, false))
-                _ => f.press_key(.Mac, key, held, mut killed)
+                _ => {
+                    let done = f.press_key(.Mac, key, held, mut killed)
+                    // Nothing is around it.
+                    if done.scroll is .Some(scroll) { f.move_instead(scroll) }
+                    done
+                }
             }
         }
         .Write { text, is_typed } if is_typed && f.rules.is_fixed => f.press_key(.Mac, text, .{}, mut killed)
@@ -135,13 +157,8 @@ priv fn Act.done(act: Act, mut f: fields.Field, mut killed: fields.Killed, mut c
             f.press(x, y, clicks, extends)
             .{}
         }
-        .Drag { x, y, ms } => {
-            // As in chrome.mjs, where the mouse moves twice.
-            f.drag(x, y, ms)
-            f.drag(x, y, ms + 1)
-            while f.drag_on() {}
-            .{}
-        }
+        // See [[Session.drag]].
+        .Drag { .. } => .{}
         .Release { x, y } => f.release(x, y)
         .Set { text } => {
             let _ = f.set(text ?? f.text.clone())
