@@ -22,7 +22,10 @@ const bytesOf = (list) => Uint8Array.from(list);
 export class Computer {
   opened = { theirs: [], ours: [] };
   pages = { theirs: [], ours: [] };
-  /** Whether the person lets the app read and write what is secret. While it `asks` them, `waiting` has who wants to read. */
+  /**
+   * What keeps the account safe. Whether the person lets the app read and write there, whether the system `asks` them
+   * first, and what goes on once they have said so.
+   */
   keychain = { noReading: false, noWriting: false, asks: false, waiting: [] };
   secrets = new Map();
   settings = new Map();
@@ -45,16 +48,20 @@ export class Computer {
     const { directory, keychain } = this;
     // Its fixes are encrypted in the same way, and ours don't need the keychain.
     const isProfile = (text) => !text.startsWith('{"scope"');
+    const permit = (text) =>
+      keychain.asks &&
+      isProfile(text) &&
+      new Promise((resolve) => void keychain.waiting.push(resolve));
     const safeStorage = {
       isAsyncEncryptionAvailable: async () => true,
       async encryptStringAsync(text) {
+        await permit(text);
         if (keychain.noWriting && isProfile(text)) throw new Error('private');
         return Buffer.from(text);
       },
       async decryptStringAsync(data) {
         const result = data.toString();
-        if (keychain.asks && isProfile(result))
-          await new Promise((resolve) => void keychain.waiting.push(resolve));
+        await permit(result);
         if (keychain.noReading && isProfile(result)) throw new Error('private');
         return { result };
       },
@@ -165,6 +172,7 @@ export class Computer {
       },
     };
     return new Ours(services, screen, {
+      isLocked: ({ job }) => keychain.asks && LOCKED.includes(job.$),
       isHeld({ job }) {
         const url = PATHS[job.$];
         return !openai.given && url && openai.isHeld({ url, body: '' });
@@ -201,6 +209,8 @@ function openWith(key, data) {
   return made.update(bytesOf(data.slice(12, -16))).toString();
 }
 
+/** The jobs of ours that begin with what is secret. */
+export const LOCKED = ['Open', 'Begin', 'Save'];
 /** The jobs of ours that have to wait for an answer sometimes, and what they ask for. */
 export const PATHS = {
   Suggest: '/responses',

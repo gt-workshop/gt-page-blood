@@ -7,20 +7,20 @@ import {
   companionOrigin,
   createChatGPT,
 } from '../../../../chatgpt/test/original.mjs';
-import { Components } from '../../../test/components.mjs';
-import { React, load } from '../../../test/original.mjs';
+import { AS_APP, original } from '../../../test/original.mjs';
+import { Screen, element } from '../../../test/react.mjs';
 
-/** What its window shows of the connection. `onFixes` gets what its document would. */
-const { Screens } = await load(
+/** What its window shows of the connection. `app` gets the account, and what the document would get. */
+const { Screens } = await original(
   `import { useEffect } from 'react';
 import { ChatGPTConnection } from './ChatGPTConnection';
 import { ConnectionSetups } from './ConnectionSetup';
 import { useChatGPT, useChatGPTFixes } from './useChatGPT';
 const pangram = { setup: { open: false } };
-export function Screens({ onFixes }) {
-  const account = useChatGPT(false);
+export function Screens({ app }) {
+  const account = (app.account = useChatGPT(false));
   const fixes = useChatGPTFixes(account);
-  useEffect(() => onFixes(fixes), [fixes]);
+  useEffect(() => app.useFixes(fixes), [fixes]);
   return (
     <>
       <ChatGPTConnection account={account} />
@@ -28,10 +28,7 @@ export function Screens({ onFixes }) {
     </>
   );
 }`,
-  {
-    folder: 'workspace',
-    once: /\/(useChatGPT|chatgpt|chatgptModels|locale|errors|messages\.en-US)(\.ts)?$/,
-  }
+  { folder: 'workspace', define: AS_APP }
 );
 
 const callbackUri = companionOrigin + '/auth/callback';
@@ -53,20 +50,14 @@ export class Theirs {
       async () => {}
     );
     Theirs.current = this;
-    const onFixes = (suggest) => {
-      this.suggest = suggest;
-      this.#queue();
-    };
-    this.page = new Components(() => React.createElement(Screens, { onFixes }));
+    this.page = new Screen(() => element(Screens, { app: this }));
+    this.page.change();
   }
   /** Ends the app. */
   close() {
     this.page.close();
     this.queue?.stop();
     this.main.close();
-  }
-  get account() {
-    return this.page.given.ChatGPTConnection.account;
   }
   /** What its page asks the main process. */
   async answer({ signal, ...options }) {
@@ -90,6 +81,10 @@ export class Theirs {
     });
   }
 
+  useFixes(suggest) {
+    this.suggest = suggest;
+    this.#queue();
+  }
   /** Another document is on the screen. `show` and `edit` say what is there. */
   open() {
     this.report = undefined;

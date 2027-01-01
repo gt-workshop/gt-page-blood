@@ -12,33 +12,44 @@ import {
 import { pick, seed } from '../../../../chatgpt/test/random.mjs';
 import { Journey } from './journey.mjs';
 import { mood } from './openai.mjs';
-import { mockWorld, settle } from './world.mjs';
+import { mockWorld } from './world.mjs';
 
-/** What there is to see: what went wrong, the controls, the comments and what the app waits for. */
+/** What there is to see: what went wrong, what can be pressed or not, the comments and what the app waits for. */
 function* thingsIn(journey) {
-  const { html, cards } = journey.seen().theirs;
+  const { html, controls, cards } = journey.seen().theirs;
   for (const [, text] of html.matchAll(/role="alert"[^>]*>([^<]*)/g))
     yield text;
-  for (const { name, props } of journey.theirs.page.controls())
-    yield props.disabled ? `${name} (off)` : name;
+  for (const name of controls) yield name;
+  for (const [, state, text] of html.matchAll(
+    /<button[^>]* (disabled|aria-busy)="[^>]*>(.*?)<\/button>/g
+  ))
+    yield `${text.replace(/<[^>]*>/g, '')} (${state})`;
+  if (html.includes(`<h3>${t.model}</h3><p>`)) yield 'another saved model';
+  yield journey.path.at(-1);
   for (const card of cards)
     yield (
       card?.error ?? (card?.replacement === undefined ? `${card}` : 'a fix')
     );
   yield* journey.ours.timers.keys();
 }
-/** Controls of each state of the screens. */
+/** Something from each state of the screens. */
 const SCREENS = [
+  `${workspace.connectChatGPT} (aria-busy)`,
   t.cancelLogin,
   t.another,
   workspace.done,
+  `${t.settings} (aria-busy)`,
   t.save,
-  `${t.save} (off)`,
+  `${t.save} (disabled)`,
+  'Disconnect (disabled)',
   t.reload,
+  `${t.reload} (disabled)`,
+  'another saved model',
+  'giveUp',
 ];
 
 /** What somebody does most in each of the first rounds. See [[Journey]]. */
-const KINDS = ['tries', 'writes', 'does all', 'writes', 'does all', 'writes'];
+const KINDS = ['tries', 'writes', 'does all', 'decides', 'writes', 'does all'];
 
 test('the same is shown, and the same happens', async (own) => {
   const directory = mkdtempSync(join(tmpdir(), 'chatgpt-'));
@@ -50,12 +61,13 @@ test('the same is shown, and the same happens', async (own) => {
   const missing = () => {
     if (!seen['chatgpt room']) return 'tries';
     if (!(seen['a fix'] > 10 && seen.Reviewing > 5)) return 'writes';
-    return SCREENS.every((name) => seen[name]) ? undefined : 'does all';
+    return SCREENS.every((name) => seen[name]) ? undefined : 'decides';
   };
   let round = 0;
-  for (; round < 12 || (missing() && round < 60); round += 1) {
+  for (; round < 12 || (missing() && round < 200); round += 1) {
     const kind = round < 12 ? KINDS[round % 6] : missing();
-    mood.calm = kind === 'does all' ? pick([1, 4, 16]) : 30;
+    const isCalm = kind === 'tries' || kind === 'writes';
+    mood.calm = isCalm ? 30 : pick([1, 4, 16]);
     journey = new Journey(own.mock.timers, directory, kind);
     try {
       await journey.open();
@@ -68,8 +80,7 @@ test('the same is shown, and the same happens', async (own) => {
       console.log(`seed ${seed}, round ${round}: ${journey.path.join(', ')}`);
       throw error;
     }
-    journey.theirs.close();
-    await settle();
+    await journey.end();
   }
   own.diagnostic(`${round} rounds: ${JSON.stringify(seen)}`);
   assert.equal(missing(), undefined, `seed ${seed}: ${JSON.stringify(seen)}`);

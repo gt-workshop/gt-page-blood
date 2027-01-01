@@ -3,9 +3,10 @@
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { build } from '../../../../../tools/bloodjs/test/build.mjs';
+import { PERSON } from '../../../test/ours.mjs';
 
 const { fast: blood, folder } = await build(
-  String.raw`
+  `
 /// GT Page in the app, when its documents are there.
 pub fn start() -> page.State needs { host.Settings } {
     let s = page.start(1440.0, false)
@@ -27,51 +28,16 @@ pub fn card(s: page.State, mark: u32) -> Option<chatgpt.Card> { if s.chatgpt is 
 pub fn text_of(why: chatgpt.Trouble) -> str { why.problem().text() }
 
 /// What its window shows of the connection.
-fn show(s: page.State, mut v: view.View<page.Msg>) {
-    if s.chatgpt is .Some(own) { page.connections.chatgpt.button(mut v, own, s.files.is_ready) }
+fn shown(mut v: view.View<page.Msg>, s: page.State) {
+    if s.chatgpt is .Some(own) { page.connections.chatgpt.button(mut v, own, !s.is_opening()) }
     page.connections.setups(mut v, s)
     page.connections.dialogs(mut v, s)
 }
-fn drawn(s: page.State) -> view.Tree { view.draw<page.Msg>({ mut v => show(s, mut v) }) }
-pub fn html(s: page.State) -> str { drawn(s).to_html() }
-
-/// What comes of a click on the button, field or link with this number, as a browser does it.
-pub fn click(s: page.State, number: u64) -> Option<chatgpt.Msg> {
-    let t = drawn(s)
-    let controls = [i.to_u32() for i in 0..t.nodes.len() if t.nodes[i].tag is .Button | .Input | .A]
-    let at = controls[number]
-    let is_on = t.attr(at, .Checked) == .Some("true")
-    if t.attr(at, .Disabled) is .Some(_) { return .None }
-    match t.attr(at, .Type) ?? "" {
-        "checkbox" => hear(s, t, at, .Change, .On(!is_on))
-        "radio" => if is_on { .None } else { hear(s, t, at, .Change, .Plain) }
-        "submit" => hear(s, t, form_around(t, at), .Submit, .Plain)
-        _ => hear(s, t, at, .Click, .Plain)
-    }
-}
-fn form_around(t: view.Tree, at: u32) -> u32 {
-    let form = at
-    while t.nodes[form.to_u64()].tag != .Form { form = t.nodes[form.to_u64()].parent }
-    form
-}
-/// What comes of Escape in the dialog, or else on the first button.
-pub fn escape(s: page.State) -> Option<chatgpt.Msg> {
-    let t = drawn(s)
-    if t.nodes.find_index({ n => n.tag == .Dialog }) is .Some(i) { return hear(s, t, i.to_u32(), .Dismiss, .Plain) }
-    let i = t.nodes.find_index({ n => n.tag == .Button }) ?? return .None
-    hear(s, t, i.to_u32(), .KeyDown, .Key(view.Key { key: "Escape" }))
-}
-fn hear(s: page.State, t: view.Tree, at: u32, kind: view.Event.Kind, move event: view.Event) -> Option<chatgpt.Msg> {
-    let n = t.nodes[at.to_u64()]
-    let listener = for i in n.hears_from..n.hears_to { if t.hears[i.to_u64()] == kind { break i } } else { return .None }
-    let heard = view.hear<page.Msg>(listener, move event) { mut v => show(s, mut v) }
-    match move heard.sent { .Some(.Chatgpt(own)) => .Some(own), _ => .None }
-}`,
+${PERSON}`,
   ['chatgpt', 'crypto', 'host', 'page', 'site', 'view'],
   { onlyFast: true }
 );
 export { blood };
-globalThis.IS_APP = true;
 
 const { BloodError } = await import(
   pathToFileURL(join(folder, 'blood-runtime.js')).href
@@ -93,9 +59,12 @@ function call(f, given, services) {
 export class Ours {
   jobs = [];
   timers = new Map();
-  /** `isHeld` says for which jobs to wait, and `patience` how long that may take. */
-  constructor(services, screen, { isHeld, patience }) {
-    Object.assign(this, { services, screen, isHeld, patience });
+  /**
+   * `isLocked` says which jobs can't begin yet, `isHeld` which ones have to wait for an answer, and `patience` how long that
+   * may take.
+   */
+  constructor(services, screen, { isLocked, isHeld, patience }) {
+    Object.assign(this, { services, screen, isLocked, isHeld, patience });
     this.state = call(blood.start, [], services);
     this.tell('Start');
   }
@@ -112,15 +81,16 @@ export class Ours {
     }
   }
   #perform(one) {
+    if (this.isLocked(one)) return;
     const isHeld = this.isHeld(one);
     const msg = call(blood.perform, [one.job], this.services);
     if (isHeld) return void (one.lateAt = Date.now() + this.patience());
     this.jobs = this.jobs.filter((other) => other !== one);
     this.tell(msg);
   }
-  /** Does a job again that had to wait for its answer. */
-  letGo(kind) {
-    this.#perform(this.jobs.find(({ job }) => job.$ === kind));
+  /** Does a job of one of these kinds, which had to wait. */
+  letGo(...kinds) {
+    this.#perform(this.jobs.find(({ job }) => kinds.includes(job.$)));
   }
   #hear(msg) {
     const asks = [];
@@ -147,10 +117,11 @@ export class Ours {
     for (const answer of answers) this.#hear(answer);
   }
   html = () => blood.html(this.state);
-  /** Somebody uses the control with this number. */
-  click = (at) => this.#take(blood.click(this.state, at));
-  escape = () => this.#take(blood.escape(this.state));
-  #take = (msg) => msg && this.tell(msg);
+  controls = () => blood.controls(this.state);
+  press = (name) => this.#take(blood.press(this.state, name));
+  pressKey = (name, key) => this.#take(blood.pressKey(this.state, name, key));
+  dismiss = () => this.#take(blood.dismiss(this.state));
+  #take = (msg) => msg?.$ === 'Chatgpt' && this.tell(msg._0);
 
   /** The jobs that have waited for an answer for too long. */
   late = () => this.jobs.filter(({ lateAt }) => lateAt <= Date.now());

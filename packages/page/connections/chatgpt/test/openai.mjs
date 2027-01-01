@@ -129,13 +129,12 @@ function written(request) {
     event({ type: odd(20, 'response.completed', ['response.incomplete']) });
   return { status: 200, body };
 }
-/** What comes of ending a session. */
-const ended = () => odd(3, bad(200), [bad(400), bad(503), NOBODY]);
 /** What the test gives to a request that waits. While a model `isLost`, it never answers. */
 export function replyTo(request, isLost) {
   if (request.url.endsWith('/models')) return models();
   if (request.url.endsWith('/token')) return renewed();
-  if (request.url.endsWith('/revoke')) return ended();
+  // Only an answer like these ends it at once.
+  if (isRevoke(request)) return bad(pick([200, 400]));
   if (isLost) return bad(500);
   const problems = [400, 401, 403, 429, 500, 503].map((status) => bad(status));
   return odd(8, written(request), [...problems, NOBODY]);
@@ -145,6 +144,8 @@ const headersOf = (headers) =>
   Object.fromEntries(
     [...headers].map(([name, value]) => [name.toLowerCase(), value]).sort()
   );
+
+export const isRevoke = ({ url }) => url.endsWith('/revoke');
 
 export class OpenAI {
   asked = { theirs: [], ours: [] };
@@ -162,12 +163,14 @@ export class OpenAI {
   constructor(opened) {
     this.opened = opened;
   }
-  newStep() {
+  /** `isLast` says that it may keep somebody waiting who signs out. */
+  newStep(isLast) {
     this.asked.theirs.length = this.asked.ours.length = 0;
     this.#replies.length = 0;
     this.holds = ['/responses'];
-    if (!below(8)) this.holds.push('/models');
+    if (!below(4)) this.holds.push('/models');
     if (!below(3)) this.holds.push('/token');
+    if (isLast && below(2)) this.holds.push('/revoke');
   }
   isHeld = ({ url, body }) =>
     !body.includes('grant_type=authorization_code') &&
@@ -181,7 +184,8 @@ export class OpenAI {
   }
   #made(url, body) {
     if (url.endsWith('/models')) return models();
-    if (url.endsWith('/revoke')) return ended();
+    if (isRevoke({ url }))
+      return odd(3, bad(200), [bad(400), bad(503), NOBODY]);
     if (body.includes('grant_type=refresh_token')) return renewed();
     return signedIn(new URL(this.opened.at(-1)).searchParams.get('nonce'));
   }
@@ -200,7 +204,8 @@ export class OpenAI {
           headers: headersOf(request.headers),
           body,
         }) ??
-        bad(500);
+        // Nobody hears of this one. It only has to keep ours from asking again.
+        bad(isRevoke(request) ? 400 : 500);
       this.patience = request.waitMs;
       if (reply.why) fail(reply.why);
       const { status, body: text } = reply;
