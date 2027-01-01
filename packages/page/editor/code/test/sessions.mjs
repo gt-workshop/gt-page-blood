@@ -101,6 +101,9 @@ const EDITS = [
   (c, tr, { node, pos }) =>
     tr.replaceWith(pos, pos + node.nodeSize, schema.node('paragraph')),
 ];
+/** Whether a step is about the marks of nothing. */
+const isIdle = ({ mark, from, to, steps }) =>
+  steps ? steps.every(isIdle) : Boolean(mark) && from === to;
 /** An edit as JSON, or nothing when it can't be made. */
 function edit(c, { doc }) {
   const tr = new transform.Transform(doc);
@@ -112,8 +115,9 @@ function edit(c, { doc }) {
   } catch {
     return;
   }
-  // The original keeps the same node when a page takes its own place, and doc makes a new one. Nobody sees that.
-  if (tr.doc === doc) return;
+  // The original keeps the same node when a page takes its own place, and doc makes a new one. After marks on nothing it is
+  // the other way around. Nobody sees that.
+  if (tr.doc === doc || tr.steps.every(isIdle)) return;
   return {
     act: 'edit',
     steps: tr.steps.map((step) => step.toJSON()),

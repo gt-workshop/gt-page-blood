@@ -606,6 +606,7 @@ export const scenes = [
   },
   {
     name: 'their editor does not load',
+    native: { needs: 'parts that load later' },
     stored: {
       documents: guide(...lines(40), component('Note', '', p('Mind the gap.'))),
     },

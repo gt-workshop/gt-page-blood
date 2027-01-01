@@ -184,9 +184,10 @@ export function connect(client) {
   lines.set(token, serve(client));
   return token;
 }
-/** The name that the original has for a trouble. */
+/** The name that the original has for a trouble. It has one for both ways in which an access can end. */
 export const code = (name) =>
   name
     .replace(/^(Trouble|Refusal)\./, '')
+    .replace('Refused', 'Expired')
     .replace(/^./, (c) => c.toLowerCase());
 export const message = (name) => googleErrors[code(name)];

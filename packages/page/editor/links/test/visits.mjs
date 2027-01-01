@@ -216,8 +216,11 @@ async function does(page, { act, text, at, held, isOn, selection: selected }) {
     case 'key':
       return rules.key(view, event);
     case 'button':
-      if (view.editable) rules.button();
-      return view.editable || undefined;
+      if (!view.editable) return undefined;
+      // The toolbar gives the focus to the document first, and only a form that is there already doesn't take it again.
+      if (rules.window()?.props.panel.editing) view.focus();
+      rules.button();
+      return true;
     case 'dismiss':
       if (!page.window) return undefined;
       page.window.props.onToggle({ newState: 'closed' });

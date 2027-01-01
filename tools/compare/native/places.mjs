@@ -140,7 +140,8 @@ const isCutOff = (one, two, around) =>
   one.rect[0] + one.rect[2] > around[0] + around[2] + NEAR &&
   two.rect[0] + two.rect[2] <= around[0] + around[2] + NEAR &&
   [0, 1, 3].every((i) => near(one.rect[i], two.rect[i]));
-const plain = (rect) => rect.map((value) => Number(value.toFixed(2))).join(' ');
+/** With as many digits as it takes to tell two 128ths apart. */
+const plain = (rect) => rect.map((value) => Number(value.toFixed(3))).join(' ');
 
 /** Pairs what is the same in two lists, in their order. */
 function pairs(a, b) {

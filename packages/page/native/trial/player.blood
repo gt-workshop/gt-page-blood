@@ -7,14 +7,16 @@
 /// | `{"size": [800, 600]}` | The window gets another size |
 /// | `{"show": 12}` | Scrolls until the node with this number can be seen |
 /// | `{"focus": 12}` | The focus goes to the node with this number |
-/// | `{"word": ["Save", 0]}` | Scrolls until this text can be seen, and says where it is |
+/// | `{"word": ["Save", 0, "header"]}` | Scrolls until this text can be seen, and says where it is, see [[Player.word]] |
 /// | `{"things": true}` | Says what a screen reader would find, and where |
 /// | `{"focused": true}` | Says what has the focus, as a screen reader would |
 /// | `{"places": true}` | Says where each node of the tree is |
+/// | `{"sleep": 600000}` | The computer sleeps for so many milliseconds, and wakes up again |
 /// | `{"menu": true}` | Says what the context menu of the document offers |
 /// | `{"picture": "a.png"}` | Keeps a picture |
 ///
-/// [[Player.obey_about_document]], [[Player.obey_about_clipboard]] and [[Player.obey_about_drops]] have more.
+/// [[Player.obey_about_document]], [[Player.obey_about_clipboard]], [[Player.obey_about_drops]],
+/// [[Player.obey_about_spelling]] and [[Player.obey_about_app]] have more.
 namespace page.native.trial
 
 struct Player { window: page.native.Window }
@@ -23,20 +25,33 @@ struct Player { window: page.native.Window }
 priv const PATIENCE: u32 = 3_000
 
 fn Player.obey(mut p: Player, order: json.Value) -> json.Value
-    needs { Hand, World, host.Board, page.native.Errands, access.native.System, host.Clipboard, host.Window, lines.Measure, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
+    needs { Hand, World, host.Board, page.native.Errands, page.native.OwnMenu, page.native.Plan, access.native.System, host.Clipboard, host.Window, lines.Measure, spelling.Checker, spelling.Teacher, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
     if order.get("post") is .Some(v) {
         let n = [x.to_i64() for x in numbers(.Some(v))]
         let _ = ui.WindowHost.post_event(p.window.number(), n[0].to_u64(), n[1].to_u64(), n[2], n[3])
         p.settle()
     }
     if order.get("pass") is .Some(ms) { p.pass(ms.as_f64() ?? 0.0) }
+    if order.get("sleep") is .Some(ms) {
+        p.settle()
+        Hand.advance(ms.as_f64() ?? 0.0)
+        World.end_late()
+        p.settle()
+    }
     if order.get("size") is .Some(v) {
         let n = numbers(.Some(v))
         p.resize(n[0], n[1])
     }
     if order.get("show") is .Some(node) {
-        p.window.show_element(p.element(node), .Needed)
+        let element = p.element(node)
+        p.window.show_element(element, .Needed)
+        let at = p.window.screen().place(element)
         p.settle()
+        // A note moves a little when the text beside it is laid out for the first time.
+        if p.window.screen().place(element) != at {
+            p.window.show_element(element, .To(.Center))
+            p.settle()
+        }
     }
     if order.get("focus") is .Some(node) {
         p.window.focus_element(p.element(node))
@@ -45,13 +60,16 @@ fn Player.obey(mut p: Player, order: json.Value) -> json.Value
     let out = json.object()
     if order.get("word") is .Some(v) {
         let parts = v.items()
-        out.put("word", p.word(parts[0].as_str() ?? "", (parts[1].as_f64() ?? 0.0).to_u64()))
+        let within = if parts.len() > 2 { parts[2].as_str() ?? "" } else { "" }
+        out.put("word", p.word(parts[0].as_str() ?? "", (parts[1].as_f64() ?? 0.0).to_u64(), within))
     }
     if order.has("things") { out.put("things", p.things()) }
     if order.has("focused") { out.put("focused", p.focused()) }
     if order.has("places") { out.put("places", p.places()) }
+    p.obey_about_app(order)
     if p.obey_about_document(order) is .Some(found) { out.put("document", found) }
     if p.obey_about_clipboard(order) is .Some(found) { out.put("copied", found) }
+    if p.obey_about_spelling(order) is .Some(found) { out.put("spelling", found) }
     if p.obey_about_drops(order) is .Some(found) { out.put("marked", found) }
     if order.has("menu") { out.put("menu", p.menu()) }
     if order.get("picture") is .Some(path) { out.put("picture", json.boolean(p.window.keep_picture(path.as_str() ?? ""))) }
@@ -62,7 +80,7 @@ priv fn Player.element(p: Player, node: json.Value) -> u32 { p.window.screen().e
 
 /// Lets GT Page do all that it does before any time passes.
 fn Player.settle(mut p: Player)
-    needs { World, page.native.Errands, access.native.System, host.Clipboard, host.Window, lines.Measure, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
+    needs { World, page.native.Errands, page.native.OwnMenu, access.native.System, host.Clipboard, host.Window, lines.Measure, spelling.Checker, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
     // Tasks work beside the window, so it waits a little for them. Some of them only end with the window.
     for _ in 0..PATIENCE {
         let _ = p.window.step(if p.is_calm() { 0.0 } else { 1.0 })
@@ -72,20 +90,21 @@ fn Player.settle(mut p: Player)
 /// Whether nothing happens any more until time passes or somebody does something, here or in the [[World]].
 priv fn Player.is_calm(p: Player) -> bool needs { World } { p.window.is_calm(0) || p.window.is_calm(World.count_waiting()) }
 fn Player.pass(mut p: Player, ms: f64)
-    needs { Hand, World, page.native.Errands, access.native.System, host.Clipboard, host.Window, lines.Measure, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
+    needs { Hand, World, page.native.Errands, page.native.OwnMenu, access.native.System, host.Clipboard, host.Window, lines.Measure, spelling.Checker, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
     p.settle()
     let left = ms
     while left > 0.0 {
-        let by = std.num.min(p.window.time_left(left), left)
+        let by = std.num.min(p.window.time_left(left), World.time_left(left))
         Hand.advance(by)
         left -= by
+        World.end_late()
         p.settle()
     }
 }
 
 /// The system can't give a window that nobody sees another size, so what it shows goes into another one.
 priv fn Player.resize(mut p: Player, width: f64, height: f64)
-    needs { World, page.native.Errands, access.native.System, host.Clipboard, host.Window, lines.Measure, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
+    needs { World, page.native.Errands, page.native.OwnMenu, access.native.System, host.Clipboard, host.Window, lines.Measure, spelling.Checker, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
     p.window.move_to_another(width, height)
     p.settle()
 }

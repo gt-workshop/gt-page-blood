@@ -1,6 +1,6 @@
 name: Install Blood
 description: >-
-  Installs Blood, the packages that ours take from it, and our compiler to JavaScript.
+  Installs Blood, the packages that ours take from it, and our compiler to JavaScript, which Windows doesn't have.
   Needs Node.js and the packages of the workspace.
 
 inputs:
@@ -14,8 +14,43 @@ runs:
     # Installs the version in workspace.blood, on macOS with Apple silicon and on Linux on x64. On Linux, the C code of
     # Blood's `ui` needs Clang 19 or later, which the images from ubuntu-26.04 on have.
     - uses: anomalyco/blood/.github/actions/setup-blood@c3b7430d145ebedb7248e0b92a86780d14c8c211 # v0.0.28
+      if: runner.os != 'Windows'
       with:
         cache: ${{ inputs.cache }}
+    # That action doesn't know Windows yet. Its own installer does, and refuses a file that it doesn't expect.
+    - name: Install Blood on Windows
+      if: runner.os == 'Windows'
+      shell: pwsh
+      env:
+        INSTALLER: https://raw.githubusercontent.com/anomalyco/blood/c3b7430d145ebedb7248e0b92a86780d14c8c211/tools/install/install.ps1
+        SHA256_OF_0_0_28: 096ab95093b94792736121437f43f5eed7a240d14030196c126db79dd1f6aa0b
+      run: |
+        $version = (Select-String -Path workspace.blood -Pattern 'toolchain: "([^"]+)"').Matches[0].Groups[1].Value
+        $expected = [Environment]::GetEnvironmentVariable("SHA256_OF_$($version.Replace('.', '_'))")
+        if (!$expected) { throw "Nobody has written down yet what Blood $version for Windows looks like" }
+        $installer = Join-Path $env:RUNNER_TEMP 'install.ps1'
+        Invoke-WebRequest $env:INSTALLER -OutFile $installer
+        pwsh -NoProfile -File $installer -Version $version -ExpectedSha256 $expected -NoPathUpdate
+        if ($LASTEXITCODE) { throw "Blood wasn't installed" }
+        "$env:LOCALAPPDATA\Programs\Blood\bin" >> $env:GITHUB_PATH
+        # Where the other systems have them.
+        "BLOOD_PKG_CACHE=$env:USERPROFILE\.cache\blood\v1\pkgs" >> $env:GITHUB_ENV
+    - name: Find Microsoft's compiler and its libraries
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        $find = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+        $vs = & $find -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+        Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
+        Enter-VsDevShell -VsInstallPath $vs -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
+        foreach ($name in 'INCLUDE', 'LIB', 'LIBPATH', 'WindowsSdkDir', 'WindowsSDKVersion', 'VCToolsInstallDir') {
+          "$name=$([Environment]::GetEnvironmentVariable($name))" >> $env:GITHUB_ENV
+        }
+    # It looks into every file that is written, and a build writes many.
+    - name: Leave the virus scanner out of it
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, "$env:USERPROFILE\.cache" -ErrorAction Continue
     # The C code of `lines.native` measures text with these, and `ui` draws it with them.
     - name: Install the libraries for text
       if: runner.os == 'Linux'
@@ -33,11 +68,13 @@ runs:
           ~/.cache/gt-page/bloodjs
         key: blood-${{ runner.os }}-${{ hashFiles('workspace.blood', 'package.lock', 'tools/bloodjs/bloodjs', 'tools/bloodjs/upstream.patch', 'tools/bloodjs/js/*.blood', 'tools/bloodjs/driver/*.blood') }}
     # Our `ui` is made from the packages, in no time.
-    - name: Fetch the packages and build our compiler, unless they are there
+    - name: Fetch the packages
       shell: bash
-      run: |
-        blood pkg fetch
-        tools/bloodjs/bloodjs --path
+      run: blood pkg fetch
+    - name: Build our compiler, unless it is there
+      if: runner.os != 'Windows'
+      shell: bash
+      run: tools/bloodjs/bloodjs --path
     # Right away, so that a mistake in the code doesn't make the next run build them again.
     - name: Keep both for the next runs
       if: inputs.cache == 'true' && steps.earlier.outputs.cache-hit != 'true'

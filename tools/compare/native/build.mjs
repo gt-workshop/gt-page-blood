@@ -45,7 +45,8 @@ export async function buildProgram() {
     'scripts/alone.mjs',
     'all',
     ...['blood', 'build', 'page.native.trial.main'],
-    ...['--release', '-o', program]
+    // With symbols, the program says where it was if it ends by itself.
+    ...['--release', '--symbols', '-o', program]
   );
   return places;
 }
