@@ -4,7 +4,9 @@ namespace layout
 priv const HALF: f64 = 128.0 / 255.0
 
 /// A bar down a box that starts 10 points below the top of the window.
-priv fn bar_down(size: f64, all: f64, at: f64) -> Option<Bar> { bar_of(0, paint.rect(10.0, 10.0, 180.0, size), Scroll { y: at }, Scroll { y: all - size }, 2.0, false) }
+priv fn bar_down(size: f64, all: f64, at: f64) -> Option<Bar> {
+    Extent { box: 0, room: paint.rect(10.0, 10.0, 180.0, size), at: Scroll { y: at }, most: Scroll { y: all - size } }.bar(BarStyle { scale: 2.0 }, false)
+}
 
 test "a bar is as long as the part that can be seen, and where that is" {
     // How high the box is and what is in it, how far that is scrolled, and where Chrome paints the bar then, in pixels of a
@@ -17,7 +19,7 @@ test "a bar is as long as the part that can be seen, and where that is" {
     ]
     for (size, all, at, from, to) in known {
         let .Some(bar) = bar_down(size, all, at) else { return assert(false) }
-        let piece = bar.piece(2.0)
+        let piece = bar.passing_piece()
         assert((piece.x, piece.w) == (181.0, 7.0) && (piece.y * 2.0, piece.bottom() * 2.0) == (from, to))
     }
     assert(bar_down(180.0, 180.0, 0.0) is .None)
@@ -25,15 +27,65 @@ test "a bar is as long as the part that can be seen, and where that is" {
 
 test "two bars leave the corner between them free, and grow away from the edge" {
     let room = paint.rect(0.0, 0.0, 200.0, 200.0)
-    let (at, most) = (Scroll { x: 400.0 }, Scroll { x: 400.0, y: 600.0 })
-    let .Some(down) = bar_of(0, room, at, most, 1.0, false) else { return assert(false) }
-    let .Some(across) = bar_of(0, room, at, most, 1.0, true) else { return assert(false) }
+    let e = Extent { box: 0, room, at: Scroll { x: 400.0 }, most: Scroll { x: 400.0, y: 600.0 } }
+    let .Some(down) = e.bar(.{}, false) else { return assert(false) }
+    let .Some(across) = e.bar(.{}, true) else { return assert(false) }
     assert(down.strip == paint.rect(184.0, 0.0, 16.0, 184.0) && across.strip == paint.rect(0.0, 184.0, 184.0, 16.0))
     // At its end.
     assert(across.from + across.length == 184.0 && across.way() == across.from)
     down.grown = 1.0
-    let piece = down.piece(1.0)
+    let piece = down.passing_piece()
     assert((piece.x, piece.w) == (187.0, 11.0))
+}
+
+/// A bar that stays beside a list, which is 85 points wide and so high inside. All of it is so much higher.
+priv fn beside(style: BarStyle, high: f64, more: f64, at: f64) -> Option<Bar> {
+    let e = Extent { box: 0, room: paint.rect(15.0, 15.0, 85.0, high), at: Scroll { y: at }, most: Scroll { y: more }, sides: Sides { right: true } }
+    e.bar(style, false)
+}
+priv const MAC: BarStyle = BarStyle { kind: .Mac, scale: 2.0 }
+
+test "a bar that stays on a Mac lies beside what is scrolled, and its piece has room around it" {
+    // Where Chrome paints them.
+    let bar = beside(MAC, 100.0, 200.0, 0.0) ?? return assert(false)
+    assert(bar.strip == paint.rect(100.0, 15.0, 15.0, 100.0) && bar.mac_piece() == paint.rect(104.0, 18.0, 8.0, 27.5))
+    let end = (beside(MAC, 100.0, 200.0, 200.0) ?? return assert(false)).mac_piece()
+    assert(end.bottom() == 112.0 && end.h == 27.5)
+    let below = Extent { box: 0, room: paint.rect(15.0, 15.0, 85.0, 100.0), at: .{}, most: Scroll { x: 85.0 }, sides: Sides { bottom: true } }
+    let across = below.bar(MAC, true) ?? return assert(false)
+    assert(across.strip == paint.rect(15.0, 115.0, 85.0, 15.0) && across.mac_piece() == paint.rect(18.0, 119.0, 36.5, 8.0))
+    // The shortest one gets less room at its ends.
+    let short = beside(MAC, 100.0, 39900.0, 0.0) ?? return assert(false)
+    assert(short.length == 20.0 && short.mac_piece() == paint.rect(104.0, 16.0, 8.0, 18.0))
+}
+
+test "a bar of a Mac that is too short for a piece has none" {
+    let low = beside(MAC, 11.5, 200.0, 0.0) ?? return assert(false)
+    assert(low.length == 0.0 && low.part_at(105.0, 20.0) == .Some(.After))
+    let enough = beside(MAC, 12.0, 200.0, 0.0) ?? return assert(false)
+    assert(enough.length == 12.0)
+}
+
+test "a bar of Windows has an arrow at each end, and all of it can be pressed" {
+    let bar = beside(BarStyle { kind: .Fluent, scale: 2.0 }, 100.0, 200.0, 100.0) ?? return assert(false)
+    // Between the arrows are 64 points, a third of which are for the piece.
+    assert((bar.arrow, bar.length, bar.from, bar.way()) == (18.0, 21.5, 39.0, 42.5))
+    assert(bar.fluent_piece() == paint.rect(103.0, 54.0, 9.0, 21.5))
+    let ends: Vec<(f64, f64, BarPart)> = [(0.0, 17.5, .Back), (18.0, 38.5, .Before), (39.0, 60.0, .Piece), (60.5, 81.5, .After), (82.0, 99.5, .Forth)]
+    for (from, to, part) in ends { assert(bar.part_at(105.0, 15.0 + from) == .Some(part) && bar.part_at(105.0, 15.0 + to) == .Some(part)) }
+    assert(bar.part_at(99.0, 50.0) is .None && bar.part_at(105.0, 115.0) is .None)
+    // Its piece can be a pixel thinner, so that it stands in the middle.
+    let scales: Vec<(f64, f64, f64)> = [(1.0, 15.0, 9.0), (1.25, 19.0, 11.0), (1.5, 23.0, 13.0)]
+    for (scale, wide, thick) in scales {
+        let one = beside(BarStyle { kind: .Fluent, scale }, 100.0, 200.0, 0.0) ?? return assert(false)
+        assert(((one.strip.w * scale).round(), (one.fluent_piece().w * scale).round()) == (wide, thick))
+    }
+    assert(triangle(3, false, true) == "M1 1h1v1h-1zM0 2h3v1h-3z")
+}
+
+test "bars don't grow with a page" {
+    let bar = beside(BarStyle { kind: .Mac, scale: 3.0, zoom: 1.5 }, 100.0, 200.0, 0.0) ?? return assert(false)
+    assert(bar.strip.w == 10.0 && bar.style.width() == 10.0)
 }
 
 /// What is painted with the bar of the first list, and where somebody gets to the element that is scrolled.
@@ -41,7 +93,7 @@ priv fn Laid.with_bar(l: Laid) -> paint.Canvas needs { lines.Measure } {
     let c = paint.Canvas.new()
     let box = l.all.plan().box_of(l.find("list"))
     let bars: Vec<Bar> = []
-    if bar_of(box, l.all.plan().seen(box), Scroll {}, Scroll { y: 100.0 }, 1.0, false) is .Some(bar) { bars.push(bar) }
+    if (Extent { box, room: l.all.plan().seen(box), at: .{}, most: Scroll { y: 100.0 } }).bar(.{}, false) is .Some(bar) { bars.push(bar) }
     let p = Painter { plan: l.all.plan(), looks: l.looks, scene: l.scene, tree: l.tree, window: l.window, open: l.now.open, bars: move bars }
     p.paint(mut c) { mut _c, _hole => }
     c
