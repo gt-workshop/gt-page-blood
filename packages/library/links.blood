@@ -1,0 +1,238 @@
+/// Opening a document from a link that someone pasted or followed, or with which the program started. Only one opens at a
+/// time. It never takes people away from what they have written since, and never opens a window that they didn't ask for.
+namespace library
+
+/// The document that is open.
+@derive(Eq, Show)
+pub struct Open {
+    /// Nothing as long as the documents aren't here yet.
+    pub id: str
+    /// How often it was changed.
+    pub changes: u32 = 0
+    /// The address that it came from, or nothing.
+    pub source: str = ""
+    /// Whether something else has to be finished first, such as a dialog.
+    pub is_busy: bool = false
+}
+/// Whether a link can be opened now. Otherwise a pasted one is just text.
+pub fn Open.can_open(o: Open) -> bool { !o.id.is_empty() && !o.is_busy }
+
+/// What a provider wants to know from the person before it opens a link.
+@derive(Eq, Show)
+pub struct Prompt {
+    pub title: str
+    pub message: str
+    /// Why the last attempt failed.
+    pub problem: str = ""
+    /// What the button says, before and while it does something.
+    pub label: str
+    pub pending: str
+    /// What the link to the document itself says.
+    pub view: str
+    /// Whether the provider then shows a window of its own in this page, which a dialog would hide.
+    pub is_covered: bool = false
+    pub is_busy: bool = false
+}
+
+/// What came of a link.
+pub enum Opened {
+    /// It was opened before. This is the document.
+    Known(str),
+    New(Document),
+    /// It is open in Google Docs itself, and isn't in the library.
+    Live,
+    Ask(Prompt),
+}
+
+pub enum LinkMsg {
+    /// The program started with the address of a document, which is a link unless nothing can open it.
+    Start(Option<Link>),
+    /// Someone pasted a link where this text would go.
+    Paste { link: Link, text: str },
+    /// Someone followed a link, which leads nowhere or to a document, and there to the heading after the `#`.
+    Follow { link: Option<Link>, hash: str },
+    Opened { turn: u32, what: Opened },
+    /// The link didn't open. `needs_account` says whether someone who signs in could open it.
+    Failed { turn: u32, problem: str, needs_account: bool },
+    /// The person presses the button of the prompt.
+    Agree,
+    Cancel,
+    /// There is an account now, so a link that needed one is tried again.
+    Retry,
+    /// The person has read the problem.
+    Dismiss,
+    /// The address bar can't be changed.
+    Unaddressed,
+}
+
+/// What the program has to do. Jobs answer with [[LinkMsg.Opened]] or [[LinkMsg.Failed]] and their turn.
+pub enum LinkAct {
+    /// Opens a link, in place of one that was still opening.
+    Open { link: Link, turn: u32 },
+    /// Goes on with it after the person agreed to the prompt.
+    Proceed { link: Link, turn: u32 },
+    /// Nobody waits for it any more.
+    Stop,
+    Show { id: str, hash: str },
+    /// Puts a new document into the library and shows it.
+    Add { document: Document, hash: str },
+    ShowLive,
+    /// Nothing was behind the link, so this text goes where it was pasted.
+    PutText(str),
+    /// Lets the address bar name where the open document came from, or nothing. [[address_of]] says what it reads then.
+    Address(str),
+}
+
+pub struct Links {
+    asked: Option<Asked> = .None
+    /// The prompt, even while it is hidden.
+    step: Option<Prompt> = .None
+    is_hidden: bool = false
+    /// Why the last link didn't open.
+    pub problem: str = ""
+    /// Whether an account could help with that.
+    pub needs_account: bool = false
+    /// The link that could open with an account.
+    locked: Option<Asked> = .None
+    turn: u32 = 0
+    /// What the address bar names.
+    named: Option<str> = .None
+}
+/// A link that someone wants to open.
+struct Asked {
+    link: Option<Link>
+    /// What was open then. Nothing is for the link that the program started with.
+    from: Option<Open> = .None
+    hash: str = ""
+    /// What goes into the text when it doesn't open.
+    text: Option<str> = .None
+    is_running: bool = false
+}
+
+// What to show.
+
+/// What people read while a link opens, or nothing. A prompt is shown instead.
+pub fn Links.loading(l: Links) -> str { if l.asked is .Some(Asked { link: .Some(link), .. }) { link.loading.clone() } else { "" } }
+/// Whether the link that the program started with is still opening, so that there is no other document to show.
+pub fn Links.is_starting(l: Links) -> bool { if l.asked is .Some(asked) { asked.from is .None } else { false } }
+/// What to ask the person, and the address that it is about.
+pub fn Links.prompt(l: Links) -> Option<(Prompt, str)> {
+    if l.is_hidden { return .None }
+    let .Some(Asked { link: .Some(link), .. }) = l.asked else { return .None }
+    .Some((l.step.clone()?, link.url.clone()))
+}
+
+// What happens.
+
+/// Changes what is shown for a message. `now` is what is open. [[Links.watch]] comes after it.
+pub fn Links.on(mut l: Links, move msg: LinkMsg, now: Open) -> Vec<LinkAct> {
+    match move msg {
+        .Start(link) => l.ask(Asked { link })
+        .Paste { link, text } => {
+            if !now.can_open() { return [.PutText(text)] }
+            l.say("", false)
+            let rest: Option<str> = if link.is_guess { .Some(text) } else { .None }
+            l.ask(Asked { link: .Some(link), from: .Some(now.clone()), text: rest })
+        }
+        .Follow { link, hash } => {
+            if !now.can_open() { return [] }
+            l.say(if link is .Some(_) { "" } else { NO_PAGE.text() }, false)
+            if link is .None { l.step = .None; [] } else { l.ask(Asked { link, from: .Some(now.clone()), hash }) }
+        }
+        .Opened { turn, what } => if l.is_waiting(turn) { l.opened(move what) } else { [] }
+        .Failed { turn, problem, needs_account } => if l.is_waiting(turn) { l.failed(problem, needs_account) } else { [] }
+        .Agree => l.agree()
+        .Cancel => l.end()
+        .Retry => {
+            l.say("", false)
+            let locked = std.mem.take(mut l.locked)
+            if move locked is .Some(asked) && asked.from == .Some(now.clone()) { l.ask(move asked) } else { [] }
+        }
+        .Dismiss => { l.say("", false); [] }
+        .Unaddressed => { l.say(ADDRESS_FAILED.text(), false); [] }
+    }
+}
+
+/// Hears what is open now, after everything that happened, whether that was about links or not. A link starts to open once
+/// there are documents, and stops when the person does something else.
+pub fn Links.watch(mut l: Links, now: Open) -> Vec<LinkAct> {
+    if now.id.is_empty() { return [] }
+    let acts = l.go_on(now)
+    if l.asked is .None && l.named != .Some(now.source.clone()) {
+        l.named = .Some(now.source.clone())
+        acts.push(.Address(now.source.clone()))
+    }
+    acts
+}
+priv fn Links.go_on(mut l: Links, now: Open) -> Vec<LinkAct> {
+    let .Some(asked) = l.asked.clone() else { return [] }
+    if now.is_busy || asked.from is .Some(from) && (from.id != now.id || from.changes != now.changes) { return l.end() }
+    let .Some(link) = asked.link.clone() else {
+        l.say(LINK_UNSUPPORTED.text(), false)
+        return l.end()
+    }
+    if asked.is_running { return [] }
+    l.turn += 1
+    l.asked = .Some(Asked { is_running: true, ..asked })
+    [.Open { link, turn: l.turn }]
+}
+
+priv fn Links.say(mut l: Links, problem: str, needs_account: bool) {
+    l.problem = problem.clone()
+    l.needs_account = needs_account
+}
+/// Begins with a link, in place of the one before.
+priv fn Links.ask(mut l: Links, move asked: Asked) -> Vec<LinkAct> {
+    l.step = .None
+    l.named = .None
+    l.asked = .Some(Asked { is_running: false, ..asked })
+    []
+}
+/// Ends it, whether something came of it or not.
+priv fn Links.end(mut l: Links) -> Vec<LinkAct> {
+    let is_running = if l.asked is .Some(asked) { asked.is_running } else { false }
+    l.step = .None
+    l.asked = .None
+    if is_running { [.Stop] } else { [] }
+}
+priv fn Links.is_waiting(l: Links, turn: u32) -> bool { if l.asked is .Some(asked) { asked.is_running && l.turn == turn } else { false } }
+
+priv fn Links.opened(mut l: Links, move what: Opened) -> Vec<LinkAct> {
+    let hash = if l.asked is .Some(asked) { asked.hash.clone() } else { "" }
+    l.step = .None
+    l.is_hidden = false
+    let acts: Vec<LinkAct> = match move what {
+        .Ask(prompt) => {
+            l.step = .Some(move prompt)
+            return []
+        }
+        .Known(id) => [.Show { id, hash }]
+        .New(document) => [.Add { document, hash }]
+        .Live => [.ShowLive]
+    }
+    l.asked = .None
+    acts
+}
+
+/// A step that failed stays in its dialog, where the person can try it again.
+priv fn Links.failed(mut l: Links, problem: str, needs_account: bool) -> Vec<LinkAct> {
+    if l.step.clone() is .Some(step) {
+        l.step = .Some(Prompt { problem: problem.clone(), is_busy: false, ..step })
+        l.is_hidden = false
+        return []
+    }
+    let .Some(asked) = std.mem.take(mut l.asked) else { return [] }
+    if asked.text.clone() is .Some(text) { return [.PutText(text)] }
+    l.say(problem, needs_account)
+    if needs_account { l.locked = .Some(asked) }
+    []
+}
+
+priv fn Links.agree(mut l: Links) -> Vec<LinkAct> {
+    let .Some(step) = l.step.clone() else { return [] }
+    let .Some(Asked { link: .Some(link), .. }) = l.asked.clone() else { return [] }
+    if step.is_busy { return [] }
+    l.is_hidden = step.is_covered
+    l.step = .Some(Prompt { problem: "", is_busy: true, ..step })
+    [.Proceed { link, turn: l.turn }]
+}

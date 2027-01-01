@@ -4,18 +4,18 @@ import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { after } from 'node:test';
-import { buildFast, root, workspace } from '../../test/program.mjs';
+import { root } from '../../test/program.mjs';
 
 const require = createRequire(join(root, 'apps/desktop/package.json'));
 const { chromium } = require('playwright-core');
 const esbuild = require('esbuild');
 
 /**
- * Blood with what the page needs, which it finds as `ours`, and TypeScript that exports what it needs from the original's
- * `src` folder, which it finds as `original`. Gives a function that opens the page in a browser that was never used.
+ * TypeScript that exports what the page needs from the original's `src` folder, which it finds as `original`, and a folder
+ * with our JavaScript, whose `demo.js` it finds as `ours`. Gives a function that opens the page in a browser that was never
+ * used.
  */
-export async function chrome(source, uses, original) {
-  const ours = buildFast(workspace(source, uses));
+export async function chrome(original, ours) {
   const bundle = await esbuild.build({
     stdin: {
       contents: original,
@@ -25,10 +25,11 @@ export async function chrome(source, uses, original) {
     bundle: true,
     format: 'esm',
     write: false,
+    nodePaths: [join(root, 'apps/page/node_modules')],
   });
   const files = {
     '/': `<!doctype html><script type=module>
-      import * as ours from '/demo.js';
+      ${ours ? `import * as ours from '/demo.js';` : 'const ours = {};'}
       import * as original from '/original.js';
       Object.assign(window, { ours, original });
     </script>`,
@@ -37,7 +38,8 @@ export async function chrome(source, uses, original) {
   const server = createServer(async (request, response) => {
     const { url } = request;
     const text =
-      files[url] ?? (await readFile(join(ours, url)).catch(() => undefined));
+      files[url] ??
+      (ours && (await readFile(join(ours, url)).catch(() => undefined)));
     const type = url === '/' ? 'text/html' : 'text/javascript';
     response.setHeader('content-type', `${type}; charset=utf-8`);
     response.writeHead(text === undefined ? 404 : 200).end(text);
