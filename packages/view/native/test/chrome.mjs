@@ -262,7 +262,7 @@ async function look() {
     isShown:
       !!nameOf(focused) && getComputedStyle(focused).outlineStyle !== 'none',
     open: all
-      .filter((e) => e.matches('dialog:modal, :popover-open'))
+      .filter((e) => e.matches('dialog:modal, :popover-open, select:open'))
       .map((e) => e.id)
       .sort(),
     places,

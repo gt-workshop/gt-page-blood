@@ -65,16 +65,15 @@ const props = (program) => ({
   ),
 });
 /**
- * Where a line wraps, only Firefox has two places for the cursor, one on each line, and goes from one to the other first.
- * The original takes that for the edge of a text that can have words from right to left, and forgets on which line the
- * cursor was. In Firefox, it answers here as it does for other texts.
+ * In a text that can have words from right to left, the original moves the cursor to see whether it is at the edge. Where
+ * a line wraps, only Firefox has two places for it, one on each line. The original takes the way from one to the other
+ * for the edge, and forgets on which line the cursor was. So in Firefox, it answers here as it does for other texts.
  */
 function mendEdges(view) {
   const { endOfTextblock } = view;
   view.endOfTextblock = (way, state = view.state) => {
     const { parent, parentOffset } = state.selection.$head;
-    const isAcross = way === 'up' || way === 'down';
-    if (isAcross || !parent.isTextblock || !document.getSelection().focusNode)
+    if (way === 'up' || way === 'down' || !parent.isTextblock)
       return endOfTextblock.call(view, way, state);
     return parentOffset === (way === 'backward' ? 0 : parent.content.size);
   };
