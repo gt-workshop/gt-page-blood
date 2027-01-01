@@ -26,6 +26,8 @@ pub struct Sheet {
     priv initial: Map<str, Vec<Token>>
     priv files: Vec<str> = []
     priv concerns: Concerns = .{}
+    /// The variables and the animations with lengths that depend on the window or on a container.
+    priv sized: Set<str> = Set.new()
 }
 
 /// Reads stylesheets, of which a later one wins over those before it. None of them can be used when there is something in
@@ -43,26 +45,50 @@ pub fn read(files: [File]) -> Sheet fails { Refused } {
     move r.sheet
 }
 
-/// Finds the rules that depend on how wide a container is, themselves or through variables, or on where an anchor is.
+/// Finds the rules that depend on how wide a container is or how large the window is, themselves or through variables and
+/// animations, or on where an anchor is.
 priv fn note_needs(mut s: Sheet) {
-    let wide: Set<str> = Set.new()
-    loop {
-        let before = wide.len()
-        for d in s.sets { if d.name.starts_with("--") && needs_room(d.value, wide) { let _ = wide.insert(d.name.clone()) } }
-        if wide.len() == before { break }
-    }
+    let (wide, large) = (s.names_with({ u => u is .ContainerWidth }), s.names_with({ u => u is .WindowWidth | .WindowHeight }))
     for i in 0..s.rules.len() {
         let rule = s.rules[i]
         let own = s.sets[rule.from.to_u64()..rule.to.to_u64()]
         let asks = rule.conditions.any { c => s.conditions[c.to_u64()] is .Container(_) }
-        let is_wide = asks || own.any({ d => !d.name.starts_with("--") && needs_room(d.value, wide) })
+        let asks_window = rule.conditions.any { c =>
+            s.conditions[c.to_u64()] is .Container(all) && all.any({ q => q is .Height { .. } })
+        }
         let is_beside = own.any { d => d.value.any({ t => t is .Call(called) && called == "anchor" }) }
-        s.rules[i].needs_room = is_wide
+        let is_wide = has_length(own, wide, { u => u is .ContainerWidth })
+        let is_large = has_length(own, large, { u => u is .WindowWidth | .WindowHeight })
+        s.rules[i].needs_room = asks || is_wide
+        // Places beside an anchor can be counted from the other side of the window.
+        s.rules[i].needs_window = asks_window || is_large || is_beside
         s.rules[i].needs_anchors = is_beside
     }
+    s.sized = wide.union(move large)
 }
-priv fn needs_room(value: [Token], wide: Set<str>) -> bool {
-    value.any { t => match t { .Amount { unit, .. } => unit == .ContainerWidth, .Word(name) => wide.contains_str(name), _ => false } }
+/// The variables and the animations that have a length with such a unit somewhere, themselves or through others.
+priv fn Sheet.names_with(s: Sheet, is_such: |Unit| -> bool) -> Set<str> {
+    let out: Set<str> = Set.new()
+    loop {
+        let before = out.len()
+        for d in s.sets { if d.name.starts_with("--") && depends(d.value, out, is_such) { let _ = out.insert(d.name.clone()) } }
+        for one in s.moves {
+            if one.steps.any({ step => has_length(s.sets[step.from.to_u64()..step.to.to_u64()], out, is_such) }) { let _ = out.insert(one.name.clone()) }
+        }
+        if out.len() == before { return out }
+    }
+}
+/// Whether any of these says something with such a length. A variable only counts where it is used.
+priv fn has_length(sets: [Declaration], names: Set<str>, is_such: |Unit| -> bool) -> bool {
+    sets.any { d => !d.name.starts_with("--") && depends(d.value, names, is_such) }
+}
+priv fn depends(value: [Token], names: Set<str>, is_such: |Unit| -> bool) -> bool {
+    value.any { t => match t { .Amount { unit, .. } => is_such(unit), .Word(name) => names.contains_str(name), _ => false } }
+}
+/// Whether what an element says about its own style depends on the window or on a container.
+fn Sheet.is_sized(s: Sheet, value: str) -> bool {
+    let tokens = tokens_of(value) ?? return false
+    depends(tokens, s.sized, { u => u is .WindowWidth | .WindowHeight | .ContainerWidth })
 }
 
 /// What the elements of a selector are given under some conditions.
@@ -74,8 +100,9 @@ priv struct Rule {
     to: u32
     /// Whether it only counts at the moment in which the element appears.
     at_start: bool = false
-    /// Whether it depends on how wide the container is, or on where an anchor is.
+    /// Whether it depends on how wide the container is, on how large the window is, or on where an anchor is.
     needs_room: bool = false
+    needs_window: bool = false
     needs_anchors: bool = false
 }
 
