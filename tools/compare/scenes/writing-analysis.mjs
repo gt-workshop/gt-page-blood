@@ -121,6 +121,39 @@ export const scenes = [
     },
   },
   {
+    name: 'the check for adverbs is switched on',
+    stored: { documents: mixed() },
+    async play({ click, reload, capture }) {
+      await rules({ click });
+      await click('switch', 'Adverbs');
+      await capture('on');
+      await click('button', 'Back');
+      await click('button', 'Adverbs 2', analysis);
+      await capture('finds two');
+      await reload();
+      await capture('still on after the page loads again');
+    },
+  },
+  {
+    name: 'the checks were chosen in an earlier version',
+    stored: {
+      documents: mixed(),
+      settings: {
+        settings: {
+          target: { hard: 8, veryHard: 12 },
+          disabled: ['english.passive'],
+        },
+      },
+    },
+    async play({ click, reload, capture }) {
+      await rules({ click });
+      await capture('adverbs are off too');
+      await click('switch', 'Adverbs');
+      await reload();
+      await capture('on, and the others as before');
+    },
+  },
+  {
     name: 'the checks cannot be saved',
     stored: { documents: mixed(), full: true },
     async play({ click, capture }) {
@@ -136,7 +169,7 @@ export const scenes = [
     stored: {
       documents: mixed(),
       settings: {
-        settings: {
+        checks: {
           target: { hard: 10, veryHard: 14 },
           disabled: [
             'difficulty.hard',

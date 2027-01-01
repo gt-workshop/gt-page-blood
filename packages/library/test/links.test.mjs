@@ -11,7 +11,7 @@ import {
 import { sourceUrl } from '../../../apps/page/src/library/sourceUrl.ts';
 import { both } from './both.mjs';
 import { chance, line, pick, seed, some } from './random.mjs';
-import { defaultSettings, readSettings } from './settings.mjs';
+import { defaultSettings, loadSettings, readSettings } from './settings.mjs';
 
 const [ask, askNatively] = await both(
   `
@@ -21,6 +21,7 @@ pub fn answer(q: Vec<str>) -> str {
         "source" => json.encode(library.source_url(q[1], q[2]))
         "heading" => json.encode(library.heading_index(json.try_decode<Vec<str>>(q[1]) ?? [], q[2]))
         "settings" => json.encode(library.WritingSettings.read(json.parse(q[1]) ?? json.null()))
+        "load" => json.encode(library.WritingSettings.load(json.parse(q[1]) ?? json.null(), json.parse(q[2]) ?? json.null()))
         "usual" => json.encode(library.WritingSettings.usual())
         "media" => if library.media_type(q[1]) is .Some(kind) { "\\"\${spelled(kind)}\\"" } else { "null" }
         "markdown" => json.encode(library.is_markdown(q[1]))
@@ -117,9 +118,12 @@ test('saved settings', () => {
   ask(['usual'], defaultSettings, 'usual');
   const number = () => pick([1, 9, 10, 14, 18, 19, 0, -1, 1.5, '10', null, 12]);
   const kind = () =>
-    pick(['a.b', 'spelling.typo', 'a', 'a.', ' .b', 'a.b.c', 7]);
-  for (let i = 0; i < rounds; i++) {
-    const saved = pick([
+    pick([
+      ...['a.b', 'spelling.typo', 'english.adverb', 'english.adverb'],
+      ...['a', 'a.', ' .b', 'a.b.c', 7],
+    ]);
+  const saving = () =>
+    pick([
       {
         target: { hard: number(), veryHard: number(), more: 1 },
         disabled: some(0, 2, kind),
@@ -135,8 +139,12 @@ test('saved settings', () => {
         { target: { hard: 1, veryHard: 2 }, disabled: {} },
       ]),
     ]);
-    const text = JSON.stringify(saved);
-    ask(['settings', text], readSettings(saved), `seed ${seed}: ${text}`);
+  for (let i = 0; i < rounds; i++) {
+    const [now, earlier] = [saving(), saving()];
+    const texts = [now, earlier].map((saved) => JSON.stringify(saved));
+    const where = `seed ${seed}: ${texts.join(' ')}`;
+    ask(['settings', texts[0]], readSettings(now), where);
+    ask(['load', ...texts], loadSettings(now, earlier), where);
   }
 });
 

@@ -1,7 +1,6 @@
 // What fingers do on a touch screen, as sessions with a name. They touch nothing less than ten points beside something else
 // that could be meant, because Chrome takes a tap there for one on that.
 import {
-  edit,
   hold,
   key,
   mouse,
@@ -262,18 +261,19 @@ const holding = () => [
   play(
     'a finger that stays',
     [
+      field('full', WORDS),
       field('short', WORDS, { hears: ['ContextMenu'] }),
       button('other'),
       named(0, 'p', 'text', { text: WORDS, hears: HEARS }),
       field('empty', '', { hears: ['ContextMenu'] }),
       link('link'),
     ],
-    ...hold('short', 46, 20),
-    edit('SelectAll'),
+    ...tap('full', 46, 20),
+    ...again('full', 46, 20),
+    ...again('full', 46, 20),
+    ...hold('full', 46, 20),
     ...hold('short', 46, 20),
     ...hold('other', 100, 20),
-    ...hold('text', 46, 10),
-    edit('SelectAll'),
     ...hold('text', 46, 10),
     ...hold('text', 31, 10),
     ...hold('text', 250, 10),

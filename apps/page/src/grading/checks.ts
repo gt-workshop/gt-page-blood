@@ -1,6 +1,9 @@
 import type { grade, ReadabilityResult } from 'gt-grader';
+import type { adverb } from 'gt-grader/plugins';
 
-type BuiltIn = ReturnType<typeof grade>['issues'][number]['type'];
+type BuiltIn =
+  | ReturnType<typeof grade>['issues'][number]['type']
+  | `english.${ReturnType<typeof adverb>['name']}`;
 export type IssueType = ReadabilityResult['issues'][number]['type'];
 
 // The editor toggles individual issue types, including both difficulty bands.

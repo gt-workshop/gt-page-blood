@@ -77,12 +77,8 @@ const wideList = [
   ...box('list', 'scroll both', part('inList', 'wide long')),
   named(0, 'button', 'other', { text: 'Other' }),
 ];
-/** Presses a bar at some point of its list, and lets go of it. */
-const press = (x, y, more) => [
-  mouse('down', 'list', x, y, more),
-  mouse('up', 'list', x, y, more),
-  wait(400),
-];
+/** Presses a bar at some point of its list, and lets go of it before another page is turned. */
+const press = (x, y, more) => [mouse('press', 'list', x, y, more), wait(400)];
 /** Takes the piece of a bar at one point, and pulls it to others. */
 const pull = (from, ...to) => [
   mouse('down', 'list', ...from),
@@ -205,8 +201,7 @@ const presses = () => [
   play(
     'the bar of a field',
     show(field(20)),
-    mouse('down', 'notes', 192, 50),
-    mouse('up', 'notes', 192, 50),
+    mouse('press', 'notes', 192, 50),
     wait(400),
     mouse('down', 'notes', 192, 20),
     mouse('move', 'notes', 192, 60),

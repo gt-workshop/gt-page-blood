@@ -171,7 +171,11 @@ test('explicit plugins replace defaults and document scoring can use either list
   const scoring = {
     document: ({ counts, issues }) => counts.sentences + issues.length,
   } satisfies GraderOptions['scoring'];
-  assert.equal(new Grader({ scoring }).grade(text).score, 3);
+  assert.equal(
+    new Grader({ plugins: [passive(), adverb()], scoring }).grade(text).score,
+    3
+  );
+  assert.equal(new Grader({ scoring }).grade(text).score, 2);
   assert.deepEqual(new Grader({ plugins: [passive()], scoring }).grade(text), {
     ...original,
     score: 2,
