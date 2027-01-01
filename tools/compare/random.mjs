@@ -306,6 +306,15 @@ const isLeftBehind = async ({ page }) =>
   !clicked.has(page) &&
   page.evaluate(() => Boolean(document.activeElement?.isContentEditable));
 
+/**
+ * Whether a button of a note has the focus. What is pasted then still goes into the text. While that is checked, nobody can
+ * dismiss the note, so Chrome takes the focus from its button a moment later, unless the checks are done by then.
+ */
+const isOnNote = async ({ page }) =>
+  page.evaluate(() =>
+    Boolean(document.activeElement?.closest('.margin-notes'))
+  );
+
 /** Clicks the element at this part of a list, also if it's disabled. Says what it was called. */
 async function clickOne({ clickAt, page }, found, part, options) {
   const all = await found.all();
@@ -358,7 +367,17 @@ function step(dice) {
         const text = dice.one(TYPED);
         return {
           name: `type ${shown(text)}`,
-          act: ({ type }) => type(text, { time }),
+          async act(person) {
+            const lines = text.split('\n');
+            for (const [i, line] of lines.entries()) {
+              if (i && (await isLeftBehind(person)))
+                return 'no Enter before a click into the text';
+              const isLast = i === lines.length - 1;
+              await person.type(i ? `\n${line}` : line, {
+                time: isLast ? time : 0,
+              });
+            }
+          },
         };
       },
     ],
@@ -450,6 +469,7 @@ function step(dice) {
           async act(person) {
             if (await isLeftBehind(person))
               return 'not before a click into the text';
+            if (await isOnNote(person)) return 'not from a note';
             await person.paste(content, { plain: isPlain, time });
           },
         };
