@@ -3,9 +3,9 @@
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { CHROME, playwright } from '../../../../tools/bloodjs/test/chrome.mts';
 import { withBars } from '../../../../tools/compare/native/bars.mjs';
 import { press } from '../../../typing/test/keys.mjs';
 import { FONTS } from '../../../lines/native/test/chrome.mjs';
@@ -36,22 +36,16 @@ function buildPage() {
   return built;
 }
 
-const ON_A_MAC = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 /**
  * Opens Chrome as it is on a screen with two pixels to a CSS pixel, where scrolling isn't animated. It has no bars unless
  * they should stay.
  */
 export async function openChrome({ bars = false } = {}) {
   const dir = buildPage();
-  const { chromium } = createRequire(join(root, 'apps/desktop/package.json'))(
-    'playwright-core'
-  );
-  const browser = await chromium.launch({
+  const browser = await playwright.chromium.launch({
     // Playwright hides the bars by itself, and would take out the same argument of ours too.
     ...(bars && { ignoreDefaultArgs: ['--hide-scrollbars'] }),
-    ...(bars && process.platform === 'darwin'
-      ? { executablePath: withBars(ON_A_MAC) }
-      : { channel: 'chrome' }),
+    executablePath: bars ? withBars(CHROME) : CHROME,
     args: [
       '--host-resolver-rules=MAP * ~NOTFOUND',
       '--force-device-scale-factor=2',

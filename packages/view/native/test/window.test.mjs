@@ -72,6 +72,10 @@ const WAITING_WALKS = new Map([
     1,
     'of all that Meta+A selected, Chrome keeps the text that the next page has too',
   ],
+  [
+    46,
+    'a press on the edge of a fieldset takes away at once what is selected from its first letter on',
+  ],
 ]);
 /**
  * What is selected in fields differs in two moments:
