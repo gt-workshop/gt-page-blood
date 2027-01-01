@@ -44,10 +44,10 @@ gt.page and `gt-grader` are written in [Blood](https://blood-lang.org), a langua
 
 ### Run gt.page locally
 
-You need a Mac with Apple silicon, macOS 15 or later and the Xcode Command Line Tools, or Linux with Clang 19 or later and the development files of Fontconfig, FreeType and HarfBuzz. Install Node.js 26.15.1, pnpm 12.29.0 and Blood, then run these commands from the repository root.
+You need a Mac with Apple silicon, macOS 15 or later and the Xcode Command Line Tools, or Linux with Clang 19 or later and the development files of Fontconfig, FreeType and HarfBuzz. Install Node.js 26.15.1 and pnpm 12.29.0, then run these commands from the repository root. The first one installs the version of Blood that we use.
 
 ```sh
-curl -fsSL https://blood-lang.org/install.sh | sh
+curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.28
 pnpm install --frozen-lockfile
 pnpm dev:web
 ```
