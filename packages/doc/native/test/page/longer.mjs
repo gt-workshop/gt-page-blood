@@ -21,8 +21,11 @@ const WORDS = [
 const isRare = (node) =>
   node.type.name === 'google_object' ||
   (/^mdx_(span|component)$/.test(node.type.name) && !node.content.size);
-/** The same document with longer texts, so that lines break. */
+/** The same document with longer texts, so that lines break, and with pictures that the editor shows. */
 export function longer(c, node, hasRare) {
+  // It asks no server for one, and Chrome takes a picture that it can't show for a text.
+  if (node.type.name === 'image')
+    return node.type.create({ ...node.attrs, src: '/landscape.svg' });
   if (node.isText) {
     if (c.is(0.5)) return node;
     const words = Array.from({ length: 1 + c.below(25) }, () =>
