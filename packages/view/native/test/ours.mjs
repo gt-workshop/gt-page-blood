@@ -1,6 +1,6 @@
 // Plays sessions in our own window, which nobody sees, and says what it shows after every step, as chrome.mjs does.
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -20,18 +20,33 @@ export function player() {
   );
   return (sessions) => {
     const file = join(dir, 'sessions.txt');
+    const pictures = [];
+    const withFile = (step, n, i) => {
+      if (step.kind !== 'picture') return step;
+      pictures.push({ n, i, file: join(dir, `${n}-${i}.png`) });
+      return { ...step, file: pictures.at(-1).file };
+    };
     writeFileSync(
       file,
-      sessions.map((session) => JSON.stringify(session)).join('\n')
+      sessions
+        .map((session, n) => ({
+          ...session,
+          steps: session.steps.map((step, i) => withFile(step, n, i)),
+        }))
+        .map((session) => JSON.stringify(session))
+        .join('\n')
     );
     const said = execFileSync(
       program,
       [file, join(root, 'apps/page/public/fonts')],
       { encoding: 'utf8', maxBuffer: 1 << 30, timeout: 600_000 }
     );
-    return said
+    const seen = said
       .trimEnd()
       .split('\n')
       .map((line) => JSON.parse(line));
+    for (const { n, i, file } of pictures)
+      seen[n][i].picture = readFileSync(file);
+    return seen;
   };
 }

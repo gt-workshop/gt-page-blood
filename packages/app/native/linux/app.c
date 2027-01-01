@@ -60,6 +60,9 @@ bool gt_app_is_online(void) {
   freeifaddrs(all);
   return is_online;
 }
+// Bars for what is scrolled always stay here. A press beside the piece of one goes by a page.
+bool gt_app_keeps_bars(void) { return true; }
+bool gt_app_bars_jump(void) { return false; }
 // Only the buttons and the keys of the desktop do these.
 void gt_app_minimize(uint64_t window) { (void)window; }
 void gt_app_maximize(uint64_t window) { (void)window; }
