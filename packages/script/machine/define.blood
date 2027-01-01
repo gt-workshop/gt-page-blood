@@ -13,10 +13,7 @@ fn Machine.define(mut m: Machine, o: Handle, key: u32, p: Property) -> bool need
 }
 /// The same, where a refusal is an error.
 fn Machine.must_define(mut m: Machine, o: Handle, key: u32, p: Property) -> () needs { World } fails { Thrown } {
-    if m.define(o, key, p)? { return }
-    if m.ends_search(o, key) { fail m.type_error(m.typed_refusal(o, key)) }
-    fail if m.own(o, key)? is .None { m.type_error("object is not extensible") }
-        else { m.type_error("property is not configurable") }
+    if !m.define(o, key, p)? { fail m.refused() }
 }
 /// A property as an assignment makes it, which has to work.
 pub fn Machine.create(mut m: Machine, o: Handle, key: u32, value: Value) -> () needs { World } fails { Thrown } {
@@ -25,14 +22,14 @@ pub fn Machine.create(mut m: Machine, o: Handle, key: u32, value: Value) -> () n
 priv fn Machine.define_plain(mut m: Machine, o: Handle, key: u32, p: Property) -> bool {
     let locks = m.objects[o.id.to_u64()].locks
     let .Some(there) = m.own_plain(o, key) else {
-        if locks & CLOSED != 0 { return false }
         if m.kind_of(o) == .List && locks & FIXED_LENGTH != 0 && m.index_of_key(key) >= m.list_length(o).to_f64() {
-            return false
+            return m.refuse_change(LENGTH)
         }
+        if locks & CLOSED != 0 { return m.refuse("object is not extensible") }
         m.place(o, key, p, p.flags & p.said)
         return true
     }
-    if !allows(mut m, there, p) { return false }
+    if !allows(mut m, there, p) { return m.refuse("property is not configurable") }
     let flags = there.flags & (OPEN - (p.said & OPEN)) | p.flags & p.said & OPEN
     let is_accessor = p.said & (SAYS_GET | SAYS_SET) != 0
     let merged = Property { flags, said: p.said | there.said }
@@ -74,10 +71,12 @@ priv fn allows(mut m: Machine, there: Property, p: Property) -> bool {
 priv fn Machine.define_length(mut m: Machine, o: Handle, p: Property) -> bool needs { World } fails { Thrown } {
     let id = o.id.to_u64()
     let length = if p.said & SAYS_VALUE != 0 { m.length_from(p.value)? } else { m.list_length(o).to_f64() }
-    if p.said & (SAYS_GET | SAYS_SET) != 0 || p.said & p.flags & (ENUMERABLE | CONFIGURABLE) != 0 { return false }
-    if m.objects[id].locks & FIXED_LENGTH != 0 {
-        return length == m.list_length(o).to_f64() && p.said & p.flags & WRITABLE == 0
+    let is_fixed = m.objects[id].locks & FIXED_LENGTH != 0
+    let is_other = p.said & (SAYS_GET | SAYS_SET) != 0 || p.said & p.flags & (ENUMERABLE | CONFIGURABLE) != 0
+    if is_other || is_fixed && (length != m.list_length(o).to_f64() || p.said & p.flags & WRITABLE != 0) {
+        return m.refuse("property is not configurable")
     }
+    if is_fixed { return true }
     let is_done = m.set_length(o, length)
     if p.said & WRITABLE != 0 && p.flags & WRITABLE == 0 { m.objects[id].locks |= FIXED_LENGTH }
     is_done
