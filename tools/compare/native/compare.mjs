@@ -24,7 +24,7 @@ import { buildProgram, places as ready } from './build.mjs';
 import { inWindow, openBrowser, playInChrome } from './chrome.mjs';
 import { makeHome } from './home.mjs';
 import { NotPlayed, person } from './person.mjs';
-import { comparePictures } from './pictures.mjs';
+import { comparePictures, readWhole } from './pictures.mjs';
 import { below, called, comparePlaces, rectsOf } from './places.mjs';
 import {
   FEW,
@@ -189,7 +189,10 @@ async function playNatively(scene, folder) {
         message: true,
         picture: path,
       });
-      captures.push({ name, places, message, picture: readFileSync(path) });
+      const picture = await readWhole(path, () =>
+        window.ask({ picture: path })
+      );
+      captures.push({ name, places, message, picture });
     },
   });
   let failure;
@@ -242,7 +245,7 @@ function compareOne(scene, number, a, b) {
       writeFileSync(join(results, `${path}.${kind}`), content);
     mkdirSync(dirname(join(results, path)), { recursive: true });
     keep('original.png', a.picture);
-    keep('native.png', b.picture);
+    keep('native.png', b.picture.file);
     if (pictures.picture) keep('difference.png', pictures.picture());
     // The report shows these, and has no time to cut them out of all the large ones.
     if (pictures.areas.length)
