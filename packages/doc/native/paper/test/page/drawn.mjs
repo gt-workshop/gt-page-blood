@@ -228,6 +228,8 @@ function randomPoints(c, count) {
 function hitAt(left, top) {
   // Close to the document, ProseMirror looks by itself.
   if (!view.dom.contains(document.elementFromPoint(left, top))) return false;
+  if (startsInEmoji(document.caretPositionFromPoint(left, top)?.offsetNode))
+    return false;
   try {
     const found = view.posAtCoords({ left, top });
     return found && [found.pos, found.inside, found.affinity];
@@ -235,6 +237,22 @@ function hitAt(left, top) {
     // ProseMirror can't say anything about some elements, such as those of closed components.
     return false;
   }
+}
+const characters = new Intl.Segmenter();
+/**
+ * Whether a mark or a part of the document begins in the middle of an emoji, and with it a text. Chrome draws the emoji in
+ * the text before, and then counts all letters of this one wrong.
+ */
+function startsInEmoji(text) {
+  if (text?.nodeType !== Node.TEXT_NODE) return false;
+  let block = text.parentNode;
+  while (!block.pmViewDesc?.node?.isBlock) block = block.parentNode;
+  const range = new Range();
+  range.setStart(block, 0);
+  range.setEnd(text, 0);
+  const before = range.toString().length;
+  const all = characters.segment(block.textContent);
+  return (all.containing(before)?.index ?? before) !== before;
 }
 /**
  * What Chrome says about the element at a point, and about the mark around it. What the program draws into the controls of
