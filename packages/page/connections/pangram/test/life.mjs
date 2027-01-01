@@ -1,0 +1,182 @@
+// Somebody with two computers, one with the original and one with ours, on which they do the same.
+import assert from 'node:assert/strict';
+import { issuer } from '../../../../../apps/desktop/src/pangramAuth.ts';
+import { below, maybe, pick } from '../../../../pangram/test/texts.mjs';
+import { someDocument, someEdit } from './writing.mjs';
+
+const SHORT = [0, 0, 1, 59, 60, 300, 800];
+const LONG = [1999, 2000, 3000, 7000];
+const often = (times, name) => Array(times).fill(name);
+
+export class Life {
+  /** What they have done. */
+  path = [];
+  /** Their documents, as they were at first and as they are now. */
+  library = [];
+  #compared = 0;
+  /** `saw` hears what was on the screen and in the document whenever both have shown the same. */
+  constructor(clock, keychain, theirs, ours, saw) {
+    Object.assign(this, { clock, keychain, theirs, ours, saw });
+    this.#acts.open();
+  }
+
+  /** Does something, and waits for a while. */
+  async step() {
+    const { names, waits } = this.#choices();
+    const [name, ms] = [pick(names), pick(waits)];
+    this.path.push(`${name} ${ms}`);
+    if (name in this.#acts) this.#acts[name]();
+    else if (name !== 'wait') this.#press(name);
+    await this.clock.settle();
+    this.#compare();
+    await this.clock.pass(ms, () => this.#compare());
+  }
+
+  /** What they can do now. Some of it they do more often. */
+  #choices() {
+    const { theirs, clock } = this;
+    // The original only hears of the end of a sign-in when it asks again.
+    if (theirs.isBehind) return { names: ['wait'], waits: [60, 800] };
+    const controls = theirs.screen.controls();
+    if (theirs.screen.hasDialog)
+      return {
+        names: [...controls, 'Escape', 'wait', 'wait'],
+        waits: [...SHORT, ...LONG, 61_000],
+      };
+    const more = ['wait', 'type', 'open'];
+    if (controls.includes('Cancel Pangram sign-in')) {
+      // Whoever cancels now stops the original's last request. Ours waits for the answer, and gives the session back.
+      if (theirs.isSigningIn) return { names: more, waits: SHORT };
+      // After half of its ten minutes nobody comes back any more, so that the time is over before or after a visit.
+      if (clock.now - this.pressedAt > 300_000)
+        return { names: more, waits: [600_000] };
+      return {
+        names: [...controls, ...more, ...often(6, 'visit')],
+        waits: [...SHORT, 7000, pick([800, 800, 301_000])],
+      };
+    }
+    const { noReading, noWriting } = this.keychain;
+    more.push('restart', ...often(noReading || noWriting ? 5 : 1, 'lock'));
+    if (controls.includes('Connect Pangram'))
+      return {
+        names: [...controls, ...controls, ...controls, ...more],
+        waits: [...SHORT, ...LONG],
+      };
+    more.push('open', 'back', 'undo', ...often(this.barrier ? 5 : 1, 'bar'));
+    more.push(...often(10, 'type'), ...often(5, 'wait'));
+    const settings = often(theirs.paper.isOn ? 1 : 8, controls).flat();
+    return {
+      names: [...settings, ...more],
+      waits: [...SHORT, ...LONG, ...LONG, 61_000],
+    };
+  }
+  #both(act) {
+    act(this.theirs);
+    act(this.ours);
+  }
+  #press(name) {
+    if (name === 'Connect Pangram') this.pressedAt = this.clock.now;
+    this.#both((computer) => assert.ok(computer.press(name), name));
+  }
+  #acts = {
+    open: () => {
+      const doc = someDocument();
+      this.library.push({ key: `${this.library.length}:0`, first: doc, doc });
+      this.#show(this.library.at(-1));
+    },
+    /** Opens one that was open before. */
+    back: () => this.#show(pick(this.library)),
+    /** From now on documents are in an editor of somebody's own, or may not be copied. */
+    bar: () => {
+      this.barrier = pick([undefined, undefined, 'custom', 'restricted']);
+      this.#show(this.document);
+    },
+    type: () => this.#change(someEdit),
+    undo: () =>
+      this.#change(({ tr }) =>
+        tr.replaceWith(0, tr.doc.content.size, this.document.first.content)
+      ),
+    /** The browser comes back from the sign-in, mostly with a code. */
+    visit: () => {
+      const visit = someVisit(this.theirs.opened.at(-1));
+      this.#both((computer) => void computer.visit(visit));
+    },
+    lock: () =>
+      Object.assign(this.keychain, {
+        noReading: maybe(4),
+        noWriting: maybe(4),
+      }),
+    /** Starts GT Page again, now and then another build of it. */
+    restart: () => {
+      this.clock.clear();
+      const build = pick(['x', 'x', 'x', 'y']);
+      this.#both((computer) => computer.start(build));
+      this.#show(this.document);
+    },
+  };
+  #show(document) {
+    const { key, doc } = (this.document = document);
+    this.#both((computer) =>
+      computer.open({ key, doc, barrier: this.barrier })
+    );
+  }
+  #change(edit) {
+    const { view } = this.theirs.paper.read();
+    if (!view) return;
+    const tr = edit(view.state);
+    if (tr.doc === view.state.doc) return;
+    this.document.doc = tr.doc;
+    this.#both((computer) => computer.edit(tr));
+  }
+
+  #compare() {
+    const { theirs, ours } = this;
+    const from = this.#compared;
+    this.#compared = theirs.asked.length;
+    assert.deepEqual(ours.asked.slice(from), theirs.asked.slice(from), 'asked');
+    assert.deepEqual(ours.opened, theirs.opened, 'opened in the browser');
+    assert.deepEqual(
+      ours.pages.map(read),
+      theirs.pages.map(read),
+      'said there'
+    );
+    if (theirs.isBehind) return;
+    const html = theirs.html();
+    assert.equal(ours.html(), html, 'on the screen');
+    assert.deepEqual(plain(ours.kept()), plain(theirs.kept()), 'kept');
+    const marks = theirs.marks();
+    assert.deepEqual(ours.marks(), marks, 'in the document');
+    this.saw(html, marks);
+  }
+}
+
+/** How the browser comes back: mostly with a code, or because the person said no, or because of somebody else. */
+function someVisit(url) {
+  const own = new URL(url).searchParams.get('state');
+  const isAnswer = !maybe(8);
+  const query = new URLSearchParams({
+    state: isAnswer ? own : 'x',
+    iss: issuer,
+  });
+  if (maybe(8)) query.set('error', 'access_denied');
+  else query.set('code', `code-${below(99)}`);
+  return { query: String(query), isAnswer };
+}
+
+/** What a page in the browser says. How it looks belongs to `site`. */
+const read = ({ status, body }) => [
+  status,
+  ...body
+    .replace(/<script.*?<\/script>|<[^>]*>/gs, '\n')
+    .split(/\s*\n\s*/)
+    .filter(Boolean),
+];
+/** Without what is `undefined`, in any order. */
+const plain = (value) =>
+  JSON.parse(
+    JSON.stringify(value, (_, v) =>
+      v && typeof v === 'object' && !Array.isArray(v)
+        ? Object.fromEntries(Object.entries(v).sort())
+        : (v ?? undefined)
+    )
+  );
