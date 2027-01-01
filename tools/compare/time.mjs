@@ -101,7 +101,10 @@ export class Time {
         throw new Error('The page never comes to rest');
       await traffic.quiet();
       const happened = String(
-        await this.#everywhere(() => window.__still.calm())
+        await this.#everywhere(
+          (again) => window.__still.calm(again),
+          before !== undefined
+        )
       );
       if (traffic.busy) continue;
       // Code that just came in runs a moment later, and nothing tells when.

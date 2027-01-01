@@ -136,12 +136,14 @@ function summary(name, found) {
   return said;
 }
 
-/** How two captures of the same moment differ. Gives nothing if they don't. */
+/** How two captures of the same moment differ, and in which parts. Gives nothing if they don't. */
 export function compare(original, other) {
+  const parts = [];
   const said = [];
   const full = [];
   const picture = differ(original.picture, other.picture);
   if (picture) {
+    parts.push('picture');
     const { left, top, right, bottom } = picture.box;
     said.push(
       `${'picture'.padEnd(14)}${picture.count} ${picture.count === 1 ? 'pixel differs' : 'pixels differ'}, from ${left}, ${top} to ${right}, ${bottom}${picture.most < 32 ? `, by ${picture.most} of 255 at most` : ''}${picture.sizes ? `, and it is ${picture.sizes[1].width} × ${picture.sizes[1].height} instead of ${picture.sizes[0].width} × ${picture.sizes[0].height}` : ''}`
@@ -150,6 +152,7 @@ export function compare(original, other) {
   for (const name of Object.keys(original.parts)) {
     const found = describe(original.parts[name], other.parts[name]);
     if (!found.length) continue;
+    parts.push(name);
     said.push(...summary(name, found));
     full.push(`# ${name}`);
     for (const { place, gone, came } of found)
@@ -160,5 +163,5 @@ export function compare(original, other) {
         ''
       );
   }
-  return said.length ? { said, full, picture } : undefined;
+  return said.length ? { parts, said, full, picture } : undefined;
 }
