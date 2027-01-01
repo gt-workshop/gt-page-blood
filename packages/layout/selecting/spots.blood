@@ -94,7 +94,9 @@ priv fn off(at: f64, start: f64, end: f64) -> f64 { if start > at { start - at }
 priv fn Plan.spot_in_text(p: Plan, t: view.Tree, i: u32, text: Text, x: f64, y: f64) -> Option<Spot> {
     let at = p.seen(i)
     let spot = text.lines.spot_at(x - at.x, y - at.y)
-    if text.inset_at(spot) is .Some(inner) { return p.spot_in(t, inner, x, y) }
+    // At the end of everything it is behind the last thing, also when nothing but the end of the line comes after that.
+    let side: lines.Side = if spot.at >= text.lines.last_place() { .Before } else { spot.side }
+    if text.inset_at(lines.Spot { side, ..spot }) is .Some(inner) { return p.spot_in_inset(t, inner, side is .Before, x, y) }
     if text.spot_of(t, spot) is .Some(found) { .Some(found) } else { p.spot_beside(t, p.boxes[i.to_u64()].node) }
 }
 /// The box that a place in a paragraph is at the edge of, and not at the edge of a text beside it.
@@ -104,6 +106,16 @@ priv fn Text.inset_at(t: Text, spot: lines.Spot) -> Option<u32> {
         if piece.kind is .Box && is_there { return .Some(t.boxes[piece.box.to_u64()].box) }
     }
     .None
+}
+/// The closest place in what stands in a line like a letter. For a point that isn't on it, this is the first or the last one
+/// in there: the last one for what is behind it in the line, and for what is below it.
+priv fn Plan.spot_in_inset(p: Plan, t: view.Tree, i: u32, is_behind: bool, x: f64, y: f64) -> Option<Spot> {
+    let (at, node) = (p.seen(i), p.boxes[i.to_u64()].node)
+    if p.is_letter(t, i) { return .Some(Spot { node, at: if is_behind { 1 } else { 0 } }) }
+    if at.holds(x, y) { return p.spot_in(t, i, x, y) }
+    let all = p.passage_of(t, node, { _n => true }) ?? return p.spot_in(t, i, x, y)
+    let is_last = if x >= at.x && x < at.right() { y >= at.y } else { is_behind }
+    .Some(if is_last { all.to } else { all.from })
 }
 
 /// The place of a screen for one in this paragraph. Between two texts, it is in the one on its side. Nothing when none of
@@ -147,12 +159,16 @@ fn Plan.parts_of(p: Plan, t: view.Tree, i: u32) -> Vec<Passage> {
     if p.is_letter(t, i) { [Passage.of(p.boxes[i.to_u64()].node, 1)] } else { [] }
 }
 /// All that somebody can select in an element, or on the whole screen with [[view.NOWHERE]]. Nothing when there is none.
-pub fn Plan.passage_in(p: Plan, t: view.Tree, node: u32) -> Option<Passage> {
+pub fn Plan.passage_in(p: Plan, looks: styles.Page, s: styles.Scene, t: view.Tree, node: u32) -> Option<Passage> {
+    p.passage_of(t, node, { n => can_select(looks, s, t, n) })
+}
+/// From the first to the last of the texts and letters in an element that count.
+priv fn Plan.passage_of(p: Plan, t: view.Tree, node: u32, counts: |u32| -> bool) -> Option<Passage> {
     let (first, end) = if node == view.NOWHERE { (0u32, node) } else { (node, t.next(node)) }
     let out: Option<Passage> = .None
     for i in 0..p.boxes.len().to_u32() {
         for own in p.parts_of(t, i) {
-            if own.from.node < first || own.from.node >= end { continue }
+            if own.from.node < first || own.from.node >= end || !counts(own.from.node) { continue }
             out = .Some(if out is .Some(all) { all.joined(own) } else { own })
         }
     }
