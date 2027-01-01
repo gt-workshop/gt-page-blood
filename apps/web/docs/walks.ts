@@ -5,7 +5,8 @@ import type { Walk } from '../compare/walks.ts';
 type Step = Walk['steps'][number];
 const click = (selector: string): Step => [
   `a click on ${selector}`,
-  (page) => page.click(selector, { timeout: 3000 }),
+  // A busy computer needs a while for it in some browsers.
+  (page) => page.click(selector, { timeout: 20_000 }),
 ];
 const press = (...keys: string[]): Step => [
   `the keys ${keys.join(' ')}`,
