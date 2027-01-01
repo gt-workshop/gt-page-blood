@@ -32,6 +32,10 @@ class Node extends EventTarget {
   get firstChild() {
     return this.children[0] ?? null;
   }
+  get nextSibling() {
+    const all = this.parent?.children ?? [];
+    return all[all.indexOf(this) + 1] ?? null;
+  }
   get type() {
     return this.attributes.get('type');
   }
@@ -65,6 +69,14 @@ class Node extends EventTarget {
   set innerHTML(markup) {
     for (const child of this.children.slice()) child.remove();
     if (markup) this.insertBefore(new Node(undefined, { markup }));
+  }
+  /** The same with everything inside once more. */
+  cloneNode() {
+    const made = new Node(this.tag, this.data);
+    made.attributes = new Map(this.attributes);
+    made.style = new Style(this.style);
+    for (const child of this.children) made.insertBefore(child.cloneNode());
+    return made;
   }
   focus() {
     globalThis.document.activeElement = this;
