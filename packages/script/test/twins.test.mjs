@@ -92,8 +92,16 @@ function* programs(count) {
   }
 }
 
+// What is different on purpose: natively a program is a text of Blood's, which has `�` in the place of half a character, and
+// an error about one shows it.
+const alike = (line) =>
+  line.replaceAll(
+    /(?<=Unexpected character ')(?:\\+ud[89a-f]..|\ufffd)(?=')/g,
+    'half'
+  );
+
 test('random programs and calls do the same', async () => {
   const steps = Number(process.env.STEPS ?? 100);
   const given = [program, ...programs(steps)].join('\u{1}');
-  await play({ seed, steps, given });
+  await play({ seed, steps, given, alike });
 });

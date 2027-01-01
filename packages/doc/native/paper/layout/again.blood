@@ -1,0 +1,93 @@
+/// What stays of a block that was laid out when only its looks change, such as when the mouse goes over something in it: all of
+/// it, as long as nothing moves.
+namespace doc.native.paper
+
+/// What has to be done again then.
+@derive(Copy, Eq, Ord, Show)
+pub enum Redo { Nothing, Painting, Layout }
+
+/// The nodes of a block that look different for what somebody does there right now, or [[view.NOWHERE]]: the one that the mouse
+/// is on, and the one in which something has the focus that the program draws there.
+@derive(Copy, Eq)
+struct Used { mouse: u32 = view.NOWHERE, focus: u32 = view.NOWHERE }
+priv fn Used.now(u: Used) -> styles.Now { styles.Now { hover: u.mouse, focus: u.focus } }
+
+/// Takes in which elements the mouse is on now, and in which ones something has the focus, as [[Paper.elements_at]] gives them,
+/// so that they can look like that.
+pub fn Paper.point_at(mut s: Paper, mut looks: styles.Page, a: Around, mouse: Vec<Element>, focus: Vec<Element>) -> Redo needs { lines.Measure } {
+    let all = std.mem.replace(mut s.bench.pointed, mouse.clone())
+    all.append_move(std.mem.replace(mut s.bench.focused, focus.clone()))
+    all.append_move(mouse.clone())
+    all.append_move(focus.clone())
+    let out: Redo = .Nothing
+    for e in all { out = std.num.max(out, s.bench.use_now(mut looks, a, e.block)) }
+    out
+}
+fn Bench.used_in(t: Bench, id: u32) -> Used { Used { mouse: node_in(t.pointed, id), focus: node_in(t.focused, id) } }
+priv fn node_in(path: Vec<Element>, id: u32) -> u32 {
+    for e in path { if e.block == id { return e.node } }
+    view.NOWHERE
+}
+priv fn Bench.use_now(mut t: Bench, mut looks: styles.Page, a: Around, id: u32) -> Redo needs { lines.Measure } {
+    let now = t.used_in(id)
+    let .Some(d) = t.bodies.take(id) else { return .Nothing }
+    if d.used == now {
+        t.bodies.put(id, move d)
+        return .Nothing
+    }
+    // A block that is forgotten here is made again when it is laid out the next time.
+    if !looks.knows(d.scene) { return .Layout }
+    let (inside, before) = (d.elements.inside, d.scene.key(d.elements.inside))
+    d.used = now
+    looks.follow(mut d.scene, d.elements.tree, now.now(), { _ => .None }, { l => a.families.sizes(l, a.window.scale) })
+    let changes = d.scene.changed.len()
+    if !d.wear(looks, a) { return .Layout }
+    // The blocks inside can look different too.
+    let is_other_inside = d.holds is .Blocks && d.scene.key(inside) != before
+    t.bodies.put(id, move d)
+    if is_other_inside { .Layout } else if changes > 0 { .Painting } else { .Nothing }
+}
+
+/// What is known of a block, if all of it is still right in an element that is or looks different now. Nothing if something in
+/// it has to move.
+fn Bench.body_in(mut t: Bench, mut looks: styles.Page, a: Around, outer: Outer, id: u32) -> Option<Body> needs { lines.Measure } {
+    let d = t.bodies.take(id)?
+    if looks.stands(d.scene, outer.scene, outer.node) { return .Some(move d) }
+    if !looks.knows(d.scene) { return .None }
+    d.scene = shown_in(mut looks, a, outer, d.elements, d.used)
+    if d.wear(looks, a) { .Some(move d) } else { .None }
+}
+/// The elements of a block as they look in another one.
+fn shown_in(mut looks: styles.Page, a: Around, outer: Outer, e: Elements, used: Used) -> styles.Scene needs { lines.Measure } {
+    let scene = styles.Scene.new()
+    looks.show_inside(mut scene, e.tree, .None, used.now(), outer.scene, outer.tree, outer.node)
+    looks.reach_all(mut scene, e.tree, { _ => .None }, { l => a.families.sizes(l, a.window.scale) })
+    scene
+}
+
+/// Takes over the looks that are in the scene now. Says whether everything stays where it is.
+priv fn Body.wear(mut d: Body, looks: styles.Page, a: Around) -> bool needs { lines.Measure } {
+    let now = [d.scene.look(i.to_u32()) for i in 0..d.looks.len()]
+    for i in 0..now.len() { if now[i] != d.looks[i] && !keeps_lines(looks.look_at(d.looks[i]), looks.look_at(now[i])) { return false } }
+    let own = d.elements.own.to_u64()
+    if d.hint is .Some(_) && now[own] != d.looks[own] { d.hint = hint_of(looks.look_at(now[own]), a, d.frame.room(d.made_for.room)) }
+    if move d.nest.take() is .Some(nest) {
+        nest.bar.look = now[nest.bar.node.to_u64()]
+        nest.body.look = now[nest.body.node.to_u64()]
+        d.nest = .Some(move nest)
+    }
+    d.holds = match move std.mem.replace(mut d.holds, .Nothing) {
+        .Words(w) => {
+            w.spans = [Inline { look: now[one.node.to_u64()], ..one } for one in w.spans]
+            w.insets = [Inset { look: now[one.node.to_u64()], ..one } for one in w.insets]
+            .Words(move w)
+        }
+        other => move other
+    }
+    d.looks = move now
+    true
+}
+/// Whether the lines stay as they are when an element that looked like one of two looks like the other.
+priv fn keeps_lines(a: styles.Look, b: styles.Look) -> bool {
+    layout.keeps_place(a, b) && is_marked(a.style.paint) == is_marked(b.style.paint)
+}

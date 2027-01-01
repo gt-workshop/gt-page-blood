@@ -1,5 +1,6 @@
 // The whole page does the same in the app and on the website, whatever somebody does and in whatever order the work that it
-// asks for is done.
+// asks for is done. And it works without what only the app has.
+import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { twins } from '../../../tools/bloodjs/test/twins.mjs';
 
@@ -22,7 +23,7 @@ pub fn play(mut r: std.rand.Rng, steps: u64, given: str) needs { twins.Out, Arou
         if l.problem() is .Some(problem) { twins.Out.say("problem", problem) }
     }
     for request in host.Asked.requests() { twins.Out.say("request", "$request") }
-    for document in library.Store.list() ?? [] { twins.Out.say("saved", "$document") }
+    for e in library.Store.list() ?? [] { twins.Out.say("saved", "$e \${library.Store.read(e.document.id) ?? .None}") }
     for file in host.Saved.files() { twins.Out.say("file", "$file") }
     twins.Out.say("github", "\${github.Hub.site()}")
     for book in Books.books() { twins.Out.say("google", "$book") }
@@ -49,7 +50,7 @@ fn names_of<T>(work: Vec<(str, T)>) -> str { std.text.join([name.clone() for (na
   {
     layers: [
       'Machine, github.Session.Brief, library.Store.Brief([])',
-      'Crayons, Dice(seed), Internet, view.Files.Told(FILE_TEXTS.clone()), library.Downloads.Straight, library.files.Pictures.Fetched',
+      'Listed(seed % 4 < 2), Crayons, Dice(seed), Internet, view.Files.Told(FILE_TEXTS.clone()), library.Downloads.Straight, library.files.Pictures.Fetched',
     ],
     tests: [
       'page/person_tests.blood',
@@ -89,5 +90,21 @@ test('the app and the website show the same page', async () => {
         ? play({ seed, steps: 400, given: 'any', alike: any })
         : play({ seed, steps: 400, alike: plain })
     )
+  );
+});
+
+// The accounts that a website can't keep safe, with the sites where somebody signs in to them.
+const ONLY_IN_THE_APP =
+  /^request .*?url: https:\/\/(?:api\.github|[\w.-]+\.(?:openai|authkit|pangram))\./m;
+
+test('a website never asks for an account that only the app has', async () => {
+  const seeds = [4, 5].map((i) => seed + i);
+  await Promise.all(
+    seeds.map(async (seed, i) => {
+      const given = i % 2 ? 'any' : '';
+      const said = await play({ seed, steps: 400, given, isWebsite: true });
+      assert.match(said, /^request /m);
+      assert.doesNotMatch(said, ONLY_IN_THE_APP);
+    })
   );
 });

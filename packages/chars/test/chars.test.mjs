@@ -45,6 +45,7 @@ const classes = {
   isAsciiLetter: /^[A-Za-z]$/,
   isAsciiAlnum: /^[A-Za-z0-9]$/,
   isAsciiWord: /^\w$/,
+  isTabOrSpace: /^[ \t]$/,
   isHexDigit: /^[0-9A-Fa-f]$/,
 };
 const characters = Array.from({ length: 0x110000 }, (_, c) => c).filter(
@@ -146,7 +147,26 @@ for (const [kind, chars] of Object.entries(builds)) {
       'aΣ.',
       '1Σ',
       'İİΣ',
+      'Α.Σ. Ο.Σ.Ε. Α:Σ 가Σ ªΣ ⅣΣ ʰΣ Σ\u00adα',
     ]);
+  });
+
+  test(`${kind}: a sigma beside other characters`, () => {
+    // The first and the last of every run of characters that count the same.
+    const kindOf = (c) =>
+      [/\p{Cased}/u, /\p{Case_Ignorable}/u].map((p) => p.test(c)).join();
+    const all = characters.map((c) => String.fromCodePoint(c));
+    const edges = all.filter(
+      (c, i) =>
+        kindOf(c) !== kindOf(all[i - 1]) || kindOf(c) !== kindOf(all[i + 1])
+    );
+    compare(
+      'lower',
+      (text) => text.toLowerCase(),
+      edges
+        .filter((c) => !/\p{Cn}/u.test(c))
+        .flatMap((c) => [`${c}Σ`, `αΣ${c}`, `α${c}Σ`, `αΣ${c}α`])
+    );
   });
 }
 

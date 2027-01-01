@@ -102,10 +102,10 @@ export class Google {
     const copy = structuredClone(docs.tabs);
     try {
       docs.update(requests);
-      // Google refuses a change that cuts a character in half, which one for an older revision can do here.
-      for (const { units } of docs.tabs)
-        if (!isWhole(units.map(({ text = ' ' }) => text).join('')))
-          throw new Error('This cuts a character');
+      // Google refuses a change that cuts a character in half, which one for an older revision can do here, also with a style.
+      // JSON writes half a character as a number.
+      if (/\\ud[89a-f]/.test(JSON.stringify(docs.get())))
+        throw new Error('This cuts a character');
     } catch {
       docs.tabs = copy;
       throw new GoogleError('invalid');

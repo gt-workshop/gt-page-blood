@@ -14,28 +14,39 @@ const CLASSES = [
   /\p{Nd}/u,
   /\p{N}/u,
 ];
+// Some characters are both.
+const CASES = [/(?!\p{Case_Ignorable})\p{Cased}/u, /\p{Case_Ignorable}/u];
 
-const ranges = [];
-let last = -1;
-for (let c = 0; c < 0x110000; c++) {
-  // Half of a surrogate pair is no character.
-  const text = c >= 0xd800 && c <= 0xdfff ? '' : String.fromCodePoint(c);
-  const kind = CLASSES.findIndex((pattern) => pattern.test(text)) + 1;
-  if (kind !== last) ranges.push((c * 8 + kind) >>> 0);
-  last = kind;
-}
-
-const lines = [];
-let line = '   ';
-for (const range of ranges) {
-  const item = ` ${range},`;
-  if (line.length + item.length > 120) {
-    lines.push(line);
-    line = '   ';
+/** Where each run of characters begins that match the same one of the patterns, times `share`, plus which one it is. */
+function runs(patterns, share) {
+  const list = [];
+  let last = -1;
+  for (let c = 0; c < 0x110000; c++) {
+    // Half of a surrogate pair is no character.
+    const text = c >= 0xd800 && c <= 0xdfff ? '' : String.fromCodePoint(c);
+    const kind = patterns.findIndex((pattern) => pattern.test(text)) + 1;
+    if (kind !== last) list.push(c * share + kind);
+    last = kind;
   }
-  line += item;
+  return list;
 }
-lines.push(line);
+/** A list of numbers in Blood. */
+function written(name, list) {
+  const lines = [];
+  let line = '   ';
+  for (const number of list) {
+    const item = ` ${number},`;
+    if (line.length + item.length > 120) {
+      lines.push(line);
+      line = '   ';
+    }
+    line += item;
+  }
+  return `priv const ${name}: [u32; ${list.length}] = [
+${[...lines, line].join('\n')}
+]`;
+}
+const [classes, cases] = [runs(CLASSES, 8), runs(CASES, 4)];
 
 writeFileSync(
   new URL('../table.blood', import.meta.url),
@@ -43,9 +54,11 @@ writeFileSync(
 namespace chars
 
 /// Where each run of characters of one class starts, times eight, plus the class.
-priv const RANGES: [u32; ${ranges.length}] = [
-${lines.join('\n')}
-]
+${written('RANGES', classes)}
+
+/// Where each run of characters starts that count the same for the case of a letter beside them, times four, plus 1 for
+/// letters that have two cases, 2 for what is ignored, and 0 for all others.
+${written('CASES', cases)}
 `
 );
-console.log(`${ranges.length} ranges`);
+console.log(`${classes.length} and ${cases.length} ranges`);
