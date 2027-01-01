@@ -33,7 +33,21 @@ pub fn keep(name: str, text: str) -> Vec<str> {
         host.Settings.remove(name)
         [problem, now, host.Settings.get(name) ?? "nothing"]
     }
-}`,
+}
+/// The address after this one was shown, or why it wasn't.
+pub fn show(address: str) -> str {
+    provide { host.web.Tab } { match try host.Window.show_address(address) { .Ok(()) => host.Window.address(), .Err(e) => e.detail } }
+}
+pub fn open_beside(url: str) { provide { host.web.Tab } { host.Window.open_beside(url) } }
+pub fn reload() { provide { host.web.Tab } { host.Window.reload() } }
+pub fn save(name: str, kind: str, text: str) -> str {
+    provide { host.web.Tab } { match try host.Window.save(name, kind, text) { .Ok(()) => "", .Err(e) => e.detail } }
+}
+pub fn begin() -> u32 needs { std.tasks.Tasks } { provide { host.web.Clipboard } { host.Clipboard.begin() } }
+pub fn finish(id: u32, text: str) -> str needs { std.tasks.Tasks } {
+    provide { host.web.Clipboard } { match try host.Clipboard.finish(id, text) { .Ok(()) => "", .Err(e) => e.detail } }
+}
+pub fn give_up(id: u32) needs { std.tasks.Tasks } { provide { host.web.Clipboard } { host.Clipboard.give_up(id) } }`,
   ['host', 'host.web']
 );
 
@@ -109,4 +123,94 @@ test('settings are in localStorage, or stay a while when it refuses', () => {
     'by the date',
     'nothing',
   ]);
+});
+
+/** Puts something in place of what Node has, or doesn't have. */
+const stand = (name, value) =>
+  Object.defineProperty(globalThis, name, { value, configurable: true });
+
+test('a tab shows other addresses and opens pages beside it', () => {
+  const said = [];
+  stand('location', {
+    href: 'https://gt.page/old?a=1',
+    reload: () => said.push('reload'),
+  });
+  stand('history', {
+    state: 7,
+    replaceState(state, _, url) {
+      if (url === '/often')
+        throw new DOMException('slow down', 'SecurityError');
+      said.push(state);
+      location.href = new URL(url, location.href).href;
+    },
+  });
+  stand('window', { open: (...given) => void said.push(given.join(' ')) });
+  assert.equal(fast.show('/new'), 'https://gt.page/new');
+  assert.match(fast.show('/often'), /slow down/);
+  fast.openBeside('https://example.com/');
+  fast.reload();
+  // What the browser keeps for this step stays.
+  const beside = 'https://example.com/ _blank noopener,noreferrer';
+  assert.deepEqual(said, [7, beside, 'reload']);
+});
+
+test('a tab gives a file to the person', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const given = [];
+  const files = new Map();
+  const link = { click: () => given.push([link.download, link.href]) };
+  stand('document', { createElement: () => link });
+  t.mock.method(URL, 'createObjectURL', (blob) => {
+    files.set(`blob:${files.size}`, blob);
+    return `blob:${files.size - 1}`;
+  });
+  t.mock.method(URL, 'revokeObjectURL', (url) => files.delete(url));
+  assert.equal(fast.save('Café.md', 'text/markdown;charset=utf-8', 'é'), '');
+  assert.deepEqual(given, [['Café.md', 'blob:0']]);
+  const blob = files.get('blob:0');
+  assert.equal(blob.type, 'text/markdown;charset=utf-8');
+  assert.equal(await blob.text(), 'é');
+  // The browser needs a moment to read it.
+  t.mock.timers.tick(1000);
+  assert.equal(files.size, 0);
+  link.click = () => {
+    throw new Error('no room');
+  };
+  assert.match(fast.save('a.md', 'text/markdown', 'a'), /no room/);
+});
+
+test('a copy starts with the click, and its text comes later', async () => {
+  const copied = [];
+  let refuses = false;
+  class ClipboardItem {
+    constructor(data) {
+      this.data = data;
+    }
+  }
+  const clipboard = {
+    async write([item]) {
+      copied.push('started');
+      const blob = await item.data['text/plain'];
+      if (refuses) throw new DOMException('not now', 'NotAllowedError');
+      copied.push(`${blob.type} ${await blob.text()}`);
+    },
+    writeText: async (text) => void copied.push(`only ${text}`),
+  };
+  stand('navigator', { clipboard });
+  stand('ClipboardItem', ClipboardItem);
+  const first = await fast.begin();
+  assert.deepEqual(copied, ['started']);
+  assert.equal(await fast.finish(first, '# é'), '');
+  assert.deepEqual(copied.splice(0), ['started', 'text/plain # é']);
+  // Nothing complains about a copy without a text.
+  await fast.giveUp(await fast.begin());
+  await new Promise((resolve) => setTimeout(resolve));
+  assert.deepEqual(copied.splice(0), ['started']);
+  refuses = true;
+  assert.match(await fast.finish(await fast.begin(), 'a'), /not now/);
+  // An older browser gets the text once it is there.
+  stand('ClipboardItem', undefined);
+  const old = await fast.begin();
+  assert.equal(await fast.finish(old, 'b'), '');
+  assert.deepEqual(copied.splice(0), ['started', 'only b']);
 });

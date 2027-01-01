@@ -1,0 +1,57 @@
+/// What becomes of something that is pasted.
+namespace page.editor.clipboard
+
+pub enum Plan {
+    /// The view knows best what to make of it. Without a view, [[paste_slice]] does.
+    Usual
+    Edit(doc.Transaction)
+    /// A document may be behind this address, which the library can find out.
+    Open(str)
+    /// It can be Markdown, and what reads that isn't here yet.
+    Read
+    /// It is MDX with a mistake, and nothing else is on the clipboard. So its source is pasted as an ordinary text.
+    Source(str)
+}
+
+/// How something is pasted.
+@derive(Copy)
+pub struct How {
+    /// The person wants only the text.
+    pub is_plain: bool = false
+    /// The document is open in Google Docs too, which has nothing for Markdown.
+    pub is_linked: bool = false
+    /// Nobody knows yet whether there is a document behind the address.
+    pub can_open: bool = true
+    pub reader: Option<Reader> = .None
+}
+
+pub fn plan(now: doc.State, mut p: doc.Pool, clip: host.Clip, how: How) -> Plan {
+    let html = std.text.ascii_lower_str(clip.html)
+    if how.is_plain || is_in_source(p, now) || is_from_document(html) { return .Usual }
+    let (source, form) = source_in(clip)
+    if form is .Text && address_in(mut p, now, text_in(clip)) is .Some(address) {
+        if how.can_open && !how.is_linked && can_open(now, address) { return .Open(address) }
+        if paste_address(now, mut p, address, !html.is_empty()) is .Some(tr) { return .Edit(tr) }
+    }
+    if how.is_linked || chars.skip(source, 0, chars.is_space) == source.len() { return .Usual }
+    if form is .Text && !html.is_empty() && !is_source(html) { return .Usual }
+    let .Some(reader) = how.reader else { return if form is .Text && !may_be_markdown(source) { .Usual } else { .Read } }
+    plan_markdown(now, mut p, clip, reader)
+}
+/// What becomes of a text that can be Markdown.
+priv fn plan_markdown(now: doc.State, mut p: doc.Pool, clip: host.Clip, reader: Reader) -> Plan {
+    let (source, form) = source_in(clip)
+    match reader.read(mut p, source, form) {
+        .Page(page) => if paste_page(now, mut p, page) is .Some(tr) { .Edit(tr) } else { .Usual }
+        .Text => .Usual
+        .Mistake => if clip.html.is_empty() && clip.text.is_empty() { .Source(source) } else { .Usual }
+    }
+}
+/// Whether the selection starts in a block of code, where everything is pasted as it is.
+priv fn is_in_source(p: doc.Pool, now: doc.State) -> bool { p.type_of(p.resolve(now.doc, now.selection.from()).parent()).is_code() }
+/// The best of the texts on the clipboard that can be Markdown.
+priv fn source_in(clip: host.Clip) -> (str, Form) {
+    if !clip.mdx.is_empty() { return (clip.mdx.clone(), .Mdx) }
+    if !clip.markdown.is_empty() { return (clip.markdown.clone(), .Markdown) }
+    (clip.text.clone(), .Text)
+}

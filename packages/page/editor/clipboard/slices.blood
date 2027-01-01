@@ -1,0 +1,89 @@
+/// What becomes of a piece of a document that someone copies or pastes.
+namespace page.editor.clipboard
+
+/// What is copied of the selection. Everything in a document with a single paragraph is copied like the text in it, so that
+/// it can be pasted in a line.
+pub fn copied(p: doc.Pool, selection: doc.Selection, slice: doc.Slice) -> doc.Slice {
+    let content = slice.content
+    if !(selection is .All { .. }) || content.count() != 1 { return slice }
+    let block = p.at(content, 0)
+    if p.type_of(block) is .Paragraph && p.count(block) > 0 { p.max_open(content, true) } else { slice }
+}
+
+/// The edit that puts a slice in the place of the selection. `inherits` gives a single node the marks that text gets there.
+pub fn paste_slice(now: doc.State, mut p: doc.Pool, slice: doc.Slice, inherits: bool) -> Option<doc.Transaction> {
+    if paste_image(now, mut p, slice) is .Some(tr) { return .Some(tr) }
+    if paste_in_title(now, mut p, slice) is .Some(tr) { return .Some(tr) }
+    let tr = now.tr()
+    let is_single = slice.open_start == 0 && slice.open_end == 0 && slice.content.count() == 1
+    if is_single {
+        (try tr.replace_selection_with(mut p, p.at(slice.content, 0), inherits)).ok()?
+    } else {
+        (try tr.replace_selection(mut p, slice)).ok()?
+    }
+    mark_as_paste(mut tr)
+    .Some(tr)
+}
+priv fn mark_as_paste(mut tr: doc.Transaction) {
+    tr.ui_event = .Some(.Paste)
+    tr.scroll_into_view = true
+}
+/// Marks an edit as a paste that is undone by itself.
+priv fn finish(mut tr: doc.Transaction) {
+    tr.close_history = true
+    mark_as_paste(mut tr)
+}
+
+/// A picture goes after the one that is selected, and is selected then, so that it can be pasted again and again.
+priv fn paste_image(now: doc.State, mut p: doc.Pool, slice: doc.Slice) -> Option<doc.Transaction> {
+    if slice.content.count() != 1 { return .None }
+    let image = p.at(slice.content, 0)
+    if !(p.type_of(image) is .Image) { return .None }
+    let tr = now.tr()
+    if now.selection is .Node { from, to } && p.node_at(now.doc, from) is .Some(n) && p.type_of(n) is .Image {
+        let nodes = p.fragment([image])
+        (try tr.insert(mut p, to, nodes)).ok()?
+        tr.set_selection(p.select_node(tr.doc, to)?)
+    } else {
+        (try tr.replace_selection_with(mut p, image, false)).ok()?
+    }
+    finish(mut tr)
+    .Some(tr)
+}
+
+/// Text that is pasted into a title stays a part of it, where a paragraph would take its place. Nothing when there is more
+/// than text.
+priv fn paste_in_title(now: doc.State, mut p: doc.Pool, slice: doc.Slice) -> Option<doc.Transaction> {
+    let is_whole = now.selection is .All { .. } && p.count(now.doc) == 1 && p.type_of(p.child(now.doc, 0)) is .Title
+    if !is_whole && !is_in_title(p, now) { return .None }
+    let line = p.fragment(line_of(mut p, slice.content, is_whole)?)
+    let tr = now.tr()
+    if is_whole { tr.set_selection(.Text { anchor: 1, head: p.content(now.doc).size() - 1 }) }
+    (try tr.replace_selection(mut p, doc.Slice.closed(line))).ok()?
+    finish(mut tr)
+    .Some(tr)
+}
+priv fn is_in_title(p: doc.Pool, now: doc.State) -> bool {
+    let start = p.resolve(now.doc, now.selection.from())
+    p.type_of(start.parent()) is .Title && start.same_parent(p.resolve(now.doc, now.selection.to()))
+}
+/// The blocks as one line, with a line break between two of them. Nothing when one isn't text, when there is no text, or
+/// when `is_single` allows only one.
+priv fn line_of(mut p: doc.Pool, blocks: doc.Fragment, is_single: bool) -> Option<Vec<doc.Node>> {
+    let line: Vec<doc.Node> = []
+    for i in 0..blocks.count() {
+        let n = p.at(blocks, i)
+        if p.type_of(n).is_inline() {
+            line.push(n)
+            continue
+        }
+        if !p.type_of(n).is_textblock() { return .None }
+        if p.count(n) == 0 { continue }
+        if !line.is_empty() {
+            if is_single { return .None }
+            line.push(p.node(.HardBreak, []))
+        }
+        line.append_move(p.nodes(p.content(n)))
+    }
+    if line.is_empty() { .None } else { .Some(line) }
+}

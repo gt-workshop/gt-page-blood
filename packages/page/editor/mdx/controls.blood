@@ -1,0 +1,160 @@
+/// What someone does with the controls around a component.
+namespace page.editor.mdx
+
+pub enum Control {
+    /// Selects all of it, so that the pointer can drag it along.
+    Select
+    Delete
+    /// Opens the dialog with its source.
+    Source
+    /// Opens the tab with this index.
+    OpenTab(u64)
+    AddTab
+    CloseTab(u64)
+    /// Shows a field in the place of a name or a description.
+    Edit(doc.markdown.ItemPart)
+    /// What someone types into it.
+    Type(str)
+    /// Takes over what was typed.
+    Finish
+    /// Goes back to the name or the description as it was.
+    Cancel
+    /// The same, because the focus went elsewhere.
+    Leave
+    /// Opens or closes an accordion or a folder.
+    Toggle
+    Play
+    /// The video can't be played.
+    Stop
+}
+
+priv fn on_control(mut s: page.State, id: u32, move what: Control, mut c: view.Commands<page.Msg, page.Job>) {
+    let i = place_of(s.editor.mdx, id) ?? return
+    if s.editor.mdx.components[i].is_lost { return }
+    let pos = s.editor.mdx.components[i].pos
+    match move what {
+        .Select => {
+            let _ = page.editor.carry_out(mut s, mut c) { now, mut p => select_at(now, p, pos) }
+            page.editor.ask(mut c, .Focus)
+        }
+        .Delete => {
+            let _ = page.editor.carry_out(mut s, mut c) { now, mut p => delete_at(now, mut p, pos) }
+            page.editor.ask(mut c, .Focus)
+        }
+        .Source => {
+            let .Some(o) = s.editor.open else { return }
+            let target = doc.markdown.Target { node: s.editor.mdx.components[i].node, pos }
+            open_source(mut s, doc.markdown.SourceRequest { doc: o.now.doc, selection: o.now.selection, target: .Some(target) }, mut c)
+        }
+        .OpenTab(tab) => if open_tab(mut s, i, tab, mut c, { now, mut p => enter_tab(now, mut p, pos, tab) }) { focus_tab(s, i, mut c) }
+        .AddTab => add_tab(mut s, i, mut c)
+        .CloseTab(tab) => close_tab(mut s, i, tab, mut c)
+        .Edit(part) => start_typing(mut s, i, part, mut c)
+        .Type(text) => if s.editor.mdx.components[i].typing is .Some(field) { s.editor.mdx.components[i].typing = .Some(Field { part: field.part, text }) }
+        .Finish => if s.editor.mdx.components[i].look is .Tabs(_) { rename_tab(mut s, i, mut c) } else { describe(mut s, i, mut c) }
+        .Cancel => {
+            stop_typing(mut s.editor.mdx, i)
+            give_focus_back(s.editor.mdx.components[i], mut c)
+        }
+        .Leave => stop_typing(mut s.editor.mdx, i)
+        .Toggle => s.editor.mdx.components[i].is_open = !s.editor.mdx.components[i].is_open
+        .Play => s.editor.mdx.components[i].video = .Playing
+        .Stop => s.editor.mdx.components[i].video = .Failed
+    }
+}
+
+// Tabs.
+
+/// Makes an edit that puts the cursor into a tab, and shows that tab. Says whether the edit could be made.
+priv fn open_tab(mut s: page.State, i: u64, tab: u64, mut c: view.Commands<page.Msg, page.Job>, command: |doc.State, mut doc.Pool| -> Option<doc.Transaction>) -> bool {
+    let was = s.editor.mdx.components[i].tab
+    if !page.editor.carry_out(mut s, mut c, command) { return false }
+    // The cursor goes elsewhere when nothing in the tab can hold it. If that was hidden, it is shown instead.
+    if s.editor.mdx.components[i].tab == was { s.editor.mdx.components[i].tab = tab }
+    s.editor.mdx.strips.push(s.editor.mdx.components[i].id)
+    true
+}
+/// Gives the open tab the focus, without moving the page.
+priv fn focus_tab(s: page.State, i: u64, mut c: view.Commands<page.Msg, page.Job>) {
+    let own = s.editor.mdx.components[i]
+    if s.editor.open is .Some(o) { c.focus_still(tab_id(own.id, own.open_tab(o.pool))) }
+}
+/// Adds a tab, and lets the person name it right away.
+priv fn add_tab(mut s: page.State, i: u64, mut c: view.Commands<page.Msg, page.Job>) {
+    let .Tabs(tabs) = s.editor.mdx.components[i].look else { return }
+    let (pos, name) = (s.editor.mdx.components[i].pos, free_name(tabs.labels))
+    if open_tab(mut s, i, tabs.labels.len(), mut c, { now, mut p => add_at(now, mut p, pos, name) }) { start_typing(mut s, i, .Label, mut c) }
+}
+priv fn close_tab(mut s: page.State, i: u64, tab: u64, mut c: view.Commands<page.Msg, page.Job>) {
+    let .Some(o) = s.editor.open else { return }
+    let (pos, active) = (s.editor.mdx.components[i].pos, s.editor.mdx.components[i].open_tab(o.pool))
+    let next = active
+    stop_typing(mut s.editor.mdx, i)
+    let is_done = page.editor.carry_out(mut s, mut c) { now, mut p =>
+        let closed = doc.markdown.close_tab(now, mut p, pos, tab, active)?
+        next = closed.active
+        .Some(closed.tr)
+    }
+    if !is_done { return }
+    let cursor: Option<u64> = if s.editor.open is .Some(after) { s.editor.mdx.components[i].tab_with_cursor(after.pool, after.now) } else { .None }
+    s.editor.mdx.components[i].tab = cursor ?? next
+    focus_tab(s, i, mut c)
+}
+
+// Names and descriptions.
+
+/// What a part of a component says now.
+priv fn part_of(c: Component, p: doc.Pool, part: doc.markdown.ItemPart) -> str {
+    match c.look {
+        .Tabs(tabs) => tabs.labels[c.open_tab(p)].clone()
+        .Docs(block) => (if part is .Label { label_of(block) } else { description_of(block) }) ?? ""
+        .Word | .Tag => ""
+    }
+}
+priv fn start_typing(mut s: page.State, i: u64, part: doc.markdown.ItemPart, mut c: view.Commands<page.Msg, page.Job>) {
+    let .Some(o) = s.editor.open else { return }
+    let text = part_of(s.editor.mdx.components[i], o.pool, part)
+    s.editor.mdx.components[i].typing = .Some(Field { part, text })
+    show_tab(mut s.editor.mdx, i)
+    c.select(field_name(s.editor.mdx.components[i].id))
+}
+priv fn stop_typing(mut m: State, i: u64) {
+    if m.components[i].typing is .None { return }
+    m.components[i].typing = .None
+    show_tab(mut m, i)
+}
+/// Scrolls a row of tabs to the open one once it is drawn, if this is one.
+priv fn show_tab(mut m: State, i: u64) { if m.components[i].look is .Tabs(_) { m.strips.push(m.components[i].id) } }
+/// After a field, people go on in the tab, or with the component that they have renamed.
+priv fn give_focus_back(own: Component, mut c: view.Commands<page.Msg, page.Job>) {
+    if own.look is .Tabs(_) {
+        // The field has to be gone before that.
+        c.at_once()
+        page.editor.ask(mut c, .Focus)
+    } else {
+        c.focus(page.ui.button_of(menu_name(own.id)))
+    }
+}
+
+/// Gives the open tab the name that was typed. The field stays when it can't have that.
+priv fn rename_tab(mut s: page.State, i: u64, mut c: view.Commands<page.Msg, page.Job>) {
+    let .Some(o) = s.editor.open else { return }
+    let .Some(field) = s.editor.mdx.components[i].typing else { return }
+    let (pos, tab, name) = (s.editor.mdx.components[i].pos, s.editor.mdx.components[i].open_tab(o.pool), library.trim(field.text))
+    if name != part_of(s.editor.mdx.components[i], o.pool, .Label) {
+        let is_done = open_tab(mut s, i, tab, mut c) { now, mut p => rename_at(now, mut p, pos, tab, name) }
+        if !is_done { return c.complain(field_name(s.editor.mdx.components[i].id), doc.markdown.TAB_NAME.text(), true) }
+    }
+    stop_typing(mut s.editor.mdx, i)
+    give_focus_back(s.editor.mdx.components[i], mut c)
+}
+/// Gives a documentation component what was typed, if that is anything else than before.
+priv fn describe(mut s: page.State, i: u64, mut c: view.Commands<page.Msg, page.Job>) {
+    let .Some(o) = s.editor.open else { return }
+    let .Some(field) = s.editor.mdx.components[i].typing else { return }
+    let (pos, part, text) = (s.editor.mdx.components[i].pos, field.part, library.trim(field.text))
+    let is_new = !text.is_empty() && text != part_of(s.editor.mdx.components[i], o.pool, part)
+    stop_typing(mut s.editor.mdx, i)
+    if is_new { let _ = page.editor.carry_out(mut s, mut c) { now, mut p => describe_at(now, mut p, pos, part, text) } }
+    give_focus_back(s.editor.mdx.components[i], mut c)
+}
