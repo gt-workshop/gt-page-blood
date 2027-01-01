@@ -1,4 +1,4 @@
-This package is a port of how [micromark](https://github.com/micromark/micromark), its extensions for GFM, front matter and MDX, [mdast-util-from-markdown](https://github.com/syntax-tree/mdast-util-from-markdown) with the same extensions, and [parse-entities](https://github.com/wooorm/parse-entities) read Markdown. The names of the character references come from [character-entities](https://github.com/wooorm/character-entities). Their license:
+This package is a port of how [micromark](https://github.com/micromark/micromark), its extensions for GFM, front matter and MDX, [mdast-util-from-markdown](https://github.com/syntax-tree/mdast-util-from-markdown) with the same extensions, and [parse-entities](https://github.com/wooorm/parse-entities) read Markdown. Their license:
 
 (The MIT License)
 

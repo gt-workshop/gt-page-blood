@@ -1,0 +1,117 @@
+/// How the compiler writes [[Holder.hold]] for a type. `quote` puts what it makes into the builder `b`.
+namespace doc
+
+/// Names what is in each field. A field that has nodes somewhere inside and can't name them is refused.
+///
+/// With a pool among the fields, the nodes in the others belong to that one. They are only named while it is empty,
+/// because whoever drops nodes has taken it.
+@budget(max_steps: 4_000_000)
+pub fn derive_holder(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let b = std.meta.builder(s)
+    let searched = Vec.filled(s.types.len(), false)
+    let body = match std.meta.def_info(s, s.target).shape {
+        .Struct { fields, .. } => hold_fields(s, mut b, fields, mut searched)?
+        .Enum { variants, .. } => hold_variants(s, mut b, variants, mut searched)?
+        _ => fail std.meta.Refused { field: "", reason: "only a struct or an enum can hold nodes" }
+    }
+    std.meta.emit_one(b, "hold", .Default, body)
+}
+
+priv fn hold_fields(
+    s: std.meta.Schema, mut b: std.meta.Builder, fields: [std.meta.Field], mut searched: Vec<bool>
+) -> std.meta.Expr fails { std.meta.Refused } {
+    let (x, held) = (std.meta.param(mut b, 0), std.meta.param(mut b, 1))
+    let calls: Vec<std.meta.Expr> = []
+    let pool: Option<str> = .None
+    for f in fields {
+        let name = f.name
+        if is_pool(s, f.ty) {
+            pool = .Some(name.clone())
+        } else if has_nodes(s, f, mut searched)? {
+            calls.push(quote { $(s.trait_def).hold($x.$name, mut $held) })
+        }
+    }
+    let all = std.meta.block_stmts(mut b, calls)
+    let .Some(own) = pool else { return all }
+    let is_filled = std.meta.declared_use(s, "doc.Pool.has_nodes")?
+    quote { if !$is_filled($x.$own) { $all } }
+}
+priv fn hold_variants(
+    s: std.meta.Schema, mut b: std.meta.Builder, variants: [std.meta.Variant], mut searched: Vec<bool>
+) -> std.meta.Expr fails { std.meta.Refused } {
+    let (x, held) = (std.meta.param(mut b, 0), std.meta.param(mut b, 1))
+    let arms: Vec<std.meta.MatchArm> = []
+    for v in variants {
+        let calls: Vec<std.meta.Expr> = []
+        for f in v.fields {
+            if !has_nodes(s, f, mut searched)? { continue }
+            let own = std.meta.local(mut b, "its_${f.name}")
+            calls.push(quote { $(s.trait_def).hold($own, mut $held) })
+        }
+        let pattern = std.meta.variant_bind_pat(mut b, s.target, v.name, "its_", v.fields)
+        let all = std.meta.block_stmts(mut b, calls)
+        arms.push(std.meta.arm(mut b, pattern, all))
+    }
+    quote { match $x { ..$arms } }
+}
+
+priv fn is_pool(s: std.meta.Schema, t: std.meta.Ty) -> bool {
+    std.meta.ty_node(s, t) is .Named { def, .. } && std.meta.def_info(s, def).path == "doc.Pool"
+}
+/// Whether a field has nodes, which it then can name. `searched` are the types without any.
+priv fn has_nodes(
+    s: std.meta.Schema, f: std.meta.Field, mut searched: Vec<bool>
+) -> bool fails { std.meta.Refused } {
+    if std.meta.has_impl(s, f.ty) { return true }
+    let .Some(found) = nodes_in(s, f.ty, mut searched) else { return false }
+    fail std.meta.Refused { field: f.name.clone(), reason: if found.name.is_empty() { NAMELESS } else {
+        "${found.name} has nodes of a document (${found.way}), so it needs @derive(doc.Holder) too"
+    } }
+}
+priv const NAMELESS: str =
+    "it has nodes in a container that can't name them yet: derive doc.Holder for all in it, or put them into a struct"
+
+/// A type on the way to a node.
+priv struct Way {
+    ty: std.meta.Ty
+    /// The first type of ours on the way that can't name its nodes, and the fields from there on.
+    name: str = ""
+    way: str = ""
+}
+/// The way to a node in a type, or nothing when there is none in it.
+priv fn nodes_in(s: std.meta.Schema, t: std.meta.Ty, mut searched: Vec<bool>) -> Option<Way> {
+    let waiting: Vec<Way> = [Way { ty: t }]
+    while waiting.try_pop() is .Some(at) {
+        if searched[at.ty.id] { continue }
+        searched[at.ty.id] = true
+        match std.meta.ty_node(s, at.ty) {
+            .Named { def, args } => {
+                let info = std.meta.def_info(s, def)
+                if info.path == "doc.Node" || info.path == "doc.Fragment" { return .Some(at) }
+                for ty in args { waiting.push(Way { ty, ..at.clone() }) }
+                let is_ours = !info.path.starts_with("std.") && !std.meta.has_impl(s, at.ty)
+                let from = if at.name.is_empty() && is_ours { Way { name: info.path.clone(), ..at } } else { at }
+                from.search(info.shape, mut waiting)
+            }
+            .Slice { elem } | .Array { elem, .. } | .Buf { elem } | .View { elem } | .Mut { elem } => {
+                waiting.push(Way { ty: elem, ..at })
+            }
+            .Tuple { items } => { for ty in items { waiting.push(Way { ty, ..at.clone() }) } }
+            _ => ()
+        }
+    }
+    .None
+}
+/// What is in a type, to search there next.
+priv fn Way.search(at: Way, shape: std.meta.DefShape, mut waiting: Vec<Way>) {
+    match shape {
+        .Struct { fields, .. } => { for f in fields { waiting.push(at.to(f.ty, f.name)) } }
+        .Enum { variants, .. } => { for v in variants { for f in v.fields { waiting.push(at.to(f.ty, v.name)) } } }
+        .Refined { refined } => waiting.push(Way { ty: refined.base, ..at.clone() })
+        _ => ()
+    }
+}
+priv fn Way.to(at: Way, ty: std.meta.Ty, step: str) -> Way {
+    if at.name.is_empty() { return Way { ty, ..at.clone() } }
+    Way { ty, name: at.name.clone(), way: if at.way.is_empty() { step.clone() } else { "${at.way}.$step" } }
+}
