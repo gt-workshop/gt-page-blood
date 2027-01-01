@@ -23,5 +23,5 @@ process.on('message', ({ name, width, height }) => {
   window.removeMenu();
   window.loadURL(`about:blank#${name}`);
 });
-await app.whenReady();
-process.send('ready');
+// Waiting for this here would take forever: Electron isn't ready before all of this file has run.
+app.once('ready', () => process.send('ready'));
