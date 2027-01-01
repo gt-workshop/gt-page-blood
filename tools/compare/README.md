@@ -36,6 +36,7 @@ The original doesn't change, so what it shows is kept in `~/.cache/gt-page/compa
 git push origin HEAD
 gh workflow run compare.yml --ref BRANCH                              # all scenes
 gh workflow run compare.yml --ref BRANCH -f scenes="toolbar top-bar"  # those that have one of these words
+gh workflow run compare.yml --ref BRANCH -f scenes='"sidebar › a new folder"'  # one, as a report calls it
 gh workflow run compare.yml --ref BRANCH -f measure=9                 # only measures how fast both versions are
 gh run list --workflow compare.yml                                    # the numbers of the runs
 ```
