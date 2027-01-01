@@ -1,0 +1,78 @@
+/// Gives everything on a screen its place.
+namespace layout
+
+/// Where everything in a tree is, and what is kept to find it again.
+pub struct Layout { priv maker: Maker }
+
+/// `families` has the names of the fonts, by the numbers that the layer of `lines.Measure` has for them.
+pub fn Layout.new(move families: Vec<str>) -> Layout { Layout { maker: Maker { families: Families { names: families } } } }
+
+/// Says how high what somebody else shows in an element is. It decides that when it knows how wide it is, so it's asked
+/// again when a box that [[Holds.Guest]] has another width.
+pub fn Layout.set_guest(mut l: Layout, node: u32, height: f64) { let _ = l.maker.guests.put(node, height) }
+
+/// Says how far what is in an element was scrolled. Some things stand beside others where these are seen.
+pub fn Layout.set_scroll(mut l: Layout, node: u32, by: Scroll) { let _ = l.maker.plan.scrolled.put(node, by) }
+
+/// The boxes of the tree that was laid out last.
+pub fn Layout.plan(l: Layout) -> view Plan { l.maker.plan }
+
+priv const MOST_TURNS: u32 = 4
+
+/// Lays out a tree that the scene shows. How its elements look can depend on where others are, so they are looked at again
+/// until nothing changes any more.
+pub fn Layout.run(mut l: Layout, mut looks: styles.Page, mut s: styles.Scene, t: view.Tree, now: styles.Now, window: styles.Window) needs { lines.Measure } {
+    l.maker.scale = window.scale
+    for _ in 0..MOST_TURNS {
+        l.maker.make(mut looks, mut s, t)
+        l.maker.place(looks, window)
+        if !l.maker.note_areas(looks) { break }
+        let m = l.maker
+        looks.follow(mut s, t, now.clone(), { at => m.areas.lookup(at) }, { letters => m.families.sizes(letters, m.scale) })
+        if s.changed.is_empty() { break }
+    }
+}
+
+/// Makes all boxes. The first one is the window's body.
+priv fn Maker.make(mut m: Maker, mut looks: styles.Page, mut s: styles.Scene, t: view.Tree) needs { lines.Measure } {
+    m.plan.boxes.clear()
+    m.plan.texts.clear()
+    m.plan.things.clear()
+    m.plan.of_node.clear()
+    for _ in 0..t.nodes.len() { m.plan.of_node.push(view.NOWHERE) }
+    let inside: Vec<Child> = []
+    let at: u32 = 0
+    while at.to_u64() < t.nodes.len() {
+        m.list_one(mut looks, mut s, t, at, mut inside)
+        at = t.next(at)
+    }
+    let body = m.plan.add(Box { node: view.NOWHERE, piece: .Whole, holds: .Blocks, up: view.NOWHERE, end: 0, look: s.body_look() })
+    m.fill_with(mut looks, mut s, t, inside, body)
+    m.plan.close(body)
+}
+
+priv fn Maker.place(mut m: Maker, looks: styles.Page, window: styles.Window) needs { lines.Measure } {
+    m.draft.start(m.plan, 0, window.width, window.height)
+    let _ = m.draft.settle(mut m.plan, looks, window.width, window.height, { mut d, p => d.sized(p, looks, 0, .Fill, .Hug) })
+    m.plan.place_letters(looks, 0, m.plan.boxes.len().to_u32())
+    m.place_free(looks, paint.rect(0.0, 0.0, window.width, window.height))
+    m.plan.measure_inside(looks)
+}
+
+/// Notes where containers and anchors are. Says whether they were somewhere else before.
+priv fn Maker.note_areas(mut m: Maker, looks: styles.Page) -> bool {
+    let changed = false
+    for i in 0..m.plan.boxes.len().to_u32() {
+        let b = m.plan.boxes[i.to_u64()]
+        if !(b.piece is .Whole) || b.node == view.NOWHERE { continue }
+        let f = m.plan.frame(looks, i)
+        if !f.is_container && f.anchor.is_empty() { continue }
+        let at = m.plan.seen(i)
+        let room = at.within(edges_of(f, 0.0)).w
+        let area = styles.Area { top: at.y, right: at.right(), bottom: at.bottom(), left: at.x, room }
+        if m.areas.lookup(b.node) is .Some(known) && known == area { continue }
+        let _ = m.areas.put(b.node, area)
+        changed = true
+    }
+    changed
+}

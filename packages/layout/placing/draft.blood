@@ -1,0 +1,164 @@
+/// Boxes as Blood's `ui` is told about them, and what it finds out.
+namespace layout
+
+/// Boxes that get their places together.
+struct Draft {
+    view: ui.View<Nothing> = ui.View.new<Nothing>(64, 0.0, 0.0)
+    laid: ui.engine.Laid = ui.engine.Laid.new(64)
+    /// The box that holds all others here, and the first one after them.
+    first: u32 = 0
+    end: u32 = 0
+    /// How much room there is around it, or less than 0 when that is up to what is inside.
+    wide: f64 = -1.0
+    high: f64 = -1.0
+    /// What is known about each of them, from the first one on.
+    known: Vec<Known> = []
+    /// The texts among them, and how large each is.
+    texts: Vec<u32> = []
+    sizes: Measured = .{}
+    /// Boxes that stand beside the place that `ui` gives them, because their margins are less than nothing.
+    shifts: Vec<Shift> = []
+    /// Whether something was needed that isn't known yet.
+    asks: bool = false
+}
+
+/// `ui` can send messages from its boxes. There are none here.
+@derive(Copy)
+priv enum Nothing { Nothing }
+
+/// What the last round has found out about a box.
+@derive(Copy)
+struct Known {
+    /// Its number in `ui`, if it has one.
+    slot: u32 = view.NOWHERE
+    /// The number of a box of `ui` around it that has its margins, if it has one.
+    around: u32 = view.NOWHERE
+    /// How much room there is inside, or less than 0 before the first round. Whether somebody has asked.
+    room: f64 = -1.0
+    room_down: f64 = -1.0
+    was_asked: bool = false
+    /// How wide it is when no line breaks, and when every line breaks that can.
+    longest: f64 = -1.0
+    least: f64 = -1.0
+    /// How high it is when nobody else decides that, and whether it was decided in this round.
+    height: f64 = -1.0
+    keeps_height: bool = false
+    /// How much of its padding at the right and at the bottom `ui` doesn't know, because margins reach into it.
+    lent: f32 = 0.0
+    lent_down: f32 = 0.0
+    /// Whether what is in this row doesn't fit, or takes more than its part, so that it has to be worked out here.
+    is_tight: bool = false
+}
+
+@derive(Copy)
+struct Shift { box: u32, x: f64, y: f64 }
+
+/// Tells `ui` how large each text is, by its number.
+struct Measured { all: Vec<ui.engine.GlyphMetrics> = [] }
+impl ui.engine.TextSystem for Measured {
+    fn line(m: Measured, _font: ui.Font, _bytes: Vec<u8>, at: u32, _len: u32) -> ui.engine.GlyphMetrics { m.all[(at - TEXTS).to_u64()] }
+    fn wrap(m: Measured, _font: ui.Font, _bytes: Vec<u8>, at: u32, _len: u32, _width: f32) -> ui.engine.GlyphMetrics { m.all[(at - TEXTS).to_u64()] }
+    fn empty(_m: Measured, _font: ui.Font) -> ui.engine.GlyphMetrics { ui.engine.GlyphMetrics { w: 0.0, h: 0.0, base: 0.0 } }
+}
+/// Texts are numbered from here, which is past the letters that `ui` has itself, so that it keeps nothing about them.
+const TEXTS: u32 = 1_000_000_000
+
+/// Starts over with the boxes inside of one.
+fn Draft.start(mut d: Draft, p: Plan, first: u32, wide: f64, high: f64) {
+    d.first = first
+    d.wide = wide
+    d.high = high
+    d.end = p.boxes[first.to_u64()].end
+    d.known.clear()
+    for _ in d.first..d.end { d.known.push(Known {}) }
+}
+/// Starts to write the boxes down for `ui`.
+fn Draft.begin(mut d: Draft) {
+    d.view.begin()
+    d.texts.clear()
+    d.sizes.all.clear()
+    d.shifts.clear()
+    d.asks = false
+    for k in 0..d.known.len() { d.known[k] = Known { slot: view.NOWHERE, around: view.NOWHERE, keeps_height: false, lent: 0.0, lent_down: 0.0, ..d.known[k] } }
+}
+
+fn Draft.about(d: Draft, i: u32) -> Known { d.known[(i - d.first).to_u64()] }
+/// Notes which number the next box gets in `ui`.
+fn Draft.note(mut d: Draft, i: u32) { d.known[(i - d.first).to_u64()].slot = d.view.decl.len().to_u32() }
+/// The same for one that goes around it.
+fn Draft.note_around(mut d: Draft, i: u32) { d.known[(i - d.first).to_u64()].around = d.view.decl.len().to_u32() }
+
+/// How wide a box is inside, if that is known. Otherwise there is another round.
+fn Draft.room(mut d: Draft, i: u32) -> Option<f64> {
+    if i < d.first || i == view.NOWHERE { return if d.wide < 0.0 { .None } else { .Some(d.wide) } }
+    let at = (i - d.first).to_u64()
+    d.known[at].was_asked = true
+    if d.known[at].room < 0.0 {
+        d.asks = true
+        return .None
+    }
+    .Some(d.known[at].room)
+}
+/// The same for how high it is.
+fn Draft.room_down(mut d: Draft, i: u32) -> Option<f64> {
+    if i < d.first || i == view.NOWHERE { return if d.high < 0.0 { .None } else { .Some(d.high) } }
+    let at = (i - d.first).to_u64()
+    d.known[at].was_asked = true
+    if d.known[at].room_down < 0.0 {
+        d.asks = true
+        return .None
+    }
+    .Some(d.known[at].room_down)
+}
+
+/// Lets `ui` find a place for everything.
+fn Draft.run(mut d: Draft, width: f64, height: f64) {
+    ui.engine.place(d.view.decl, width.to_f32(), height.to_f32(), d.sizes, mut d.laid)
+}
+
+/// The place that `ui` has given a box, which may be none.
+fn Draft.target(d: Draft, i: u32) -> Option<ui.Rect> {
+    let slot = d.about(i).slot
+    if slot == view.NOWHERE { .None } else { .Some(d.laid.target[slot.to_u64()]) }
+}
+
+/// Writes a text down. Its height comes when its width is known.
+fn Draft.put_text(mut d: Draft, p: Plan, i: u32, n: u32, b: ui.Box) {
+    d.note(i)
+    let slot = d.view.decl.len()
+    d.view.text_box("text$i", "x", b.w, b.h, ui.StyleId.none())
+    d.view.decl.text_at[slot] = TEXTS + d.sizes.all.len().to_u32()
+    d.view.decl.min_w[slot] = b.min_w
+    d.view.decl.max_w[slot] = b.max_w
+    d.texts.push(i)
+    d.sizes.all.push(ui.engine.GlyphMetrics { w: p.texts[n.to_u64()].longest.to_f32(), h: 0.0, base: 0.0 })
+}
+
+/// Breaks the texts into lines now that they have a width, and tells `ui` how high they are.
+fn Draft.fill_lines(mut d: Draft, mut p: Plan, looks: styles.Page) needs { lines.Measure } {
+    for k in 0..d.texts.len() {
+        let i = d.texts[k]
+        let .Text(n) = p.boxes[i.to_u64()].holds else { continue }
+        let width = (d.target(i) ?? continue).w.to_f64()
+        p.set_width(looks, n, width)
+        d.sizes.all[k].h = p.texts[n.to_u64()].lines.height.to_f32()
+        d.sizes.all[k].base = p.texts[n.to_u64()].lines.lines[0].baseline.to_f32()
+    }
+}
+/// Breaks a text into lines of another width, after the boxes in it have found out how large they are there. Widths of `ui`
+/// can be a little less than those that it was given.
+fn Plan.set_width(mut p: Plan, looks: styles.Page, n: u32, width: f64) needs { lines.Measure } {
+    let at = n.to_u64()
+    let room = width + 1.0 / 256.0
+    if p.texts[at].lines.width == room { return }
+    for k in 0..p.texts[at].boxes.len() {
+        let one = p.texts[at].boxes[k]
+        if !one.gives_way && one.size.width <= room { continue }
+        let d = Draft {}
+        let size = p.letter(mut d, looks, one.box, width)
+        if size == one.size { continue }
+        p.texts[at].boxes[k].size = size
+        p.texts[at].lines.set_box(k.to_u32(), size)
+    }
+    p.texts[at].lines.set_width(room)
+}
