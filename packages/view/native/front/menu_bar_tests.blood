@@ -1,0 +1,245 @@
+/// Tests of the bar with the app's menus. Its letters are 8 points wide there, so it is 26 points high, `File` goes from 0 to 44 and
+/// `Edit` from there to 88. The first line of a menu goes from 37 to 65 in the window.
+namespace view.native
+
+priv const LOOK: BarLook = BarLook {
+    size: 15.0
+    colors: BarColors { bar: 0xeeeeee, names: 0x111111, menu: 0xffffff, lines: 0x222222, gap: 0xcccccc, chosen: 0x3584e4, chosen_lines: 0xffffff }
+}
+priv fn menus() -> Vec<BarMenu> {
+    [
+        BarMenu { name: "File", lines: [.{ label: "New", keys: "Ctrl+N", number: 1 }, .{}, .{ label: "Quit", keys: "Ctrl+Q", number: 3 }] }
+        BarMenu { name: "Edit", lines: [.{ label: "Cut", number: 5 }, .{ label: "Copy", number: 6 }, .{}, .{ label: "Paste", number: 8 }] }
+        BarMenu { name: "Help", lines: [.{ label: "Check", number: 10 }] }
+    ]
+}
+/// Plays with the small program in a window with these menus.
+priv fn play_below_bar(scene: |mut Trial| -> ()) needs { Host, std.test.Asserts } fails { styles.Refused } {
+    play { mut t =>
+        t.program.screen.show_menu_bar(menus(), LOOK)
+        t.step()
+        let _ = t.said()
+        scene(mut t)
+    }?
+}
+/// What the keys are for: nothing of the bar, a name in brackets, or the lines of a menu, with the one in brackets that would be
+/// chosen.
+priv fn Trial.bar(t: Trial) -> str {
+    let bar: view MenuBar = t.program.screen.menu_bar
+    let .Some(open) = bar.open else { return if bar.at is .Some(n) { "[${bar.menus[n].name}]" } else { "" } }
+    let lines = bar.menus[open.n].lines
+    let drawn = [if open.at == .Some(i) { "[${lines[i].label}]" } else if lines[i].label.is_empty() { "-" } else { lines[i].label.clone() } for i in 0..lines.len()]
+    "${bar.menus[open.n].name}: ${std.text.join(drawn, " ")}"
+}
+priv fn Trial.move_over(mut t: Trial, x: i32, y: i32) needs { Host } { t.tell(ui.engine.EV_MOVE, x * 16, y * 16) }
+priv const ALT: u32 = 4
+priv fn Trial.tap_alt(mut t: Trial) needs { Host } {
+    t.tell(ui.engine.EV_MODS, 0, 0, ALT)
+    t.tell(ui.engine.EV_MODS, 0, 0)
+}
+/// The same once somebody has pressed a key, by the name that browsers have for it.
+priv fn Trial.bar_after(mut t: Trial, key: str, mods: u32 = 0) -> str needs { Host } {
+    t.tell(ui.engine.EV_KEY, number_of_key(key) ?? 0, 0, mods)
+    t.bar()
+}
+test "the page begins below the bar, and has the whole window again without it" {
+    provide { Unseen } {
+        play { mut t =>
+            t.program.screen.show_menu_bar(menus(), LOOK)
+            t.step()
+            assert t.program.screen.window.top == 26.0 && t.said() == "400 x 274"
+            t.click(10, 36)
+            assert t.said() == "a, outer"
+            // The system tells of the whole window.
+            t.tell(ui.engine.EV_RESIZE, 400 * 16, 500 * 16)
+            assert t.said() == "400 x 474"
+            t.program.screen.hide_menu_bar(true)
+            t.step()
+            assert t.program.screen.window.top == 0.0 && t.said() == "400 x 500"
+            t.click(10, 10)
+            assert t.said() == "a, outer"
+            t.tap_alt()
+            assert t.bar() == ""
+            t.program.screen.hide_menu_bar(false)
+            t.step()
+            assert t.said() == "400 x 474"
+        }?
+    }
+}
+
+test "a press on a name opens its menu, and a click on a line chooses that" {
+    provide { Unseen } {
+        play_below_bar { mut t =>
+            t.click(10, 10)
+            assert t.bar() == "File: New - Quit" && t.program.screen.take_chosen() is .None
+            // Nothing happens between two groups.
+            t.click(10, 72)
+            assert t.bar() == "File: New - Quit"
+            t.move_over(10, 50)
+            assert t.bar() == "File: [New] - Quit"
+            t.move_over(10, 72)
+            assert t.bar() == "File: New - Quit"
+            t.click(10, 95)
+            assert t.bar() == "" && t.program.screen.take_chosen() == .Some(3) && t.program.screen.take_chosen() is .None
+            // The button stays down from the name to the line.
+            t.tell(ui.engine.EV_DOWN, 50 * 16, 160)
+            t.move_over(60, 50)
+            t.tell(ui.engine.EV_UP, 60 * 16, 50 * 16)
+            assert t.bar() == "" && t.program.screen.take_chosen() == .Some(5) && t.said() == ""
+        }?
+    }
+}
+
+test "an open menu goes along with the mouse from name to name, and closes with a press beside its lines" {
+    provide { Unseen } {
+        play_below_bar { mut t =>
+            t.move_over(50, 10)
+            assert t.bar() == ""
+            t.click(10, 10)
+            t.move_over(50, 10)
+            assert t.bar() == "Edit: Cut Copy - Paste"
+            // On the way to its lines it stays, also below another name.
+            t.move_over(30, 23)
+            assert t.bar() == "Edit: Cut Copy - Paste"
+            t.move_over(80, 50)
+            assert t.bar() == "Edit: [Cut] Copy - Paste"
+            // Beside all names it stays.
+            t.move_over(300, 10)
+            assert t.bar() == "Edit: Cut Copy - Paste"
+            // A press on a name only closes.
+            t.click(10, 10)
+            assert t.bar() == ""
+            t.click(10, 10)
+            t.click(10, 130)
+            assert t.bar() == "" && t.said() == "" && t.program.screen.take_chosen() is .None
+            // The page hears of the next one.
+            t.click(10, 36)
+            assert t.said() == "a, outer"
+        }?
+    }
+}
+
+test "the page has no mouse over the bar and below a menu" {
+    provide { Unseen } {
+        play_below_bar { mut t =>
+            let red = styles.Color { r: 1.0, g: 0.0, b: 0.0, a: 1.0 }
+            t.move_over(50, 36)
+            assert t.color_at(90.0, 10.0) == red
+            t.move_over(50, 10)
+            assert t.color_at(90.0, 10.0) == styles.WHITE
+            t.move_over(50, 36)
+            t.click(95, 10)
+            assert t.bar() == "Help: Check"
+            t.move_over(50, 56)
+            assert t.color_at(90.0, 30.0) == styles.WHITE
+            // What somebody began in the page goes on over the bar.
+            let _ = t.bar_after("Escape")
+            t.tell(ui.engine.EV_DOWN, 160, 36 * 16)
+            t.move_over(10, 10)
+            t.tell(ui.engine.EV_UP, 160, 160)
+            t.click(10, 36)
+            assert t.bar() == "" && t.said() == "a, outer"
+        }?
+    }
+}
+
+test "Alt leads to the names and back, and keys go from one to the next" {
+    provide { Unseen } {
+        play_below_bar { mut t =>
+            t.tap_alt()
+            assert t.bar() == "[File]"
+            t.tap_alt()
+            assert t.bar() == ""
+            // Alt with anything else is for the page.
+            t.tell(ui.engine.EV_MODS, 0, 0, ALT)
+            t.tell(ui.engine.EV_TEXT, 0, 'q', ALT)
+            t.tell(ui.engine.EV_MODS, 0, 0)
+            assert t.bar() == ""
+            let _ = t.said()
+            t.tap_alt()
+            assert t.bar_after("ArrowRight") == "[Edit]" && t.bar_after("Tab") == "[Help]" && t.bar_after("ArrowRight") == "[File]"
+            assert t.bar_after("ArrowLeft") == "[Help]" && t.bar_after("Tab", 2) == "[Edit]" && t.bar_after("Home") == "[File]" && t.bar_after("End") == "[Help]"
+            // No letter goes to the page.
+            t.type_letter('q')
+            assert t.bar() == "[Help]" && t.said() == ""
+            assert t.bar_after("Escape") == ""
+            t.type_letter('q')
+            assert t.said() == "q"
+        }?
+    }
+}
+
+test "keys open a menu with its first line, go round in it, and choose" {
+    provide { Unseen } {
+        play_below_bar { mut t =>
+            t.tap_alt()
+            assert t.bar_after("ArrowDown") == "File: [New] - Quit"
+            assert t.bar_after("ArrowDown") == "File: New - [Quit]"
+            assert t.bar_after("ArrowDown") == "File: [New] - Quit"
+            assert t.bar_after("ArrowUp") == "File: New - [Quit]"
+            // The menus beside this one stay closed.
+            assert t.bar_after("ArrowRight") == "File: New - [Quit]"
+            // The name has the keys again.
+            assert t.bar_after("Escape") == "[File]"
+            t.type_letter(' ')
+            assert t.bar() == "File: [New] - Quit"
+            let _ = t.bar_after("End")
+            assert t.bar_after("Enter") == "" && t.program.screen.take_chosen() == .Some(3)
+            // The mouse has opened this one.
+            t.click(10, 10)
+            assert t.bar_after("ArrowUp") == "File: New - [Quit]"
+            assert t.bar_after("Escape") == "" && t.said() == "" && t.left.is_empty()
+        }?
+    }
+}
+
+test "a letter goes to the lines that begin with it, and chooses if there is only one" {
+    provide { Unseen } {
+        play_below_bar { mut t =>
+            t.click(50, 10)
+            t.type_letter('c')
+            assert t.bar() == "Edit: [Cut] Copy - Paste"
+            t.type_letter('C')
+            assert t.bar() == "Edit: Cut [Copy] - Paste"
+            t.type_letter('c')
+            t.type_letter('x')
+            assert t.bar() == "Edit: [Cut] Copy - Paste"
+            t.type_letter('p')
+            assert t.bar() == "" && t.program.screen.take_chosen() == .Some(8) && t.said() == ""
+        }?
+    }
+}
+
+test "a menu goes when somebody works in another window, and when the window gets another size" {
+    provide { Unseen } {
+        play_below_bar { mut t =>
+            let news: [(u32, i32, i32); 2] = [(ui.engine.EV_BLUR, 0, 0), (ui.engine.EV_RESIZE, 400 * 16, 400 * 16)]
+            for (kind, a, b) in news {
+                t.click(10, 10)
+                assert t.bar() == "File: New - Quit"
+                t.tell(kind, a, b)
+                assert t.bar() == ""
+            }
+        }?
+    }
+}
+
+priv fn Trial.has(t: Trial, x: f64, y: f64, color: u32) -> bool { t.color_at(x, y) == styles.rgba(color << 8 | 255) }
+
+test "the bar and its menu have their colors, and keep their size when the page is zoomed" {
+    provide { Unseen } {
+        play_below_bar { mut t =>
+            assert t.has(200.0, -20.0, 0xeeeeee)
+            t.click(10, 10)
+            t.move_over(10, 50)
+            assert t.has(100.0, 20.0, 0x3584e4) && t.has(100.0, 47.0, 0xcccccc) && t.has(100.0, 70.0, 0xffffff)
+            // It is 128 points wide: a label of 32, the keys of 48, and the room around them.
+            assert t.has(127.0, 20.0, 0x3584e4) && !t.has(129.0, 20.0, 0x3584e4)
+            let _ = t.bar_after("Escape")
+            t.program.screen.set_zoom(2.0)
+            // The system tells of that size in the points of the page.
+            t.tell(ui.engine.EV_RESIZE, 200 * 16, 150 * 16)
+            assert t.program.screen.window.top == 13.0 && t.program.screen.window.height == 137.0
+        }?
+    }
+}

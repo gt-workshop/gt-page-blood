@@ -47,3 +47,42 @@ test "a film that somebody keeps is called as at its address" {
     ]
     for (address, name) in files { assert file_at(address) == name }
 }
+
+/// Gives each of these answers to one that asks, and then hangs up.
+priv fn answer(listener: std.os.Fd, answers: [str]) needs { std.sys.Net } {
+    for text in answers {
+        let next: Option<std.os.Fd> = try std.sys.Net.accept(listener)
+        let fd = move next ?? return
+        let asked = std.bytes.Bytes.new()
+        let _ = try std.sys.Net.recv_upto(fd, mut asked, 65536)
+        let _ = try std.sys.Net.send(fd, std.bytes.of_str("HTTP/1.1 $text"))
+        std.sys.Net.close_quiet(move fd)
+    }
+}
+/// A whole film, a film whose end never comes, and one that isn't there.
+priv const WHOLE: str = "200 OK\r\nContent-Length: 6\r\n\r\na film"
+priv const HALF: str = "200 OK\r\nContent-Length: 12\r\n\r\na film"
+priv const NONE: str = "404 Not Found\r\nContent-Length: 4\r\n\r\nnone"
+
+test "a film that somebody keeps takes the place of another file as soon as all of it is there" {
+    provide { Machine, host.native.System, std.sys.Threads.Live } {
+        let folder = std.test.TempDir.new()?
+        defer folder.close_quiet()
+        let path = std.path.join(folder.path(), "a river.mp4")
+        std.sys.Fs.write(path, std.bytes.of_str("before"))?
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let film = Kept { address: "http://127.0.0.1:${std.sys.Net.local_port(listener)?}/river.mp4", path }
+        scope {
+            let server = fork { answer(listener, [HALF, NONE, WHOLE]) }
+            let results: Vec<(bool, str, u64)> = []
+            for _ in 0..3 {
+                let came: Option<()> = try film.fetch()
+                let files = (std.sys.Fs.list(folder.path()) ?? []).len()
+                results.push((came.is_some(), std.text.from_utf8_lossy(std.sys.Fs.read(film.path) ?? []), files))
+            }
+            server.cancel()
+            assert results == [(false, "before", 1), (false, "before", 1), (true, "a film", 1)]
+        }
+    }
+}

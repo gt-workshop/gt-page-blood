@@ -1,0 +1,110 @@
+/// Large pictures, which take longer to paint than a frame may. Somebody paints them beside the window, in the size in which it
+/// shows them. Until that is done it shows the nearest size that it has, or leaves their place empty, as Chrome does. Those that
+/// are on the canvas but out of sight come last, and are there then when somebody scrolls to them.
+///
+/// ```blood
+/// for p in move done { window.take_painting(move p) }
+/// window.show(canvas)
+/// if window.next_painting(canvas.pictures) is .Some(p) { begin(move p) }
+/// ```
+namespace paint.native
+
+/// What a window lacks.
+struct Later {
+    /// Whether somebody asks for [[Window.next_painting]]. Otherwise the window paints large pictures itself, and waits.
+    is_on: bool = false
+    /// Which window this is. What is painted for one that has closed meanwhile isn't for the next one.
+    window: u64 = 0
+    /// What the last frame lacked, and what it would lack if somebody scrolled a little.
+    priv lacking: Vec<Shown> = []
+    priv soon: Vec<Shown> = []
+    /// What somebody paints now. It is one at a time, so the next one has the size that the window has by then.
+    priv painting: Option<Shown> = .None
+    /// Whether the last frame had a place for that, and whether it is painted now.
+    priv is_awaited: bool = false
+    is_ready: bool = false
+}
+fn Later.begin_frame(mut l: Later) {
+    l.lacking.clear()
+    l.soon.clear()
+    l.is_awaited = false
+    l.is_ready = false
+}
+fn Later.lack(mut l: Later, key: Shown) {
+    if l.painting is .Some(one) && one.is_same_picture(key) { l.is_awaited = true }
+    if l.painting != .Some(key) && !l.lacking.contains(key) { l.lacking.push(key) }
+}
+/// Notes that a picture on the canvas is out of sight. Drawings are icons, and nobody has to paint those ahead.
+fn Window.foresee(mut w: Window, pictures: paint.Pictures, p: paint.Picture) needs { std.sys.Fs } {
+    if !w.images.later.is_on || pictures.all[p.picture.to_u64()] is .Drawing(_) { return }
+    let fit = w.fit_of(pictures, p, .Own)
+    let .Some(read) = w.images.read.get_view(p.picture) else { return }
+    if !read.is_large(fit.key) || w.images.moving.contains(p.picture) || w.has(fit.key) is .Some(_) { return }
+    if w.images.later.painting != .Some(fit.key) { w.images.later.soon.push(fit.key) }
+}
+
+/// Pictures with more pixels are large. Chrome draws the line at the same number, which are 1 MB (`min_image_bytes_to_checker`
+/// in `cc/trees/layer_tree_settings.h`).
+priv const MOST_AT_ONCE: u64 = 1 << 18
+/// Whether a picture takes longer to paint than a frame may. A photo has to be read as a whole, in whatever size it is shown.
+fn Read.is_large(r: Read, key: Shown) -> bool {
+    match r {
+        .Photo(h) => h.width.to_u64() * h.height.to_u64() > MOST_AT_ONCE
+        .Shapes(_) | .Layered(_) => key.pixels() > MOST_AT_ONCE
+        .Pixels { .. } | .Film(_) | .Nothing => false
+    }
+}
+
+/// A picture that somebody paints for a window.
+pub struct Painting {
+    priv window: u64
+    priv key: Shown
+    priv read: Read
+    priv file: Vec<u8>
+    priv painted: Option<Painted> = .None
+}
+/// Paints it.
+pub fn Painting.done(move p: Painting) -> Painting {
+    p.painted = p.read.painted(p.file, p.key, .None)
+    p.file = []
+    p
+}
+
+/// What somebody has to paint next for this window. There is nothing as long as somebody paints for it.
+pub fn Window.next_painting(mut w: Window, pictures: paint.Pictures) -> Option<Painting> {
+    if w.images.later.painting is .Some(_) { return .None }
+    while w.images.later.next() is .Some(key) {
+        let .Some(read) = w.images.read.get_view(key.picture) else { continue }
+        if pictures.all[key.picture.to_u64()] is .Gone { continue }
+        w.images.later.painting = .Some(key)
+        return .Some(Painting { window: w.images.later.window, key, read: read.to_owned(), file: file_of(pictures, key.picture).to_vec() })
+    }
+    .None
+}
+priv fn Later.next(mut l: Later) -> Option<Shown> {
+    let first = l.lacking.try_remove(0)
+    l.is_awaited = first is .Some(_)
+    if l.is_awaited { first } else { l.soon.try_remove(0) }
+}
+/// Takes a picture that is painted. The next frame is due then if it has a place for that, see [[Window.next_frame]].
+pub fn Window.take_painting(mut w: Window, move p: Painting) needs { ui.WindowHost } {
+    if p.window != w.images.later.window { return }
+    w.images.later.painting = .None
+    w.images.later.is_ready = std.mem.replace(mut w.images.later.is_awaited, false)
+    // Somebody would paint one again and again that is broken or that the processor doesn't take.
+    if w.keep(p.key, move p.painted) is .None { let _ = w.images.read.put(p.key.picture, .Nothing) }
+}
+/// Whether something has an empty place in the last frame or another size, until somebody has painted it.
+pub fn Window.awaits_paintings(w: Window) -> bool { w.images.later.is_awaited || !w.images.later.lacking.is_empty() }
+
+/// The size nearest to this one in which the window has the same picture.
+fn Window.nearest(w: Window, key: Shown) -> Option<Shown> {
+    let best: Option<Shown> = .None
+    for one in w.images.there.keys_view() {
+        if one.is_same_picture(key) && (best is .None || best is .Some(b) && one.far_from(key) < b.far_from(key)) { best = .Some(one) }
+    }
+    best
+}
+priv fn Shown.far_from(a: Shown, b: Shown) -> i64 { (a.width.to_i64() - b.width.to_i64()).abs() }
+/// Whether two differ in nothing but their size.
+fn Shown.is_same_picture(a: Shown, b: Shown) -> bool { a.picture == b.picture && a.turn == b.turn && a.colors == b.colors }
