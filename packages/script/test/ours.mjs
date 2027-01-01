@@ -19,7 +19,7 @@ async function build(...flags) {
     { cwd: root }
   );
   const load = (name) => import(pathToFileURL(join(dir, name)).href);
-  const names = ['syntax', 'pattern', 'number', 'big', 'types', 'rule'];
+  const names = 'syntax pattern number big types machine rule'.split(' ');
   const [script, ...parts] = await Promise.all([
     load('script.js'),
     ...names.map((name) => load(`script/${name}.js`)),
