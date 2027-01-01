@@ -104,6 +104,7 @@ function write(p, scale) {
         open.end,
         open.over,
         open.under,
+        +open.marked,
       ]);
     else if (close) lines.push(['close']);
     else if (box)

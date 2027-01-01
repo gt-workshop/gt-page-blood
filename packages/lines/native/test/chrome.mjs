@@ -127,78 +127,71 @@ function measure(paragraphs) {
       const parent = open.at(-1);
       if (part.text !== undefined) {
         const node = parent.appendChild(document.createTextNode(part.text));
-        nodes.push({ node, at });
+        nodes.push({ it: node, at, length: node.data.length });
         at += part.text.length;
       } else if (part.open) {
         const span = document.createElement('span');
         const o = part.open;
         dress(span, o.look);
         align(span, o.align);
-        span.style.margin = `0 ${o.marginEnd}px 0 ${o.marginStart}px`;
-        span.style.padding = `${o.over}px ${o.end}px ${o.under}px ${o.start}px`;
+        // An element with a margin or a padding has a box of its own, even if they are 0.
+        const room = {
+          marginInlineStart: o.marginStart,
+          marginInlineEnd: o.marginEnd,
+          paddingInlineStart: o.start,
+          paddingInlineEnd: o.end,
+          paddingTop: o.over,
+          paddingBottom: o.under,
+        };
+        for (const [name, value] of Object.entries(room))
+          if (value) span.style[name] = `${value}px`;
+        if (o.marked) span.style.background = '#eee';
         parent.append(span);
         open.push(span);
         spans.push(span);
       } else if (part.close) open.pop();
       else if (part.box) {
-        const box = document.createElement('span');
+        const box = document.createElement('canvas');
         box.className = 'box';
         box.style.width = `${part.box.width}px`;
         box.style.height = `${part.box.height}px`;
         align(box, part.box.align);
         parent.append(box);
-        nodes.push({ box, at });
+        nodes.push({ it: box, at, length: 1 });
         at += 1;
       } else {
-        parent.append(document.createElement('br'));
+        const it = parent.appendChild(document.createElement('br'));
+        nodes.push({ it, at, length: 1 });
         at += 1;
       }
     }
     const range = document.createRange();
-    const chars = [];
-    for (const { node, box, at } of nodes) {
-      if (box) {
-        chars.push([at, [rectOf(box.getBoundingClientRect())]]);
-        continue;
-      }
-      const text = node.data;
-      for (let i = 0; i < text.length; ) {
-        const end = i + (text.codePointAt(i) > 0xffff ? 2 : 1);
-        range.setStart(node, i);
-        range.setEnd(node, end);
-        chars.push([at + i, [...range.getClientRects()].map(rectOf)]);
-        i = end;
-      }
-    }
-    // Where a place in the whole text is in the page, and the other way round.
-    const place = (i) => {
-      let found = nodes.find(
-        (n) => n.node && i >= n.at && i <= n.at + n.node.data.length
-      );
-      return found && [found.node, i - found.at];
+    /** The rectangles of a part of what one node shows. */
+    const rectsIn = ({ it }, from, to) => {
+      if (it.nodeType !== Node.TEXT_NODE)
+        return [...it.getClientRects()].map(rectOf);
+      range.setStart(it, from);
+      range.setEnd(it, to);
+      return [...range.getClientRects()].map(rectOf);
     };
+    const chars = nodes.flatMap((n) => {
+      const starts = [...(n.it.data ?? ' ').matchAll(/./gsu)];
+      return starts.map(({ 0: { length }, index }) => [
+        n.at + index,
+        rectsIn(n, index, index + length),
+      ]);
+    });
+    /** Where a place in the page is in the whole text. */
     const back = (node, offset) => {
-      const text = nodes.find((n) => n.node === node);
-      if (text) return text.at + offset;
+      const own = nodes.find((n) => n.it === node);
+      if (own) return own.at + offset;
       // Beside a box or a line break: before or after one of the children.
       const child = node.childNodes[offset];
-      const inside = (c) =>
-        nodes.find(
-          (n) => c === n.node || c === n.box || c.contains?.(n.node ?? n.box)
-        );
-      if (child && inside(child)) return inside(child).at;
+      const next = child && nodes.find((n) => child.contains(n.it));
+      if (next) return next.at;
       const last = node.childNodes[offset - 1];
-      const before =
-        last &&
-        nodes.findLast(
-          (n) =>
-            last === n.node ||
-            last === n.box ||
-            last.contains?.(n.node ?? n.box)
-        );
-      return before
-        ? before.at + (before.node ? before.node.data.length : 1)
-        : -1;
+      const before = last && nodes.findLast((n) => last.contains(n.it));
+      return before ? before.at + before.length : -1;
     };
     const answers = (p.questions ?? []).map((q) => {
       if (q.point) {
@@ -209,11 +202,13 @@ function measure(paragraphs) {
       }
       if (q.span !== undefined)
         return [...spans[q.span].getClientRects()].map(rectOf);
-      const [a, b] = [place(q.range[0]), place(q.range[1])];
-      if (!a || !b) return null;
-      range.setStart(...a);
-      range.setEnd(...b);
-      return [...range.getClientRects()].map(rectOf);
+      // A range with a whole element in it has the boxes of that, and not what is shown in it.
+      const [from, to] = q.range;
+      return nodes
+        .filter((n) => n.at < to && n.at + n.length > from)
+        .flatMap((n) =>
+          rectsIn(n, Math.max(from - n.at, 0), Math.min(to - n.at, n.length))
+        );
     });
     const { height } = root.getBoundingClientRect();
     return { height, chars, answers };
