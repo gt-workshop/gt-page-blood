@@ -3,7 +3,7 @@
  * Our version and the original have to pass the same tests.
  */
 import assert from 'node:assert/strict';
-import { after, before, test } from 'node:test';
+import { after, afterEach, before, test } from 'node:test';
 import { chromium, type Browser, type Page } from 'playwright-core';
 import { CHROME } from '../../../tools/bloodjs/test/chrome.mts';
 import { stage } from '../signin/looks.ts';
@@ -14,6 +14,16 @@ before(async () => {
   browser = await chromium.launch({ executablePath: CHROME });
 });
 after(() => browser.close());
+
+/** The page of the test that runs. */
+let shown: Page | undefined;
+afterEach(async ({ name, passed }) => {
+  if (passed || !shown) return;
+  const text = await shown.locator('body').innerText();
+  console.error(
+    `${name}: the page shows\n${text}\nand told ${await told(shown)}`
+  );
+});
 
 /** Opens the page for one of the scenes in `looks.ts`. */
 async function open(isOurs: boolean, scene: string) {
@@ -28,6 +38,7 @@ async function open(isOurs: boolean, scene: string) {
     };
   });
   const page = await context.newPage();
+  shown = page;
   page.setDefaultTimeout(10_000);
   await page.goto(`${APP}/google.html#${scene.repeat(64)}`);
   return page;

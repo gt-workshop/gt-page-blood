@@ -1,0 +1,220 @@
+/// A video with the controls that Chrome 159 shows in it for a mouse and a keyboard. They are ported from Chromium, whose
+/// source says: "Copyright 2017 The Chromium Authors. Use of this source code is governed by a BSD-style license". See
+/// LICENSE. How they look, what they do and when was read from Chrome itself.
+///
+/// A [[Film]] knows what goes on with one of them. Whoever shows it says what the player has to tell, what the mouse and the
+/// focus are on, and what the person does, and then does what the film asks for.
+namespace videos
+
+pub struct Film {
+    /// What the program calls it. The names of its controls begin with this.
+    pub name: str
+    pub address: str
+    /// What the player knows of it, as soon as it does.
+    pub facts: Option<Facts> = .None
+    /// The part that is shown, in seconds, and when the player has said so.
+    pub time: f64 = 0.0
+    priv told_at: f64 = 0.0
+    /// Whether it runs as soon as it can, whether it runs now, and whether it has come to its end.
+    priv starts: bool
+    pub is_playing: bool = false
+    pub is_over: bool = false
+    /// Whether the player has to wait for more of it, whether it is on the way to another part, and whether it can't play it.
+    priv is_waiting: bool = false
+    priv is_seeking: bool = false
+    priv is_broken: bool = false
+
+    // What the person has chosen.
+    pub volume: f64 = 1.0
+    pub is_muted: bool = false
+    pub speed: f64 = 1.0
+    pub is_full: bool = false
+
+    // What goes on with the controls.
+    priv seen: Seen = .{}
+    priv open: Option<List> = .None
+    /// Whether the slider of the volume is open because the mouse is there.
+    priv is_loud: bool = false
+    /// Whether it runs on once the person has let go of its line.
+    priv runs_on: bool = false
+    /// When a click lets it run, when the slider of the volume opens, and when the controls go away.
+    priv runs_at: Option<f64> = .None
+    priv opens_at: Option<f64> = .None
+    priv hides_at: f64 = 0.0
+    /// Whether it ran the last time that anybody looked.
+    priv ran: bool = false
+    /// When a click has stopped it.
+    priv stopped_at: f64 = -1000.0
+    priv asks: Vec<Ask> = []
+}
+
+/// What the player knows of a film: how long it is in seconds, how large its pictures are, and whether anybody can hear it.
+@derive(Copy, Eq, Show)
+pub struct Facts { pub duration: f64, pub width: f64, pub height: f64, pub has_sound: bool = true }
+
+/// What the player has to tell.
+@derive(Copy, Eq, Show)
+pub enum News {
+    Ready(Facts)
+    At(f64)
+    /// It shows the part that somebody wanted to see.
+    There
+    Over
+    /// It waits for more of the film, or has enough of it again.
+    Waiting(bool)
+    /// It can't play this.
+    Failed
+}
+
+/// Where the mouse and the focus are, and how large the video is in the window.
+@derive(Copy, Eq, Show)
+pub struct Seen {
+    pub mouse: Place = .Elsewhere
+    pub is_on_sound: bool = false
+    /// Whether its button is down.
+    pub is_pressed: bool = false
+    pub focus: Option<Control> = .None
+    pub width: f64 = 0.0
+    pub height: f64 = 0.0
+}
+@derive(Copy, Eq, Show)
+pub enum Place { Elsewhere, Picture, Controls }
+
+/// A part of a video that can have the focus. All that is in one of its lists counts as the list.
+@derive(Copy, Eq, Show, std.Variants)
+pub enum Control { Picture, Play, Volume, Mute, Fill, More, Line, List }
+@derive(Copy, Eq, Show)
+pub enum List { Menu, Speeds }
+
+/// What a film wants.
+@derive(Eq, Show)
+pub enum Ask {
+    Player(Wish)
+    /// Gives the focus to the element with this name.
+    Focus(str)
+    Show(List)
+    Hide(List)
+    /// A list has just opened, and needs its place and the focus.
+    Place(List)
+    /// A row was chosen that does something by a control of its own. In Chrome that counts as a press of the mouse, with the
+    /// keys too, so no ring shows where the focus goes next.
+    Chosen
+    /// Fills the screen, or stops that.
+    Fill(bool)
+    /// Saves the file.
+    Save
+}
+/// What its player should do.
+@derive(Copy, Eq, Show)
+pub enum Wish {
+    Play
+    Pause
+    Seek(f64)
+    /// From 0 to 1.
+    Volume(f64)
+    Speed(f64)
+}
+
+/// A film that its player hasn't opened yet. `starts` says whether it runs as soon as it can.
+pub fn Film.new(name: str, address: str, starts: bool) -> Film { Film { name: name.clone(), address: address.clone(), starts } }
+
+/// What it wants now.
+pub fn Film.take_asks(mut f: Film) -> Vec<Ask> { std.mem.take(mut f.asks) }
+fn Film.ask(mut f: Film, move ask: Ask) { f.asks.push(move ask) }
+
+pub fn Film.duration(f: Film) -> f64 { if f.facts is .Some(facts) { facts.duration } else { 0.0 } }
+
+/// What an element of it is called.
+pub fn Film.named(f: Film, c: Control) -> str { name_in(f.name, c) }
+fn name_in(film: str, c: Control) -> str {
+    let part = match c {
+        .Picture => return film.clone()
+        .Play => "play"
+        .Volume => "volume"
+        .Mute => "mute"
+        .Fill => "fill"
+        .More => "more"
+        .Line => "line"
+        .List => "list"
+    }
+    "$film-$part"
+}
+/// The same for a list, and for a row of one.
+pub fn Film.list(f: Film, l: List) -> str { list_in(f.name, l) }
+fn list_in(film: str, l: List) -> str { "$film-${if l is .Menu { "menu" } else { "speeds" }}" }
+fn row_in(film: str, l: List, i: u64) -> str { "${list_in(film, l)}-$i" }
+/// The row that gets the focus when a list opens: the first one, or the speed that it has.
+pub fn Film.entrance(f: Film, l: List) -> str {
+    row_in(f.name, l, match l { .Menu => 0, .Speeds => (SPEEDS.find_index({ one => one.0 == f.speed }) ?? 0) + 1 })
+}
+
+// What the player says.
+
+/// How often the controls follow the time of a film that runs, in milliseconds.
+priv const TICK: f64 = 250.0
+
+pub fn Film.hear(mut f: Film, news: News, now: f64) {
+    match news {
+        .Ready(facts) => {
+            f.facts = .Some(facts)
+            if f.starts { f.play() }
+            f.starts = false
+        }
+        .At(time) => {
+            if f.is_seeking || f.is_playing && now - f.told_at < TICK { return }
+            f.time = std.num.min(time, f.duration())
+            f.told_at = now
+        }
+        .There => f.is_seeking = false
+        .Over => {
+            f.time = f.duration()
+            f.is_playing = false
+            f.is_over = true
+        }
+        .Waiting(is_waiting) => f.is_waiting = is_waiting
+        .Failed => f.is_broken = true
+    }
+}
+/// Whether nobody knows anything of it yet.
+pub fn Film.is_new(f: Film) -> bool { !f.is_broken && f.facts is .None }
+/// Whether the player shows something else soon, because the film runs or comes or goes to another part.
+pub fn Film.moves(f: Film) -> bool { !f.is_broken && (f.is_playing || f.is_seeking || f.facts is .None) }
+
+// What it does.
+
+fn Film.play(mut f: Film) {
+    f.runs_at = .None
+    if f.is_over { f.seek(0.0) }
+    f.is_playing = true
+    f.ask(.Player(.Play))
+}
+fn Film.pause(mut f: Film) {
+    f.runs_at = .None
+    f.is_playing = false
+    f.ask(.Player(.Pause))
+}
+fn Film.turn(mut f: Film) { if f.is_playing { f.pause() } else { f.play() } }
+
+fn Film.seek(mut f: Film, to: f64) {
+    f.time = std.num.clamp(to, 0.0, f.duration())
+    f.is_over = f.time == f.duration() && f.duration() > 0.0
+    if f.is_over { f.is_playing = false }
+    f.is_seeking = true
+    f.ask(.Player(.Seek(f.time)))
+}
+/// A new volume can also be heard.
+fn Film.set_volume(mut f: Film, to: f64) {
+    f.volume = std.num.clamp(to, 0.0, 1.0)
+    f.is_muted = false
+    f.ask(.Player(.Volume(f.volume)))
+}
+fn Film.mute(mut f: Film) {
+    f.is_muted = !f.is_muted
+    f.ask(.Player(.Volume(f.loudness())))
+}
+/// How loud it is now.
+fn Film.loudness(f: Film) -> f64 { if f.is_muted { 0.0 } else { f.volume } }
+fn Film.fill(mut f: Film) {
+    f.is_full = !f.is_full
+    f.ask(.Fill(f.is_full))
+}

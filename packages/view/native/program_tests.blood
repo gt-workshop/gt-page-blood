@@ -1,6 +1,11 @@
 /// The loop with a small program in a window that nobody sees, which is told what the system tells it.
 namespace view.native
 
+/// A computer for the tests of everything in a window. Its clipboard is its own, and its time only passes when a test says so.
+pub layer Unseen = {
+    access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost
+}
+
 priv const SCREEN: str = "
     body { margin: 0; font-size: 16px; line-height: 20px }
     button, input { border: 0; padding: 0; margin: 0; font: inherit }
@@ -22,6 +27,8 @@ struct Count {
     heard: Vec<str> = []
     /// What the guest says once everything is painted.
     is_late: bool = false
+    /// How many parts it brings once somebody sees everything.
+    more: u64 = 0
     /// How many parts the program draws in the guest.
     parts: u64 = 0
     /// How high the guest is.
@@ -95,14 +102,14 @@ struct Trial {
 }
 
 /// Plays with the program in a new window.
-fn play(scene: |mut Trial| -> ()) needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Fs, std.test.Asserts, ui.WindowHost } fails { styles.Refused } {
+fn play(scene: |mut Trial| -> ()) needs { Host, std.test.Asserts } fails { styles.Refused } {
     play_on(SCREEN, draw, scene)?
 }
 /// The same with a screen of its own.
 fn play_on(
     css: str, draw: fn(Count, mut view.View<Msg>) -> (), scene: |mut Trial| -> ()
 ) needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Fs, std.test.Asserts, ui.WindowHost } fails { styles.Refused } {
-    let sheet = styles.read([styles.File { name: "a.css", text: css.clone() }])?
+    let sheet = styles.read([styles.File { name: "a.css", text: css.clone() }], videos.RULES)?
     let window = paint.native.open(paint.native.Opening { title: "Trial", width: 400.0, height: 300.0, fonts: [], folder: "", is_hidden: true })
     let .Some(w) = move window else { return std.test.skip("There are no windows here") }
     let t = Trial { program: Program.new<Count, Msg, str>(App { draw, on }, Count {}, move w, move sheet, ["Even"]) }
@@ -110,7 +117,7 @@ fn play_on(
     scene(mut t)
 }
 /// Goes one step without waiting, with a guest that notes what it hears.
-fn Trial.step(mut t: Trial) needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
+fn Trial.step(mut t: Trial) needs { Host } {
     let others = t.program.step(0.0) { move ask, mut desk, mut screen => answer_as_guest(move ask, mut screen, mut desk) }
     for e in others { if e.kind == ui.engine.EV_KEY { t.left.push(e.a) } }
 }
@@ -130,6 +137,14 @@ priv fn answer_as_guest(move ask: Ask<str>, mut screen: Screen, mut desk: Desk<C
             if std.mem.replace(mut desk.state.is_late, false) {
                 desk.state.said.push("painted")
                 desk.state.parts += 20
+                desk.draw_again()
+            }
+            .Done
+        }
+        .Shown => {
+            let more = std.mem.replace(mut desk.state.more, 0)
+            if more > 0 {
+                desk.state.parts += more
                 desk.draw_again()
             }
             .Done
@@ -155,18 +170,18 @@ priv fn words_for(input: Input) -> str {
 }
 
 /// Tells the window something as the system does, and lets the program go a step.
-fn Trial.tell(mut t: Trial, kind: u32, a: i32, b: i32, mods: u32 = 0) needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
+fn Trial.tell(mut t: Trial, kind: u32, a: i32, b: i32, mods: u32 = 0) needs { Host } {
     let _ = t.program.screen.window.ui.post_event(kind, mods, a, b)
     t.step()
 }
-fn Trial.click(mut t: Trial, x: i32, y: i32) needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
+fn Trial.click(mut t: Trial, x: i32, y: i32) needs { Host } {
     t.tell(ui.engine.EV_DOWN, x * 16, y * 16)
     t.tell(ui.engine.EV_UP, x * 16, y * 16)
 }
-fn Trial.press(mut t: Trial, key: i32) needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Fs, ui.WindowHost } { t.tell(ui.engine.EV_KEY, key, 0) }
-fn Trial.type_letter(mut t: Trial, c: i32) needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Fs, ui.WindowHost } { t.tell(ui.engine.EV_TEXT, 0, c) }
+fn Trial.press(mut t: Trial, key: i32) needs { Host } { t.tell(ui.engine.EV_KEY, key, 0) }
+fn Trial.type_letter(mut t: Trial, c: i32) needs { Host } { t.tell(ui.engine.EV_TEXT, 0, c) }
 /// Lets so many milliseconds pass.
-fn Trial.pass(mut t: Trial, ms: i64) needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Clock.TestControl, std.sys.Fs, ui.WindowHost } {
+fn Trial.pass(mut t: Trial, ms: i64) needs { Host, std.sys.Clock.TestControl } {
     std.sys.Clock.Test.advance(std.time.millis(ms))
     t.step()
 }
@@ -182,7 +197,7 @@ fn Trial.color_at(t: Trial, x: f64, y: f64) -> styles.Color {
 }
 
 test "a click is heard by what was clicked, and then by all around it" {
-    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+    provide { Unseen } {
         play { mut t =>
             t.click(10, 10)
             assert t.said() == "a, outer"
@@ -198,7 +213,7 @@ test "a click is heard by what was clicked, and then by all around it" {
 }
 
 test "the mouse changes how things look, and keeps the one it has pressed" {
-    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+    provide { Unseen } {
         play { mut t =>
             let (white, red, lime) = (styles.WHITE, styles.Color { r: 1.0, g: 0.0, b: 0.0, a: 1.0 }, styles.Color { r: 0.0, g: 1.0, b: 0.0, a: 1.0 })
             assert t.color_at(50.0, 10.0) == white
@@ -219,7 +234,7 @@ test "the mouse changes how things look, and keeps the one it has pressed" {
 }
 
 test "nothing is laid out again when the program draws the same" {
-    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+    provide { Unseen } {
         play { mut t =>
             let paper = t.program.screen.named("paper")
             t.program.screen.give_style(paper, "margin-top", "10px")
@@ -243,7 +258,7 @@ priv fn Trial.draw_again(mut t: Trial) needs { lines.Measure } {
 }
 
 test "a dialog is in front of everything until the program takes it away" {
-    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+    provide { Unseen } {
         play { mut t =>
             t.click(10, 30)
             t.click(10, 10)
@@ -258,7 +273,7 @@ test "a dialog is in front of everything until the program takes it away" {
 }
 
 test "the wheel scrolls what is below the mouse" {
-    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+    provide { Unseen } {
         play { mut t =>
             t.click(10, 70)
             assert t.said() == "row 0"
@@ -273,7 +288,7 @@ test "the wheel scrolls what is below the mouse" {
 }
 
 test "what comes into sight brings its margin along" {
-    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+    provide { Unseen } {
         play { mut t =>
             t.program.send(.Scroll)
             t.step()
@@ -285,7 +300,7 @@ test "what comes into sight brings its margin along" {
 }
 
 test "what a guest puts into the state once everything is painted is shown at once" {
-    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+    provide { Unseen } {
         play { mut t =>
             t.program.desk.state.is_late = true
             t.program.screen.repaint()
@@ -296,8 +311,23 @@ test "what a guest puts into the state once everything is painted is shown at on
     }
 }
 
-test "what somebody sees stays where it is when a guest becomes higher or lower above that" {
+test "what a guest brings once somebody sees everything is drawn then, and shown if it is in sight" {
     provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+        play { mut t =>
+            for (more, pictures) in [(2u64, 2u64), (40u64, 2u64), (40u64, 1u64)] {
+                let (nodes, before) = (t.program.screen.tree.nodes.len(), t.program.screen.window.count_shown())
+                t.program.desk.state.more = more
+                t.program.screen.repaint()
+                t.step()
+                assert t.program.screen.tree.nodes.len() > nodes
+                assert t.program.screen.window.count_shown() - before == pictures
+            }
+        }?
+    }
+}
+
+test "what somebody sees stays where it is when a guest becomes higher or lower above that" {
+    provide { Unseen } {
         play_on(".page { height: 40px; overflow: auto }", draw_page) { mut t =>
             let page = t.program.screen.named("page")
             t.program.screen.set_scroll(page, layout.Scroll { y: 20.0 })
@@ -311,14 +341,14 @@ test "what somebody sees stays where it is when a guest becomes higher or lower 
         }?
     }
 }
-priv fn draw_page(_: Count, mut v: view.View<Msg>) {
+fn draw_page(_: Count, mut v: view.View<Msg>) {
     v.div("page") { mut v =>
         v.name("page")
         v.div("") { mut v => v.foreign() }
     }
 }
 /// The guest finds out that it is so high, and how much of that is new above what can be seen.
-priv fn Trial.turn_out(mut t: Trial, height: f64, by: f64) needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
+fn Trial.turn_out(mut t: Trial, height: f64, by: f64) needs { Host } {
     t.program.desk.state.height = height
     t.program.screen.shift(by)
     t.program.screen.lay_out_again()
@@ -326,7 +356,7 @@ priv fn Trial.turn_out(mut t: Trial, height: f64, by: f64) needs { access.native
 }
 
 test "the focus stays where it is when a guest brings parts that stand before it" {
-    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+    provide { Unseen } {
         play { mut t =>
             t.click(50, 30)
             let inside = t.program.screen.focus.at
@@ -340,7 +370,7 @@ test "the focus stays where it is when a guest brings parts that stand before it
 }
 
 test "a guest hears of the mouse that it has caught, and of the keys while it has the focus" {
-    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+    provide { Unseen } {
         play { mut t =>
             assert t.color_at(50.0, 110.0) == styles.BLACK && t.color_at(50.0, 161.0) == styles.WHITE
             t.type_letter('a')
@@ -362,7 +392,7 @@ test "a guest hears of the mouse that it has caught, and of the keys while it ha
 }
 
 test "only one text of the window shows what is selected in it" {
-    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+    provide { Unseen } {
         play { mut t =>
             let paper = t.program.screen.named("paper")
             assert !t.program.screen.shows_selection(paper)
@@ -378,7 +408,7 @@ test "only one text of the window shows what is selected in it" {
 }
 
 test "an app's Edit menu and its keys are for the guest, also while a button has the focus" {
-    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+    provide { Unseen } {
         play { mut t =>
             // Nothing is selected there yet.
             t.click(10, 10)
@@ -412,7 +442,7 @@ test "an app's Edit menu and its keys are for the guest, also while a button has
 }
 
 test "a key that nobody has a use for is left for the app's menus" {
-    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+    provide { Unseen } {
         play { mut t =>
             t.tell(ui.engine.EV_KEY, 'n', 0, SHORTCUT)
             t.tell(ui.engine.EV_KEY, ui.engine.HOST_KEY_F1, 0)
@@ -429,7 +459,7 @@ test "a key that nobody has a use for is left for the app's menus" {
 }
 
 test "timers, work and what can wait come in their time" {
-    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+    provide { Unseen } {
         play { mut t =>
             t.program.send(.Soon)
             t.step()
@@ -456,7 +486,7 @@ test "timers, work and what can wait come in their time" {
 }
 
 test "the program hears of another size of the window" {
-    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+    provide { Unseen } {
         play { mut t =>
             t.tell(ui.engine.EV_RESIZE, 800 * 16, 600 * 16)
             assert t.said() == "800 x 600"
@@ -465,8 +495,56 @@ test "the program hears of another size of the window" {
     }
 }
 
-test "the window shows the same picture again when the system has lost it" {
+test "a picture waits until the display has shown the last one, and everything else goes on meanwhile" {
     provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+        play { mut t =>
+            t.program.screen.window.tells_when_free = true
+            t.type_letter('q')
+            assert !t.is_behind() && t.program.time_left(1000.0) == 1000.0
+            // The display has that one now, so the next ones are only heard.
+            t.type_letter('q')
+            t.type_letter('q')
+            assert t.said() == "q, q, q" && t.is_behind() && t.program.time_left(1000.0) == 100.0
+            t.tell(ui.engine.EV_TICK, 0, 0)
+            assert !t.is_behind() && t.program.time_left(1000.0) == 1000.0
+            // Somebody who changes the size wants to see that at once.
+            t.type_letter('q')
+            assert t.is_behind()
+            t.tell(ui.engine.EV_RESIZE, 300 * 16, 300 * 16)
+            assert !t.is_behind()
+            // It says nothing when nobody sees the window.
+            t.type_letter('q')
+            t.pass(99)
+            assert t.is_behind() && t.program.time_left(1000.0) == 1.0
+            t.pass(1)
+            assert !t.is_behind()
+        }?
+    }
+}
+priv fn Trial.is_behind(t: Trial) -> bool { t.program.screen.is_behind() }
+
+test "what a key leaves for later waits until somebody has seen the letter" {
+    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+        play { mut t =>
+            t.program.screen.window.tells_when_free = true
+            t.program.screen.repaint()
+            t.step()
+            t.program.send(.Later)
+            t.program.screen.repaint()
+            t.step()
+            // What the program hears from somebody else doesn't wait for that.
+            assert t.said() == "now" && t.is_behind()
+            t.step()
+            assert t.said() == ""
+            t.tell(ui.engine.EV_TICK, 0, 0)
+            t.step()
+            assert t.said() == "later"
+        }?
+    }
+}
+
+test "the window shows the same picture again when the system has lost it" {
+    provide { Unseen } {
         play { mut t =>
             let size = t.program.screen.size()
             let again = ui.engine.HostEvent { kind: ui.engine.EV_RESIZE, mods: 0, a: (size.width * 16.0).to_i32(), b: (size.height * 16.0).to_i32(), t_ns: 0 }

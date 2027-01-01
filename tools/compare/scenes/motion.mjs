@@ -185,12 +185,19 @@ export const scenes = [
       await watch(person, 'given up');
     },
   },
-  {
-    name: 'the marked words of a note fade',
+  ...[
+    ['the marked words of a note fade', {}],
+    [
+      'the marked words of a note fade, without motion',
+      { media: { reducedMotion: 'reduce' } },
+    ],
+  ].map(([name, more]) => ({
+    name,
+    ...more,
     stored: { documents: mixed() },
     async play({ click, wait, capture }) {
-      // On a phone, this also moves the caret, and the toolbar follows a frame later.
-      await click('article', undefined, { nth: 0, time: 20 });
+      const notes = { in: ['region', 'Suggestions'] };
+      await click('article', undefined, { ...notes, nth: 0, time: 0 });
       await capture('marked');
       await wait(2600);
       await capture('a little less');
@@ -199,7 +206,7 @@ export const scenes = [
       await wait(300);
       await capture('no more');
     },
-  },
+  })),
   {
     name: 'waiting for a website',
     address: `/${file}`,

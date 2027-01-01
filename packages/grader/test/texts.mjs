@@ -5,17 +5,6 @@ import { fileURLToPath } from 'node:url';
 
 const root = join(import.meta.dirname, '../../..');
 
-/** Numbers that are the same for the same seed (mulberry32). */
-export function dice(seed) {
-  let state = seed;
-  return (sides) => {
-    state = (state + 0x6d2b79f5) | 0;
-    let t = Math.imul(state ^ (state >>> 15), 1 | state);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) % sides;
-  };
-}
-
 /** Real texts: the evaluation set, the texts in tests, which hold the hard cases, and our documents. */
 export function corpus() {
   const read = (...patterns) =>

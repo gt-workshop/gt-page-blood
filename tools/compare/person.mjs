@@ -48,8 +48,8 @@ function locate({ text, nth, within }) {
   range.setEnd(...point(at + text.length, true));
   const start = range.startContainer.parentElement;
   const visible = start.getBoundingClientRect();
-  if (visible.top < 0 || visible.bottom > innerHeight)
-    start.scrollIntoView({ block: 'center' });
+  const hasScrolled = visible.top < 0 || visible.bottom > innerHeight;
+  if (hasScrolled) start.scrollIntoView({ block: 'center' });
   const rects = [...range.getClientRects()].filter((rect) => rect.width);
   if (!rects.length) return undefined;
   const plain = ({ left, right, top, bottom }) => ({
@@ -58,7 +58,7 @@ function locate({ text, nth, within }) {
     top,
     bottom,
   });
-  return { first: plain(rects[0]), last: plain(rects.at(-1)) };
+  return { first: plain(rects[0]), last: plain(rects.at(-1)), hasScrolled };
 }
 
 /** Whether a point is in text that is marked. Runs in the page. */
@@ -115,8 +115,14 @@ export function person({
   /** The place of a text, such as a word of the document. `side` is start, middle or end. */
   async function word(text, { nth = 0, within, side = 'middle' } = {}) {
     const started = performance.now();
-    for (;;) {
+    for (let isCalm = false; ; ) {
       const at = await page.evaluate(locate, { text, nth, within });
+      // A component gets its controls once it can be seen, and what is behind them moves.
+      if (at?.hasScrolled && !isCalm) {
+        await time.pass(0);
+        isCalm = true;
+        continue;
+      }
       if (at) {
         const { first, last } = at;
         if (side === 'start')

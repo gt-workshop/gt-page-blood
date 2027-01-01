@@ -13,7 +13,7 @@ import {
   defaultPlugins,
   sentenceDifficulty,
 } from 'gt-grader-typescript/plugins';
-import { seedOr } from '../../../tools/bloodjs/test/seeds.mts';
+import { Chance } from '../../../tools/bloodjs/test/chance.mts';
 import { corpus, nearMisses } from './texts.mjs';
 
 const root = fileURLToPath(new URL('../../..', import.meta.url));
@@ -32,12 +32,9 @@ const fast = await build('fast', '--fast');
 // It runs what native code runs, and counts bytes as that does.
 const checked = await build('checked');
 
-let state = seedOr(1);
-const below = (n) => {
-  state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
-  return Math.floor((state / 2 ** 32) * n);
-};
-const pick = (list) => list[below(list.length)];
+const c = new Chance();
+const below = (n) => c.below(n);
+const pick = (list) => c.pick(list);
 
 const SENTENCES = [
   'The bridge was built by two friends, and it was quickly repaired after the storm of that year.',

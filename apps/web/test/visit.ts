@@ -24,7 +24,7 @@ export const answered = (page: Page) =>
         const request = indexedDB.open('gt.page');
         request.onsuccess = () => {
           request.result.close();
-          // Safari draws nothing for the others until GT Page is there, so no frame can tell.
+          // What `first-words.js` does then shows a moment later.
           setTimeout(done, 50);
         };
       })

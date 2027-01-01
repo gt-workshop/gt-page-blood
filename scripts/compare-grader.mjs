@@ -11,12 +11,13 @@ import * as original from 'gt-grader-typescript';
 import * as originalPlugins from 'gt-grader-typescript/plugins';
 import {
   corpus,
-  dice,
   MARKS,
   nearMisses,
   WORDS,
 } from '../packages/grader/test/texts.mjs';
+import { Chance } from '../tools/bloodjs/test/chance.mts';
 import { isGiven, seedsOr } from '../tools/bloodjs/test/seeds.mts';
+import { tell } from './again.mjs';
 import { compareSlowChecks } from './compare-slow-checks.mjs';
 
 const root = resolve(import.meta.dirname, '..');
@@ -181,7 +182,8 @@ function randomText(roll) {
 const counts = { seeds: 0, texts: 0, sessions: 0 };
 if (!isGiven) for (const text of real) compareText(seeds[0], text);
 for (const seed of seeds) {
-  const roll = dice(seed);
+  const chance = new Chance(seed);
+  const roll = (sides) => chance.below(sides);
   const texts = Array.from({ length: 400 }, () => randomText(roll));
   for (const text of texts) compareText(seed, text);
   for (let left = 12; left; left--) {
@@ -201,4 +203,11 @@ for (const seed of seeds) {
 console.log(
   `${counts.texts} texts and ${counts.sessions} sessions of ${counts.seeds} seeds: ${problems.size} differences`
 );
-process.exitCode = problems.size ? 1 : 0;
+if (problems.size) {
+  const seeds = [...new Set(problems.values())].slice(0, 2);
+  const name = 'gt-grader says what its version in TypeScript says';
+  const command = `SEED=${seeds} pnpm compare:grader`;
+  const path = 'scripts/compare-grader.mjs';
+  console.log(tell([{ name, path, line: 1, command }]));
+  process.exitCode = 1;
+}

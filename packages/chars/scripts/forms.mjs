@@ -1,7 +1,7 @@
 // Writes form_table.blood, what native code knows of Unicode's compatible forms: every character that has a plainer one.
 // It is what the Node that runs this says, because a JavaScript build asks the browser:
 //
-//   node packages/script/scripts/forms.mjs
+//   node packages/chars/scripts/forms.mjs
 import { writeFileSync } from 'node:fs';
 
 /** The characters with a plainer form, each with that. */
@@ -47,7 +47,7 @@ for (let i = 0; i < all.length; ) {
 lines.push(line);
 
 const text = `/// Written by \`scripts/forms.mjs\` from Unicode ${process.versions.unicode}. Don't edit it.
-namespace script
+namespace chars
 
 /// The characters that have a plainer form, in order, each as that form. \`^\` and a number say which one comes next,
 /// \`a..c\` stands for three of them, and \`␣\` for a space.

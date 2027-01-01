@@ -26,6 +26,8 @@ typedef struct Face {
   bool is_plain, has_halves;
   // Whether the wide space of Chinese text, which the font doesn't have, is made from another one: see widths.c.
   bool makes_wide_space;
+  // Whether the letters are made bold or slanted, because there is no such font. It doesn't change how wide they are.
+  bool is_thickened, is_leaned;
   // The fonts that were found for characters that this one doesn't have.
   struct Face *others;
   struct Face *next;
