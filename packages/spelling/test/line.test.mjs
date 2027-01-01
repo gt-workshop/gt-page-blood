@@ -11,7 +11,7 @@ const { fast } = await build(
 /// What the line is made of: the sides of each dot or square and how round it is, and from where on they are seen.
 pub fn line(left: f64, right: f64, baseline: f64, scale: f64) -> Vec<Vec<f64>> {
     let c = paint.Canvas.new()
-    spelling.underline(mut c, left, right, baseline, scale)
+    spelling.underline_at(mut c, left * scale, right * scale, baseline * scale, scale)
     let out: Vec<Vec<f64>> = []
     let from = 0.0
     for m in c.marks {
@@ -48,8 +48,9 @@ function put(all) {
   const style = document.createElement('style');
   style.textContent =
     '::highlight(wrong) { text-decoration-line: spelling-error }';
-  document.head.append(style);
+  document.head.replaceChildren(style);
   const root = document.getElementById('it');
+  root.replaceChildren();
   const wrong = new Highlight();
   CSS.highlights.set('wrong', wrong);
   return all.map(({ text, x, y, size }) => {
@@ -136,32 +137,36 @@ function difference(chrome, shapes, scale) {
   }
 }
 
+/** How the lines of some new words differ from Chrome's. */
+async function wrongLines(page, scale) {
+  const all = words();
+  const places = await page.evaluate(put, all);
+  assert.equal(places.length, all.length);
+  const size = { width: 420, height: 20 + all.length * ROW };
+  const png = await page.screenshot({ clip: { x: 0, y: 0, ...size } });
+  // Red has 48 of 255 parts of blue in it, and three quarters of it are seen.
+  const { width, out } = await page.evaluate(
+    `(${reds})(${JSON.stringify(png.toString('base64'))}, ${((255 - 48) * 191) / 255})`
+  );
+  return places.flatMap(({ left, right, baseline }, i) => {
+    const chrome = new Map();
+    const top = Math.floor((baseline - 4) * scale);
+    for (let y = top; y < top + 12 * scale; y++)
+      for (let x = 0; x < width; x++)
+        if (out[y * width + x] > 0) chrome.set(`${x},${y}`, out[y * width + x]);
+    const shapes = fast.line(left, right, baseline, scale);
+    const found = difference(chrome, shapes, scale);
+    return found ? [`${all[i].text} from ${left} to ${right}: ${found}`] : [];
+  });
+}
+
 for (const scale of [1, 1.5, 2, 3])
   test(`with ${scale} pixels to a CSS pixel`, async () => {
     const { page, close } = await openChrome(scale);
     try {
-      const all = words();
-      const places = await page.evaluate(put, all);
-      const size = { width: 420, height: 20 + all.length * ROW };
-      const png = await page.screenshot({ clip: { x: 0, y: 0, ...size } });
-      // Red has 48 of 255 parts of blue in it, and three quarters of it are seen.
-      const { width, out } = await page.evaluate(
-        `(${reds})(${JSON.stringify(png.toString('base64'))}, ${((255 - 48) * 191) / 255})`
-      );
       const wrong = [];
-      places.forEach(({ left, right, baseline }, i) => {
-        const chrome = new Map();
-        const top = Math.floor((baseline - 4) * scale);
-        for (let y = top; y < top + 12 * scale; y++)
-          for (let x = 0; x < width; x++)
-            if (out[y * width + x] > 0)
-              chrome.set(`${x},${y}`, out[y * width + x]);
-        const shapes = fast.line(left, right, baseline, scale);
-        const found = difference(chrome, shapes, scale);
-        if (found)
-          wrong.push(`${all[i].text} from ${left} to ${right}: ${found}`);
-      });
-      assert.equal(places.length, all.length);
+      for (let i = 0; i < 5; i++)
+        wrong.push(...(await wrongLines(page, scale)));
       assert.deepEqual(wrong, []);
     } finally {
       await close();

@@ -22,7 +22,7 @@ import {
 } from './documents.mjs';
 
 /** Makes the same choices for the same number. */
-class Dice {
+export class Dice {
   #state;
   constructor(number) {
     this.#state = number;
@@ -137,7 +137,7 @@ function block(dice, isMdx, depth = 0) {
  * Where something is in the document: in which block, and how far into its text, both as a part of 1. The document
  * scrolls there. Runs in the page.
  */
-function locate([part, along]) {
+export function locate([part, along]) {
   const editor = document.querySelector('.ProseMirror');
   const blocks = [
     ...(editor?.querySelectorAll('p, h1, h2, h3, h4, h5, h6, pre') ?? []),
@@ -178,7 +178,7 @@ function locate([part, along]) {
 }
 
 /** What somebody can press, as `[how likely, keys, how often at most]`. */
-const KEYS = [
+export const KEYS = [
   [4, 'Enter', 2],
   [6, 'Backspace', 5],
   [3, 'Delete', 4],
@@ -219,7 +219,7 @@ const KEYS = [
   [1, 'Mod+c', 1],
   [1, 'Mod+x', 1],
 ];
-const TYPED = [
+export const TYPED = [
   'The boats are very old. ',
   'really ',
   'a',
@@ -293,6 +293,9 @@ const percent = (part) => `${Math.round(part * 100)} %`;
 const where = ([part, along]) =>
   `${percent(part)} of the blocks, ${percent(along)} of its text`;
 
+/** Pages in which somebody has clicked into the text. */
+const clicked = new WeakSet();
+
 /** Clicks the element at this part of a list, also if it's disabled. Says what it was called. */
 async function clickOne({ clickAt, page }, found, part, options) {
   const all = await found.all();
@@ -313,7 +316,7 @@ async function clickOne({ clickAt, page }, found, part, options) {
       element.localName
   );
   // The original writes what comes next in front of the line then, and not where the caret is.
-  if (name === 'Divider' && !(await page.$('.ProseMirror-focused')))
+  if (name === 'Divider' && !clicked.has(page))
     return 'a divider where nobody is';
   await clickAt(box.x + box.width / 2, box.y + box.height / 2, options);
   return shown(name.replaceAll(/\s+/g, ' ').trim());
@@ -374,8 +377,9 @@ function step(dice) {
           name: `click ${how}${holding ? 'with Shift ' : ''}at ${where(spot)}`,
           async act(person) {
             const point = await at(person, spot);
-            if (point)
-              await person.clickAt(point.x, point.y, { times, holding, time });
+            if (!point) return;
+            await person.clickAt(point.x, point.y, { times, holding, time });
+            clicked.add(person.page);
           },
         };
       },
@@ -490,7 +494,16 @@ function step(dice) {
         };
       },
     ],
-    [1, () => ({ name: 'load the page again', act: (p) => p.reload() })],
+    [
+      1,
+      () => ({
+        name: 'load the page again',
+        async act({ page, reload }) {
+          await reload();
+          clicked.delete(page);
+        },
+      }),
+    ],
     [
       1,
       () => ({
@@ -502,8 +515,11 @@ function step(dice) {
   ])();
 }
 
-/** A scene that can lose single blocks and steps. */
-const build = (number, look, blocks, steps) => ({
+/**
+ * A scene that can lose single blocks and steps. The new version shows a letter first, and what is around the document
+ * one frame later, so there is a `pause` after each step.
+ */
+const build = (number, look, blocks, steps, pause = 100) => ({
   group: 'random',
   name: String(number),
   isRandom: true,
@@ -534,14 +550,19 @@ const build = (number, look, blocks, steps) => ({
     await person.capture('at first');
     for (const { name, act } of steps) {
       const what = await act(person);
-      // The new version shows a letter first, and what is around the document one frame later.
-      await person.wait(100);
+      await person.wait(pause);
       await person.capture(what ? `${name}: ${what}` : name);
     }
   },
-  /** The same scene, with only these. */
+  /** The same scene, with only these blocks or steps, or with another pause. */
   with: (changed) =>
-    build(number, look, changed.blocks ?? blocks, changed.steps ?? steps),
+    build(
+      number,
+      look,
+      changed.blocks ?? blocks,
+      changed.steps ?? steps,
+      changed.pause ?? pause
+    ),
 });
 
 export function randomScene(number) {
@@ -566,9 +587,21 @@ export function randomScenes(count) {
   return Array.from({ length: count }, (_, i) => randomScene(first + i));
 }
 
+/** Another pause, after which nothing happens at the same time as with the usual one. */
+const OTHER_PAUSE = 140;
+
+/** Half of a number, a quarter, and so on down to one. */
+function halves(number) {
+  const half = Math.ceil(number / 2);
+  return half > 1 ? [half, ...halves(half)] : [1];
+}
+
 /**
  * Plays a scene with `playBoth`, which gives both plays and the first moment that differs, if there is one. Then leaves
  * out every step and block that isn't needed to see a difference. Gives the scene that remains, and its plays.
+ *
+ * What ends one frame later in one version than in the other, such as a color that fades for three seconds, differs if a
+ * moment is right in between. Nobody sees that, so a difference only counts if it's there with another pause too.
  */
 export async function explore(scene, playBoth) {
   /** Nothing counts any more after the first difference. */
@@ -586,14 +619,29 @@ export async function explore(scene, playBoth) {
   }
   let found = await play(scene);
   if (!found.isOdd) return found;
-  for (const kind of ['steps', 'blocks'])
-    for (let i = found.scene[kind].length - 1; i >= 0; i--) {
-      const all = found.scene[kind];
-      if (i >= all.length) continue;
-      const without = { [kind]: all.toSpliced(i, 1) };
-      const shorter = await play(found.scene.with(without));
-      if (shorter.isOdd) found = shorter;
-    }
+  const later = await play(scene.with({ pause: OTHER_PAUSE }));
+  if (!later.isOdd) return later;
+  /** Whether the two still differ with these steps or blocks. */
+  async function isEnough(part) {
+    const shorter = await play(found.scene.with(part));
+    if (shorter.isOdd) found = shorter;
+    return shorter.isOdd;
+  }
+  // What happened long before mostly has nothing to do with it.
+  const { steps } = found.scene;
+  for (let last = 1; last < steps.length; last *= 2)
+    if (await isEnough({ steps: steps.slice(-last) })) break;
+  for (const kind of ['steps', 'blocks']) {
+    // The two differ after the last step, so that one is needed.
+    const needed = kind === 'steps' ? 1 : 0;
+    for (const size of halves(found.scene[kind].length - needed))
+      for (let end = found.scene[kind].length - needed; end > 0; end -= size) {
+        const all = found.scene[kind];
+        const from = Math.max(0, end - size);
+        if (from < all.length)
+          await isEnough({ [kind]: all.toSpliced(from, end - from) });
+      }
+  }
   return found;
 }
 

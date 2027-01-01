@@ -123,9 +123,9 @@ pub fn written(s: page.State) -> str {
         o.put("selection", json.list([json.number(own.now.selection.anchor().to_f64()), json.number(own.now.selection.head().to_f64())]))
         o.put("incoming", marked(sets[2]))
         o.put("quoted", marked(sets[3]))
-    } else if s.files.entry(s.files.active) is .Some(e) {
+    } else if s.files.entry(s.files.active) is .Some(e) && e.body is .Some(kept) {
         o.put("open", json.text(e.document.title))
-        o.put("copied", e.document.content.clone())
+        o.put("copied", kept.content.clone())
     }
     o.done().write()
 }

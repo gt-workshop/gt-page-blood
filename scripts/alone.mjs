@@ -51,7 +51,6 @@ const needsTurn =
     args.includes('--test')) &&
   !process.env.GT_PAGE_HAS_TURN &&
   !process.env.CI;
-if (needsTurn) await takeTurn(join(cache, 'turns'));
 
 /** Each checkout of the repository has folders of its own. Those of the first clone on a machine need no name. */
 function checkout() {
@@ -67,6 +66,10 @@ function checkout() {
 }
 
 const folder = (name) => `packages/${name.replaceAll('.', '/')}`;
+function missing(name, where) {
+  console.error(`There is no package ${name} in ${where}`);
+  process.exit(1);
+}
 const git = (...args) =>
   execFileSync('git', args, { cwd: root, maxBuffer: 1 << 28 });
 const lines = (buffer) => buffer.toString().split('\n').filter(Boolean);
@@ -78,6 +81,10 @@ let hasUi = false;
 const packages = lines(
   git('ls-files', '-co', '--exclude-standard', 'packages/**/package.blood')
 ).map(dirname);
+// Whoever has mistyped a name hears that before the wait for a turn.
+for (const name of named)
+  if (!packages.includes(folder(name))) missing(name, folder(name));
+if (needsTurn) await takeTurn(join(cache, 'turns'));
 /** The packages to work on: the named ones and those inside them. */
 const own = packages
   .filter(
@@ -101,11 +108,7 @@ function add(name) {
   for (const [path, data] of now) content.set(path, data);
   const path = `${dir}/package.blood`;
   const manifest = content.get(path)?.toString();
-  if (!manifest) {
-    const where = named.includes(name) ? dir : `the last commit's ${dir}`;
-    console.error(`There is no package ${name} in ${where}`);
-    process.exit(1);
-  }
+  if (!manifest) missing(name, `the last commit's ${dir}`);
   for (const [dep, other] of manifest.matchAll(
     /Dep\s*\{[^}]*?name:\s*"([^"]+)"[^}]*/g
   ))

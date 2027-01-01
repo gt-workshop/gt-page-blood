@@ -8,8 +8,8 @@ import { compare } from './compare.mjs';
 /** Compares documents that the function with this name in page/drawn.mjs makes from seeds. */
 export async function compareAll(kind) {
   const scale = process.env.SCALE ? Number(process.env.SCALE) : 2;
-  const chrome = await openChrome(scale);
   const program = build();
+  const chrome = await openChrome(scale);
   try {
     const page = await chrome.open();
     const seeds = seedsOr(1, 200);

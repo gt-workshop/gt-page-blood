@@ -1,0 +1,119 @@
+namespace view.native
+
+priv const NESTED: str = "
+    body { margin: 0 }
+    .outer { height: 200px; overflow: auto }
+    .inner { height: 100px; width: 200px; overflow: auto }
+    .kept { overscroll-behavior: contain }
+    .inner div { height: 300px; width: 500px }
+    .tall { height: 1000px }
+"
+priv fn draw_nested(_c: Count, mut v: view.View<Msg>) {
+    v.div("outer") { mut v =>
+        v.name("outer")
+        v.div("inner") { mut v =>
+            v.name("inner")
+            v.div("") { mut _v => }
+        }
+        v.div("inner kept") { mut v =>
+            v.name("kept")
+            v.div("") { mut _v => }
+        }
+        v.div("tall") { mut _v => }
+    }
+}
+/// How far the outer element and one in it are scrolled.
+priv fn Trial.ways(t: Trial, inner: str) -> (f64, f64) {
+    (t.program.screen.scrolled(t.program.screen.named("outer")).y, t.program.screen.scrolled(t.program.screen.named(inner)).y)
+}
+/// Moves two fingers by so many points, with the phases that the system gives.
+priv fn Trial.fingers(mut t: Trial, x: i32, y: i32, touch: u32, momentum: u32 = 0) needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
+    t.tell(ui.engine.EV_SCROLL, x * 16, y * 16, touch << ui.engine.WHEEL_PHASE_SHIFT | momentum << ui.engine.WHEEL_MOMENTUM_SHIFT | ui.engine.WHEEL_PRECISE)
+}
+priv const BEGAN: u32 = 2
+priv const CHANGED: u32 = 3
+priv const ENDED: u32 = 5
+
+test "what two fingers scroll at first gets all of it, also what comes after them" {
+    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+        play_on(NESTED, draw_nested) { mut t =>
+            t.tell(ui.engine.EV_MOVE, 50 * 16, 50 * 16)
+            t.fingers(0, -1, BEGAN)
+            t.fingers(0, -250, CHANGED)
+            t.fingers(0, -100, CHANGED)
+            t.fingers(0, 0, ENDED)
+            t.fingers(0, -100, 0, BEGAN)
+            t.fingers(0, -100, 0, CHANGED)
+            assert t.ways("inner") == (0.0, 200.0)
+            // Upwards again in the same movement, and then a new one that has nothing more to see there.
+            t.fingers(0, 50, 0, CHANGED)
+            assert t.ways("inner") == (0.0, 150.0)
+            t.fingers(0, -50, 0, CHANGED)
+            t.fingers(0, 0, 0, ENDED)
+            t.fingers(0, -30, BEGAN)
+            assert t.ways("inner") == (30.0, 200.0)
+            // The mouse is over another one by now, which doesn't matter before the next movement.
+            t.fingers(0, -70, CHANGED)
+            t.fingers(0, -70, CHANGED)
+            assert t.ways("kept") == (170.0, 0.0)
+        }?
+    }
+}
+
+test "what keeps movements to itself lets nothing around it move" {
+    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+        play_on(NESTED, draw_nested) { mut t =>
+            t.tell(ui.engine.EV_MOVE, 50 * 16, 150 * 16)
+            t.fingers(0, -30, BEGAN)
+            assert t.ways("kept") == (0.0, 30.0)
+            t.program.screen.set_scroll(t.program.screen.named("kept"), layout.Scroll { y: 200.0 })
+            t.fingers(0, -30, BEGAN)
+            assert t.ways("kept") == (0.0, 200.0)
+        }?
+    }
+}
+
+test "fingers that go mostly down move nothing to the sides" {
+    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+        play_on(NESTED, draw_nested) { mut t =>
+            let inner = t.program.screen.named("inner")
+            t.tell(ui.engine.EV_MOVE, 50 * 16, 50 * 16)
+            t.fingers(-3, -10, BEGAN)
+            t.fingers(-4, -10, CHANGED)
+            assert t.program.screen.scrolled(inner) == layout.Scroll { y: 20.0 }
+            t.fingers(-10, -10, BEGAN)
+            assert t.program.screen.scrolled(inner) == layout.Scroll { x: 10.0, y: 30.0 }
+            t.fingers(-10, -2, BEGAN)
+            assert t.program.screen.scrolled(inner) == layout.Scroll { x: 20.0, y: 30.0 }
+        }?
+    }
+}
+
+test "a wheel begins again after a while, or elsewhere" {
+    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+        play_on(NESTED, draw_nested) { mut t =>
+            t.tell(ui.engine.EV_MOVE, 50 * 16, 50 * 16)
+            for _ in 0..8 { t.tell(ui.engine.EV_SCROLL, 0, -40 * 16) }
+            assert t.ways("inner") == (0.0, 200.0)
+            t.pass(501)
+            t.tell(ui.engine.EV_SCROLL, 0, -40 * 16)
+            assert t.ways("inner") == (40.0, 200.0)
+            // The one that keeps them is where the mouse goes now.
+            t.tell(ui.engine.EV_MOVE, 50 * 16, 100 * 16)
+            t.tell(ui.engine.EV_SCROLL, 0, -40 * 16)
+            assert t.ways("kept") == (40.0, 40.0)
+        }?
+    }
+}
+
+test "two fingers that rest show what they could scroll" {
+    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+        play_on(NESTED, draw_nested) { mut t =>
+            t.tell(ui.engine.EV_MOVE, 50 * 16, 50 * 16)
+            t.fingers(0, 0, 1)
+            assert t.ways("inner") == (0.0, 0.0) && t.program.screen.bars_now().len() == 2
+            t.pass(750)
+            assert t.program.screen.bars_now().is_empty()
+        }?
+    }
+}

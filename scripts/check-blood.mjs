@@ -5,7 +5,7 @@
 //   pnpm check:blood lint              one step: check, lint, test or js
 //   pnpm check:blood test json view    only these packages and the ones inside them
 //   pnpm check:blood js --shard 1/3    the first third of the tests in JavaScript
-//   pnpm check:blood js --mac          only those that need a Mac
+//   pnpm check:blood js --mac          only those that say something about a Mac
 //
 // It works in the folder that `pnpm alone all` lays out, because that has `ui` with our changes.
 import { spawnSync } from 'node:child_process';
@@ -34,7 +34,10 @@ const ON_A_MAC = [
   'packages/spelling/',
   'packages/view/native/',
 ];
-const needsMac = (path) => ON_A_MAC.some((folder) => path.startsWith(folder));
+// These ask Chrome what it does on the system that they run on, which should be a Mac and another.
+const ON_EACH = ['packages/typing/'];
+const isIn = (folders) => (path) => folders.some((f) => path.startsWith(f));
+const needsMac = isIn(ON_A_MAC);
 const isMac = process.platform === 'darwin';
 
 // Each file of tests builds programs, which takes several cores, and others may use this machine too.
@@ -162,7 +165,8 @@ const steps = {
     const elsewhere = found.filter((path) => !needsMac(path));
     if (!values.mac && !isMac && onMac.length)
       console.log(`Only a Mac can run ${onMac.join(', ')}`);
-    const tests = values.mac ? onMac : isMac ? found : elsewhere;
+    const aboutMac = [...onMac, ...found.filter(isIn(ON_EACH))];
+    const tests = values.mac ? aboutMac : isMac ? found : elsewhere;
     if (!tests.length) return;
     const options = ['--test', AT_ONCE];
     if (values.shard) options.push(`--test-shard=${values.shard}`);
