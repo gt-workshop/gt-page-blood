@@ -16,13 +16,14 @@ const WORDS = [
   '—',
   'incomprehensibilities',
   '👩‍💻',
-  // Here only a dictionary knows where a word ends.
+  // Here only a dictionary knows where a word ends. Where Khmer has a letter below another one, or Burmese a vowel around one,
+  // Chrome's cursor can come to a stop inside of what is one character for Unicode and for ours, so these words have none.
   '我们在学校学习中文，',
   'コンピューターゲームを買いました。',
   'ภาษาไทยเป็นภาษาที่สวยงาม',
   'ຂ້ອຍຮຽນພາສາລາວຢູ່ໂຮງຮຽນ',
-  'ខ្ញុំរៀនភាសាខ្មែរនៅសាលា',
-  'ကျွန်တော်သည်ကျောင်းတွင်မြန်မာစာကိုသင်ယူနေပါသည်။',
+  'យើងរៀនភាសានៅសាលា',
+  'မြန်မာစာကိုသင်ယူနေပါသည်။',
 ];
 /** Chrome does odd things beside this that nobody needs, so it is only there if RARE asks for it. */
 const isRare = (node) => node.type.name === 'google_object';

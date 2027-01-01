@@ -23,13 +23,17 @@ const between = (n, least, most) => Math.min(Math.max(n, least), most);
 
 /**
  * What the fingers do until the last one has left, as `[change, id, x, y, at]` with the time since the first one came.
- * `from` is where it comes down.
+ * `from` is where it comes down. Each event is a hundredth of a millisecond later than it would be, and so nothing is exactly
+ * as old as the 40, 80 or 100 ms that Chrome looks for, where its rounding would decide.
  */
 export function round(chance, from) {
   const kind = chance.pick([tap, tap, swipe, swipe, swipe, several]);
   const events = [['down', 0, ...from, 0]];
   kind(chance, from, events);
-  return events;
+  return events.map(([change, id, x, y, at], n) => [
+    ...[change, id, x, y],
+    at + n / 100,
+  ]);
 }
 
 /** A finger that comes and goes, and sometimes moves too far for a tap. */
@@ -104,7 +108,8 @@ function several(chance, from, events) {
     const apart = chance.pick([60, 160, 330]) * chance.pick([1, -1]);
     const [x, y] = places[0];
     at += chance.below(9);
-    places.push(near(chance, [x + way[0] * apart, y + way[1] * apart], 0));
+    const [across, down] = [x + way[0] * apart, y + way[1] * apart];
+    places.push(inStrip(near(chance, [across, down], 0)));
     events.push(['down', places.length - 1, ...places.at(-1), at]);
   }
   const speed = chance.pick(SPEEDS) * chance.pick([1, -1]);
@@ -134,9 +139,16 @@ function several(chance, from, events) {
 
 /** Where the first finger of the next round comes down: often where the last one was. */
 export const nextPlace = (chance, last) =>
-  last && chance.is(0.6)
-    ? near(chance, last, chance.pick([0, 12, 25]))
-    : near(chance, [SIZE.width / 2, SIZE.height / 2], SIZE.width / 2);
+  inStrip(
+    last && chance.is(0.6)
+      ? near(chance, last, chance.pick([0, 12, 25]))
+      : near(chance, [SIZE.width / 2, SIZE.height / 2], SIZE.width / 2)
+  );
+/** Not less than a point from the next strip, because Chrome can take that one there. */
+const inStrip = ([x, y]) => [
+  Math.abs(x - Math.round(x / STRIP) * STRIP) < 1 ? x + 2 : x,
+  y,
+];
 
 /** How far the page reaches from where it is at first, every way. */
 const FAR = 200_000;
