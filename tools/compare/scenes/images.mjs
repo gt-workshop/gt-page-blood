@@ -288,7 +288,8 @@ export const scenes = [
       }),
     },
     async play({ drag, drop, press, capture }) {
-      await drag(mountains, { text: 'Mind the gap.' }, { drop: false });
+      // The upper half of “Mind the gap.”. Its middle is as near to what is above it as to what is below.
+      await drag(mountains, { x: 331, y: 495 }, { drop: false });
       await capture('over a callout');
       await drop();
       await capture('in the callout');
