@@ -281,12 +281,20 @@ function randomClick(c, point) {
       holding(page, held, () => page.mouse.click(...point, { clickCount })),
   ];
 }
+/**
+ * How long the button is down before the mouse moves, in milliseconds. Both pages have to hear of the press first: once the
+ * view has corrected the cursor, Chrome moves it along instead of selecting. And on a Mac, Chrome drags selected text only
+ * after 150 ms, which it does at once elsewhere.
+ */
+const HELD = 200;
 /** Goes from one point to another with the button down. That drags what was there, or selects what is between them. */
 const dragOver = (from, to, held = []) => [
   `dragging from ${rounded(from)} to ${rounded(to)} with ${held}`,
   async (page) => {
     await page.mouse.move(...from);
     await page.mouse.down();
+    // Only the browser needs this time. That of the page stands still.
+    await page.waitForTimeout(HELD);
     await holding(page, held, async () => {
       await page.mouse.move((from[0] + to[0]) / 2, (from[1] + to[1]) / 2);
       await page.mouse.move(...to);

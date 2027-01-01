@@ -8,6 +8,8 @@
 ///            function.call(this, element, index, list)
 ///            goto next
 ///     end:   return result
+///
+/// `Each` calls short functions itself, as [[Machine.start_early]] does, and goes on with the next element at once.
 namespace script.machine
 
 // Their registers, after the function itself.
@@ -65,54 +67,64 @@ fn each_of(does: Builtin) -> Option<ListFunction> {
 /// Whether a function looks at every place, also where a list has no element.
 priv fn finds(does: ListFunction) -> bool { does is .Find | .FindIndex | .FindLast | .FindLastIndex }
 
-/// Gets the next call ready.
+/// Gets the next call ready, unless the function answers at once. After the last element, the steps go on at `end`.
 fn Machine.take_each(mut m: Machine, base: u64, end: u32) -> () needs { World } fails { Thrown } {
     let builtin = m.functions[m.function_at(m.stack[base])].does
     let .Some(does) = each_of(builtin) else { return }
     let is_typed = builtin is .Typed
-    let goes_back = does is .FindLast | .FindLastIndex | .ReduceRight
-    let by: f64 = if goes_back { -1.0 } else { 1.0 }
-    if m.stack[base + EACH_INDEX] is .Number(i) {
-        if m.take_answer(does, base, i - by)? {
-            m.pc = end.to_u64()
-            return
-        }
-    } else { m.start_each(builtin, does, base)? }
-    let .Object(o) = m.stack[base + EACH_LIST] else { return }
-    let i = if m.stack[base + EACH_INDEX] is .Number(n) { n } else { 0.0 }
-    let length = if m.stack[base + EACH_LENGTH] is .Number(n) { n } else { 0.0 }
-    let item = MISSING
-    loop {
+    let by: f64 = if does is .FindLast | .FindLastIndex | .ReduceRight { -1.0 } else { 1.0 }
+    let is_over = false
+    if m.stack[base + EACH_INDEX] is .Number(i) { is_over = m.take_answer(does, base, i - by)? }
+        else { m.start_each(builtin, does, base)? }
+    while !is_over {
+        let .Object(o) = m.stack[base + EACH_LIST] else { return }
+        let .Number(i) = m.stack[base + EACH_INDEX] else { return }
+        let .Number(length) = m.stack[base + EACH_LENGTH] else { return }
         if i >= length || i < 0.0 {
             if is_typed && does == .Filter { m.end_typed_filter(o, base)? }
-            m.pc = end.to_u64()
-            return
-        }
-        item = if finds(does) && !is_typed { m.item_at(o, i)? } else { m.seen_element(o, i)? }
-        if !is_missing(item) { break }
-        if is_typed {
-            item = .Undefined
             break
         }
-        m.spend(1)?
-        i += by
+        m.stack[base + EACH_INDEX] = .Number(i + by)
+        let item = if finds(does) && !is_typed { m.item_at(o, i)? } else { m.seen_element(o, i)? }
+        if is_missing(item) {
+            if !is_typed {
+                m.spend(1)?
+                continue
+            }
+            item = .Undefined
+        }
+        if !m.answers_at_once(does, base, item, i)? { return }
+        is_over = m.take_answer(does, base, i)?
     }
-    m.stack[base + EACH_INDEX] = .Number(i + by)
+    m.pc = end.to_u64()
+}
+/// Puts the arguments for an element into the row. Answers whether the function has answered already. Otherwise the next
+/// step calls it, or its call goes on.
+priv fn Machine.answers_at_once(
+    mut m: Machine, does: ListFunction, base: u64, item: Value, i: f64
+) -> bool needs { World } fails { Thrown } {
+    let row = base + EACH_ROW.to_u64()
+    let is_reduce = does is .Reduce | .ReduceRight
+    let first = if is_reduce { row + 3 } else { row + 2 }
     m.stack[base + EACH_ITEM] = item
-    let row = base + EACH_ROW.to_u64() + 1
-    let given = m.stack[base + EACH_GIVEN]
-    if does is .Reduce | .ReduceRight {
-        m.stack[row] = .Undefined
-        m.stack[row + 1] = m.stack[base + EACH_RESULT]
-        m.stack[row + 2] = item
-        m.stack[row + 3] = .Number(i)
-        m.stack[row + 4] = given
-    } else {
-        m.stack[row] = m.stack[base + EACH_THIS]
-        m.stack[row + 1] = item
-        m.stack[row + 2] = .Number(i)
-        m.stack[row + 3] = given
+    m.stack[row + 1] = if is_reduce { .Undefined } else { m.stack[base + EACH_THIS] }
+    if is_reduce { m.stack[row + 2] = m.stack[base + EACH_RESULT] }
+    m.stack[first] = item
+    m.stack[first + 1] = .Number(i)
+    m.stack[first + 2] = m.stack[base + EACH_GIVEN]
+    let f = m.stack[base + EACH_FUNCTION.to_u64()]
+    m.turn()?
+    let step = m.start_early(f, row, first + 1 - row)
+    if step == NOT_STARTED { return false }
+    let to = if is_reduce { base + EACH_RESULT } else { row }
+    if step == RETURNED {
+        m.stack[to] = m.stack[row]
+        return true
     }
+    // As if the next step had called it.
+    m.pc += 1
+    m.enter_at(f, row, to, step)?
+    false
 }
 priv fn Machine.start_each(
     mut m: Machine, builtin: Builtin, does: ListFunction, base: u64

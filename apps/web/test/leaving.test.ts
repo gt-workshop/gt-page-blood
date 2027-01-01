@@ -7,14 +7,14 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Browser, BrowserContext, Page } from 'playwright-core';
 import { everywhere } from './everywhere.ts';
-import { visit } from './visit.ts';
+import { DOCUMENT, visit } from './visit.ts';
 
 const { origin } = await visit('page');
 
 /** Waits until somebody can write in the document. */
 async function ready(page: Page) {
   page.setDefaultTimeout(20_000);
-  await page.click('.ProseMirror p');
+  await page.click(`${DOCUMENT} p`);
 }
 async function open(context: BrowserContext) {
   const page = await context.newPage();

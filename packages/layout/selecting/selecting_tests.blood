@@ -1,0 +1,205 @@
+namespace layout
+
+priv const SHEET: str = "h3 { margin: 0 0 16px; font: inherit } .row { display: flex } .none { user-select: none } .gone { display: none } .tag { display: inline-block } .hidden { visibility: hidden }"
+
+/// All that somebody can copy.
+priv fn Laid.says(l: Laid) -> str {
+    let p = l.all.plan()
+    l.between(p.passage_in(l.looks, l.scene, l.tree, view.NOWHERE) ?? return "")
+}
+priv fn Laid.between(l: Laid, all: Passage) -> str { l.all.plan().text_in_passage(l.looks, l.scene, l.tree, all, .new()) }
+/// The place in the text that is closest to a point.
+priv fn Laid.spot(l: Laid, x: f64, y: f64) -> Spot { l.all.plan().spot_at(l.looks, l.scene, l.tree, view.NOWHERE, x, y) ?? Spot { node: 0 } }
+/// The text there, with a bar at the place.
+priv fn Laid.near(l: Laid, x: f64, y: f64) -> str {
+    let spot = l.spot(x, y)
+    let text = l.tree.nodes[spot.node.to_u64()].text
+    "${text[0..spot.at]}|${text[spot.at..]}"
+}
+/// The paragraph around that place, and the text at the start of the next one after a bar.
+priv fn Laid.paragraph(l: Laid, x: f64, y: f64) -> str {
+    let p = l.all.plan()
+    let one = p.paragraph_at(l.looks, l.scene, l.tree, l.spot(x, y)) ?? return ""
+    let next = if one.next is .Some(at) { l.tree.nodes[at.node.to_u64()].text[at.at..] } else { "" }
+    "${l.between(one.whole)}|$next"
+}
+
+test "what somebody copies has a line break between two blocks, and an empty line below a paragraph" {
+    provide { lines.Measure.Even } {
+        let l = laid(SHEET) { mut v =>
+            v.el(.H3, "") { mut v =>
+                v.text("A title  with ")
+                v.say(.B, "", "bold words")
+            }
+            v.div("none") { mut v => v.text("not this") }
+            v.div("row") { mut v =>
+                v.say(.Span, "", "Left")
+                v.button("") { mut v => v.text("Press") }
+                v.say(.Span, "", "Right")
+            }
+            v.div("gone") { mut v => v.text("nor this") }
+            v.el(.Pre, "") { mut v => v.text("one\n\ntwo") }
+            v.el(.P, "") { mut v =>
+                v.text("three ")
+                v.el(.Br, "") { mut _v => }
+                v.text("four")
+            }
+            v.div("") { mut v =>
+                v.text("five")
+                v.el(.Select, "") { mut v => v.say(.Option, "", "a choice") }
+                v.text("six")
+            }
+        }?
+        assert l.says() == "A title with bold words\nLeft\nPress\nRight\none\n\ntwo\nthree\nfour\n\nfive\nsix"
+    }
+}
+
+test "the closest place is in the block at the height of a point, and in the nearest part of a row" {
+    provide { lines.Measure.Even } {
+        let l = laid(SHEET) { mut v =>
+            v.el(.H3, "") { mut v => v.text("title") }
+            v.div("row") { mut v =>
+                v.say(.Span, "", "left")
+                v.say(.Span, "", "right")
+            }
+        }?
+        assert l.near(17.0, 10.0) == "ti|tle" && l.near(300.0, 10.0) == "title|"
+        // What is between two blocks belongs to the lower one, and what is below a text to its end.
+        assert l.near(0.0, 30.0) == "|left" && l.near(0.0, 290.0) == "left|" && l.near(41.0, 290.0) == "right|"
+    }
+}
+
+test "beside a label or below it is the first or the last place in it, however high the point is" {
+    provide { lines.Measure.Even } {
+        let l = laid("$SHEET .tag { padding: 5px }") { mut v =>
+            v.div("") { mut v =>
+                v.say(.Span, "tag", "one")
+                v.text(" two ")
+                v.say(.Span, "tag", "six ")
+            }
+        }?
+        assert l.near(399.0, 2.0) == "six |" && l.near(399.0, 28.0) == "six |" && l.near(2.0, 290.0) == "six |"
+        let broken = laid("$SHEET .tag { padding: 5px }") { mut v =>
+            v.div("") { mut v =>
+                v.say(.Span, "tag", "one")
+                v.el(.Br, "") { mut _v => }
+            }
+        }?
+        assert broken.near(2.0, 290.0) == "one|"
+        // On the label, and above what it says.
+        assert l.near(100.0, 2.0) == "|six " && l.near(20.0, 2.0) == "|one"
+    }
+}
+
+test "above all lines is before the first thing in them, however far to the right the point is" {
+    provide { lines.Measure.Even } {
+        let l = laid("$SHEET .roomy { padding-top: 20px } img { width: 10px; height: 10px }") { mut v =>
+            v.div("roomy") { mut v =>
+                v.say(.Span, "tag", "one")
+                v.text(" two")
+            }
+            v.div("roomy") { mut v =>
+                v.el(.Img, "") { mut _v => }
+                v.text(" two")
+            }
+        }?
+        assert l.near(300.0, 5.0) == "|one"
+        let picture = l.spot(300.0, 45.0)
+        assert l.tree.nodes[picture.node.to_u64()].tag is .Img && picture.at == 0
+    }
+}
+
+test "a space at the end of a paragraph, which nobody sees, is behind its end" {
+    provide { lines.Measure.Even } {
+        let l = laid(SHEET) { mut v =>
+            v.div("") { mut v => v.text("one two ") }
+            v.div("") { mut v => v.text("next") }
+        }?
+        let p = l.all.plan()
+        let (end, middle) = (l.spot(399.0, 10.0), l.spot(40.0, 10.0))
+        let one = p.paragraph_at(l.looks, l.scene, l.tree, middle)
+        assert one is .Some(all) && all.ends_at(p, end) && !all.ends_at(p, middle)
+    }
+}
+
+test "all that can be selected begins and ends with something that people can see and select" {
+    provide { lines.Measure.Even } {
+        let l = laid(SHEET) { mut v =>
+            v.div("hidden") { mut v => v.text("one") }
+            v.div("none") { mut v => v.text("two") }
+            v.div("") { mut v => v.text("three") }
+            v.div("none") { mut v => v.text("four") }
+        }?
+        assert l.says() == "three"
+    }
+}
+
+test "a paragraph is a block, or what is between two line breaks in it, with what stands in its lines" {
+    provide { lines.Measure.Even } {
+        let l = laid(SHEET) { mut v =>
+            v.div("") { mut v =>
+                v.text("one ")
+                v.say(.Span, "tag", "two")
+                v.el(.Br, "") { mut _v => }
+                v.text("three")
+            }
+            v.el(.Pre, "") { mut v => v.text("four\nfive") }
+        }?
+        assert l.paragraph(50.0, 10.0) == "one two|three"
+        assert l.paragraph(5.0, 30.0) == "three|four\nfive"
+        assert l.paragraph(5.0, 60.0) == "four|five" && l.paragraph(5.0, 90.0) == "five|"
+    }
+}
+
+test "nobody gets into text that can't be selected or seen, but to the next place, or to the last one in its lines" {
+    provide { lines.Measure.Even } {
+        let l = laid(SHEET) { mut v =>
+            v.div("") { mut v =>
+                v.text("one ")
+                v.say(.Span, "none", "two")
+            }
+            v.div("") { mut v =>
+                v.text("three ")
+                v.say(.Span, "hidden", "four")
+                v.text(" five")
+            }
+            v.div("none") { mut v => v.div("") { mut v => v.text("six") } }
+            v.div("") { mut v => v.text("seven") }
+            v.div("none") { mut v => v.text("eight") }
+        }?
+        assert l.near(40.0, 10.0) == "one |" && l.near(60.0, 30.0) == "| five"
+        assert l.near(10.0, 50.0) == "|seven" && l.near(10.0, 90.0) == "seven|"
+        // Three clicks go over it too.
+        assert l.paragraph(10.0, 30.0) == "three  five|seven" && l.paragraph(10.0, 70.0) == "seven|"
+    }
+}
+
+test "a copy that ends where the text of a button starts has the line break before it, and nothing of the button" {
+    provide { lines.Measure.Even } {
+        let l = laid("$SHEET button { display: block }") { mut v =>
+            v.div("") { mut v => v.text("one two") }
+            v.button("") { mut v => v.text("Press") }
+        }?
+        assert l.between(.{ from: l.spot(32.0, 10.0), to: l.spot(0.0, 30.0) }) == "two\n"
+        assert l.between(.{ from: l.spot(399.0, 10.0), to: l.spot(0.0, 30.0) }) == "\n"
+    }
+}
+
+test "what is selected has its color behind it, a space further where it goes on in another line" {
+    provide { lines.Measure.Even } {
+        let l = laid("$SHEET .b { border: 1px solid #000 }") { mut v =>
+            v.div("a") { mut v => v.text("abc") }
+            v.div("none") { mut v => v.text("def") }
+            v.div("b") { mut v =>
+                v.text("gh ")
+                v.say(.Span, "tag", "i")
+                v.text(" jk")
+            }
+        }?
+        l.selected = .Some(Selection { all: .{ from: l.spot(8.0, 10.0), to: l.spot(42.0, 50.0) }, is_active: true })
+        let blue = styles.Ink.behind_selected(.{}, true)
+        let bars = ["${f.at.x} ${f.at.y} ${f.at.w}" for mark in l.canvas().marks if mark is .Fill(f) && f.color == blue]
+        // What stands in a line like a letter is painted after the line.
+        assert std.text.join(bars, ", ") == "8.0 0.0 24.0, 1.0 41.0 24.0, 33.0 41.0 8.0, 25.0 41.0 8.0"
+    }
+}

@@ -17,7 +17,10 @@ import {
   writeOn,
 } from './person.mjs';
 
-const names = (process.env.BROWSERS ?? 'chrome').split(',');
+const { BROWSERS, CI } = process.env;
+/** GitHub plays all of these in each check. That takes minutes, so elsewhere it's Chrome alone. */
+const usual = CI ? 'chrome,android,firefox,webkit,iphone' : 'chrome';
+const names = (BROWSERS ?? usual).split(',');
 /** What people do everywhere, and what they only do in some browsers. Chrome alone lets a test use an input method. */
 const DEEDS =
   'type,type,type,key,key,key,key,click,click,copy,paste,drag,move,drop,insert,correct,format,mark,allow'.split(
@@ -228,7 +231,7 @@ after(async () => {
 /** Edits this many random documents in both, and tells what came out differently. */
 async function compare(name, documents, edit) {
   const browser = await browserOf(name);
-  const seeds = seedsOr(1, documents);
+  const seeds = seedsOr(2, documents);
   const count = seeds.length;
   const found = { broken: [], once: [], wrong: [] };
   await Promise.all(

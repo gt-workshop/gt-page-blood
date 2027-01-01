@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-// What is used of evp.h, as it is in OpenSSL 3.
+// What is used of evp.h, which is the same in OpenSSL 1.1.1 and 3.
 enum { EVP_PKEY_RSA = 6 };
 #define EACH_FUNCTION(f) \
   f(d2i_PublicKey, void *, (int, void **, const unsigned char **, long)) f(EVP_PKEY_free, void, (void *)) \
@@ -19,6 +19,8 @@ EACH_FUNCTION(DECLARE)
 static bool is_loaded;
 static void load(void) {
   void *library = dlopen("libcrypto.so.3", RTLD_NOW);
+  // Systems from before 2022 have the one before.
+  if (!library) library = dlopen("libcrypto.so.1.1", RTLD_NOW);
   if (!library) return;
 #define LOAD(name, result, arguments) if (!(*(void **)&name = dlsym(library, #name))) return;
   EACH_FUNCTION(LOAD)

@@ -2,15 +2,11 @@
 // it. Each is pressed twice in the same text: once as somebody would press it, and once for the commands that `typing` has for
 // it, which Chrome does by their names. Both times, the text, the selection and the scrolling have to be the same.
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
 import { after, test } from 'node:test';
 import { isDeepStrictEqual } from 'node:util';
+import { CHROME, playwright } from '../../../tools/bloodjs/test/chrome.mts';
 import { native } from '../../../tools/bloodjs/test/native.mjs';
 import { isMac, keyOf, press, run } from './keys.mjs';
-
-const require = createRequire(
-  new URL('../../../apps/desktop/package.json', import.meta.url)
-);
 
 /** Gives Chrome's names for what a key does here. */
 const ask = native(
@@ -158,9 +154,11 @@ async function differences(browser, place, answers) {
 }
 
 test('keys do in Chrome what they do here', async (t) => {
-  const { chromium } = require('playwright-core');
   const args = ['--disable-smooth-scrolling'];
-  const browser = await chromium.launch({ channel: 'chrome', args });
+  const browser = await playwright.chromium.launch({
+    executablePath: CHROME,
+    args,
+  });
   after(() => browser.close());
   const answers = ask(KEYS);
   const found = [];

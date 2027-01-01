@@ -1,7 +1,7 @@
 // Plays sessions in Chrome, and says what its field holds after every step. See sessions.mjs for what a session is.
-import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { readFile } from 'node:fs/promises';
+import { CHROME, playwright } from '../../../tools/bloodjs/test/chrome.mts';
 import { FONTS } from '../../lines/native/test/chrome.mjs';
 import { root } from '../../lines/native/test/ours.mjs';
 import { press } from '../../typing/test/keys.mjs';
@@ -28,11 +28,8 @@ async function type(page, devtools, text) {
  * answer after every step.
  */
 export async function openChrome(scale = 2) {
-  const { chromium } = createRequire(join(root, 'apps/desktop/package.json'))(
-    'playwright-core'
-  );
-  const browser = await chromium.launch({
-    channel: 'chrome',
+  const browser = await playwright.chromium.launch({
+    executablePath: CHROME,
     args: [
       `--force-device-scale-factor=${scale}`,
       '--window-size=900,700',

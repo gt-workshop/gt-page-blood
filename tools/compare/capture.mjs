@@ -1,5 +1,6 @@
 // Everything there is to see, hear and find out about a page at one moment, as lines of text and a picture.
 import { noise } from './noise.mjs';
+import { readCopied } from './page/copied.mjs';
 
 const uuid = new RegExp(noise.uuids, 'g');
 const hashes = new RegExp(noise.hashes, 'g');
@@ -25,6 +26,7 @@ export async function capture({
   origin,
   read,
   without,
+  hasFinger,
 }) {
   const { data } = await devtools.send('Page.captureScreenshot', {
     format: 'png',
@@ -66,6 +68,11 @@ export async function capture({
   });
   const copies = copied ? await clipboard.read() : [];
   if (copied) await page.bringToFront();
+  /** The editor writes what it copies itself, and Chrome writes what somebody has selected beside that. */
+  const linesOf = (type, text) =>
+    type === 'text/html' && !text.includes('data-pm-slice')
+      ? page.evaluate(readCopied, { html: text, noise })
+      : text.replace(noAttributes, 'null');
   const files = await Promise.all(downloads.splice(0));
 
   const parts = {
@@ -73,6 +80,8 @@ export async function capture({
     frames,
     accessibility: tree(nodes, leftOut, last),
     focus: [seen.focus],
+    // What a finger has touched looks as if a mouse were over it, until the next touch.
+    pointed: hasFinger ? [seen.pointed] : [],
     selection: seen.selection,
     title: [seen.title],
     address: [seen.address],
@@ -81,15 +90,21 @@ export async function capture({
     messages: [...log.splice(0), ...hints]
       .filter((text) => !silent.some((p) => p.test(text)))
       .toSorted((a, b) => (kind(a) < kind(b) ? -1 : kind(a) > kind(b) ? 1 : 0)),
-    clipboard: copies.flatMap(([type, text]) =>
-      block(type, text.replace(noAttributes, 'null'))
-    ),
+    clipboard: (
+      await Promise.all(
+        copies.map(async ([type, text]) =>
+          block(type, await linesOf(type, text))
+        )
+      )
+    ).flat(),
     files: files.flatMap(([file, text]) => block(file, text)),
   };
   return {
     name,
     picture: Buffer.from(data, 'base64'),
     parts: withoutChance(parts, origin),
+    // Two fingers have made the page larger.
+    isLarger: await page.evaluate(() => visualViewport.scale !== 1),
   };
 }
 

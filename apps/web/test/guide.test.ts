@@ -4,6 +4,9 @@
  * has to be there first.
  */
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { test } from 'node:test';
 import type { Page } from 'playwright-core';
 import { bundle, embed } from '../build/scripts.ts';
@@ -35,24 +38,35 @@ const site: Record<string, { contentType: string; body: string }> = {
 for (const [address, content] of files)
   site[address] = { contentType: 'text/javascript', body: String(content) };
 
-/** Opens that page. Its guide takes a while, or never comes. Gives the downloads that begin. */
+/**
+ * Opens that page. Its guide takes a while, or never comes. Gives the downloads that begin. It comes from a server, because a
+ * browser has no cache while Playwright answers what it asks for.
+ */
 async function open(page: Page, hasGuide: boolean) {
   const begun: string[] = [];
-  await page.route('**/*', async (route) => {
-    const { pathname, search } = new URL(route.request().url());
+  const server = createServer(async (request, response) => {
+    const { pathname, search } = new URL(request.url!, 'http://localhost');
     if (pathname === '/download') {
       begun.push(search);
-      return route.fulfill({ status: 204 });
+      return response.writeHead(204).end();
     }
-    if (pathname === '/') return route.fulfill(site['/']);
-    await new Promise((done) => setTimeout(done, 300));
-    return hasGuide ? route.fulfill(site[pathname]) : route.abort();
+    if (pathname !== '/') await new Promise((done) => setTimeout(done, 300));
+    const file = pathname === '/' || hasGuide ? site[pathname] : undefined;
+    if (!file) return response.destroy();
+    response.setHeader('content-type', file.contentType).end(file.body);
   });
-  await page.goto('http://gt.test/');
+  // Nobody has to close it.
+  server.listen(0, 'localhost').unref();
+  await once(server, 'listening');
+  const { port } = server.address() as AddressInfo;
+  await page.goto(`http://localhost:${port}/`);
   return begun;
 }
 const until = async (isSo: () => boolean) => {
-  while (!isSo()) await new Promise((done) => setTimeout(done, 20));
+  for (let left = 500; !isSo(); left--) {
+    assert.ok(left, 'It never came');
+    await new Promise((done) => setTimeout(done, 20));
+  }
 };
 
 test('the download begins once the guide is there with its picture', () =>

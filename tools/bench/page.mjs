@@ -5,15 +5,17 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { CHROME, playwright } from '../bloodjs/test/chrome.mts';
 import { EDIT, PROSE } from './draft.mjs';
 
-const from = (path) =>
-  createRequire(fileURLToPath(new URL(`../../${path}`, import.meta.url)));
-const { chromium } = from('apps/web/package.json')('playwright-core');
-const { grade } = from('apps/page/package.json')('gt-grader');
+const require = createRequire(
+  new URL('../../apps/page/package.json', import.meta.url)
+);
+const { grade } = require('gt-grader');
 
 const EDITOR = '.ProseMirror[contenteditable=true]';
+/** The same once GT Page runs. In a new profile, our HTML can be edited before that. */
+const RUNNING = `.workspace:not(.opening) ${EDITOR}`;
 
 /** What the page has to say about a text once it is graded. */
 function expected(text) {
@@ -59,8 +61,8 @@ export async function measure(url) {
 /** Starts a browser and waits until the page can be edited. Gives how long that took, with what `use` gives. */
 async function open(profile, url, use) {
   const started = performance.now();
-  const browser = await chromium.launchPersistentContext(profile, {
-    channel: 'chrome',
+  const browser = await playwright.chromium.launchPersistentContext(profile, {
+    executablePath: CHROME,
     headless: true,
     viewport: { width: 1280, height: 800 },
   });
@@ -86,7 +88,7 @@ const textOf = (page) => page.locator(EDITOR).textContent();
 
 /** Inserts the text, waits for its grade, types the edit and waits again. */
 async function write(page) {
-  await page.locator(EDITOR).focus();
+  await page.locator(RUNNING).focus();
   await page.locator(EDITOR).evaluate(watchKeys);
   await page.keyboard.insertText(PROSE);
   const initialGrade = await untilGraded(page, BEFORE);

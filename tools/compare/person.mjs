@@ -8,6 +8,8 @@ const PACE = 1000;
 /** The time between two keys of someone who types. */
 export const KEY = 50;
 const PATIENCE = 5000;
+/** For how long the browser shows what somebody has just touched in another color, by a clock of its own. */
+const LIT = 400;
 
 /** Where a text is: in the document if it's there, otherwise anywhere in the page. Runs in the page. */
 function locate({ text, nth, within }) {
@@ -149,11 +151,14 @@ export function person({
   const keys = (text) => text.replaceAll('Mod', isApple ? 'Meta' : 'Control');
 
   let touched = -Infinity;
+  /** Waits until the last touch is so many real milliseconds ago. */
+  async function sinceTouch(ms) {
+    const left = ms - (performance.now() - touched);
+    if (left > 0) await new Promise((resolve) => setTimeout(resolve, left));
+  }
   /** The browser measures the time between two taps itself, and would take two steps for a double tap. */
   async function asFinger(act) {
-    const since = performance.now() - touched;
-    if (since < 400)
-      await new Promise((resolve) => setTimeout(resolve, 400 - since));
+    await sinceTouch(400);
     await act();
     touched = performance.now();
   }
@@ -162,6 +167,29 @@ export function person({
     for (const name of names ?? []) await keyboard.down(keys(name));
     await act();
     for (const name of names?.toReversed() ?? []) await keyboard.up(keys(name));
+  }
+
+  /**
+   * Lets the window have the keys or not. Without a window on the screen, the browser only takes them away from one that
+   * is minimized, which still shows everything here.
+   */
+  async function turn(isOn) {
+    const { windowId } = await devtools.send('Browser.getWindowForTarget');
+    await devtools.send('Browser.setWindowBounds', {
+      windowId,
+      bounds: { windowState: isOn ? 'normal' : 'minimized' },
+    });
+    await devtools.send('Emulation.setFocusEmulationEnabled', {
+      enabled: isOn,
+    });
+    const started = performance.now();
+    while ((await page.evaluate(() => document.hasFocus())) !== isOn) {
+      if (performance.now() - started > PATIENCE)
+        throw new Error(
+          `The window ${isOn ? 'has no' : 'still has the'} focus`
+        );
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
   }
 
   async function press(at, { times = 1, button = 'left', holding: held } = {}) {
@@ -339,6 +367,12 @@ export function person({
     /** Writes with an input method, as for Japanese: each text replaces the one before, and the last one stays. */
     async compose(...texts) {
       const last = texts.pop();
+      await steps.beginToCompose(...texts);
+      await devtools.send('Input.insertText', { text: last });
+      await after();
+    },
+    /** The same without an end, so the last text can still become another one. */
+    async beginToCompose(...texts) {
       for (const text of texts) {
         await devtools.send('Input.imeSetComposition', {
           text,
@@ -347,8 +381,6 @@ export function person({
         });
         await time.pass(KEY);
       }
-      await devtools.send('Input.insertText', { text: last });
-      await after();
     },
 
     /** Replaces what is in a field. */
@@ -436,6 +468,12 @@ export function person({
     /** Only waits. */
     wait: (ms) => time.pass(ms),
 
+    /** Comes before a picture: nothing looks touched any more, and the page is calm. */
+    async calm() {
+      await sinceTouch(LIT);
+      await time.calm();
+    },
+
     /** Lets the computer sleep. When it wakes up, everything that was due in that time happens at once. */
     async sleep(ms, options) {
       await time.sleep(ms);
@@ -480,9 +518,20 @@ export function person({
       await after(options);
     },
 
-    /** Comes back to the window from another program, such as the browser in which something had to be done. */
+    /** Goes to another program. The window stays where it is and shows everything, but the keys go elsewhere now. */
+    async goAway(options) {
+      await turn(false);
+      await after(options);
+    },
+
+    /**
+     * Comes back to the window from another program, such as the browser in which something had to be done. Without
+     * `goAway` before it, the page only hears of it.
+     */
     async comeBack(options) {
-      await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+      if (await page.evaluate(() => document.hasFocus()))
+        await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+      else await turn(true);
       await after(options);
     },
 
