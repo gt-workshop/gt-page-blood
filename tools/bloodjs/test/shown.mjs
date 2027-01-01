@@ -12,6 +12,8 @@ const KNOWN = {
   ...{ 'json.Object': '', 'json.Plan': '' },
   ...{ 'doc.Node': '', 'doc.Fragment': '', 'doc.Marks': '', 'doc.Pool': '' },
   ...{ 'doc.Entry': '', 'doc.Child': '', 'doc.Children': '' },
+  // Only the compiler has these.
+  'doc.Way': '',
 };
 
 /**

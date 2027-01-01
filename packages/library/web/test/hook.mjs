@@ -119,6 +119,8 @@ function take(world, [name, what]) {
     follow: () => links.onOpenLink?.(what),
     known: () => settle(({ done }) => done({ kind: 'resume', id: what })),
     new() {
+      // No two documents have the same id.
+      if (world.has(what)) return;
       const doc = { id: what, source: `https://example.org/${what}.md` };
       settle(({ done }) => done({ kind: 'draft', doc }));
     },

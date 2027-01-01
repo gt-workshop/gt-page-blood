@@ -1,0 +1,100 @@
+/// The internet in the random lives of GT Page: some pages, GitHub, OpenAI and Pangram. Each of them answers as the real one
+/// does on a good day, and now and then something goes wrong.
+namespace page
+
+priv layer Internet(seed: u64): host.Net, host.Asked, github.Hub needs { std.sys.Clock } {
+    let web: std.sync.Mutex<Web> = web_of(seed)
+    fn send(move request: host.Request) -> host.Response fails { host.NoAnswer } {
+        let now = texts.now()
+        std.sync.Mutex.with(web, |mut w: Web| -> Result<host.Response, host.NoAnswer> { w.answer(request, now) })?
+    }
+    fn requests() -> Vec<host.Request> { std.sync.Mutex.with(web, |mut w: Web| -> Vec<host.Request> { w.asked.clone() }) }
+    fn site() -> github.Site { std.sync.Mutex.with(web, |mut w: Web| -> github.Site { w.site.clone() }) }
+    fn put(move site: github.Site) { std.sync.Mutex.with(web, |mut w: Web| -> () { w.site = site.clone() }) }
+}
+priv struct Web { r: std.rand.Rng, site: github.Site, asked: Vec<host.Request> = [] }
+priv fn web_of(seed: u64) -> std.sync.Mutex<Web> { std.sync.Mutex.new(Web { r: std.rand.seeded(seed), site: busy_site() }) }
+
+/// A repository of the account with a pull request, and one that everybody can read.
+priv fn busy_site() -> github.Site {
+    let pages: [(str, str)] = [
+        ("README.md", "# Overview\n\nRead [the manual](docs/manual.md) first.\n"), ("docs/manual.md", "# Manual\n\nIt was very cold.\n\n- one\n- two\n")
+        ("docs/deep/notes.mdx", "# Notes\n\n<Callout>Ice</Callout>\n")
+    ]
+    let site = github.Site { is_entered: true }
+    site.add("example/manual", pages)
+    site.repos[0].add_branch("review/topic", [("docs/manual.md", "# Topic\n\nIt was reviewed.\n"), ("README.md", "# Overview\n")])
+    site.repos[0].pulls.push(github.HostedPull { number: 17, title: "Topic", repo: "example/manual", branch: "review/topic", files: ["docs/manual.md"] })
+    site.add("example/open", pages)
+    site.repos[1].info.private = false
+    site
+}
+
+fn Web.answer(mut w: Web, r: host.Request, now: f64) -> Result<host.Response, host.NoAnswer> {
+    w.asked.push(r.clone())
+    match w.r.below(80) {
+        0 => return .Err(.Late)
+        1 => return .Err(.Unreachable { detail: "Nobody is there" })
+        2 | 3 => return .Ok(host.Response { status: [401u32, 402, 403, 404, 409, 422, 429, 500, 503][w.r.below(9)], body: "{}" })
+        _ => ()
+    }
+    for (url, text) in PAGES {
+        if r.url == url { return .Ok(host.Response { status: 200, headers: [("content-type", "text/markdown; charset=utf-8")], body: text.clone() }) }
+    }
+    if r.url.starts_with(SIGN_IN) || r.url.starts_with(OPENAI) { return .Ok(w.answer_as_openai(r, now)) }
+    if r.url.contains("github") { w.site.answer(r) } else { pangram.answer_well(r) }
+}
+
+// OpenAI.
+
+priv const SIGN_IN: str = "https://auth.openai.com/"
+priv const OPENAI: str = "https://api.openai.com/v1/"
+/// The code of a sign-in is its nonce, which the ID token has to repeat.
+fn Web.answer_as_openai(mut w: Web, r: host.Request, now: f64) -> host.Response {
+    let body = match r.url {
+        "https://auth.openai.com/.well-known/jwks.json" => "{\"keys\":[{\"kty\":\"RSA\",\"e\":\"AQAB\",\"n\":\"${in_base64(Vec.filled(256, 193u8).view_of())}\"}]}"
+        "https://auth.openai.com/api/accounts/oauth/token" => w.tokens(urls.param(r.body, "client_id") ?? "", urls.param(r.body, "code") ?? "", now)
+        "https://auth.openai.com/api/accounts/oauth/revoke" => ""
+        "https://api.openai.com/v1/models" => MODELS.clone()
+        "https://api.openai.com/v1/responses" => w.suggest(r.body)
+        _ => return host.Response { status: 404 }
+    }
+    host.Response { status: 200, body }
+}
+priv const MODELS: str = r#"{"default_model":"gpt-6.2-sol","models":[{"slug":"gpt-6.2-sol","display_name":"GPT-6.2-Sol","visibility":"list"},{"slug":"gpt-6-luna","display_name":"GPT-6-Luna","visibility":"list"}]}"#
+priv fn in_base64(bytes: [u8]) -> str { std.enc.base64_str(bytes, .UrlNoPad) }
+
+/// New tokens, which last for a minute, an hour or a day. [[Machine]] takes a hash for OpenAI's signature.
+fn Web.tokens(mut w: Web, client: str, nonce: str, now: f64) -> str {
+    let (made, number) = ((now / 1000.0).floor(), w.r.below(1000000))
+    let claims = "{\"iss\":\"https://auth.openai.com\",\"aud\":\"$client\",\"sub\":\"a\",\"email\":\"a@example.com\",\"nonce\":\"$nonce\",\"iat\":$made,\"exp\":${made + 3600.0}}"
+    let message = "${in_base64(std.bytes.of_str(r#"{"alg":"RS256"}"#).view_of())}.${in_base64(std.bytes.of_str(claims).view_of())}"
+    let token = "$message.${in_base64(std.crypto.sha256(std.bytes.of_str(message).view_of()))}"
+    let scope = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct"
+    let seconds = [60u32, 3600, 86400][w.r.below(3)]
+    "{\"token_type\":\"Bearer\",\"access_token\":\"access-$number\",\"refresh_token\":\"refresh-$number\",\"expires_in\":$seconds,\"scope\":\"$scope\",\"id_token\":\"$token\"}"
+}
+
+priv const DRAFTS: Vec<str> = ["", "plain", "It was cold.", "We left", "very very", "a *b* <c>", "Nobody was asked by them."]
+/// Writes an answer about each passage: another text for it, or a decision on the one that was tried.
+fn Web.suggest(mut w: Web, body: str) -> str {
+    let asked = (json.parse(body) ?? json.null()).get("input") ?? json.null()
+    let passages = json.parse(string_at(asked.items().get_cloned(0) ?? json.null(), "content")) ?? json.null()
+    let fixes: Vec<json.Value> = []
+    for p in passages.items() {
+        let fix = json.object()
+        fix.put("id", p.get("id") ?? json.null())
+        let decision = if p.has("review") { ["approve", "approve", "approve", "revise", "decline"][w.r.below(5)].clone() } else { "" }
+        if !decision.is_empty() { fix.put("decision", json.text(decision)) }
+        fix.put("original", json.null())
+        fix.put("replacement", if decision is "approve" | "decline" || w.r.below(8) == 0 { json.null() } else { json.text(DRAFTS[w.r.below(DRAFTS.len())]) })
+        fixes.push(fix.done())
+    }
+    let all = json.object()
+    all.put("fixes", json.list(move fixes))
+    let delta = json.object()
+    delta.put("type", json.text("response.output_text.delta"))
+    delta.put("delta", json.text(all.done().write()))
+    "data: ${delta.done().write()}\n\ndata: {\"type\":\"response.completed\"}\n\n"
+}
+priv fn string_at(v: json.Value, key: str) -> str { if v.get(key) is .Some(own) { own.as_str() ?? "" } else { "" } }

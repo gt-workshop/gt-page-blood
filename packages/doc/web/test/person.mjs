@@ -180,6 +180,7 @@ function randomDeed(c, box, kind) {
   }
   if (kind === 'copy') return randomCopy(c);
   if (kind === 'paste') return randomPaste(c);
+  if (kind === 'early') return earlyPaste(c);
   if (kind === 'compose') return randomWriting(c);
   if (kind === 'correct') return seeded(c, 'correcting a word', 'correct');
   if (kind === 'format')
@@ -281,6 +282,23 @@ function randomPaste(c) {
     `pasting ${seed} with ${held}, where the program takes "${taken}"`,
     (page) =>
       holding(page, held, () => taking(taken, 'pasteRandom', seed)(page)),
+  ];
+}
+/**
+ * Pastes a text and goes on typing, and ours gets the text in only after that. Nothing is selected, because what somebody
+ * types looks like what it replaces.
+ */
+function earlyPaste(c) {
+  const seed = c.below(2 ** 31);
+  const text = c.pick(['a', 'so', 'two words', '.']);
+  return [
+    `pasting ${seed} and typing "${text}" before it is there`,
+    async (page) => {
+      await page.keyboard.press('ArrowRight');
+      await page.evaluate((seed) => window.tests.pasteEarly(seed), seed);
+      await page.keyboard.type(text);
+      await page.evaluate(() => window.tests.catchUp());
+    },
   ];
 }
 

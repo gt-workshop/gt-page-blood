@@ -1,0 +1,154 @@
+/// A program that shows whatever a test tells it to, and notes what it hears of it. `view.dom.trial` shows it in a page, and
+/// `view.native.trial` in a window.
+namespace view.trial
+
+/// One element. Those that are deeper than the one before it are inside of it.
+@derive(Eq)
+pub struct Line {
+    pub depth: u32
+    pub tag: view.Tag
+    pub key: str
+    /// What commands call it.
+    pub name: str
+    pub class: str
+    /// The text inside, if any.
+    pub text: str
+    pub raw: bool
+    pub given: Vec<(view.Attr, str)>
+    pub style: Vec<(str, str)>
+    pub hears: Vec<view.Event.Kind>
+    pub behavior: view.Behavior = .None
+    /// Whether it stays as it is until something in it changes.
+    pub kept: bool = false
+    /// Whether it notes all that it hears of an event. See [[note_all]].
+    pub tells: bool = false
+}
+
+pub enum Msg {
+    Show(Vec<Line>)
+    Ask(Want)
+    /// A line heard something.
+    Heard { line: str, what: str }
+    Late(str)
+    Clear
+}
+
+/// What a test lets the program ask for.
+@derive(Eq)
+pub enum Want {
+    Focus(str)
+    FocusStill(str)
+    Select(str)
+    Press(str)
+    Scroll { name: str, to: view.Place }
+    Step { name: str, to: view.Step }
+    Complain { name: str, text: str, keeps: bool }
+    Show(str)
+    Hide(str)
+}
+
+@derive(Eq)
+pub struct State { pub lines: Vec<Line> = [], pub log: Vec<str> = [] }
+
+pub enum Job { Wait(str) }
+
+pub fn draw(s: State, mut v: view.View<Msg>) { draw_with(s, draw_kept, mut v) }
+/// The same, where `kept` draws the elements that are kept. It has to call [[draw_inside]].
+pub fn draw_with(s: State, kept: fn(State, mut view.View<Msg>) -> (), mut v: view.View<Msg>) {
+    let i: u64 = 0
+    while i < s.lines.len() { i = draw_line(s, i, kept, mut v) }
+}
+priv fn draw_kept(s: State, mut v: view.View<Msg>) { draw_inside(s, draw_kept, mut v) }
+/// Draws what the first line has, and all that is inside of it.
+pub fn draw_inside(s: State, kept: fn(State, mut view.View<Msg>) -> (), mut v: view.View<Msg>) { fill_line(s, 0, kept, mut v) }
+
+/// Draws the element at `at` with all that is inside of it, and says which one comes after that.
+priv fn draw_line(s: State, at: u64, kept: fn(State, mut view.View<Msg>) -> (), mut v: view.View<Msg>) -> u64 {
+    let line = s.lines[at]
+    let end = at + 1
+    while end < s.lines.len() && s.lines[end].depth > line.depth { end += 1 }
+    if line.kept { v.keep(line.tag, line.class, line.key, s.part(at, end), kept) } else {
+        v.el(line.tag, line.class) { mut v =>
+            if !line.key.is_empty() { v.key(line.key) }
+            fill_line(s, at, kept, mut v)
+        }
+    }
+    end
+}
+/// What an element that is kept shows, and nothing else.
+priv fn State.part(s: State, from: u64, end: u64) -> State {
+    let lines = [line.clone() for line in s.lines[from..end]]
+    let shows_log = lines.any { line => line.tag == .P }
+    State { log: if shows_log { s.log.clone() } else { [] }, lines }
+}
+
+priv fn fill_line(s: State, at: u64, kept: fn(State, mut view.View<Msg>) -> (), mut v: view.View<Msg>) {
+    let line = s.lines[at]
+    v.name(line.name)
+    for (name, value) in line.given { v.attr(name, value) }
+    for (property, value) in line.style { v.style(property, value) }
+    for kind in line.hears { if line.tells { note_all(line, kind, mut v) } else { hear_line(line.key, kind, mut v) } }
+    v.behavior(line.behavior.clone())
+    if line.tag == .P {
+        v.text(std.text.join(s.log, ","))
+    } else if line.raw {
+        v.raw(line.text)
+    } else if !line.text.is_empty() { v.text(line.text) }
+    let next = at + 1
+    while next < s.lines.len() && s.lines[next].depth > line.depth { next = draw_line(s, next, kept, mut v) }
+}
+
+priv fn hear_line(key: str, kind: view.Event.Kind, mut v: view.View<Msg>) {
+    match kind {
+        .Input => v.on_input { text => .Heard { line: key.clone(), what: "input $text" } }
+        .KeyDown => v.on_key { k => if k.key == "Escape" { .Take(.Clear) } else { .Send(.Heard { line: key.clone(), what: "key ${k.key}" }) } }
+        .Change => v.on_switch(.Change) { on => .Heard { line: key.clone(), what: "switch $on" } }
+        .Click => v.on(kind, .Heard { line: key.clone(), what: "click" })
+        .Blur => v.on(kind, .Heard { line: key.clone(), what: "blur" })
+        .Focus => v.on(kind, .Heard { line: key.clone(), what: "focus" })
+        .Dismiss => v.on(kind, .Heard { line: key.clone(), what: "dismiss" })
+        .Drag => v.on_drag { d => .Heard { line: key.clone(), what: say_drag(d) } }
+        .Scroll => v.on_scroll { top, height => .Heard { line: key.clone(), what: "scroll ${whole(top)} ${whole(height)}" } }
+        _ => v.on(kind, .Heard { line: key.clone(), what: "something" })
+    }
+}
+
+/// Says what happens in a drag, such as `move 12: list 0 32 3`, with the top of each place, the bottom of the first element
+/// inside of it, and how many there are.
+priv fn say_drag(d: view.Drag) -> str {
+    let step = match d.step { .Press => "press ${whole(d.grab)}", .Move => "move ${whole(d.y)}", .Drop => "drop", .Stop => "stop" }
+    let places = ["${p.name} ${whole(p.bounds.top)} ${if p.first is .Some(f) { whole(f.bottom) } else { 0 }} ${p.count}${if p.own { " own" } else { "" }}" for p in d.places]
+    "$step${if places.is_empty() { "" } else { ": " }}${std.text.join(places, "; ")}"
+}
+
+priv fn whole(n: f64) -> i64 { std.f64.round(n).to_i64() }
+
+pub fn on(mut s: State, move msg: Msg, mut c: view.Commands<Msg, Job>) {
+    match move msg {
+        .Show(lines) => s.lines = move lines
+        .Ask(want) => ask(want, mut c)
+        .Heard { line, what } => {
+            if what == "click" { c.run(.Wait(line.clone())) }
+            if what == "blur" { c.after("late", 5, .Late("$line timer")) }
+            s.log.push("$line $what")
+        }
+        .Late(text) => s.log.push("late $text")
+        .Clear => {
+            s.lines = []
+            s.log.push("clear")
+        }
+    }
+}
+priv fn ask(w: Want, mut c: view.Commands<Msg, Job>) {
+    match w {
+        .Focus(name) => c.focus(name)
+        .FocusStill(name) => c.focus_still(name)
+        .Select(name) => c.select(name)
+        .Press(name) => c.press(name)
+        .Scroll { name, to } => c.scroll(name, to)
+        .Step { name, to } => c.step(name, to)
+        .Complain { name, text, keeps } => c.complain(name, text, keeps)
+        .Show(name) => c.show(name)
+        .Hide(name) => c.hide(name)
+    }
+}

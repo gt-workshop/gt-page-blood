@@ -1,6 +1,7 @@
-// Compares the built gt-grader with version 0.0.1, the last one written in TypeScript, on whole texts and on sessions
-// with random edits. Each result of a session also has to equal a fresh grade of the same text. Every run uses new
-// texts and edits. A difference is cut down to the shortest text that shows it.
+// Compares the built gt-grader with version 0.0.1, the last one written in TypeScript, on whole texts, on sessions
+// with random edits, and on sessions with checks that take time. Each result of a session also has to equal a fresh
+// grade of the same text. Every run uses new texts and edits. A difference is cut down to the shortest text that shows
+// it.
 //
 //   pnpm compare:grader                    for 10 seconds
 //   pnpm compare:grader --seconds 300
@@ -9,6 +10,7 @@ import { join, resolve } from 'node:path';
 import { isDeepStrictEqual, parseArgs } from 'node:util';
 import * as original from 'gt-grader-typescript';
 import { corpus, MARKS, WORDS } from '../packages/grader/test/texts.mjs';
+import { compareSlowChecks } from './compare-slow-checks.mjs';
 
 const root = resolve(import.meta.dirname, '..');
 const ours = await import(join(root, 'npm/grader/dist/index.js'));
@@ -181,9 +183,13 @@ for (let seed = first; ; seed++) {
     const joined = texts.slice(from, from + 1 + roll(12));
     compareSession(seed, roll, joined.join(roll(2) ? '\n' : ' '), texts);
   }
+  for (let left = 40; left; left--) {
+    const found = await compareSlowChecks([ours, original], roll);
+    if (found) report(seed, 'slow checks', found.game, found.got, found.wanted);
+  }
   counts.seeds += 1;
   counts.texts += texts.length;
-  counts.sessions += 12;
+  counts.sessions += 12 + 40;
   if (values.seed || performance.now() > until || problems.size > 20) break;
 }
 console.log(

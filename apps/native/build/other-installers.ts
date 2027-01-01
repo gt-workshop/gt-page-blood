@@ -14,7 +14,21 @@ const scripts = join(root, 'apps/desktop/scripts');
  * along, so that the system keeps it up to date.
  */
 const NEEDS = [
-  'libc6 (>= 2.39)',
+  // `linux.ts` says why this one.
+  'libc6 (>= 2.35)',
+  // The window, and a driver that can draw it.
+  'libdbus-1-3',
+  'libfontconfig1',
+  'libfreetype6',
+  'libgcc-s1',
+  'libharfbuzz0b',
+  'libvulkan1',
+  'libwayland-client0',
+  'libxcb-randr0',
+  'libxcb1',
+  'libxkbcommon0',
+  'mesa-vulkan-drivers | vulkan-icd',
+  // Requests, accounts, and links into the browser.
   'libcurl4t64 (>= 7.68) | libcurl4 (>= 7.68)',
   'libsecret-1-0 (>= 0.19)',
   'xdg-utils',
