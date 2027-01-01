@@ -26,6 +26,8 @@ delete globalThis.Temporal;
 
 /** Hides some components in one of two documents. */
 let hides;
+/** Whether somebody can drag something out of the document, which one of four doesn't allow. */
+let canDrag;
 /** A component as the app draws it, without what its controls do. */
 const component = (node) => {
   const tag = node.isInline ? 'span' : 'div';
@@ -50,6 +52,7 @@ export async function start(seed, hasRare) {
   const doc = longer(c, randomDocument(c), hasRare);
   const width = 120 + c.below(500);
   if (c.is(0.5)) hides = c;
+  canDrag = !new Chance(seed + 1).is(0.25);
   const said = open(doc, width);
   await Promise.allSettled([...document.images].map((image) => image.decode()));
   return said;
@@ -63,6 +66,12 @@ function open(doc, width) {
       mdx_component: component,
       mdx_span: component,
       google_image: googleImageView,
+    },
+    handleDOMEvents: {
+      dragstart: (_, event) => {
+        if (!canDrag) event.preventDefault();
+        return !canDrag;
+      },
     },
     dispatchTransaction: make,
   });
@@ -152,11 +161,31 @@ export function select(seed, isTextWanted = false) {
   return found.toJSON();
 }
 
+/**
+ * What is due soon. The view does some things a little later, such as to put the cursor back after a key that did nothing. A
+ * busy computer must not press the next key before that.
+ */
+const due = new Set();
+const { setTimeout: later, clearTimeout: forget } = globalThis;
+globalThis.setTimeout = (run, after = 0, ...args) => {
+  const timer = later(() => {
+    due.delete(timer);
+    run(...args);
+  }, after);
+  if (after < 200) due.add(timer);
+  return timer;
+};
+globalThis.clearTimeout = (timer) => {
+  due.delete(timer);
+  forget(timer);
+};
 /** Gives the browser time to tell of what it did, and the view to answer. */
-const settle = () =>
-  new Promise((done) =>
-    setTimeout(() => requestAnimationFrame(() => setTimeout(done, 20)), 0)
+async function settle() {
+  await new Promise((done) =>
+    later(() => requestAnimationFrame(() => later(done, 20)), 0)
   );
+  while (due.size) await new Promise((done) => later(done, 5));
+}
 
 /** How far a page is, as Chrome counts it. */
 function pageStep() {
@@ -261,6 +290,7 @@ export async function look(points = []) {
     atBottom: scrollY + innerHeight > document.documentElement.scrollHeight - 1,
     points: points.map(pointAt),
     hidden: hidden(view.view),
+    canDrag,
     ...texts(view.view),
   };
 }

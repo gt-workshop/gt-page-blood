@@ -3,27 +3,45 @@
 // To play only some sessions: WINDOW_ONLY=<a part of their names> node --test packages/view/native/test/window.test.mjs
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { seedsOr } from '../../../../tools/bloodjs/test/seeds.mts';
 import { sessions as behaviors } from './behaviors.mjs';
 import { compare, report } from './compared.mjs';
 import { sessions as controls } from './controls.mjs';
+import { sessions as fields } from './fields.mjs';
 import { sessions as forms } from './forms.mjs';
+import { sessions as scrolls } from './scrolls.mjs';
 import { sessions as selects } from './selects.mjs';
 import { sessions as sliders } from './sliders.mjs';
+import { walk } from './walks.mjs';
 
 const only = process.env.WINDOW_ONLY ?? '';
 
-const all = {
-  'dialogs, menus, windows beside a text and drags': behaviors,
-  'the list of a select': selects,
-  'the cross of a search field and the corner of a long one': controls,
-  'forms that are not right yet': forms,
-  sliders,
-};
-for (const [what, those] of Object.entries(all))
+/** Plays what somebody does on both sides, and fails where the effects differ. */
+function play(what, those, options) {
   test(what, { timeout: 600_000 }, async (t) => {
     const sessions = those().filter(({ name }) => name.includes(only));
-    const found = await compare(sessions);
+    const found = await compare(sessions, options);
     t.diagnostic(`${found.steps} steps of ${found.sessions} sessions`);
     const different = found.differences.map(report);
     assert.equal(different.length, 0, `\n${different.join('\n\n')}`);
   });
+}
+
+play('dialogs, menus, windows beside a text and drags', behaviors);
+play('the list of a select', selects);
+play('the cross of a search field and the corner of a long one', controls);
+play('what is undone in a field', fields);
+play('forms that are not right yet', forms);
+play('what scrolls in a field and around it', scrolls);
+play('sliders', sliders);
+
+const walks = () => seedsOr(1, 60).map((seed) => walk(seed));
+/**
+ * What fields do in another way than Chrome, until their engineer has mended it: a press on a selection that was made before
+ * the field had the focus, and how far a text area comes into sight when Tab leads there.
+ */
+const isKnown = (what, { what: pressed }, { focus }) =>
+  what.startsWith('fields:')
+    ? pressed === 'down'
+    : /^(places|scrolled) /.test(what) && focus.startsWith('textarea');
+play('somebody who goes through a page at random', walks, { isKnown });

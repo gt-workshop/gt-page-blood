@@ -7,12 +7,14 @@ GT Page's window is drawn with `ui`, Blood's own library for windows. Some thing
   On Windows the letters themselves come from `packages/lines/native/windows/drawn.c`, so that they look as in Chrome and are measured by the same code that lays the text out. A program without `lines.native` keeps the letters of Blood's `ui`.
 - `edges.patch` (Mac; `fonts-linux.patch` does it too): letters may reach out of the box of their text at both sides. Blood's `ui` cuts them off there, and a slanted "j" at the start of a text loses its tail.
 - `emoji.patch` (Mac): emoji have the size and the place that Chrome gives them. Blood's `ui` enlarges those for half the size, and CoreText has other ones for sizes below 24 points.
+- `large.patch` (Mac): letters stand on the nearest quarter of a pixel until they are 162 pixels large, as in Chrome. Blood's `ui` puts those of more than 128 on whole pixels.
 - `pictures-linux.patch` (Linux): letters that are pictures in their font, as emoji mostly are there. They have an atlas with colors, and the sizes, places and smoothness that Chrome gives them. Blood's `ui` leaves them out on Linux.
 - `pictures-windows.patch` (Windows): letters that have colors in their font. `packages/lines/native/windows/colored.c` paints them, they go into the atlas that letters with colored edges have, and the window draws them as it draws pictures. Blood's `ui` shows them in the color of the text.
 - `access.patch` (Mac): the view that shows a window lets somebody else answer what screen readers ask, which is `packages/access/native`. Blood's `ui` has answers of its own, but it knows about a dozen kinds of things, and no links, boxes to tick, menus, tables or texts with lines.
 - `drops.patch` (Mac): the view that shows a window lets somebody else hear of what is dragged over it, which is `packages/drops/native`. Blood's `ui` takes nothing from other programs.
 - `held-keys.patch` (Mac): somebody who holds a key and picks an accented letter gets that one in the place of the first. Blood's `ui` doesn't tell the system which letter stands before the cursor, and doesn't pass on that one goes, so that both are there afterwards. `held-keys.m` tries it in a window that nobody sees.
 - `menu-key.patch` (all systems): the key that opens menus, as most keyboards for Windows and Linux have it. Blood's `ui` doesn't tell about it.
+- `narrow.patch` (all systems): a text is seen through an opening of one pixel too, as in the strips of something that gets fainter towards one side. Blood's `ui` leaves a text out where no more than half a point of it is seen, which is a whole pixel on most screens of today.
 - `zoom.patch` (all systems): what is in a window can be zoomed from 25 % to 500 % as in a browser, and the window keeps its size. Blood's `ui` stops at 75 % and 200 %, and on Windows and Linux it makes the window itself larger or smaller, up to 160 %.
 
 They go in by the order of their names.

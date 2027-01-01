@@ -1,8 +1,8 @@
 /// The cursor: where it stands at a place in the text, and which place is at a point.
 namespace lines
 
-/// A place in the text. Where a line ends inside of a paragraph, and where two directions of writing meet, it is seen
-/// twice: beside what is before it, and beside what is after it.
+/// A place in the text. Where a line ends inside of a paragraph, it is seen twice: beside what is before it, and beside
+/// what is after it.
 @derive(Copy, Eq, Show)
 pub struct Spot { pub at: u64, pub side: Side = .After }
 @derive(Copy, Eq, Show)
@@ -11,29 +11,38 @@ pub enum Side { Before, After }
 @derive(Copy, Eq, Show)
 pub struct Rect { pub left: f64, pub top: f64, pub width: f64, pub height: f64 }
 
-/// A spot in its line: the piece that it is beside or in, and how far it is from the left edge of that.
-@derive(Copy)
-priv struct Standing { line: u64, piece: u64, x: f64 }
-
-/// The cursor at a spot as Chrome paints it: a bar that is one pixel wide, on whole pixels of the screen.
+/// The cursor at a spot as Chrome paints it: a bar that is one pixel wide, on whole pixels of the screen. Where one text
+/// ends and another one starts in the same line, it is at the end of the first.
 pub fn Layout.cursor(l: Layout, spot: Spot) -> Rect {
-    let scale = l.content.rules.scale
-    let .Some(s) = l.standing(spot) else {
-        let line = l.lines[l.line_of(spot)]
-        let r = l.letters_at(line, 0, 0.0)
-        return Rect { left: l.cursor_left(line, line.left), width: 1.0, ..r }
-    }
-    let line = l.lines[s.line]
-    let p = l.pieces[s.piece]
+    let r = l.bar(spot)
+    Rect { left: std.f64.floor(r.left * l.scale() + 0.5) / l.scale(), ..r }
+}
+/// How far from the left the cursor is when it starts to move up or down. Beside a box that can be between two pixels.
+pub fn Layout.column_of(l: Layout, spot: Spot) -> f64 { l.bar(spot).left }
+/// How far from the left edge of the paragraph a spot is seen, beside what is on its side.
+pub fn Layout.x_of(l: Layout, spot: Spot) -> f64 {
+    let line = l.lines[l.line_of(spot)]
+    let .Some(n) = l.piece_at(line, spot) else { return line.left }
+    let (p, x) = l.seen_at(line, n, spot.at)
+    p.left + x / 64.0 / l.scale()
+}
+
+priv fn Layout.bar(l: Layout, place: Spot) -> Rect {
+    let spot = Spot { at: std.num.min(place.at, l.last_place()), ..place }
+    let held = l.holder_of(spot)
+    let line = l.lines[if held is .Some(h) { h.line } else { l.line_of(spot) }]
+    let found: Option<u64> = if held is .Some(h) { Option.Some(h.piece) } else { l.piece_at(line, spot) }
+    let .Some(n) = found else { return Rect { left: l.inside(line, line.left), width: 1.0, ..l.letters_at(line, 0, 0.0) } }
+    let (p, x) = l.seen_at(line, n, spot.at)
     if p.kind is .Box {
-        let left = if s.x == 0.0 { p.left } else { p.left + p.width - 1.0 }
-        return Rect { left: l.cursor_left(line, left), top: line.top, width: 1.0, height: line.height }
+        return Rect { left: if x == 0.0 { p.left } else { p.left + p.width - 1.0 }, top: line.top, width: 1.0, height: line.height }
     }
-    let left = p.left + std.f64.round(s.x) / 64.0 / scale - 0.5
-    Rect { left: l.cursor_left(line, left), width: 1.0, ..l.letters_at(line, p.span, p.drop) }
+    let half = if p.kind is .Break { 0.0 } else { 0.5 }
+    let left = p.left + std.f64.round(x) / 64.0 / l.scale() - half
+    Rect { left: l.inside(line, left), width: 1.0, ..l.letters_at(line, p.span, p.drop) }
 }
 /// Keeps the cursor inside of the paragraph, and puts it on whole pixels of the screen.
-priv fn Layout.cursor_left(l: Layout, line: Line, left: f64) -> f64 {
+priv fn Layout.inside(l: Layout, line: Line, left: f64) -> f64 {
     let rules = l.content.rules
     let is_right = match rules.align { .Right => true, .Start => rules.is_right_to_left, .End => !rules.is_right_to_left, _ => false }
     let end = line.left + line.width
@@ -44,36 +53,29 @@ priv fn Layout.cursor_left(l: Layout, line: Line, left: f64) -> f64 {
     (if from >= to { to } else { std.f64.round(std.num.min(std.num.max(left * scale, from), to)) }) / scale
 }
 
-/// How far from the left edge of the paragraph a spot is seen.
-pub fn Layout.x_of(l: Layout, spot: Spot) -> f64 {
-    let .Some(s) = l.standing(spot) else { return l.lines[l.line_of(spot)].left }
-    l.pieces[s.piece].left + s.x / 64.0 / l.content.rules.scale
-}
-
-/// Finds where a spot is seen, or nothing in a line without text.
-priv fn Layout.standing(l: Layout, spot: Spot) -> Option<Standing> {
-    let line = l.line_of(spot)
-    let first = l.lines[line].first_piece.to_u64()
-    let pieces = l.pieces_of(l.lines[line])
-    let .Some(n) = l.piece_at(pieces, spot) else { return .None }
+/// The piece at which a place is seen that the piece with the number `n` has in it or beside it, and how far it is from the
+/// left edge of that. Where two directions of writing meet, it can be another piece.
+priv fn Layout.seen_at(l: Layout, line: Line, n: u64, at: u64) -> (Piece, f64) {
+    let pieces = l.pieces_of(line)
     let p = pieces[n]
     let c = l.content
-    let at = c.shown(spot.at)
     let (from, to) = (c.shown(p.from), c.shown(p.to))
-    if at > from && at < to { return .Some(Standing { line, piece: first + n, x: l.x_in(p, spot.at, true) }) }
-    let edge = edge_for_cursor(pieces, c.rules.level(), Beside { piece: n, is_left: (at <= from) != p.is_right_to_left() })
+    if c.shown(at) > from && c.shown(at) < to { return (p, l.x_in(p, at, true)) }
+    let is_left = (c.shown(at) <= from) != p.is_right_to_left()
+    let edge = edge_for_cursor(pieces, c.rules.level(), Beside { piece: n, is_left })
     let seen = pieces[edge.piece]
     let is_start = edge.is_left != seen.is_right_to_left()
     let x = if edge.is_left { 0.0 } else if seen.kind is .Box { whole(seen.width, c.rules.scale).to_f64() } else {
         l.x_in(seen, if is_start { seen.from } else { seen.to }, true)
     }
-    .Some(Standing { line, piece: first + edge.piece, x })
+    (seen, x)
 }
 /// The number of the piece that a spot is in or beside. Where nothing starts or ends, it is the one that ends last before
 /// the spot.
-priv fn Layout.piece_at(l: Layout, pieces: [Piece], spot: Spot) -> Option<u64> {
+priv fn Layout.piece_at(l: Layout, line: Line, spot: Spot) -> Option<u64> {
     let c = l.content
     let at = c.shown(spot.at)
+    let pieces = l.pieces_of(line)
     let found: Option<u64> = .None
     for n in 0..pieces.len() {
         let p = pieces[n]
@@ -104,6 +106,10 @@ pub fn Layout.line_of(l: Layout, spot: Spot) -> u64 {
     let starts_line = low > 0 && l.lines[low].from == spot.at
     if starts_line && spot.side is .Before && !l.ends_hard(low - 1) { low - 1 } else { low }
 }
+/// The number of the line that the cursor is in at a spot. At the start of a line it can be the one above: Chrome takes the
+/// end of that for the same place, unless what ends there is also the last that is seen in it. That isn't so for text
+/// that is written against the direction of the paragraph, and before a hyphen.
+pub fn Layout.line_with_cursor(l: Layout, spot: Spot) -> u64 { if l.holder_of(spot) is .Some(h) { h.line } else { l.line_of(spot) } }
 /// Whether a line ends because the text asks for it.
 pub fn Layout.ends_hard(l: Layout, line: u64) -> bool {
     let to = l.content.shown(l.lines[line].to)
