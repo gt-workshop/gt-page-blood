@@ -14,6 +14,18 @@ bool has_table(CTFontRef font, CTFontTableTag tag) {
 static Table bytes_of(CFDataRef data) { return (Table){ data ? CFDataGetBytePtr(data) : NULL, data ? (size_t)CFDataGetLength(data) : 0 }; }
 static float fixed(Table t, size_t at) { return (float)(int32_t)u32(t, at) / 65536.0f; }
 
+// Whether the letters of a font change along an axis, such as `opsz` for its size. Asking CoreText for the axes takes longer
+// than making the font, since it gives their names too.
+bool has_axis(CTFontRef font, uint32_t name) {
+  CFDataRef data = table_of(font, 'fvar');
+  if (!data) return false;
+  Table t = { CFDataGetBytePtr(data), (size_t)CFDataGetLength(data) };
+  bool has = false;
+  for (uint32_t i = 0; i < u16(t, 8); i++) if (u32(t, u16(t, 4) + i * u16(t, 10)) == name) has = true;
+  CFRelease(data);
+  return has;
+}
+
 // The space that a list of `trak` has for a size, in units of the font, as HarfBuzz reads it.
 static float space_in(Table t, size_t sizes, uint32_t count, size_t values, float points) {
   if (!count) return 0.0f;
