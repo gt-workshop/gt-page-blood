@@ -1,0 +1,213 @@
+/// Somebody writes in the fields of a window that nobody sees, and a checker knows one wrong word.
+namespace view.native
+
+priv const NOTES: str = "
+    body { margin: 0; font-size: 16px; line-height: 20px }
+    input, textarea { display: block; border: 0; padding: 0; margin: 0; width: 200px; height: 20px; font: inherit; resize: none }
+    textarea { height: 40px }
+"
+/// The top edges of the fields.
+priv const TITLE: i32 = 0
+priv const LONG: i32 = 20
+priv const SECRET: i32 = 60
+priv const QUIET: i32 = 80
+priv const FIXED: i32 = 100
+
+priv struct Notes { title: str }
+
+priv fn draw_notes(n: Notes, mut v: view.View<str>) {
+    v.el(.Input, "") { mut v =>
+        v.name("title")
+        v.attr(.Value, n.title)
+        v.on_input { text => text.clone() }
+    }
+    v.el(.Textarea, "") { mut v => v.name("long") }
+    v.el(.Input, "") { mut v =>
+        v.name("secret")
+        v.attr(.Type, "password")
+    }
+    v.div("") { mut v =>
+        v.attr(.Spellcheck, "false")
+        v.el(.Input, "") { mut v => v.name("quiet") }
+    }
+    v.el(.Input, "") { mut v =>
+        v.name("fixed")
+        v.attr(.Value, "wrods")
+        v.flag(.Readonly, true)
+    }
+}
+
+priv struct Notebook { program: Program<Notes, str, str> }
+
+priv fn with_notes(
+    title: str, scene: |mut Notebook| -> ()
+) needs {
+    access.native.System, host.Clipboard, lines.Measure, spelling.Checker, spelling.Teacher, std.sys.Clock, std.sys.Fs, std.test.Asserts
+    ui.WindowHost
+} fails { styles.Refused } {
+    spelling.Teacher.teach("wrods", ["words"])
+    let sheet = styles.read([styles.File { name: "a.css", text: NOTES }])?
+    let window = paint.native.open(paint.native.Opening { title: "Notes", width: 400.0, height: 300.0, fonts: [], folder: "", is_hidden: true })
+    let .Some(w) = move window else { return std.test.skip("There are no windows here") }
+    let app = App<Notes, str, str> { draw: draw_notes, on: { mut n, move text, mut _ => n.title = move text } }
+    let b = Notebook { program: Program.new(app, Notes { title: title.clone() }, move w, move sheet, ["Even"]) }
+    b.step()
+    scene(mut b)
+}
+/// Goes a step, and another one once the checker has answered.
+priv fn Notebook.step(mut b: Notebook) needs {
+    access.native.System, host.Clipboard, lines.Measure, spelling.Checker, std.sys.Clock, std.sys.Fs, std.test.Asserts, ui.WindowHost
+} {
+    let _ = b.program.step(0.0) { move _, mut _, mut _ => .Done }
+    for q in b.program.screen.spelling.take() { spelling.Checker.ask(1, q) }
+    for a in spelling.Checker.answers(1) { assert b.program.screen.hear_spelling(a) }
+    let _ = b.program.step(0.0) { move _, mut _, mut _ => .Done }
+}
+priv fn Notebook.tell(mut b: Notebook, kind: u32, x: i32, y: i32, mods: u32 = 0) needs {
+    access.native.System, host.Clipboard, lines.Measure, spelling.Checker, std.sys.Clock, std.sys.Fs, std.test.Asserts, ui.WindowHost
+} {
+    let _ = b.program.screen.window.ui.post_event(kind, mods, x, y)
+    b.step()
+}
+/// Clicks in a field at a distance from its left edge. Each letter is 8 wide there.
+priv fn Notebook.click(mut b: Notebook, field: i32, x: i32, mods: u32 = 0) needs {
+    access.native.System, host.Clipboard, lines.Measure, spelling.Checker, std.sys.Clock, std.sys.Fs, std.test.Asserts, ui.WindowHost
+} {
+    for kind in [ui.engine.EV_DOWN, ui.engine.EV_UP] { b.tell(kind, x * 16, (field + 10) * 16, mods) }
+}
+priv fn Notebook.types(mut b: Notebook, text: str) needs {
+    access.native.System, host.Clipboard, lines.Measure, spelling.Checker, std.sys.Clock, std.sys.Fs, std.test.Asserts, ui.WindowHost
+} {
+    for i in 0..text.len() {
+        let c = text.byte(i).to_i32()
+        // A space is a key of its own, as it is for the system.
+        if c == ' ' { b.tell(ui.engine.EV_KEY, c, 0) } else { b.tell(ui.engine.EV_TEXT, 0, c) }
+    }
+}
+/// What a field holds, with its wrong words in brackets, and `|` at the cursor or at both ends of what is selected.
+priv fn Notebook.text(b: Notebook, name: str) -> str {
+    let w = b.program.screen.controls.written(b.program.screen.named(name)) ?? return "nobody has been here"
+    let out = ""
+    for i in 0..=w.field.text.len() {
+        if w.proof.marks.all.any({ m => m.to == i }) { out.push("]") }
+        if w.field.ends.from() == i || w.field.ends.to() == i { out.push("|") }
+        if w.proof.marks.all.any({ m => m.from == i }) { out.push("[") }
+        if i < w.field.text.len() { out.push(w.field.text[i..i + 1]) }
+    }
+    out
+}
+/// Which letters have a line below them, and where the line is.
+priv fn Notebook.lines(b: Notebook) -> str {
+    let all = ["${(r.x / 8.0).to_u64()}-${std.f64.ceil(r.right() / 8.0).to_u64()}:${r.y.to_u64()}" for r in spelling.underlined(b.program.screen.canvas)]
+    std.text.join(all, " ")
+}
+
+/// The button for menus, as `ui` tells of it.
+priv const FOR_MENUS: u32 = 1 << 16
+
+test "a field is looked at when somebody comes, when they leave a word, and even at the cursor when they pause" {
+    provide {
+        access.native.System, host.Clipboard.Brief, lines.Measure.Even, spelling.Checker.Taught, std.sys.Clock.Test, std.sys.SystemFs
+        ui.WindowHost
+    } {
+        with_notes("A wrods here") { mut b =>
+            assert b.text("title") == "A wrods here|" && b.lines() == ""
+            b.click(TITLE, 150)
+            assert b.text("title") == "A [wrods] here|" && b.lines() == "2-7:15"
+            b.types(" wrods")
+            assert b.text("title") == "A [wrods] here wrods|"
+            std.sys.Clock.Test.advance(std.time.millis(1001))
+            b.step()
+            assert b.text("title") == "A [wrods] here [wrods]|" && b.lines() == "2-7:15 13-18:15"
+            b.types("s")
+            assert b.text("title") == "A [wrods] here wrodss|"
+            b.tell(ui.engine.EV_KEY, 127, 0)
+            assert b.text("title") == "A [wrods] here wrods|"
+            b.types(" ")
+            assert b.text("title") == "A [wrods] here [wrods] |" && b.program.desk.state.title == "A wrods here wrods "
+            // What the program puts there is another text, and nobody has written that.
+            b.program.send("wrods")
+            b.step()
+            assert b.text("title") == "wrods|" && b.lines() == ""
+        }?
+    }
+}
+
+test "nobody looks at passwords, at what can't be changed, and where the program doesn't want it" {
+    provide {
+        access.native.System, host.Clipboard.Brief, lines.Measure.Even, spelling.Checker.Taught, std.sys.Clock.Test, std.sys.SystemFs
+        ui.WindowHost
+    } {
+        with_notes("") { mut b =>
+            for (name, top) in [("secret", SECRET), ("quiet", QUIET), ("fixed", FIXED)] {
+                b.click(top, 100)
+                b.types("wrods ")
+                std.sys.Clock.Test.advance(std.time.millis(1001))
+                b.step()
+                assert b.text(name) == if name == "fixed" { "wrods|" } else { "wrods |" }
+            }
+            assert b.lines() == ""
+        }?
+    }
+}
+
+test "what was found stays in a long text, and goes from a short one" {
+    provide {
+        access.native.System, host.Clipboard.Brief, lines.Measure.Even, spelling.Checker.Taught, std.sys.Clock.Test, std.sys.SystemFs
+        ui.WindowHost
+    } {
+        with_notes("wrods") { mut b =>
+            b.click(TITLE, 100)
+            assert b.text("title") == "[wrods]|"
+            b.click(LONG, 100)
+            b.types("wrods ")
+            assert b.text("title") == "wrods|" && b.text("long") == "[wrods] |" && b.lines() == "0-5:35"
+            b.click(TITLE, 100)
+            assert b.text("title") == "[wrods]|" && b.text("long") == "[wrods] |" && b.lines() == "0-5:15 0-5:35"
+        }?
+    }
+}
+
+test "the button for menus selects the wrong word, and a correction can be undone" {
+    provide {
+        access.native.System, host.Clipboard.Brief, lines.Measure.Even, spelling.Checker.Taught, std.sys.Clock.Test, std.sys.SystemFs
+        ui.WindowHost
+    } {
+        with_notes("A wrods here") { mut b =>
+            b.tell(ui.engine.EV_DOWN, 35 * 16, 10 * 16, FOR_MENUS)
+            assert b.text("title") == "A |[wrods]| here" && b.program.screen.own_menu.take() == .Some((35.0, 10.0))
+            assert b.program.screen.wrong_word() == .Some("wrods")
+            assert b.program.screen.correct("words")
+            b.program.screen.let_go()
+            b.step()
+            assert b.text("title") == "A words| here" && b.program.desk.state.title == "A words here"
+            assert b.program.screen.wrong_word() is .None && !b.program.screen.correct("words")
+            b.program.edit(.Undo)
+            b.step()
+            assert b.text("title") == "A |[wrods]| here"
+            b.program.edit(.Redo)
+            b.step()
+            assert b.text("title") == "A words| here"
+            // Any other word is selected too, and there is a menu for it without corrections.
+            b.click(TITLE, 70, FOR_MENUS)
+            assert b.text("title") == "A words |here|" && b.program.screen.own_menu.take() == .Some((70.0, 10.0))
+            assert b.program.screen.wrong_word() is .None
+        }?
+    }
+}
+
+test "with Shift, the button for menus moves the end of what is selected, and there is no menu where nobody can write" {
+    provide {
+        access.native.System, host.Clipboard.Brief, lines.Measure.Even, spelling.Checker.Taught, std.sys.Clock.Test, std.sys.SystemFs
+        ui.WindowHost
+    } {
+        with_notes("A wrods here") { mut b =>
+            b.click(TITLE, 0)
+            b.click(TITLE, 32, FOR_MENUS | SHIFT)
+            assert b.text("title") == "|A [wr|ods] here" && b.program.screen.own_menu.take() == .Some((32.0, 10.0))
+            assert b.program.screen.wrong_word() is .None
+            b.click(FIXED, 10, FOR_MENUS)
+            assert b.program.screen.own_menu is .None
+        }?
+    }
+}

@@ -48,7 +48,10 @@ pub fn play(mut r: std.rand.Rng, steps: u64, given: str) needs { twins.Out } {
     twins.Out.step("measure")
     twins.Out.say("size", "\${given.len()}")
     if given == "?" { twins.Out.say("problem", "What?") }
+    if !is_app() { twins.Out.step("look around on the website") }
 }
+/// js: IS_APP
+fn is_app() -> bool { true }
 `);
 
 test('the same text passes, and a difference is shown with its seed', async () => {
@@ -71,4 +74,11 @@ test('the same text passes, and a difference is shown with its seed', async () =
     parts({ seed, steps: 0, given: '?' }),
     /something is wrong in step #1 measure\nproblem What\?$/
   );
+});
+
+test('a website plays alone, and only a problem counts', async () => {
+  const website = (given) => parts({ seed, steps: 1, given, isWebsite: true });
+  const said = await website('été');
+  assert.match(said, /\nsize 3\n#3 look around on the website\n$/);
+  await assert.rejects(website('?'), /wrong in step #2 measure\nproblem What/);
 });
