@@ -1,0 +1,141 @@
+namespace site
+
+const ASSETS: str = "https://downloads.gt.page/"
+const RELEASES: str = "https://github.com/generaltranslation/gt.page/releases/"
+const BUILT: str = "desktop/dist/downloads"
+
+/// The setting for each installer, and a browser that gets it.
+priv fn builds() -> Vec<(Installer, str, str)> {
+    [
+        (.Macos, "GT_PAGE_MACOS_DOWNLOAD_URL", MAC)
+        (.Windows, "GT_PAGE_WINDOWS_DOWNLOAD_URL", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
+        (.LinuxX64, "GT_PAGE_LINUX_X64_DOWNLOAD_URL", "Mozilla/5.0 (X11; Linux x86_64)")
+        (.LinuxArm64, "GT_PAGE_LINUX_ARM64_DOWNLOAD_URL", "X11; Linux aarch64")
+        (.LinuxX64Deb, "GT_PAGE_LINUX_X64_DEB_DOWNLOAD_URL", "Ubuntu; Linux x86_64")
+        (.LinuxArm64Deb, "GT_PAGE_LINUX_ARM64_DEB_DOWNLOAD_URL", "Debian; Linux arm64")
+    ]
+}
+priv fn asked(url: str, agent: str) -> Request { Request { url: url.clone(), headers: [("user-agent", agent.clone())] } }
+
+/// Where an answer that nobody may keep sends a browser, or its status.
+priv fn place(page: host.Page) -> str {
+    if value_of(page.headers, "cache-control") != "no-store" { return "kept" }
+    if page.status == 302 { value_of(page.headers, "location") } else { "${page.status}" }
+}
+priv fn value_of(headers: Vec<(str, str)>, name: str) -> str {
+    for (own, value) in headers { if own == name { return value.clone() } }
+    ""
+}
+/// The same for an answer that can be a file, which nobody sends here.
+priv fn place_of(move a: Answer) -> str needs { std.sys.Fs } {
+    match move a {
+        .Page { page } => place(page)
+        .File { file, .. } => { std.sys.Fs.close_quiet(move file); "a file" }
+    }
+}
+priv fn found(request: Request) -> str needs { std.sys.Env, std.sys.Fs } { place_of(answer_download(request, .Some(BUILT))) }
+
+test "explicit and automatic downloads go to the release of that installer" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        for (installer, name, agent) in builds() {
+            let release = "$ASSETS${installer.file()}"
+            std.sys.Env.Test.set(name, release)
+            std.test.assert_eq(agent, found(asked("https://gt.page/download", agent)), release.clone())
+            std.test.assert_eq(name, found(asked("https://gt.page${download_address(.Some(installer))}", MAC)), release)
+        }
+        assert(installers_there(.None) == INSTALLERS.to_vec())
+        for query in ["", "?platform=__proto__", "?platform=constructor", "?platform=../../app.exe", "?platform=other", "?platform="] {
+            std.test.assert_eq(query, found(Request { url: "https://gt.page/download$query" }), "/downloads")
+        }
+        std.sys.Env.Test.set("GT_PAGE_WINDOWS_DOWNLOAD_URL", "${ASSETS}wrong.zip")
+        std.sys.Env.Test.set("GT_PAGE_LINUX_X64_DOWNLOAD_URL", "${ASSETS}wrong.deb")
+        std.sys.Env.Test.set("GT_PAGE_LINUX_ARM64_DEB_DOWNLOAD_URL", "${ASSETS}wrong.AppImage")
+        assert(installers_there(.None) == [.Macos, .LinuxArm64, .LinuxX64Deb])
+    }
+}
+
+test "only our own releases count" {
+    let request = Request { url: "https://gt.page/download?platform=macos&url=https://example.org/other.dmg" }
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        for release in ["https://downloads.gt.page/GT-Page.dmg", "https://gt.page/apps/GT-Page.DMG", "${RELEASES}latest/download/app.dmg", "${RELEASES}download/v1.0/app.dmg"] {
+            std.sys.Env.Test.set("GT_PAGE_MACOS_DOWNLOAD_URL", release)
+            std.test.assert_eq(release, found(request), release.clone())
+        }
+        let others: Vec<str> = [
+            "", "/etc/passwd", "http://gt.page/app.dmg", "https://gt.page.example.org/app.dmg", "https://github.com/elsewhere/gt.page/releases/latest/download/app.dmg"
+            "https://name@downloads.gt.page/app.dmg", "https://gt.page:444/app.dmg", "https://gt.page/download", "https://gt.page/app.exe", "https://gt.page/app.zip"
+            "https://gt.page/app.dmg?next=other", "https://gt.page/app.dmg#other", "${RELEASES}download/app.dmg", "${RELEASES}latest/other/app.dmg", "${RELEASES}download//app.dmg"
+        ]
+        for release in others {
+            std.sys.Env.Test.set("GT_PAGE_MACOS_DOWNLOAD_URL", release)
+            std.test.assert_eq(release, found(request), "/downloads")
+        }
+    }
+}
+
+test "the app finds its updates beside the installers" {
+    provide { std.sys.Env.Test } {
+        std.test.assert_eq("nothing is set", place(answer_update("latest-mac.yml")), "404")
+        let release = "${RELEASES}download/desktop-1.2.3/"
+        std.sys.Env.Test.set("GT_PAGE_MACOS_DOWNLOAD_URL", "${release}GT-Page-macOS.dmg")
+        std.sys.Env.Test.set("GT_PAGE_WINDOWS_DOWNLOAD_URL", "${ASSETS}installer.exe")
+        std.sys.Env.Test.set("GT_PAGE_LINUX_X64_DEB_DOWNLOAD_URL", "${release}GT-Page-Linux-x64.deb")
+        std.sys.Env.Test.set("GT_PAGE_LINUX_ARM64_DOWNLOAD_URL", "${ASSETS}GT-Page-Linux-arm64.AppImage")
+        let places: Vec<(str, str)> = [
+            ("latest-mac.yml", "${release}latest-mac.yml"), ("GT-Page-macOS-universal.zip", "${release}GT-Page-macOS-universal.zip")
+            ("latest.yml", "${ASSETS}latest.yml"), ("GT-Page-Windows.exe", "${ASSETS}installer.exe")
+            ("latest-linux.yml", "${release}latest-linux.yml"), ("GT-Page-Linux-x64.deb", "${release}GT-Page-Linux-x64.deb")
+            ("latest-linux-arm64.yml", "${ASSETS}latest-linux-arm64.yml"), ("GT-Page-Linux-arm64.AppImage", "${ASSETS}GT-Page-Linux-arm64.AppImage")
+        ]
+        for (name, address) in places { std.test.assert_eq(name, place(answer_update(name)), address) }
+        std.sys.Env.Test.set("GT_PAGE_WINDOWS_DOWNLOAD_URL", "https://example.org/setup.exe")
+        for name in ["latest.yml", "GT-Page-Windows.exe", "GT-Page-Linux-x64.AppImage", "../latest-mac.yml", "GT-Page-macOS.dmg", "https://example.org/other.zip", "__proto__", ""] {
+            std.test.assert_eq(name, place(answer_update(name)), "404")
+        }
+    }
+}
+
+test "browsers on the same machine get what was built there, once it's complete" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        let mac = Request { url: "http://localhost:9463/download?platform=macos&file=other&url=https://example.org" }
+        let file = "$BUILT/GT-Page-macOS.dmg"
+        std.sys.Fs.make_dir_all(BUILT)?
+        std.sys.Fs.write("$file.partial", b"other".to_vec())?
+        std.test.assert_eq("half", found(mac), "/downloads")
+        std.sys.Fs.symlink("GT-Page-macOS.dmg.partial", file)?
+        std.test.assert_eq("a link", found(mac), "/downloads")
+        std.sys.Fs.remove(file)?
+        std.sys.Fs.write(file, [])?
+        std.test.assert_eq("empty", found(mac), "/downloads")
+        assert(installers_there(.Some(BUILT)).is_empty())
+        for installer in INSTALLERS {
+            std.sys.Fs.write("$BUILT/${installer.file()}", b"data".to_vec())?
+            let path = download_address(.Some(installer))
+            let here = Request { url: "http://localhost:9463$path" }
+            check_file(installer, answer_download(here, .Some(BUILT)))
+            check_head(answer_download(Request { method: .Head, ..here }, .Some(BUILT)))
+            std.test.assert_eq("another machine", found(Request { url: "https://gt.page$path" }), "/downloads")
+        }
+        assert(installers_there(.Some(BUILT)) == INSTALLERS.to_vec() && installers_there(.None).is_empty())
+        std.test.assert_eq("for someone else", found(Request { headers: [("x-forwarded-for", "203.0.113.1")], ..mac }), "/downloads")
+    }
+}
+priv fn check_file(installer: Installer, move a: Answer) needs { std.sys.Fs, std.test.Asserts } {
+    match move a {
+        .Page { page } => std.test.assert_eq("a page", page.status, 0)
+        .File { headers, file } => {
+            std.test.assert_eq("name", value_of(headers, "content-disposition"), "attachment; filename=\"${installer.file()}\"")
+            if installer == .Macos { std.test.assert_eq("type", value_of(headers, "content-type"), "application/x-apple-diskimage") }
+            let data = std.bytes.Bytes.new()
+            assert((std.sys.Fs.read_some(file, mut data) ?? 0) == 4)
+            std.sys.Fs.close_quiet(move file)
+        }
+    }
+}
+/// Without the file itself.
+priv fn check_head(move a: Answer) needs { std.sys.Fs, std.test.Asserts } {
+    match move a {
+        .Page { page } => std.test.assert_eq("size", value_of(page.headers, "content-length"), "4")
+        .File { file, .. } => { std.sys.Fs.close_quiet(move file); std.test.fail_msg("a file") }
+    }
+}
