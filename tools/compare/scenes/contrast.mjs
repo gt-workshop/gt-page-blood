@@ -83,7 +83,11 @@ export const scenes = [
   ...again('code', code, { light: ['colors of several languages'] }),
   ...again('components', components, {
     light: ['callouts of every kind', 'cards'],
-    dark: ['accordions open and close', 'within a line'],
+    dark: [
+      'accordions open and close',
+      'within a line',
+      'selected with the text around them',
+    ],
   }),
   ...again('custom rules', customRules, {
     light: ['several rules over the same words'],
