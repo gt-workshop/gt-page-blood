@@ -38,41 +38,76 @@ const selected = ({ doc, selection }) =>
 /** The nodes that a position is in, from a depth on. */
 const around = ($pos, from = 1) =>
   Array.from({ length: $pos.depth - from + 1 }, (_, i) => $pos.node(from + i));
+/** Whether what is selected goes from one block into another, or into a component in a line or out of it. */
+const isSpread = (step) => {
+  const { $from, $to } = selected(step);
+  return !$from.sameParent($to);
+};
+const isComponent = (node) => node?.type.name === 'mdx_span';
+const isCell = (node) => node.type.name === 'google_cell';
+const isBreak = (node) => node.type.name === 'hard_break';
 
 /**
- * Whether ours does on purpose what Chrome doesn't when a text takes the place of what is selected. With a node selected,
- * Chrome writes behind the text before it, and it drops the first of several blocks that is selected from its start if the
- * last one stands farther to the right. Of several cells in a table it empties each, and writes into the second one. Ours
- * does the same as for a letter that somebody types.
+ * Whether Chrome does something odd when a text takes the place of what is selected. Ours does the same as for a letter that
+ * somebody types. Nobody can see the place in a component that has no text, and Chrome can write next to it. It writes behind
+ * the text before a selected node. It can drop the first of several blocks if that is selected from its start. Of several
+ * cells in a table it empties each, and writes into the second one. What is written from a component in a line to something
+ * outside of it can go into a second component inside of the first. And when a text with marks starts a line and goes with
+ * only some of what follows, the next text comes behind the first one instead of taking its place.
  */
 function isOdd(step) {
   if (step.selection.type !== 'text') return true;
-  const { $from, $to } = selected(step);
-  if ($from.sameParent($to)) return false;
-  const shared = $from.sharedDepth($to.pos) + 1;
+  const { $from, $to, from, to } = selected(step);
+  const isInEmpty = (at) => isComponent(at.parent) && !at.parent.childCount;
+  if ([$from, $to].some(isInEmpty)) return true;
+  if (from === to) return false;
+  const [before, first, next] = [
+    $from.nodeBefore,
+    $from.nodeAfter,
+    $to.nodeAfter,
+  ];
+  if (isSpread(step)) {
+    const shared = $from.sharedDepth(to) + 1;
+    return (
+      !$from.parentOffset ||
+      [before, $from.parent, $to.parent].some(isComponent) ||
+      [$from, $to].some((at) => around(at, shared).some(isCell))
+    );
+  }
+  const isPart = to - from > first.nodeSize && next && !isBreak(next);
   return (
-    !$from.parentOffset ||
-    [$from, $to].some((at) =>
-      around(at, shared).some(({ type }) => type.name === 'google_cell')
-    )
+    isComponent(first) || (!before?.isText && first.marks.length > 0 && isPart)
   );
 }
 
 /**
- * Whether Chrome loses more than it should when a text takes the place of the last one, and that was all of a component or
- * of a code block: a given up text stays in the component, and one with a space is gone again from the code. It also takes
- * a whole table away if that has a row without any cell, which only chance makes.
+ * Whether what an input method writes now will be all that has its marks, at the start of a line or with several of them, or
+ * all that is in a block of code. Chrome puts a text with a space in anew instead of changing the letters that were there, and
+ * then it can go into the element of the text beside it, or get lost in code. ProseMirror draws it again, so the next one
+ * comes behind it. Ours always takes its place.
  */
-function isLost(step, last, { text }) {
-  if (!last.text) return false;
+function isAlone(step) {
+  const { from, to, $from } = selected(step);
+  const [parent, first] = [$from.parent, $from.nodeAfter];
+  if (parent.type.spec.code) return to - from >= parent.content.size;
+  const isWhole = !$from.textOffset && to - from >= first?.nodeSize;
+  const marks = step.marks ?? (isWhole ? first.marks : []);
+  return marks.length > ($from.nodeBefore?.isText ? 1 : 0);
+}
+/**
+ * Whether Chrome leaves something else than it should when somebody gives up an unfinished text. One that is all of a
+ * component stays in there. With one that is all of a cell the whole table can go, and with any in a table that has a row
+ * without a cell, which only chance makes.
+ */
+function isLeftWrong(step, last) {
   const { $from } = selected(step);
-  const { type, content } = $from.parent;
-  const isAll = content.size === last.text.length;
-  if (isAll && type.name === 'mdx_span' && !text) return true;
-  if (isAll && type.spec.code && /\s/.test(text)) return true;
+  const isAll = $from.parent.content.size === last.text.length;
   const hasEmptyRow = ({ type, content }) =>
     type.name === 'google_table' && content.content.some((r) => !r.childCount);
-  return !text && around($from).some(hasEmptyRow);
+  return (
+    (isAll && (isComponent($from.parent) || isCell($from.node(-1)))) ||
+    around($from).some(hasEmptyRow)
+  );
 }
 
 /**
@@ -80,14 +115,17 @@ function isLost(step, last, { text }) {
  * somebody gives up, which the original leaves partly there if a part of it is selected. When a text has changed, the cursor
  * is at its end, or a part is selected: ProseMirror thinks that Chrome is wrong about some other places and puts it at the
  * end, and so it does for the first text with marks that somebody has chosen for it. Ours goes where the input method says.
+ * A text that comes at once, such as an emoji from the list, never takes the place of several blocks. Chrome can lose what is
+ * left of the last one then, give it the size of a heading, or take lists apart, and ours does the same as otherwise.
  */
-function randomText(c, last, hasMarks) {
-  const done = c.is(last.text ? 0.35 : 0.1);
+function randomText(c, step, texts, last) {
+  const hasMarks = step.marks !== null;
+  const done = last.text ? c.is(0.35) : !isSpread(step) && c.is(0.1);
   const isSame = last.text && c.is(0.2);
   const isGivenUp = last.text && !done && !isSame && c.is(0.2);
-  if (isGivenUp && last.from === last.to)
+  if (isGivenUp && last.from === last.to && !isLeftWrong(step, last))
     return { text: '', from: 0, to: 0, done };
-  const text = isSame ? last.text : c.pick(TEXTS);
+  const text = isSame ? last.text : c.pick(texts);
   const edges = [...new Intl.Segmenter().segment(text)].map((s) => s.index);
   edges.push(text.length);
   let ends = c.is(0.6) ? [text.length] : [c.pick(edges), c.pick(edges)];
@@ -111,7 +149,7 @@ async function record(browser, script, own, hasTables) {
   await page.evaluate(() => globalThis.tests.simplify());
   const steps = [];
   const none = { text: '', from: 0, to: 0 };
-  let last = none;
+  let [last, texts] = [none, TEXTS];
   for (let i = 0; i < STEPS; i++) {
     const step = await page.evaluate(() => globalThis.tests.look());
     steps.push(step);
@@ -125,8 +163,9 @@ async function record(browser, script, own, hasTables) {
       step.key = keyOf(keyHere(key));
       await press(page, devtools, step.key);
     } else {
-      do step.composed = randomText(c, last, step.marks !== null);
-      while (isLost(step, last, step.composed));
+      if (!last.text)
+        texts = isAlone(step) ? TEXTS.filter((t) => !t.includes(' ')) : TEXTS;
+      step.composed = randomText(c, step, texts, last);
       await compose(devtools, step.composed);
       last = step.composed.done ? none : step.composed;
     }
