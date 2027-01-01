@@ -41,8 +41,11 @@ export function compile(computer: Computer, out: string) {
   const settings: NodeJS.ProcessEnv = {
     MACOSX_DEPLOYMENT_TARGET: LOWEST_MACOS,
   };
-  if (computer === 'linux-x64' || computer === 'linux-arm64')
+  if (computer === 'linux-x64' || computer === 'linux-arm64') {
     settings.BLOOD_CC = linuxCompiler(computer);
+    // Blood would pack addresses in a way that only newer systems can read.
+    settings.BLOOD_NO_RELR = '1';
+  }
   const packages = [
     join(root, 'scripts/alone.mjs'),
     process.env.ALONE ?? 'all',
