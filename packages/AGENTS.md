@@ -90,6 +90,7 @@ pub fn on(mut s: State, move msg: Msg, mut c: view.Commands<Msg, Job>) -> () { .
 - A struct is a plain object with names in camel case, an enum variant without values is its name as text, and one with values is `{ $: "Local", .. }`. An `Option` is the value or `undefined`, so it can't hold `null`.
 - Text offsets count UTF-16 units there and bytes natively. Never add a number you know for only one of them. Convert at the edge where a server or a file expects one of the two.
 - JavaScript belongs in a binding: a function whose whole body is `js.expr("..", pure: true)`. General ones are in `packages/js`, others in your `.web` package. `wait: true` waits for a promise and needs `std.tasks.Tasks`.
+- `js.later { => markdown.parse(text) }` loads what the block uses when it runs, so that a page starts with less code. Put everything in one that the first screen can do without, such as dialogs, connections and exports. Natively the block just runs.
 - A `/// js: CODE` line gives a function other code in fast builds. Keep those few: the Blood body stays the definition, and tests cover both.
 - For speed, look at what was printed. Don't `.clone()` structs or lists that also change, because their type then checks for sharing at every change. Read maps with `lookup` or `get_view`, and lists with `try_pop`, since `m.get(k) ?? x` catches an exception. A `mut` parameter that is a number or a `Copy` struct becomes an object. Use `u32` for bit masks.
 - A loop that runs on every keystroke shouldn't make objects or cut texts for each character.
