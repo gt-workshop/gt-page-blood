@@ -48,6 +48,16 @@ async function open(
   };
 }
 
+/** Whether a browser has drawn anything yet. WebKit needs `opening.css` for that while the program is on its way. */
+const isDrawn = (page: Page) =>
+  page
+    .waitForFunction(
+      () => performance.getEntriesByName('first-contentful-paint').length,
+      undefined,
+      { polling: 50, timeout: 10_000 }
+    )
+    .then(Boolean, () => false);
+
 /** The document in the library. */
 const row = (name: string) => `.library [data-file][aria-label^="${name}"]`;
 
@@ -454,6 +464,7 @@ test('only somebody new sees a page to write on before GT Page is there', () =>
       const isThere = Boolean(await page.$('.ProseMirror'));
       if (!isThere)
         assert.ok(await page.$('.opening[inert][aria-busy=true]'), about);
+      assert.ok(await isDrawn(page), `Nothing of the page shows: ${about}`);
       arrive();
       await page.waitForFunction(() => !document.querySelector('.opening'));
       assert.ok((await page.locator('.ProseMirror').count()) < 2, about);
