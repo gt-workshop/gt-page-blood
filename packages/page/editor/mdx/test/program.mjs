@@ -97,7 +97,7 @@ fn edited(now: doc.State, mut p: doc.Pool, e: Edit) -> Option<doc.Transaction> {
         }
         "tag" => {
             let given = read(e.content)
-            let kind = (try doc.Kind.from_json(given.get("type")?.as_str()?, given.get("attrs") ?? json.null())).ok()?
+            let kind = (try doc.Kind.from_json(given.get("type")?.as_str()?, given.value_at("attrs"))).ok()?
             let tr = now.tr()
             (try tr.set_node_markup(mut p, from, move kind)).ok()?
             tr.scroll_into_view = true

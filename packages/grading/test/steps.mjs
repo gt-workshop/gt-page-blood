@@ -3,7 +3,7 @@
 export const steps = `
 /// A step as the original writes it, for a document.
 fn step_in(v: json.Value, mut p: doc.Pool, d: doc.Node) -> doc.Step fails { json.Bad } {
-    let slice = p.slice_from_json(v.get("slice") ?? json.null()) ?? fail json.Bad { wanted: "a slice" }
+    let slice = p.slice_from_json(v.value_at("slice")) ?? fail json.Bad { wanted: "a slice" }
     let structure = json.optional<bool>(v, "structure")? ?? false
     let kind = json.field<str>(v, "stepType")?
     let from = place(v, "from", p, d)?
