@@ -32,7 +32,7 @@ For each moment that differs you get a few lines, the paths of both pictures and
 | `--random 50`                 | Plays that many [scenes that chance makes up](scenes/README.md#scenes-that-chance-makes-up)        |
 | `--on phone`                  | Plays [with a finger](scenes/README.md#with-a-finger-on-phones-and-tablets) on a phone or a tablet |
 
-The original doesn't change, so what it shows is kept in `~/.cache/gt-page/compare-original` and the next run only plays the new version. It's played again after a change of this tool, of the scene's file or of the original, and always before a difference is reported.
+The original hardly ever changes, so what it shows is kept in `~/.cache/gt-page/compare-original` and the next run only plays the new version. It's played again after a change of this tool, of the scene's file or of the original, and always before a difference is reported.
 
 `node apps/web/build.ts page && node apps/web/serve.ts page --port 9471` and `--new http://localhost:9471` compare a build of your own, which doesn't change while you look at it.
 

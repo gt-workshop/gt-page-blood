@@ -8,9 +8,7 @@ pub struct File { pub family: u16, pub is_italic: bool = false, pub path: str }
 
 /// Gives the letters of these files. A family without slanted letters has its upright ones for both.
 pub layer Fonts(files: Vec<File>): lines.Measure needs { CoreText } {
-    let desk: std.sync.Mutex<Desk> = std.sync.Mutex.new(Desk {
-        files: [Opened { family: f.family, is_italic: f.is_italic, path: f.path.clone() } for f in files]
-    })
+    let desk: std.sync.Mutex<Desk> = desk_with(files)
     fn widths(
         text: str, look: lines.Look, scale: f64, is_right_to_left: bool, mut steps: Vec<i32>, mut others: Vec<lines.Other>
         joins: lines.Joins
@@ -99,6 +97,11 @@ struct Kind {
     font: lines.Font, size: f64, points: f64, is_tabular: bool, ligatures: bool, kerning: bool, forms: u32
 }
 
+priv fn desk_with(files: Vec<File>) -> std.sync.Mutex<Desk> {
+    let known = [Opened { family: f.family, is_italic: f.is_italic, path: f.path.clone() } for f in files]
+    std.sync.Mutex.new(Desk { files: known })
+}
+
 priv fn Desk.metrics(mut d: Desk, look: lines.Look, scale: f64) -> lines.Metrics needs { CoreText } {
     if look.size <= 0.0 {
         return lines.Metrics { ascent: 0.0, descent: 0.0, x_height: 0.0, cap_height: 0.0, underline: 0.0, thickness: 0.0 }
@@ -151,14 +154,21 @@ fn Face.new(handle: u64, kind: Option<Kind>) -> Face needs { CoreText } {
     let s: Vec<f64> = Vec.filled(13, 0.0)
     CoreText.sizes(handle, mut s)
     Face {
-        kind, handle, name: name_of(handle), metrics: metrics_of(s), missing: (s[7] * 65536.0).to_i32(), tracking: s[9].to_i32()
+        kind, handle, name: name_of(handle), metrics: metrics_of(s, kind), missing: (s[7] * 65536.0).to_i32(), tracking: s[9].to_i32()
         is_plain: s[10] != 0.0, looks_around: s[11] == 0.0
     }
 }
 /// What a font says about itself, rounded as Blink does it in `font_metrics.cc`.
-priv fn metrics_of(s: Vec<f64>) -> lines.Metrics {
+priv fn metrics_of(s: Vec<f64>, kind: Option<Kind>) -> lines.Metrics {
     let (ascent, descent) = (s[0], s[1])
-    if ascent >= 3.0 && ascent + descent >= 2.0 {
+    if kind is .Some(k) && k.font.family == lines.SYSTEM {
+        // Chromium's own windows have room for the whole of each letter, in points: see `platform_font_skia.cc`.
+        let scale = k.size / k.points
+        let over = std.f64.ceil(ascent / scale)
+        let under = if std.os.target() is .Windows { std.f64.ceil((ascent + descent) / scale) - over } else { std.f64.ceil(descent / scale) }
+        ascent = over * scale
+        descent = under * scale
+    } else if ascent >= 3.0 && ascent + descent >= 2.0 {
         ascent = std.f64.round(ascent)
         descent = std.f64.round(descent)
     }

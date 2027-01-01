@@ -5,7 +5,8 @@ Use the Node.js and pnpm versions pinned in the root and run `pnpm install --fro
 ## The product and the original
 
 - **The product** is what people get: [the websites](apps/web/README.md) in `apps/web`, [gt-grader](npm/grader/README.md) and its packages in `npm`, and [the app for computers](apps/native/README.md) in `apps/native`. Its code is in `packages`, in Blood.
-- **The original** in TypeScript is in `apps/page`, `apps/docs` and `apps/desktop`. Our tests and [tools/compare](tools/compare/README.md) read it to find out what is right, so don't change, move or delete anything there. A feature or a fix belongs in the product. The commands of the original start with `original:`, such as `pnpm original:preview`.
+- **The original** in TypeScript is in `apps/page`, `apps/docs` and `apps/desktop`. Our tests and [tools/compare](tools/compare/README.md) read it to find out what is right, so don't change, move or delete anything there yourself. A feature or a fix belongs in the product. The commands of the original start with `original:`, such as `pnpm original:preview`.
+- **When the original changes** in its own repository, that comes here with a merge, and the product has to follow: see [how](packages/ORIGINAL.md#when-the-original-changes).
 - `apps/web` still takes the guides, stylesheets, fonts and pictures from the original.
 
 For the grader, core engine or English packages, read [the grading instructions](npm/grader/AGENTS.md). Grader-relative paths start at `npm/grader`. All four npm packages must run without the editor, workspace links or external runtime dependencies.
@@ -38,7 +39,7 @@ The same parts run [in GitHub's workflows](.github/workflows/check.yml), side by
 
 ## Blood
 
-[Blood](https://blood-lang.org) is pinned in `workspace.blood`. Install it with `curl -fsSL https://blood-lang.org/install.sh | sh`. Before you write Blood, read [the guide to our packages](packages/AGENTS.md), which says what each one holds, how the app fits together and how to work on it, and [Blood in short](packages/BLOOD.md).
+[Blood](https://blood-lang.org) is pinned in `workspace.blood`. Install that version with `curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.28`. A newer one refuses to work here. Before you write Blood, read [the guide to our packages](packages/AGENTS.md), which says what each one holds, how the app fits together and how to work on it, and [Blood in short](packages/BLOOD.md).
 
 - **One source of truth.** Logic is written once in Blood. Native apps link it, and [our compiler](tools/bloodjs/README.md) turns the same code into JavaScript for npm and the web.
 - **Layout.** `packages/` holds all Blood code, with what only JavaScript needs in `packages/js` and `packages/npm`. `npm/` holds what we publish to npm: the package files, tests, and a thin `src/` for the few types Blood can't express. `tools/` holds our own tools.

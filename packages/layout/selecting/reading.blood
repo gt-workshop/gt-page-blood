@@ -1,0 +1,166 @@
+/// What a screen says, paragraph by paragraph, for somebody who goes through it with the keys.
+namespace layout
+
+/// Reads a screen, or only what is in one of its elements.
+@derive(Copy)
+pub struct Reader {
+    pub plan: view Plan
+    pub looks: view styles.Page
+    pub scene: view styles.Scene
+    pub tree: view view.Tree
+    /// The element, or [[view.NOWHERE]] for all of the screen.
+    pub within: u32
+}
+/// A paragraph as one text. What a label in its lines says is a part of it, and a picture or a control is one character.
+pub struct Reading {
+    pub text: str = ""
+    phrases: Vec<Phrase> = []
+    /// The box that it was read from.
+    box: u32
+}
+/// What one node says in a paragraph.
+@derive(Copy)
+priv struct Phrase {
+    node: u32
+    /// From where to where it goes in the paragraph.
+    from: u64 = 0
+    to: u64 = 0
+    /// Where it stands in the lines of the paragraph. All that is in a label is where the label is.
+    place: u64
+    /// The box with the lines that it is in itself, and where it is there as it was written and as it is shown. A picture or a
+    /// control is in none.
+    box: u32 = view.NOWHERE
+    run: Run
+    shown: u64 = 0
+}
+/// Stands for a picture or a control.
+priv const PICTURE: str = "\u{fffc}"
+
+/// The paragraph that a place is in, and how far into it that is. Nobody gets into what can't be selected, or between two
+/// blocks. What comes after that counts for it.
+pub fn Reader.around(r: Reader, spot: Spot) -> Option<(Reading, u64)> {
+    let own = if r.plan.lines_of(spot.node) is .Some((i, _)) { i } else { r.plan.box_of(spot.node) }
+    if own == view.NOWHERE { return .None }
+    let one = r.first_from(r.plan.paragraph_around(own))?
+    for p in one.phrases {
+        if p.node < spot.node { continue }
+        if p.node > spot.node { return .Some((one, p.from)) }
+        let far = if r.lines_in(p.box) is .Some(l) { l.shown_before(p.run.from + spot.at) - p.shown } else { spot.at * (p.to - p.from) }
+        let at = std.num.min(p.from + far, std.num.min(p.to, one.text.len()))
+        return .Some((move one, at))
+    }
+    let end = one.text.len()
+    .Some((move one, end))
+}
+/// The place on the screen for one that is so far into a paragraph. Between two nodes it is at the end of the first, unless
+/// the second is in the next line.
+pub fn Reader.spot(r: Reader, one: Reading, at: u64) -> Spot {
+    let is_below = at > 0 && one.text.byte(at - 1) == '\n' || one.phrases.any({ p => p.from == at && r.starts_line(one, p) })
+    r.spot_in(one.phrases.find({ p => at < p.to || at == p.to && !is_below }) ?? one.phrases[one.phrases.len() - 1], at)
+}
+/// Whether something is the first thing that is shown in a line of its paragraph.
+priv fn Reader.starts_line(r: Reader, one: Reading, p: Phrase) -> bool {
+    let l = r.lines_in(one.box) ?? return false
+    let at = l.shown_before(p.place)
+    l.lines.any({ line => l.shown_before(line.from) == at })
+}
+/// The same for one of its nodes.
+fn Reader.spot_in(r: Reader, p: Phrase, at: u64) -> Spot {
+    let is_start = at <= p.from
+    let l = r.lines_in(p.box) ?? return Spot { node: p.node, at: if is_start { 0 } else { 1 } }
+    let place = l.place_of(p.shown + std.num.clamp(at, p.from, p.to) - p.from, !is_start)
+    Spot { node: p.node, at: std.num.clamp(place, p.run.from, p.run.to) - p.run.from }
+}
+/// The same place as every other one that looks the same.
+pub fn Reader.settled(r: Reader, spot: Spot) -> Spot {
+    let (one, at) = r.around(spot) ?? return spot
+    Spot { side: spot.side, ..r.spot(one, at) }
+}
+
+/// The paragraph after another one, or the one before it.
+pub fn Reader.beside(r: Reader, one: Reading, is_back: bool) -> Option<Reading> {
+    if !is_back { return r.first_from(r.plan.boxes[one.box.to_u64()].end) }
+    let (first, _) = r.boxes()
+    let i = one.box
+    while i > first {
+        i = r.plan.paragraph_around(i - 1)
+        if !r.is_paragraph(i) { continue }
+        let found = r.read(i)
+        if !found.phrases.is_empty() { return .Some(move found) }
+    }
+    .None
+}
+/// The first paragraph from a box on that says something.
+priv fn Reader.first_from(r: Reader, i: u32) -> Option<Reading> {
+    let (at, (_, end)) = (i, r.boxes())
+    while at < end {
+        if r.is_paragraph(at) {
+            let found = r.read(at)
+            if !found.phrases.is_empty() { return .Some(move found) }
+            at = r.plan.boxes[at.to_u64()].end
+        } else { at += 1 }
+    }
+    .None
+}
+/// From where to where its boxes go.
+priv fn Reader.boxes(r: Reader) -> (u32, u32) {
+    let i = if r.within == view.NOWHERE { view.NOWHERE } else { r.plan.box_of(r.within) }
+    if i == view.NOWHERE { (0, r.plan.boxes.len().to_u32()) } else { (i, r.plan.boxes[i.to_u64()].end) }
+}
+priv fn Reader.is_paragraph(r: Reader, i: u32) -> bool { r.plan.text_in(i) is .Some(_) || r.plan.is_letter(r.tree, i) }
+fn Reader.lines_in(r: Reader, box: u32) -> Option<view lines.Layout> {
+    if box == view.NOWHERE { .None } else { .Some((r.plan.text_in(box)?).lines) }
+}
+/// The paragraph that a box is a part of: the outermost one around it that has lines, or else the box itself.
+priv fn Plan.paragraph_around(p: Plan, i: u32) -> u32 {
+    let (out, at) = (i, i)
+    while at != view.NOWHERE {
+        if p.text_in(at) is .Some(_) { out = at }
+        at = p.boxes[at.to_u64()].up
+    }
+    out
+}
+
+priv fn Reader.read(r: Reader, i: u32) -> Reading {
+    let out = Reading { box: i }
+    r.take(mut out, i, .None)
+    // Nobody gets behind a line break at the end.
+    if out.text.ends_with("\n") { out.text = out.text[..out.text.len() - 1].clone() }
+    move out
+}
+/// Adds what a box says. One in the lines of the paragraph stands at a place there.
+priv fn Reader.take(r: Reader, mut out: Reading, i: u32, place: Option<u64>) {
+    let .Some(text) = r.plan.text_in(i) else {
+        let node = r.plan.boxes[i.to_u64()].node
+        if !r.plan.is_letter(r.tree, i) { for one in r.plan.inside(i) { r.take(mut out, one, place) } } else if r.can_reach(node) {
+            out.add(Phrase { node, place: place ?? 0, run: Run { node, from: 0, to: 1 } }, PICTURE)
+        }
+        return
+    }
+    for (at, one) in text.members() {
+        match one {
+            .Stands(box) => r.take(mut out, box, .Some(place ?? at))
+            .Says(run) => if text.says(r.tree, run) && r.can_reach(run.node) {
+                let p = Phrase { node: run.node, place: place ?? at, box: i, run, shown: text.lines.shown_before(run.from) }
+                out.add(p, text.lines.text_between(run.from, run.to))
+            }
+        }
+    }
+}
+priv fn Reading.add(mut one: Reading, p: Phrase, text: str) {
+    let from = one.text.len()
+    one.text.push(text)
+    one.phrases.push(Phrase { from, to: one.text.len(), ..p })
+}
+priv fn Reader.can_reach(r: Reader, node: u32) -> bool { can_select(r.looks, r.scene, r.tree, node) }
+
+/// What stands in the lines of a text: what a node says, or a box.
+@derive(Copy)
+priv enum Member { Says(Run), Stands(u32) }
+/// All of that with its place there, in the order in which people read it.
+priv fn Text.members(t: Text) -> Vec<(u64, Member)> {
+    let out: Vec<(u64, Member)> = [(r.from, Member.Says(r)) for r in t.runs]
+    for p in t.lines.pieces { if p.kind is .Box { out.push((p.from, Member.Stands(t.boxes[p.box.to_u64()].box))) } }
+    out.sort_by { a, b => a.0.cmp(b.0) }
+    move out
+}

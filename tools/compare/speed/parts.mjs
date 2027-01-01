@@ -14,6 +14,17 @@ const PAUSE = 60;
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/** Goes on for a while, in which a long document gets what nobody sees yet, and notes when that is over. */
+async function rest(page) {
+  await sleep(3000);
+  await page.evaluate(() => performance.mark('rest ends'));
+}
+/** The work after a mark until then. */
+function workAfter(trace, mark) {
+  const { main, longest } = trace.work(mark, 'rest ends');
+  return { 'work after it': main, 'longest block after it': longest };
+}
+
 /** Helps in the page, before anything else runs. */
 function helper() {
   /** Looks once in every frame until something is there, and marks the moment at which that frame has been drawn. */
@@ -167,9 +178,13 @@ async function laterVisit({ front, openProfile, device }, documents) {
   await sleep(500);
   front.sent.length = 0;
   front.line = device && new Line(device.line);
-  const { trace } = await record(context.browser(), () => visit(page, front));
+  const { trace } = await record(context.browser(), async () => {
+    await visit(page, front);
+    await rest(page);
+  });
   front.line = undefined;
   const numbers = await visited(page, trace);
+  Object.assign(numbers, workAfter(trace, 'first letter'));
   numbers.requests = front.sent.length;
   await context.close();
   return numbers;
@@ -234,8 +249,7 @@ async function typing({ browser, front, device }, words) {
     }
     await page.evaluate(() => performance.mark('typing ends'));
     // The checks run once somebody stops.
-    await sleep(3000);
-    await page.evaluate(() => performance.mark('rest ends'));
+    await rest(page);
   });
   const { keys, text } = await page.evaluate(() => ({
     keys: window.__keys,
@@ -259,10 +273,10 @@ async function typing({ browser, front, device }, words) {
   };
 }
 
-async function opening({ browser, front }) {
+async function opening({ browser, front }, words) {
   const { context, page } = await open(
     { browser, front },
-    library(...few().slice(0, 1), story('A long story', LONG))
+    library(...few().slice(0, 1), story('A long story', words))
   );
   await page.goto(front.url);
   await isChecked(page, 'ready');
@@ -274,7 +288,7 @@ async function opening({ browser, front }) {
   await row.hover();
   await sleep(500);
   const { trace } = await record(browser, async () => {
-    await page.evaluate(() => {
+    await page.evaluate((words) => {
       const shown = () =>
         document.querySelector('.ProseMirror')?.firstElementChild
           ?.textContent === 'A long story';
@@ -283,15 +297,16 @@ async function opening({ browser, front }) {
         once: true,
       });
       window.__shown = window.__until('shown', shown);
+      const counted = () =>
+        document.querySelector('.word-count')?.textContent.replaceAll(',', '');
       window.__checked = window.__until(
         'checked',
-        () =>
-          shown() &&
-          /^1\d\d,/.test(document.querySelector('.word-count')?.textContent)
+        () => shown() && Number.parseInt(counted()) > words * 0.9
       );
-    });
+    }, words);
     await row.click();
     await page.evaluate(() => window.__checked);
+    await rest(page);
   });
   await context.close();
   const { main, longest, workers } = trace.work('click', 'checked');
@@ -301,6 +316,7 @@ async function opening({ browser, front }) {
     'work until then': main,
     'longest block until then': longest,
     'work in the background until then': workers,
+    ...workAfter(trace, 'checked'),
   };
 }
 
@@ -327,6 +343,10 @@ const typingIn = (words) => ({
   name: `typing in ${words.toLocaleString('en-US')} words`,
   measure: (side) => typing(side, words),
 });
+const openingOf = (words) => ({
+  name: `opening ${words.toLocaleString('en-US')} words`,
+  measure: (side) => opening(side, words),
+});
 const long = () => library(story('A long story', LONG));
 export const PARTS = [
   { name: 'first visit', measure: (side) => firstVisit(side) },
@@ -339,8 +359,8 @@ export const PARTS = [
     name: 'later visit with 100,000 words',
     measure: (side) => laterVisit(side, long()),
   },
-  ...[500, 10_000, LONG].map(typingIn),
-  { name: 'opening 100,000 words', measure: opening },
+  ...[500, 10_000, 50_000, LONG].map(typingIn),
+  ...[10_000, 50_000, LONG].map(openingOf),
   {
     name: 'memory',
     measure: async (side) => ({
