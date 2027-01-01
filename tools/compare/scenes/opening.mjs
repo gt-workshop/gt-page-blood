@@ -39,12 +39,30 @@ export const scenes = [
   },
   {
     name: 'before the program is there',
+    stored: { documents: few() },
     holds: ['scripts'],
     opening: 0,
     async play({ release, capture }) {
       await capture('as the server sends it');
       await release('scripts');
       await capture('started');
+    },
+  },
+  {
+    name: 'before the program is there, for the first time',
+    differs:
+      'Somebody new can write before the program of the new version is there. The original shows its frame alone until then, and every key is lost.',
+    holds: ['scripts'],
+    opening: 0,
+    async play({ type, press, release, capture }) {
+      await capture('a page to write on');
+      await type('We walk to the lake.\nThe sun is low');
+      await capture('with some words');
+      await release('scripts');
+      await capture('started');
+      await type(', and the water is cold.');
+      await press('Mod+z');
+      await capture('goes on');
     },
   },
   {

@@ -1,0 +1,76 @@
+// What scenes find again and again, and how the tool tells it from something new.
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { known } from '../known.mjs';
+
+const picture = '  picture       9 pixels differ, from 1, 2 to 3, 4';
+
+test('what chance finds again and again is known, and nothing else', () => {
+  const bar = (sign, top) =>
+    `    ${sign} section.linkbar … style="left: 365.14px; top: ${top}px;"`;
+  const scroll = (sign, top) =>
+    `    ${sign} div.scroll-page (scrolled)="0, ${top}"`;
+  const isKnown = (steps, ...said) =>
+    Boolean(known({ steps: steps.map((name) => ({ name })) }, [{ said }]));
+
+  const jumped = [picture, '  page  in div.app', scroll('-', 0)];
+  assert.ok(isKnown(['a note', 'anything'], ...jumped, scroll('+', 153)));
+  assert.ok(!isKnown(['anything'], ...jumped, scroll('+', 153)));
+  assert.ok(!isKnown(['a note'], ...jumped, '    + p "Another text"'));
+  assert.ok(!isKnown(['a note'], picture));
+
+  assert.ok(isKnown(['type "a"'], picture, bar('-', 412.3), bar('+', 413.07)));
+  assert.ok(!isKnown(['type "a"'], bar('-', 412.3), bar('+', 413.4)));
+  assert.ok(!isKnown(['type "a"'], bar('-', 412.3)));
+});
+
+const on = (system) => ({ device: { system } });
+
+test('a note that looks touched in the original is known, if nothing else differs', () => {
+  const moment = (parts, ...said) => ({ parts, said: [picture, ...said] });
+  const next = [
+    '  - section.writing-notes > article.gt-passive.note',
+    '  + main > section.writing-notes',
+  ];
+  const isKnown = (scene, ...moments) => Boolean(known(scene, moments));
+  const highlighted = moment(['picture', 'pointed'], ...next);
+  assert.ok(isKnown(on('iphone'), highlighted));
+  assert.ok(isKnown(on('iphone'), highlighted, highlighted));
+  assert.ok(!isKnown({}, highlighted));
+  assert.ok(!isKnown(on('iphone'), moment(['page', 'pointed'], ...next)));
+  assert.ok(!isKnown(on('iphone'), moment(['picture', 'pointed'], next[1])));
+  // One moment that nobody knows is enough to report a scene.
+  assert.ok(!isKnown(on('iphone'), highlighted, moment(['picture'])));
+});
+
+test('the font size during the first word is known with Android’s keyboard', () => {
+  const field = (sign, more) =>
+    `  ${sign} input aria-label="Font size" autocomplete="off"${more} role="combobox"`;
+  const said = [
+    picture,
+    '  - button … disabled',
+    '  + button … (nothing)',
+    field('-', ' disabled'),
+    field('+', ''),
+    '  + StaticText "12"',
+    '  + … 1 more lines',
+  ];
+  const isKnown = (scene, ...lines) =>
+    Boolean(known(scene, [{ parts: ['picture', 'page'], said: lines }]));
+  assert.ok(isKnown(on('android'), ...said));
+  assert.ok(!isKnown(on('iphone'), ...said));
+  assert.ok(!isKnown(on('android'), ...said, '  + p "Another text"'));
+  assert.ok(!isKnown(on('android'), field('-', ''), field('+', ' disabled')));
+});
+
+test('an error of the original with Android’s keyboard is known, and one of ours isn’t', () => {
+  const error = (sign) =>
+    `  ${sign} uncaught: Failed to execute 'collapse' on 'Selection': The offset 5 is larger than the node's length (2).`;
+  const isKnown = (...said) =>
+    Boolean(known(on('android'), [{ parts: ['messages'], said }]));
+  assert.ok(isKnown('  messages', error('-')));
+  assert.ok(!isKnown('  messages', error('+')));
+  assert.ok(!isKnown('  messages', error('-'), '  - uncaught: another one'));
+  // A version that stopped has no lines with a sign.
+  assert.ok(!isKnown('The new version stopped: no button'));
+});

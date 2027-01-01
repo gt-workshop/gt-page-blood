@@ -73,6 +73,62 @@ test "letters stand on their baseline, and a scaled text does too" {
     }
 }
 
+test "what is smaller for a moment is the picture of it at rest, made smaller" {
+    // See scaled.patch in tools/ui/README.md.
+    if std.os.target() is .Windows { return std.test.skip("Only Microsoft's compiler can change how letters are drawn there") }
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let change = paint.Change { scale: 0.93, x: 7.3, y: 4.1 }
+        let now = shown { mut c => c.change(change.clone()) { mut c => paint_some(mut c) } }
+        let (.Some(rest), .Some(now)) = (shown { mut c => paint_some(mut c) }, move now) else { return std.test.skip("There are no windows here") }
+        let most: f64 = 0.0
+        for y in 0u32..200 { for x in 0u32..200 {
+            let (from_x, from_y) = ((x.to_f64() + 0.5 - 2.0 * change.x) / change.scale, (y.to_f64() + 0.5 - 2.0 * change.y) / change.scale)
+            let goal = light_between(rest, from_x - 0.5, from_y - 0.5)
+            most = std.num.max(most, std.f64.abs((now.color(x, y) & 0xff).to_f64() - goal))
+        } }
+        assert most <= 3.0
+    }
+}
+/// Letters that aren't on whole pixels at rest, and a circle.
+priv fn paint_some(mut c: paint.Canvas) {
+    let font = c.fonts.number(paint.Font { family: "Katagami Text", weight: 500 })
+    c.text("Copy as MDX", 10.3, 30.25, 80.0, font, 14.0, color(BLACK))
+    c.text("italic", 10.55, 50.5, 40.0, font, 11.0, color(BLACK))
+    let circle = c.pictures.drawing(paint.Drawing { grid: "0 0 16 16", with: " fill=\"currentColor\"", shapes: "<path d=\"M2 8a6 6 0 1 0 12 0a6 6 0 1 0 -12 0z\"/>" })
+    c.add(.Picture(paint.Picture { at: paint.rect(10.25, 60.0, 16.0, 16.0), picture: circle, color: color(BLACK), fit: .Inside }))
+}
+/// How light it is between four pixels of a picture, as the middle of each has its color. Everything around it is white.
+priv fn light_between(p: paint.Pixels, x: f64, y: f64) -> f64 {
+    let (left, top) = (std.f64.floor(x), std.f64.floor(y))
+    let (right, down) = (x - left, y - top)
+    (light_of(p, left, top) * (1.0 - right) + light_of(p, left + 1.0, top) * right) * (1.0 - down)
+        + (light_of(p, left, top + 1.0) * (1.0 - right) + light_of(p, left + 1.0, top + 1.0) * right) * down
+}
+priv fn light_of(p: paint.Pixels, x: f64, y: f64) -> f64 {
+    if x < 0.0 || y < 0.0 || x >= p.width.to_f64() || y >= p.height.to_f64() { return 255.0 }
+    (p.color(x.to_u32(), y.to_u32()) & 0xff).to_f64()
+}
+test "letters stand on whole pixels while something moves them by less, and boxes don't" {
+    provide { ui.WindowHost, std.sys.SystemFs } {
+        let seen = shown { mut c =>
+            let font = c.fonts.number(paint.Font { family: "Katagami Text", weight: 500 })
+            // There are two pixels to a point, so these are half a pixel, less than that either way, and more than one.
+            let moves: [(f64, f64); 5] = [(5.0, 0.0), (25.0, 0.25), (45.0, 0.2), (65.0, -0.2), (85.0, 0.7)]
+            for (x, by) in moves {
+                c.change(paint.moved(0.0, by)) { mut c =>
+                    c.text("H", x, 30.0, 14.0, font, 16.0, color(BLACK))
+                    c.fill(paint.rect(x, 50.0, 10.0, 10.0), color(BLUE), 2.0)
+                }
+            }
+        }
+        let .Some(p) = move seen else { return std.test.skip("There are no windows here") }
+        let lowest: Vec<u32> = [rows(p, 0, 90, x, x + 30).1 for x in [10u32, 50, 90, 130, 170]]
+        assert lowest == [60, 61, 60, 60, 61]
+        // A box that is half a pixel lower has half of its color there.
+        assert p.color(20, 99) == WHITE && p.color(20, 100) == BLUE && p.color(60, 100) != BLUE && p.color(60, 100) != WHITE
+    }
+}
+
 test "a border is along the inside of its box, and a corner is round" {
     provide { ui.WindowHost, std.sys.SystemFs } {
         let seen = shown { mut c =>
@@ -246,6 +302,13 @@ test "a picture that keeps its pixels has them as squares" {
     assert reds == [1, 1, 1, 2, 2, 1, 1, 1, 2, 2, 3, 3, 3, 4, 4]
 }
 
+test "a pixel that is exactly between two has the one that Chrome has there" {
+    // These are sizes of the picture in the dialog that makes shortcuts, which is 344 pixels high.
+    assert middles(686, 344)[171] == 85 && middles(686, 344)[514] == 257 && middles(611, 344)[305] == 171
+    assert middles(691, 344)[345] == 172
+    assert middles(3, 1) == [0, 0, 0] && middles(1, 3) == [1]
+}
+
 priv fn red(picture: u32, x: f64, y: f64) -> paint.Picture {
     paint.Picture { at: paint.rect(x, y, 20.0, 20.0), picture, color: color(RED) }
 }
@@ -258,15 +321,15 @@ priv fn holds(p: paint.Pixels, left: u32, right: u32, top: u32, bottom: u32, rgb
     for y in top..bottom { for x in left..right { if p.color(x, y) == rgb { return true } } }
     false
 }
-priv fn is_dark(p: paint.Pixels, y: u32) -> bool {
-    for x in 0u32..p.width { if p.color(x, y) & 0xff < 0x80 { return true } }
+priv fn is_dark(p: paint.Pixels, y: u32, left: u32, right: u32) -> bool {
+    for x in left..right { if p.color(x, y) & 0xff < 0x80 { return true } }
     false
 }
-/// The first row between these that isn't white everywhere, and the one after the last.
-priv fn rows(p: paint.Pixels, from: u32, to: u32) -> (u32, u32) {
+/// The first row between these that isn't white everywhere, and the one after the last. Only some columns can count.
+priv fn rows(p: paint.Pixels, from: u32, to: u32, left: u32 = 0, right: u32 = 200) -> (u32, u32) {
     let (first, last) = (to, from)
     for y in from..to {
-        if !is_dark(p, y) { continue }
+        if !is_dark(p, y, left, right) { continue }
         first = std.num.min(first, y)
         last = y + 1
     }
@@ -294,6 +357,14 @@ test "a picture that is cut off has all of its pixels on those of the screen" {
     assert at == paint.rect(749.5, 252.0, 219.5, 296.0)
     // All of it would be 343 points high.
     assert part == paint.rect(0.0, 0.0, 1.0, 296.0 / 343.0)
+}
+
+test "a picture in the middle of its place is as large as the pixels there, and where the middle really is" {
+    // The logo in the top bar, where the system makes everything larger by a quarter.
+    let p = paint.Picture { at: paint.rect(21.0, 16.1, 25.0, 25.0), picture: 0, fit: .Inside }
+    let (at, _) = fitted(p, 207.4, 207.4, 1.25)
+    assert at.x == 26.0 / 1.25 && at.y == 20.0 / 1.25
+    assert paint.snap(at.right(), 1.25) == 57.0 / 1.25 && paint.snap(at.bottom(), 1.25) == 51.0 / 1.25
 }
 
 test "a drawing has the colors that it says for the light and for the dark" {

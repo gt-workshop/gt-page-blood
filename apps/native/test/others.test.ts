@@ -16,8 +16,10 @@ import { test, type TestContext } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import type { Configuration } from 'electron-builder';
 import { LINUX_PROGRAM } from '../build/about.ts';
+import { fetchAll } from '../build/downloads.ts';
+import { licensesIn } from '../build/driver.ts';
 import { app as native } from '../build/folders.ts';
-import { fetchAll, packagesIn } from '../build/linux.ts';
+import { packagesIn } from '../build/linux.ts';
 import { buildOtherInstallers } from '../build/other-installers.ts';
 import type { Computer } from '../build/program.ts';
 
@@ -52,11 +54,11 @@ async function configFor(t: TestContext, computer: Computer, files: string[]) {
     assert.equal(options.projectDir, native);
     told = options.config as Configuration;
     for (const file of files)
-      writeFileSync(join(told.directories!.output!, file), file);
+      writeFileSync(join(told.directories!.output!, file), 'version: 1.1.0\n');
     return [];
   });
   assert.deepEqual(readdirSync(output).sort(), files.toSorted());
-  return told;
+  return { ...told, list: readFileSync(join(output, files.at(-1)!), 'utf8') };
 }
 
 test('an installed Electron app finds the installers under its names', async (t) => {
@@ -67,6 +69,14 @@ test('an installed Electron app finds the installers under its names', async (t)
     assert.deepEqual(config.extraMetadata, { name: 'gt-page-desktop' });
     const { icon } = (computer === 'win32-x64' ? config.win : config.linux)!;
     assert.ok(existsSync(icon as string), computer);
+  }
+});
+
+test('the lists keep the Electron app on systems that are too old for ours', async (t) => {
+  for (const [computer, files] of INSTALLERS) {
+    const { list } = await configFor(t, computer, files);
+    const lowest = computer === 'win32-x64' ? '10.0.17763' : '5.4.0-0';
+    assert.equal(list, `version: 1.1.0\nminimumSystemVersion: ${lowest}\n`);
   }
 });
 
@@ -95,6 +105,30 @@ test('the packages of Debian are found by their names', () => {
   assert.match(one!.url, /\/pool\/x\/libxcb1-dev_1\.deb$/);
   assert.deepEqual([one!.sha256, other!.sha256], ['22', '11']);
   assert.throws(() => packagesIn(list, ['libxcb']), /no package libxcb$/);
+});
+
+test('what comes along for Linux has its licenses', () => {
+  const page = (names: string[]) =>
+    names
+      .map(
+        (name) =>
+          `<span class="title">${name}</span>\n<pre>\n${name[0]} &quot;&lt;&#x27;&amp;lt;</pre>`
+      )
+      .join('\n');
+  const names = [
+    'SPIRV-Headers',
+    'Other',
+    'SPIRV-Tools',
+    'SwiftShader',
+    'Vulkan API headers',
+    'Vulkan Loader Components',
+  ];
+  // Two with the same words share them.
+  assert.equal(
+    licensesIn(page(names)).split('\n\n\n')[0],
+    `SwiftShader, SPIRV-Headers, SPIRV-Tools\n\nS "<'&lt;`
+  );
+  assert.throws(() => licensesIn(page(names.slice(1))), /SPIRV-Headers$/);
 });
 
 test('a download that has changed is refused', (t) => {

@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { chromium, type Browser, type Page } from 'playwright-core';
+import { CHROME } from '../../../tools/bloodjs/test/chrome.mts';
 import { quiet, visit } from './visit.ts';
 
 const SEARCH = '[aria-label="Search docs"]';
@@ -14,7 +15,7 @@ const GOOGLE = '.tree a:text("Google Docs")';
 const { origin } = await visit('docs');
 let browser: Browser;
 before(async () => {
-  browser = await chromium.launch({ channel: 'chrome' });
+  browser = await chromium.launch({ executablePath: CHROME });
 });
 after(() => browser.close());
 

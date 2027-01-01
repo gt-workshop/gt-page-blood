@@ -10,6 +10,10 @@
 @property (nonatomic, weak) NSResponder *waiting;
 @property (nonatomic) void *data;
 @end
+
+// The number of the place that an older system asks for. macOS 26 brings an `NSTrackingArea` of its own, which has another.
+static const NSTrackingRectTag PLACE = 1;
+
 @implementation GTHint
 // Nobody can press on it.
 - (NSView *)hitTest:(NSPoint)at { return (void)at, nil; }
@@ -19,7 +23,7 @@
     (void)at, (void)is_inside;
     self.waiting = owner;
     self.data = data;
-    return 1;
+    return PLACE;
 }
 - (NSTrackingRectTag)_addTrackingRect:(NSRect)at owner:(id)owner userData:(void *)data assumeInside:(BOOL)is_inside useTrackingNum:(int)tag {
     (void)tag;
@@ -29,21 +33,34 @@
              trackingNums:(NSTrackingRectTag *)tags count:(int)count {
     for (int i = 0; i < count; i++) tags[i] = [self addTrackingRect:at[i] owner:owner userData:data[i] assumeInside:is_inside[i]];
 }
-- (void)removeTrackingRect:(NSTrackingRectTag)tag { (void)tag; }
-- (void)_removeTrackingRects:(NSTrackingRectTag *)tags count:(int)count { (void)tags, (void)count; }
+// An area of the system has no hold on the text that it is for. One that stayed here would end the program as soon as the
+// window changes its size, because the system asks a text that is gone then.
+- (void)removeTrackingRect:(NSTrackingRectTag)tag {
+    if (tag && tag != PLACE) [super removeTrackingRect:tag];
+    self.waiting = nil;
+    self.data = NULL;
+}
+- (void)_removeTrackingRects:(NSTrackingRectTag *)tags count:(int)count {
+    for (int i = 0; i < count; i++) [self removeTrackingRect:tags[i]];
+}
 
 - (NSEvent *)pointer:(NSEventType)kind {
     return [NSEvent enterExitEventWithType:kind location:self.window.mouseLocationOutsideOfEventStream modifierFlags:0
                                  timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:self.window.windowNumber context:nil
-                               eventNumber:0 trackingNumber:1 userData:self.data];
+                               eventNumber:0 trackingNumber:PLACE userData:self.data];
 }
+// Nobody else has an area in this view.
+- (NSResponder *)listener { return self.waiting ?: self.trackingAreas.firstObject.owner; }
 - (void)say:(NSString *)text {
-    if (self.text) [self.waiting mouseExited:[self pointer:NSEventTypeMouseExited]];
+    // What is shown fades then, instead of being gone at once.
+    if (self.text) [self.listener mouseExited:[self pointer:NSEventTypeMouseExited]];
     self.text = text;
     [self removeAllToolTips];
     if (!text) return;
     [self addToolTipRect:NSMakeRect(-1e5, -1e5, 2e5, 2e5) owner:self userData:NULL];
-    [self.waiting mouseEntered:[self pointer:NSEventTypeMouseEntered]];
+    // The pointer may be over another window that lies on this one.
+    if ([NSWindow windowNumberAtPoint:NSEvent.mouseLocation belowWindowWithWindowNumber:0] != self.window.windowNumber) return;
+    [self.listener mouseEntered:[self pointer:NSEventTypeMouseEntered]];
 }
 - (NSString *)view:(NSView *)view stringForToolTip:(NSToolTipTag)tag point:(NSPoint)at userData:(void *)data {
     return (void)view, (void)tag, (void)at, (void)data, self.text;

@@ -1,9 +1,12 @@
 // Somebody who does the same in both versions of GT Page, with a real mouse and real keys.
 import { after } from 'node:test';
+import {
+  CHROME,
+  playwright,
+} from '../../../../../tools/bloodjs/test/chrome.mts';
 import { describe } from '../../../../../tools/compare/difference.mjs';
 import { named } from '../../../../../tools/compare/names.mjs';
 import { isCursorHidden } from './cursor.mjs';
-import { require } from './folders.mjs';
 
 const AT = 'http://localhost/';
 /**
@@ -28,9 +31,7 @@ const OWN_MISTAKE = /nextSibling.*\n\s*at skipIgnoredNodes/;
 const WAITS = [0, 30, 100, 300, 1000, 2000];
 
 export async function openBrowser() {
-  const browser = await require('playwright-core').chromium.launch({
-    channel: 'chrome',
-  });
+  const browser = await playwright.chromium.launch({ executablePath: CHROME });
   after(() => browser.close());
   return browser;
 }

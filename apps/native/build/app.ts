@@ -3,12 +3,14 @@ import { chmodSync, cpSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { updateConfig } from '../../desktop/scripts/updates.ts';
 import { about, LINUX_PROGRAM, NAME, type Build } from './about.ts';
+import { writeDriver } from './driver.ts';
 import { dist } from './folders.ts';
 import { writeIcon } from './icon.ts';
 import { makeMacApp, signForHere } from './mac-app.ts';
 import { signApp, teamOf, type Signer } from './mac-release.ts';
 import { compile, HERE, type Computer } from './program.ts';
 import { writeResources } from './resources.ts';
+import { describeProgram } from './windows.ts';
 
 /** Somewhere for what only the packager needs. */
 function work(name: string) {
@@ -62,10 +64,14 @@ export async function makeFolder(computer: Computer, built: Built = {}) {
   const to = join(folder, isWindows ? `${NAME}.exe` : LINUX_PROGRAM);
   cpSync(compiled, to);
   chmodSync(to, 0o755);
+  if (isWindows) describeProgram(to, writeIcon(work('GT.ico')));
   if (built.resources) cpSync(built.resources, resources, { recursive: true });
   else await writeResources(resources, about('release'));
-  // An AppImage adds itself to the computer's list of apps, with this picture.
-  if (!isWindows) writeIcon(join(resources, 'icon.png'));
+  if (computer === 'linux-x64' || computer === 'linux-arm64') {
+    writeDriver(resources, computer);
+    // An AppImage adds itself to the computer's list of apps, with this picture.
+    writeIcon(join(resources, 'icon.png'));
+  }
   // The installers for Linux write this themselves, each with its own kind.
   if (isWindows)
     writeFileSync(
