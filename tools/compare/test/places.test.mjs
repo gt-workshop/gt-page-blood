@@ -123,6 +123,19 @@ test('the parts of a large library are no elements of their own', () => {
     );
 });
 
+test('what counts as the last thing around it, wherever that has it', () => {
+  const update = ['button', 'desktop-update', [0, 0, 30, 20], [hill(0)]];
+  const stats = ['div', 'doc-stats', [40, 0, 30, 20], [lake(0)]];
+  const top = (...children) => [
+    ['div', 'stats-slot', [0, 0, 99, 20], children],
+  ];
+  assert.deepEqual(compare(top(update, stats), top(stats, update)), {
+    said: [],
+    count: 3,
+    moved: 0,
+  });
+});
+
 test('the controls of components, which a window has behind its document', () => {
   const page = (...children) => [
     'div',
