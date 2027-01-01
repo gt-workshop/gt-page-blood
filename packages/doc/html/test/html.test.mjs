@@ -22,3 +22,4 @@ check('read', 10_000);
 check('write', 5_000);
 check('copy', 5_000);
 check('paste', 5_000);
+check('parse', 20_000);
