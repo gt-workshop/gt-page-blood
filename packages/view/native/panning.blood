@@ -1,0 +1,90 @@
+/// Scrolling with the button in the middle, as in Chromium on Windows (`autoscroll_controller.cc`). From where it goes down, the
+/// pointer says where to go and how fast. Somebody who holds the button scrolls until they let go of it, and somebody who has
+/// only clicked scrolls until the next click or key.
+namespace view.native
+
+@derive(Copy)
+struct Pan {
+    /// Where the button went down, and the innermost element there that can be scrolled.
+    x: f64
+    y: f64
+    from: u32
+    /// Whether there is more to see to the sides, and above or below.
+    is_across: bool
+    is_along: bool
+    until: Until = .Away
+    /// What moves: the innermost element that can go where the pointer goes first.
+    element: u32 = view.NOWHERE
+    /// How far it goes in a millisecond, and when it did so last.
+    right: f64 = 0.0
+    down: f64 = 0.0
+    last: f64 = 0.0
+}
+/// When the next thing happens that the button decides: the pointer goes away while it is down, it is released after that, or
+/// there is another click.
+@derive(Copy)
+enum Until { Away, Release, Click }
+
+/// The pointer has to be farther away than this, in points, and is faster the farther it is.
+priv const AT_REST: f64 = 15.0
+priv const POWER: f64 = 2.2
+priv const SPEED: f64 = 0.000008
+fn speed_at(distance: f64) -> f64 {
+    let far = distance.abs()
+    if far <= AT_REST { return 0.0 }
+    let speed = std.f64.pow(far, POWER) * SPEED
+    if distance < 0.0 { -speed } else { speed }
+}
+
+/// The button goes down where the mouse is. Nothing comes of it where nothing can be scrolled.
+pub fn Screen.begin_pan(mut s: Screen) {
+    let (from, is_across, is_along) = (view.NOWHERE, false, false)
+    let at = s.mouse.over
+    while at != view.NOWHERE {
+        let (across, along) = s.ways_in(at)
+        if from == view.NOWHERE && (across || along) { from = at }
+        is_across = is_across || across
+        is_along = is_along || along
+        at = s.around_scrolled(at)
+    }
+    if from == view.NOWHERE { return }
+    s.gesture = .{}
+    s.pan = .Some(Pan { x: s.mouse.x, y: s.mouse.y, from, is_across, is_along })
+}
+/// The pointer moves, and with that the speed is another one.
+fn Screen.steer_pan(mut s: Screen) {
+    let .Some(before) = s.pan else { return }
+    let (right, down) = (speed_at(s.mouse.x - before.x), speed_at(s.mouse.y - before.y))
+    if right == before.right && down == before.down { return }
+    s.pan_on()
+    let .Some(p) = s.pan else { return }
+    if p.element == view.NOWHERE {
+        let first = s.turned_by(p.from, -right, -down)
+        p.element = if first == view.NOWHERE { p.from } else { first }
+        s.stop_gliding(p.element)
+    }
+    if p.until is .Away { p.until = .Release }
+    s.pan = .Some(Pan { right, down, last: s.now, ..p })
+}
+/// Goes on for the time since it did so last. It ends when the page has taken out what moves.
+fn Screen.pan_on(mut s: Screen) {
+    let .Some(p) = s.pan else { return }
+    if p.element == view.NOWHERE { return }
+    if s.elements.node(p.element) == view.NOWHERE { return s.stop_pan() }
+    let ms = s.now - p.last
+    s.pan = .Some(Pan { last: s.now, ..p })
+    s.take_turn(p.element, -p.right * ms, -p.down * ms)
+}
+fn Screen.release_pan(mut s: Screen, button: u8) {
+    let .Some(p) = s.pan else { return }
+    if p.until is .Release { s.stop_pan() } else if button == MIDDLE { s.pan = .Some(Pan { until: .Click, ..p }) }
+}
+fn Screen.stop_pan(mut s: Screen) { s.pan = .None }
+/// Whether something moves now because of it.
+fn Screen.pans(s: Screen) -> bool { s.pan is .Some(p) && (p.right != 0.0 || p.down != 0.0) }
+
+/// The pointer shows the ways that there are. Chromium has pictures of its own for that, and the system has two that say the
+/// same.
+fn Pan.cursor(p: Pan) -> styles.Cursor {
+    if p.is_across && (!p.is_along || p.right.abs() > p.down.abs()) { .ColumnResize } else { .RowResize }
+}
