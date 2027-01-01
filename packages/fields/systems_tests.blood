@@ -1,0 +1,88 @@
+/// Tests of what Chrome does on one system and not on another. `typing.scenes` has what was seen there.
+namespace fields
+
+/// What there is in a field after a scene. Letters are 8 pixels wide, and lines are 16 high.
+priv fn played(s: typing.scenes.Scene, system: typing.System, is_long: bool) -> str needs { lines.Measure } {
+    let start = typing.scenes.Shown.read(s.text)
+    let height = if is_long { 160.0 } else { 16.0 }
+    let f = Field.new(start.text, Rules { is_long }, Room { rules: lines.Rules { scale: 1.0 }, width: 400.0, height })
+    f.system = system
+    f.ends = Ends { anchor: start.anchor, head: start.head, is_directed: start.is_directed }
+    let killed = Killed {}
+    for step in s.list_steps(system) {
+        match step {
+            .Key { key, held } => if f.press_key(key, held, mut killed).scroll is .Some(scroll) { f.move_instead(scroll) }
+            .Press(at) => f.click(at)
+            .Drag { from, to } => {
+                for clicks in 1..from.clicks { f.click(.{ clicks, ..from }) }
+                f.press(from.letter * 8.0, from.line * 16.0, from.clicks, from.has_shift)
+                f.drag(to.letter * 8.0, to.line * 16.0, 10, true)
+                let _ = f.release(to.letter * 8.0, to.line * 16.0)
+            }
+            .Menu(at) => f.press_for_menu(at.letter * 8.0, at.line * 16.0, at.has_shift, .None)
+        }
+    }
+    shown(f)
+}
+/// Several clicks come one after the other.
+priv fn Field.click(mut f: Field, at: typing.scenes.Press) {
+    for clicks in 1..=at.clicks {
+        f.press(at.letter * 8.0, at.line * 16.0, clicks, at.has_shift)
+        let _ = f.release(at.letter * 8.0, at.line * 16.0)
+    }
+}
+/// Plays scenes in an area with several lines, and in a field with one.
+priv fn check(scenes: Vec<typing.scenes.Scene>) needs { std.test.Asserts } {
+    provide { lines.Measure.Even } {
+        typing.scenes.check(scenes) { s, system => played(s, system, true) }
+        typing.scenes.check([s.clone() for s in scenes if !s.text.contains("\n")]) { s, system => played(s, system, false) }
+    }
+}
+
+test "what is selected only has no direction on a Mac, until a key with Shift moves an end" {
+    check(typing.scenes.directions())
+    check(typing.scenes.presses_inside())
+}
+test "only on a Mac, selecting stops where it began before it goes on to the other side" { check(typing.scenes.crossings()) }
+test "only on a Mac, what is selected grows at both ends up to the end of a line" { check(typing.scenes.growing()) }
+test "a key lets go of what is selected on its own side on a Mac, and where the head is elsewhere" { check(typing.scenes.starts()) }
+test "on Windows, a word goes up to the next one, and a double click takes the spaces too" {
+    check(typing.scenes.words())
+    check(typing.scenes.words_in_fields())
+    check(typing.scenes.double_clicks())
+}
+test "only on a Mac, a space goes with the words that the mouse has selected" { check(typing.scenes.deleted_words()) }
+test "only on a Mac, letters that come back are selected" { check(typing.scenes.undone()) }
+test "only on a Mac, the button for a menu selects a word" { check(typing.scenes.menus()) }
+test "on Windows, a click above or below all lines is in the first or the last one" { check(typing.scenes.past()) }
+
+test "a wrong word is selected for a menu on every system, unless the press is on what is selected" {
+    provide { lines.Measure.Even } {
+        for system in [typing.System.Mac, .Windows, .Linux] {
+            let f = of("one two three")
+            f.system = system
+            f.press_for_menu(42.0, 8.0, false, .Some((4, 7)))
+            assert f.selected() == "two"
+            let _ = f.select(2, 9)
+            f.press_for_menu(42.0, 8.0, false, .Some((4, 7)))
+            assert f.selected() == "e two t"
+        }
+    }
+}
+test "selected text can be dragged at once, except on a Mac" {
+    provide { lines.Measure.Even } {
+        for (system, ms, now) in [
+            // Somebody who is faster than that selects from where they are then.
+            (typing.System.Mac, 140u64, "one two |three"), (.Mac, 160, "|one two| three")
+            (.Windows, 0, "|one two|| three"), (.Linux, 0, "|one two|| three")
+        ] {
+            let f = of("one two three")
+            f.system = system
+            let _ = f.select(0, 7)
+            f.press(42.0, 8.0, 1, false)
+            f.drag(62.0, 8.0, ms, true)
+            f.drag(66.0, 8.0, ms, true)
+            std.test.assert_eq_str("$system", shown(f), now)
+        }
+    }
+}

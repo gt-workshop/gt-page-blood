@@ -1,0 +1,138 @@
+/// What a scene says, one thing after the other.
+namespace typing.scenes
+
+/// A text, what somebody does in it, and what there is on each system then. In a text, `|` is the cursor or stands on both sides
+/// of what is selected, and `||` at the end of it that moves next.
+///
+/// Steps are keys, such as `Shift+Word>` and `Delete<`, or the mouse: `press:5*2` is a double click on the letter behind the
+/// fifth one, `press:3,1+Shift` a click with Shift in the second line, `menu:5` the button for a menu, and `drag:2-9` goes from
+/// one letter to another with the button down.
+pub struct Scene {
+    pub text: str
+    pub steps: str
+    pub mac: str
+    pub windows: str
+    pub linux: str
+}
+pub fn Scene.seen_on(s: Scene, system: typing.System) -> str {
+    match system { .Mac => s.mac.clone(), .Windows => s.windows.clone(), .Linux => s.linux.clone() }
+}
+/// Scenes from rows, which have the text, the steps, and what there is then on a Mac, on Windows and on Linux.
+priv fn scenes(rows: Vec<(str, str, str, str, str)>) -> Vec<Scene> {
+    [Scene { text: r.0.clone(), steps: r.1.clone(), mac: r.2.clone(), windows: r.3.clone(), linux: r.4.clone() } for r in rows]
+}
+
+pub enum Step {
+    Key { key: str, held: view.Held }
+    Press(Press)
+    /// The button goes up again where `to` is.
+    Drag { from: Press, to: Press }
+    Menu(Press)
+}
+/// Where the button goes down, in letters and lines from the start of the text.
+@derive(Copy)
+pub struct Press {
+    pub letter: f64
+    pub line: f64
+    pub clicks: u32
+    pub has_shift: bool
+}
+
+pub fn Scene.list_steps(s: Scene, system: typing.System) -> Vec<Step> { [step_of(system, name) for name in s.steps.split(" ")] }
+priv fn step_of(system: typing.System, name: str) -> Step {
+    let (what, where) = cut(name, ":")
+    match what {
+        "press" => .Press(press_of(where))
+        "menu" => .Menu(press_of(where))
+        "drag" => {
+            let (places, clicks) = cut(where, "*")
+            let (from, to) = cut(places, "-")
+            .Drag { from: press_of("$from*$clicks"), to: press_of(to) }
+        }
+        _ => {
+            let (key, held) = key_for(system, name)
+            .Key { key, held }
+        }
+    }
+}
+/// What is before and after a sign.
+priv fn cut(text: str, sign: str) -> (str, str) {
+    let parts = text.split_once(sign) ?? return (text.clone(), "")
+    (parts.before.clone(), parts.after.clone())
+}
+priv fn press_of(text: str) -> Press {
+    let (still, held) = cut(text, "+")
+    let (place, clicks) = cut(still, "*")
+    let (letter, line) = cut(place, ",")
+    // On the left part of the letter, so that the place before it is the nearest one.
+    Press { letter: number(letter) + 0.25, line: number(line) + 0.5, clicks: (clicks.parse_u64() ?? 1).to_u32(), has_shift: held == "Shift" }
+}
+priv fn number(text: str) -> f64 { std.num.parse_f64(text) ?? 0.0 }
+
+/// The key of a system for what a name says, such as `Shift+Word<`.
+priv fn key_for(system: typing.System, name: str) -> (str, view.Held) {
+    let is_mac = system is .Mac
+    let shift = name.starts_with("Shift+")
+    let what = if shift { name[6..].clone() } else { name.clone() }
+    let is_back = what.ends_with("<")
+    let (left, up) = if is_back { ("ArrowLeft", "ArrowUp") } else { ("ArrowRight", "ArrowDown") }
+    let (home, delete) = if is_back { ("Home", "Backspace") } else { ("End", "Delete") }
+    let of_word = view.Held { shift, alt: is_mac, ctrl: !is_mac }
+    let of_menu = view.Held { shift, meta: is_mac, ctrl: !is_mac }
+    match what.replace("<", "").replace(">", "") {
+        "Letter" => (left.clone(), .{ shift })
+        "Word" => (left.clone(), of_word)
+        "Line" => (up.clone(), .{ shift })
+        "Paragraph" => (up.clone(), of_word)
+        "LineEnd" => if is_mac { (left.clone(), of_menu) } else { (home.clone(), .{ shift }) }
+        "TextEnd" => if is_mac { (up.clone(), of_menu) } else { (home.clone(), of_menu) }
+        "Delete" => (delete.clone(), .{})
+        "DeleteWord" => (delete.clone(), of_word)
+        "Undo" => ("z", of_menu)
+        "All" => ("a", of_menu)
+        other => (other.clone(), .{ shift })
+    }
+}
+
+/// A text and what is selected in it.
+pub struct Shown {
+    pub text: str
+    pub anchor: u64
+    pub head: u64
+    /// Whether it is known which end moves next.
+    pub is_directed: bool
+}
+/// Reads a text with its signs.
+pub fn Shown.read(signed: str) -> Shown {
+    let parts = signed.split("|")
+    let (text, ends, moving): (str, Vec<u64>, Option<u64>) = (parts[0].clone(), [], .None)
+    for i in 1..parts.len() {
+        // Nothing is between the two signs of `||`.
+        if parts[i].is_empty() && i + 1 < parts.len() {
+            moving = .Some(text.len())
+            continue
+        }
+        ends.push(text.len())
+        text.push(parts[i])
+    }
+    let (from, to) = (ends[0], ends[ends.len() - 1])
+    let is_back = moving is .Some(at) && at == from
+    Shown { text: move text, anchor: if is_back { to } else { from }, head: if is_back { from } else { to }, is_directed: moving is .Some(_) }
+}
+/// Writes it with its signs.
+pub fn Shown.write(s: Shown) -> str {
+    let (from, to) = (std.num.min(s.anchor, s.head), std.num.max(s.anchor, s.head))
+    let (start, end) = (s.text[0..from].clone(), s.text[to..s.text.len()].clone())
+    if from == to { return "$start|$end" }
+    let (before, behind) = if !s.is_directed { ("|", "|") } else if s.head < s.anchor { ("||", "|") } else { ("|", "||") }
+    "$start$before${s.text[from..to]}$behind$end"
+}
+
+/// Plays scenes for each system. What there is then has to be what Chrome has shown there.
+pub fn check(scenes: Vec<Scene>, play: |Scene, typing.System| -> str) needs { std.test.Asserts } {
+    for s in scenes {
+        for system in [typing.System.Mac, .Windows, .Linux] {
+            std.test.assert_eq_str("$system: ${s.text} ${s.steps}", play(s, system), s.seen_on(system))
+        }
+    }
+}
