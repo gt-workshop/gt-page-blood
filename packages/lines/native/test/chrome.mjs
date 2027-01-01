@@ -211,6 +211,22 @@ function measure(paragraphs) {
         );
     });
     const { height } = root.getBoundingClientRect();
-    return { height, chars, answers };
+    if (!r.ellipsis && !r.lines) return { height, chars, answers };
+    // A text that ends with three dots has two rectangles there: one for all of it, and one for the part that is left.
+    const wholes = nodes.map((n) => rectsIn(n, 0, n.length));
+    const isPart = (a, b) =>
+      a !== b &&
+      a[2] > 0 &&
+      a[1] === b[1] &&
+      a[2] < b[2] &&
+      a[0] >= b[0] &&
+      a[0] + a[2] <= b[0] + b[2];
+    const cuts = wholes.flatMap((all) =>
+      all.filter((a) => all.some((b) => isPart(a, b)))
+    );
+    const isCut =
+      root.scrollWidth > root.clientWidth ||
+      root.scrollHeight > root.clientHeight;
+    return { height, chars, answers, cuts, wholes: wholes.flat(), isCut };
   });
 }
