@@ -4,45 +4,93 @@
 /// source.
 namespace doc.markdown
 
-/// Front matter and GFM.
-priv const SYNTAX: markdown.Syntax = markdown.Syntax { matter: true, table: true, gfm: true }
-
 /// Reads a Markdown file. Braces and angle brackets can be ordinary text there, so it only counts as MDX when it has the
 /// tag of a component in it and can be read that way.
-pub fn read(mut p: doc.Pool, text: str) -> doc.Node {
-    let source = plain_lines(text)
-    let tree = component_tree(source, false) ?? markdown.parse(source, SYNTAX)
-    Reader { source, tree }.document(mut p)
-}
+pub fn read(mut p: doc.Pool, text: str) -> doc.Node { markdown_reader(text).document(mut p) }
 
 /// Reads an MDX file.
-pub fn read_mdx(mut p: doc.Pool, text: str) -> doc.Node fails { markdown.Mistake } {
-    let source = plain_lines(text)
-    let tree = markdown.parse_mdx(source, SYNTAX)?
-    Reader { source, tree }.document(mut p)
-}
+pub fn read_mdx(mut p: doc.Pool, text: str) -> doc.Node fails { markdown.Mistake } { mdx_reader(text)?.document(mut p) }
 
 /// Reads what someone wrote as the source of a document or of a component. It is MDX, and has pictures where [[write]]
 /// puts them for [[Form.Source]].
 pub fn read_source(mut p: doc.Pool, text: str) -> doc.Node fails { markdown.Mistake } {
+    Reader { has_images: true, ..mdx_reader(text)? }.document(mut p)
+}
+
+/// A document and where each of its blocks is in the text that it was read from.
+pub struct Placed {
+    pub root: doc.Node
+    /// There are none when nothing is in the text, and then the document has an empty paragraph.
+    pub places: Vec<Place>
+}
+/// From the start of the line that a block starts in to the end of the block.
+@derive(Copy, Eq, Show)
+pub struct Place { pub from: u64, pub to: u64 }
+
+/// Reads a file and tells where its blocks are. When someone edits the document, all other blocks can stay as they are
+/// written in the file.
+pub fn read_placed(mut p: doc.Pool, text: str, form: Form) -> Placed fails { markdown.Mistake } {
+    let own = if form == .Markdown { markdown_reader(text) } else { mdx_reader(text)? }
+    let r = Reader { has_images: form == .Source, ..own }
+    Placed { root: r.document(mut p), places: r.places(text) }
+}
+
+priv fn markdown_reader(text: str) -> Reader {
     let source = plain_lines(text)
-    let tree = markdown.parse_mdx(source, SYNTAX)?
-    Reader { source, tree, has_images: true }.document(mut p)
+    let tree = component_tree(source, false) ?? plain_tree(source)
+    Reader { source, tree }
+}
+priv fn mdx_reader(text: str) -> Reader fails { markdown.Mistake } {
+    let source = plain_lines(text)
+    let tree = mdx_tree(source)?
+    Reader { source, tree }
 }
 
 /// Reads text that someone pastes, or gives nothing when it looks like ordinary text.
 pub fn read_pasted(mut p: doc.Pool, text: str) -> Option<doc.Node> {
     let source = plain_lines(text)
-    let tree = component_tree(source, true) ?? markdown.parse(source, SYNTAX)
+    let tree = component_tree(source, true) ?? plain_tree(source)
     let r = Reader { source, tree }
     if r.is_formatted() { .Some(r.document(mut p)) } else { .None }
 }
 
 /// A text with only `\n` at the ends of its lines, and without a byte order mark.
 priv fn plain_lines(text: str) -> str {
-    let start: u64 = if chars.at(text, 0) == 0xfeff { chars.width(0xfeff) } else { 0 }
-    let source = text[start..].clone()
+    let source = text[mark_width(text)..].clone()
     if source.contains("\r") { source.replace("\r\n", "\n").replace("\r", "\n") } else { source }
+}
+/// How long the byte order mark of a text is.
+priv fn mark_width(text: str) -> u64 { if chars.at(text, 0) == 0xfeff { chars.width(0xfeff) } else { 0 } }
+
+/// Where the blocks are in the text that the source was made from.
+priv fn Reader.places(r: Reader, text: str) -> Vec<Place> {
+    let start = mark_width(text)
+    // Where the source has one character for two, and so many more are in the text by then.
+    let pairs: Vec<u64> = []
+    let i = start
+    while find(text, "\r\n", i) is .Some(at) {
+        pairs.push(at - start - pairs.len())
+        i = at + 2
+    }
+    let out: Vec<Place> = []
+    let at = r.node(0).child
+    while at != markdown.NOWHERE {
+        let n = r.node(at)
+        let line = n.from
+        while line > 0 && r.source.byte(line - 1) != '\n' { line -= 1 }
+        out.push(Place { from: start + line + count_below(pairs, line), to: start + n.to + count_below(pairs, n.to) })
+        at = n.next
+    }
+    out
+}
+/// How many of the numbers, which go up, are lower than `n`.
+priv fn count_below(numbers: Vec<u64>, n: u64) -> u64 {
+    let (from, to) = (0u64, numbers.len())
+    while from < to {
+        let middle = (from + to) / 2
+        if numbers[middle] < n { from = middle + 1 } else { to = middle }
+    }
+    from
 }
 
 /// The tree of a text that has components in it, or nothing when there are none. In pasted text modules and fragments
@@ -51,7 +99,7 @@ priv fn component_tree(source: str, is_pasted: bool) -> Option<markdown.Tree> {
     let can_be = has_component(source) || is_pasted && (source.contains("<>") || has_module(source))
     if !can_be { return .None }
     // An example of code or an address can look like a tag.
-    let tree = markdown.parse_mdx(source, SYNTAX) catch { markdown.Mistake { .. } => return .None }
+    let tree = mdx_tree(source) catch { markdown.Mistake { .. } => return .None }
     if has_mdx(tree, 0, is_pasted) { .Some(tree) } else { .None }
 }
 /// Whether a component is anywhere in a node, also in a quote, a list or HTML.
@@ -79,7 +127,7 @@ priv fn is_component(name: Option<str>, is_pasted: bool) -> bool {
 priv fn has_component(text: str) -> bool {
     let at: u64 = 0
     loop {
-        let i = (std.text.find_from(text, "<", at) ?? { break false }) + 1
+        let i = (find(text, "<", at) ?? { break false }) + 1
         at = i
         if i == text.len() || !(text.byte(i) >= 'A' && text.byte(i) <= 'Z') { continue }
         while i < text.len() && is_in_name(text.byte(i).to_u32()) { i += 1 }

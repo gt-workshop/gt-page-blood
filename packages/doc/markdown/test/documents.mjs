@@ -35,6 +35,7 @@ function check(text, way, build) {
     const [mine, theirs] = both(small, way, build);
     assert.equal(mine, theirs, `${way} ${JSON.stringify(small)}`);
   }
+  if (way === 'md' || way === 'mdx') same(build, 'places', text, way);
   const doc = original.read(text, way);
   if (doc?.type) for (const form of FORMS) same(build, 'write', doc, form, '');
 }
@@ -75,6 +76,13 @@ for (const way of WAYS) {
   });
 }
 
+runs('Places of blocks', 500, (c, build) => {
+  const way = c.pick(['md', 'mdx']);
+  const text = new Texts(c, way).any().replace('\ufeff', '').toWellFormed();
+  const mark = c.pick(['', '\ufeff']);
+  const end = () => c.pick(['\n', '\r\n', '\r\n', '\r']);
+  same(build, 'places', mark + text.replace(/\n/g, end), way);
+});
 runs('Random documents', 2000, (c, build) => {
   const doc = randomPage(c);
   const landscape = c.pick([
