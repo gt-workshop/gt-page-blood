@@ -59,7 +59,8 @@ export class Mouse {
       globalThis.drag = 'none';
       const look = (event) =>
         setTimeout(
-          () => (globalThis.drag = event.defaultPrevented ? 'refused' : 'started')
+          () =>
+            (globalThis.drag = event.defaultPrevented ? 'refused' : 'started')
         );
       addEventListener('dragstart', look, { capture: true, once: true });
       globalThis.endLook = () =>
