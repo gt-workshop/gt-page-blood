@@ -245,10 +245,22 @@ function randomClick(c, point) {
   const held = c.pick([[], [], [], ['Shift'], ['Meta']]);
   return [
     `${clickCount} clicks at ${rounded(point)} with ${held}`,
-    (page) =>
-      holding(page, held, () => page.mouse.click(...point, { clickCount })),
+    (page) => holding(page, held, () => click(page, point, clickCount)),
   ];
 }
+/** How long the button is down in a click, and how long it is up before the next one, in milliseconds of the page. */
+const CLICK = 60;
+/** Clicks like a person: the page hears of a new selection while the button is still down. */
+async function click(page, point, count = 1) {
+  await page.mouse.move(...point);
+  for (let clickCount = 1; clickCount <= count; clickCount++) {
+    if (clickCount > 1) await pass(page, CLICK);
+    await page.mouse.down({ clickCount });
+    await pass(page, CLICK);
+    await page.mouse.up({ clickCount });
+  }
+}
+const pass = (page, ms) => page.evaluate((ms) => window.tests.pass(ms), ms);
 /**
  * How long the button is down before the mouse moves, in milliseconds. Both pages have to hear of the press first: once the
  * view has corrected the cursor, Chrome moves it along instead of selecting. And on a Mac, Chrome drags selected text only
@@ -386,7 +398,7 @@ function earlyDrop(c, kind) {
       const line = await ask('firstLine');
       const person = {
         async click() {
-          await page.mouse.click(...line);
+          await click(page, line);
           // So soon after the last one, WebKit doesn't always send the event `click`.
           await ask('forget');
         },
