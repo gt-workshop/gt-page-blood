@@ -109,6 +109,39 @@ test('the parts of a large library are no elements of their own', () => {
     );
 });
 
+test('the controls of components, which a window has behind its document', () => {
+  const page = (...children) => [
+    'div',
+    'scroll-page',
+    [0, 0, 99, 99],
+    children,
+  ];
+  const surface = (...children) => [
+    'div',
+    'writing-surface',
+    [0, 0, 99, 300],
+    children,
+  ];
+  const bar = (tag, name, y) => [
+    tag,
+    name,
+    [0, y, 99, 20],
+    [['button', 'grip', [0, y, 9, 20], []]],
+  ];
+  const shown = [
+    surface(...[40, 200].map((y) => bar('div', 'jsx-controls', y))),
+  ];
+  const at = (y) => [surface(), bar('inside', '', 200), bar('inside', '', y)];
+  assert.deepEqual(compare([page(...shown)], [page(...at(40))]), {
+    said: [],
+    count: 1,
+    moved: 0,
+  });
+  assert.deepEqual(compare([page(...shown)], [page(...at(43))]).said, [
+    'button.grip is at 0 43 9 20 and should be at 0 40 9 20',
+  ]);
+});
+
 test('what a run leaves out', () => {
   assert.deepEqual(
     compare([card([0, 0, 9, 9], hill(0)), lake(0)], [lake(0)], ['card']),

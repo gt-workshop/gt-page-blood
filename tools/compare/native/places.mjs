@@ -4,12 +4,12 @@ import { noise } from '../noise.mjs';
 /** Both sides count in 128ths of a point, so what is closer than half of that is the same place. */
 const NEAR = 0.004;
 
-/** Elements that only divide others into groups, by their class and those that the one around them can have. */
+/** Elements that only divide others into groups, by their class and those of the ones that can be around them. */
 const WRAPPERS = noise.wrappers
-  .map((selector) => selector.match(/^(?::is\()?([^()]+)\)? > \.([\w-]+)$/))
+  .map((selector) => selector.match(/^(.+) > \.([\w-]+)$/))
   .filter(Boolean)
   .map(([, around, own]) => ({
-    around: around.split(', ').map((one) => one.slice(1)),
+    around: [...around.matchAll(/\.([\w-]+)/g)].map(([, one]) => one),
     own,
   }));
 const classesOf = (text) =>
@@ -45,10 +45,10 @@ function grow(lines) {
       continue;
     }
     const isWrapper = WRAPPERS.some(
-      (wrapper) =>
+      ({ around: lists, own }) =>
         tag &&
-        classesOf(text).includes(wrapper.own) &&
-        wrapper.around.some((one) => has(around, one))
+        classesOf(text).includes(own) &&
+        lists.some((one) => has(around, one))
     );
     if (isWrapper) {
       path.push(around);
@@ -64,6 +64,7 @@ function grow(lines) {
     around.children.push(node);
     path.push(node);
   }
+  takeControls(tree);
   (function look(node) {
     for (const child of node.children) look(child);
     node.holds = inside(node).some(
@@ -82,6 +83,35 @@ function joinedRect(a, b) {
     Math.max(a[1] + a[3], b[1] + b[3]) - y,
   ];
 }
+
+/**
+ * The controls of components stand in the document in Chrome, and behind it in the tree of a native window. So they are
+ * taken out of both, and compared from top to bottom as far as they can be seen.
+ */
+function takeControls(tree) {
+  const found = [];
+  let sight;
+  const isControls = (node) => has(node, 'jsx-controls') || node.tag === INSIDE;
+  (function visit(node) {
+    if (has(node, 'scroll-page')) sight = node.rect;
+    found.push(...node.children.filter(isControls));
+    node.children = node.children.filter((child) => !isControls(child));
+    node.children.forEach(visit);
+  })(tree);
+  const isInSight = ([x, y, w, h]) =>
+    sight &&
+    x < sight[0] + sight[2] &&
+    x + w > sight[0] &&
+    y < sight[1] + sight[3] &&
+    y + h > sight[1];
+  const children = found
+    .filter(({ rect }) => rect && isInSight(rect))
+    .toSorted((a, b) => a.rect[1] - b.rect[1] || a.rect[0] - b.rect[0])
+    .map((node) => ({ ...node, tag: 'controls', text: '' }));
+  tree.children.push({ tag: 'components', text: '', children });
+}
+/** What the tree of a window calls an element whose children are seen somewhere else. */
+const INSIDE = 'inside';
 
 /** What is in the document belongs to its own view, and only one of the two sides knows what is in an icon. */
 const isClosed = (node) => node.tag === 'svg' || has(node, 'writing-surface');
