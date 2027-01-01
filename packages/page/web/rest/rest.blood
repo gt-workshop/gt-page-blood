@@ -1,0 +1,78 @@
+/// What runs in a browser for [[page.rest]] and comes with it: it reads what is pasted, listens to the links, marks and
+/// pictures of the document, and does the work that neither the first screen nor the first keys need.
+///
+/// Only [[page.web.load_rest]] may lead here. Anything else leaves it something to do with [[page.web.leave]].
+namespace page.web.rest
+
+/// What only this needs of the browser.
+pub layer Services = {
+    host.web.Clipboard, host.web.Fetch, library.Downloads.Relayed, library.files.Pictures.Fetched, github.Trees.Brief, page.web.Chosen
+}
+
+/// Adds it all to a page that runs, unless it is there, and does what has waited for it.
+pub fn add(paper: js.Ref<page.web.Paper>, program: view.dom.Running<page.State, page.Msg, page.Job>) needs { page.web.Browser, highlight.Painter, host.Settings } {
+    if paper.use({ mut p => p.rest is .Some(_) }) { return }
+    program.reach { mut s => s.add_rest(page.parts()) }
+    let rest = provide { Services } { start(paper, program) }
+    paper.use { mut p => p.rest = .Some(rest) }
+    page.web.hear_comment_keys(program)
+    if page.web.view_of(paper) is .Some(v) { page.web.listen_to(paper, v) }
+    for own in paper.use({ mut p => std.mem.take(mut p.left) }) { rest.does.send(own) }
+    program.send(.Rest(.Loaded))
+    let .Some(v) = page.web.view_of(paper) else { return }
+    v.catch_up()
+    // Somebody has clicked on something in the document before that.
+    if paper.use({ mut p => p.click.take() }) is .Some(event) && v.dom().contains(event.target()) { let _ = rest.hear.call1(event) }
+}
+priv fn start(
+    paper: js.Ref<page.web.Paper>, move program: view.dom.Running<page.State, page.Msg, page.Job>
+) -> page.web.Rest needs { page.web.Browser, Services, highlight.Painter, host.Settings } {
+    page.web.Rest {
+        reader: doc.web.reader()
+        paste: js.answer { pasted => page.web.paste(program, pasted) }
+        hear: js.answer { event => hear(paper, program, event) }
+        listen: js.answer { v => page.web.listen_beside(program, v) }
+        drawn: js.on_done { =>
+            page.web.show_open_tabs(paper, program)
+            page.web.follow_writing(paper, program)
+        }
+        does: js.on { left => does(paper, program, left.take()) }
+    }
+}
+/// Hears what happens in the document, and says whether there is nothing else to do.
+priv fn hear(paper: js.Ref<page.web.Paper>, program: view.dom.Running<page.State, page.Msg, page.Job>, event: js.Event) -> bool {
+    if page.web.hear_link(paper, program, event) { return true }
+    let is_linked = program.look { s => page.editor.linked.is_shown(s) }
+    is_linked && page.web.hear_comment(program, event) || page.web.hear_mark(paper, program, event) || page.web.hear_picture(paper, program, event)
+}
+
+priv fn does(
+    paper: js.Ref<page.web.Paper>, program: view.dom.Running<page.State, page.Msg, page.Job>, move left: page.web.Left
+) needs { page.web.Browser, Services, highlight.Painter, host.Settings } {
+    match move left {
+        .Ask(ask) => page.web.do_in_document(paper, program, move ask)
+        .Work { job, sender, signal } => {
+            if is_stopped(signal) { return }
+            let work = js.Ref.of(move job)
+            let _ = js.start { => run(work, sender, signal) }
+        }
+    }
+}
+/// Whether nobody wants the work any more, such as when it has waited for too long.
+priv fn is_stopped(signal: js.Signal) -> bool { js.expr("#0.aborted") }
+priv fn run(
+    job: js.Ref<page.Job>, sender: view.dom.Sender<page.Msg>, signal: js.Signal
+) needs { page.web.Browser, Services, highlight.Painter, host.Settings } {
+    race { do_work(job.take(), sender), signal.wait() }
+}
+priv fn do_work(move job: page.Job, sender: view.dom.Sender<page.Msg>) needs { page.web.Browser, Services, highlight.Painter, host.Settings } {
+    let msg = match move job {
+        .Google(own) => match move own {
+            .Docs(work) => page.web.work_for_google(move work)
+            .Load => page.Msg.Nothing
+        }
+        .Account(own) => if page.is_app() { page.web.Accounts.perform(move own) } else { page.Msg.Nothing }
+        other => page.perform(move other)
+    }
+    if !(msg is .Nothing) { sender.send(move msg) }
+}
