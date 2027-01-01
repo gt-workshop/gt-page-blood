@@ -2,6 +2,7 @@
 import { few, png } from '../documents.mjs';
 import {
   AT,
+  byLink,
   chip,
   connect,
   file,
@@ -185,7 +186,8 @@ const readOnly = {
 const menu = ({ click }, title = 'Rivers') =>
   click('button', title, { in: ['banner'] });
 
-export const scenes = [
+/** Google’s own windows, which the website opens. In the app they are in the person’s browser. */
+const onWebsite = [
   {
     name: 'a link',
     stored,
@@ -202,16 +204,6 @@ export const scenes = [
     },
   },
   {
-    name: 'a link is given up',
-    stored,
-    google,
-    address,
-    async play(person) {
-      await person.click('button', 'Cancel', { in: ['dialog'] });
-      await person.capture();
-    },
-  },
-  {
     name: 'signing in for a link fails',
     stored,
     google,
@@ -223,43 +215,6 @@ export const scenes = [
       person.answer(AT.consent, person.google.sites[AT.consent]);
       await connect(person);
       await person.capture('tried again');
-    },
-  },
-  {
-    name: 'a link without the settings for signing in',
-    stored,
-    google: false,
-    address,
-  },
-  {
-    name: 'a link in another form',
-    stored,
-    google,
-    address:
-      '/https://docs.google.com/document/u/1/d/river/view?usp=sharing#heading=h.1',
-    async play(person) {
-      await connect(person);
-      await person.capture();
-    },
-  },
-  {
-    name: 'a link to one of its tabs',
-    stored,
-    google: { files: [nested] },
-    address: link('parts', 't.3'),
-    async play(person) {
-      await connect(person);
-      await person.capture();
-    },
-  },
-  {
-    name: 'a link to a tab that is not there',
-    stored,
-    google: { files: [nested] },
-    address: link('parts', 't.9'),
-    async play(person) {
-      await connect(person);
-      await person.capture();
     },
   },
   {
@@ -312,6 +267,56 @@ export const scenes = [
       await person.click('button', 'Rivers', {
         in: ['dialog', 'Google Drive'],
       });
+      await person.capture();
+    },
+  },
+];
+
+const byAddress = [
+  {
+    name: 'a link is given up',
+    stored,
+    google,
+    address,
+    async play(person) {
+      await person.click('button', 'Cancel', { in: ['dialog'] });
+      await person.capture();
+    },
+  },
+  {
+    name: 'a link without the settings for signing in',
+    stored,
+    google: false,
+    address,
+  },
+  {
+    name: 'a link in another form',
+    stored,
+    google,
+    address:
+      '/https://docs.google.com/document/u/1/d/river/view?usp=sharing#heading=h.1',
+    async play(person) {
+      await connect(person);
+      await person.capture();
+    },
+  },
+  {
+    name: 'a link to one of its tabs',
+    stored,
+    google: { files: [nested] },
+    address: link('parts', 't.3'),
+    async play(person) {
+      await connect(person);
+      await person.capture();
+    },
+  },
+  {
+    name: 'a link to a tab that is not there',
+    stored,
+    google: { files: [nested] },
+    address: link('parts', 't.9'),
+    async play(person) {
+      await connect(person);
       await person.capture();
     },
   },
@@ -665,3 +670,5 @@ export const scenes = [
     },
   },
 ];
+
+export const scenes = [...onWebsite, ...byAddress.map(byLink)];

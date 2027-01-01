@@ -28,6 +28,8 @@ const scene = (name, play, { app = {}, chatgpt = {}, ...more } = {}) => ({
 });
 
 const start = ({ click }) => click('button', 'Connect ChatGPT');
+/** For scenes in which somebody does something in that page, which no native window shows. */
+const inBrowser = { native: { needs: 'the page in the browser' } };
 /** Goes through the sign-in up to the window that offers the fixes. */
 async function signIn(person, how) {
   await start(person);
@@ -324,22 +326,26 @@ export const scenes = [
     },
     { chatgpt: { kept: { signedOut: true } } }
   ),
-  scene('the page in the browser', async (person) => {
-    await start(person);
-    await person.visit(
-      person.chatgpt.back(),
-      async ({ capture, click, press }) => {
-        await capture('connected');
-        await press('Tab', { times: 2 });
-        await press('Enter');
-        await capture('about the picture');
-        await press('Escape');
-        await click('button', 'Return to GT Page');
-        await capture('after returning');
-      }
-    );
-    await person.capture('back in the app');
-  }),
+  scene(
+    'the page in the browser',
+    async (person) => {
+      await start(person);
+      await person.visit(
+        person.chatgpt.back(),
+        async ({ capture, click, press }) => {
+          await capture('connected');
+          await press('Tab', { times: 2 });
+          await press('Enter');
+          await capture('about the picture');
+          await press('Escape');
+          await click('button', 'Return to GT Page');
+          await capture('after returning');
+        }
+      );
+      await person.capture('back in the app');
+    },
+    inBrowser
+  ),
   scene(
     'the page in the browser in the dark',
     async (person) => {
@@ -353,13 +359,17 @@ export const scenes = [
     await person.visit(person.chatgpt.back({ error: 'access_denied' }));
     await person.capture('back in the app');
   }),
-  scene('the page in the browser in a small window', async (person) => {
-    await start(person);
-    await person.visit(person.chatgpt.back(), async ({ capture, resize }) => {
-      await resize(420, 640);
-      await capture();
-    });
-  }),
+  scene(
+    'the page in the browser in a small window',
+    async (person) => {
+      await start(person);
+      await person.visit(person.chatgpt.back(), async ({ capture, resize }) => {
+        await resize(420, 640);
+        await capture();
+      });
+    },
+    inBrowser
+  ),
   ...[
     ['in the dark', { theme: 'dark' }],
     ['with forced colors', { media: { forcedColors: 'active' } }],

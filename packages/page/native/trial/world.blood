@@ -4,7 +4,8 @@
 /// | Question | What it wants |
 /// |---|---|
 /// | `/7/https://example.com/a` | What this address answers to such a request |
-/// | `/8`, with `["secret", "github"]` in it | What the computer does then: `{"value": ..}`, or `{"problem": "why"}` |
+/// | `/late/7` | Nothing, but question 7 gets the status 598 as its answer, because it has waited as long as it can |
+/// | `/8`, with `["secret", "github"]` in it | What the computer does then, or what the app is like: `{"value": ..}`, or `{"problem": "why"}` |
 /// | `/` | The numbers of the questions that take longer, for example because a person has to do something: `[7, 8]` |
 namespace page.native.trial
 
@@ -13,53 +14,100 @@ pub shareable service World {
     fn ask(what: str, given: Vec<json.Value>) -> json.Value fails { Refused }
     /// How many questions are open that take longer.
     fn count_waiting() -> u64
+    /// How many milliseconds can pass until a request has waited too long, and at most `most`.
+    fn time_left(most: f64) -> f64
+    /// Ends the requests that have waited as long as they can.
+    fn end_late()
 }
 @derive(Eq, Show)
 pub struct Refused { pub problem: str }
 
 /// `server` is where all questions go. Without one, nobody is out there.
-pub layer Outside(server: str): host.Net, World needs { host.Net, std.sys.Stdio } {
+pub layer Outside(server: str): host.Net, World needs { host.Net, std.sys.Clock, std.sys.Stdio } {
     let talk: std.sync.Mutex<Talk> = std.sync.Mutex.new(Talk {})
     fn send(move request: host.Request) -> host.Response fails { host.NoAnswer } {
-        let number = talk.with { mut t => t.begin() }
+        let until = end_of(request.wait_ms)
+        let number = talk.with { mut t => t.begin(until) }
         let answer = try host.Net.send(moved(server, number, move request))
         talk.with { mut t => t.end(number) }
-        answer?
+        in_time(move answer)?
     }
     fn send_until(move request: host.Request, last: |str| -> bool) -> host.Response fails { host.NoAnswer } {
-        let number = talk.with { mut t => t.begin() }
+        let until = end_of(request.wait_ms)
+        let number = talk.with { mut t => t.begin(until) }
         let answer = try host.Net.send_until(moved(server, number, move request), last)
         talk.with { mut t => t.end(number) }
-        answer?
+        in_time(move answer)?
     }
     fn ask(what: str, given: Vec<json.Value>) -> json.Value fails { Refused } {
-        let number = talk.with { mut t => t.begin() }
+        let number = talk.with { mut t => t.begin(FOREVER) }
         let answer = try host.Net.send(question(server, number, what, given))
         talk.with { mut t => t.end(number) }
         // Without a server there is no world, and that is how it should be.
-        if answer is .Err(why) && !server.is_empty() { std.sys.Stdio.eprintln("Nobody answers what the computer does for \"$what\": $why") }
+        if answer is .Err(why) && !server.is_empty() && !is_given_up(why) { std.sys.Stdio.eprintln("Nobody answers what the computer does for \"$what\": $why") }
         value_in(answer)?
     }
     fn count_waiting() -> u64 {
-        let open = talk.with { mut t => t.open.clone() }
+        let open = talk.with { mut t => [q.number for q in t.open] }
         if open.is_empty() { return 0 }
         let answer = host.Net.send(host.Request.get("$server/")) ?? return 0
         let those = json.parse(answer.body) ?? return 0
         [n for n in numbers(.Some(those)) if open.contains(n.to_u32())].len()
     }
+    fn time_left(most: f64) -> f64 {
+        let until = talk.with { mut t => t.next_end() }
+        let now = std.sys.Clock.now()
+        if until <= now { 0.0 } else { std.num.min((until - now).to_f64() / 1_000_000.0, most) }
+    }
+    fn end_late() {
+        let now = std.sys.Clock.now()
+        for number in talk.with({ mut t => t.give_up(now) }) { let _ = try host.Net.send(host.Request.get("$server/late/$number")) }
+    }
 }
 /// The questions that have no answer yet.
-priv struct Talk { last: u32 = 0, open: Vec<u32> = [] }
-priv fn Talk.begin(mut t: Talk) -> u32 {
+priv struct Talk { last: u32 = 0, open: Vec<Question> = [] }
+/// One of them, and until when it waits by the clock of the scene, in nanoseconds.
+priv struct Question { number: u32, until: u64 }
+priv const FOREVER: u64 = 18446744073709551615
+priv fn Talk.begin(mut t: Talk, until: u64) -> u32 {
     t.last += 1
-    t.open.push(t.last)
+    t.open.push(Question { number: t.last, until })
     t.last
 }
-priv fn Talk.end(mut t: Talk, number: u32) { t.open.retain({ one => one != number }) }
+priv fn Talk.end(mut t: Talk, number: u32) { t.open.retain({ one => one.number != number }) }
+/// The moment at which the first of them has waited too long.
+priv fn Talk.next_end(t: Talk) -> u64 {
+    let until = FOREVER
+    for one in t.open { until = std.num.min(until, one.until) }
+    until
+}
+/// Gives those that have waited too long, which then only wait for the server to say so.
+priv fn Talk.give_up(mut t: Talk, now: u64) -> Vec<u32> {
+    let late: Vec<u32> = []
+    for i in 0..t.open.len() {
+        if t.open[i].until > now { continue }
+        late.push(t.open[i].number)
+        t.open[i].until = FOREVER
+    }
+    late
+}
 
-/// The same request to the server that stands for all others.
+/// Until when a request can wait, by the clock of the scene.
+priv fn end_of(wait_ms: u32) -> u64 needs { std.sys.Clock } { if wait_ms == 0 { FOREVER } else { std.sys.Clock.now() + wait_ms.to_u64() * 1_000_000 } }
+/// What a request gets that has waited too long.
+priv const LATE: u32 = 598
+priv fn in_time(move answer: Result<host.Response, host.NoAnswer>) -> host.Response fails { host.NoAnswer } {
+    let own = answer?
+    if own.status == LATE { fail .Late }
+    own
+}
+
+/// Whether nobody waits for the answer any more, as [[host.native.Net]] says it.
+priv fn is_given_up(why: host.NoAnswer) -> bool { why is .Unreachable { detail } && detail == "It was stopped" }
+
+/// The same request to the server that stands for all others. It waits by the clock of the scene, so not by any other.
 priv fn moved(server: str, number: u32, move r: host.Request) -> host.Request {
-    host.Request { url: "$server/$number/${r.url}", public_only: false, ..r }
+    host.Request { url: "$server/$number/${r.url}", public_only: false, wait_ms: 0, ..r }
 }
 priv fn question(server: str, number: u32, what: str, given: Vec<json.Value>) -> host.Request {
     let all: Vec<json.Value> = [json.text(what)]
