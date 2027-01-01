@@ -4,12 +4,15 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { writeDriver } from '../../../apps/native/build/driver.ts';
 import {
   withPlainFonts,
   writeFonts,
 } from '../../../apps/native/build/fonts.ts';
+import { linuxCompiler } from '../../../apps/native/build/linux.ts';
 import { writePictures } from '../../../apps/native/build/pictures.ts';
 import { joined, STYLES } from '../../../apps/native/build/styles.ts';
+import { HERE } from '../systems.mjs';
 
 const root = fileURLToPath(new URL('../../..', import.meta.url));
 const folder = join(
@@ -24,9 +27,16 @@ const run = (...args) =>
     stdio: ['ignore', 'ignore', 'inherit'],
   });
 
+/** On Linux, a window needs libraries that the app brings along, or that it finds on a desktop. */
+function prepareLinux(resources) {
+  const computer = `linux-${process.arch}`;
+  writeDriver(resources, computer);
+  process.env.BLOOD_CC = linuxCompiler(computer);
+}
+
 /** Where both are. */
 export const places = {
-  program: join(folder, 'trial'),
+  program: join(folder, HERE === 'windows' ? 'trial.exe' : 'trial'),
   resources: join(folder, 'resources'),
 };
 
@@ -45,6 +55,7 @@ export async function buildProgram() {
   const { program, resources } = places;
   rmSync(resources, { recursive: true, force: true });
   await writeResources(resources);
+  if (HERE === 'linux') prepareLinux(resources);
   run(
     'scripts/alone.mjs',
     'all',

@@ -126,7 +126,7 @@ const DEEDS = {
   /** Clicks or drags something, maybe with a key held down. */
   *mouse(c, somewhere) {
     const at = somewhere();
-    const held = c.pick([0, 0, 0, 0, HELD.Shift, HELD.Alt, HELD.Meta]);
+    const held = c.pick([0, 0, 0, 0, HELD.Shift, HELD.Alt, HELD.Mod]);
     yield* hold(at, held, c.pick([1, 1, 1, 1, 2, 2, 3]));
     yield* drag(c, somewhere, at, held, c.pick([0, 0, 1, 2, 3]));
   },

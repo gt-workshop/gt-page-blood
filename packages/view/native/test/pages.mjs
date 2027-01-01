@@ -83,23 +83,35 @@ export const tap = (at, x = 5, y = 5, { ms = 600 } = {}) => [
   touch('down', at, x, y, { ms }),
   touch('up', at, x, y, { ms: 40 }),
 ];
+/** The steps of a finger to these parts of the way from one point to another. Each takes 10 milliseconds. */
+const moves = (at, from, to, parts) =>
+  parts.map((part) => ({
+    ...touch(
+      'move',
+      at,
+      ...from.map((start, i) => start + (to[i] - start) * part)
+    ),
+    isMoving: true,
+  }));
 /**
- * A finger that goes from one point to another in steps of 10 milliseconds, and rests there before it leaves. What it scrolls is
- * only compared after that, because the app guesses ahead for each picture and Chrome on a Mac doesn't. So the last step is a
- * quarter of a point. After a shorter rest, something can slide on.
+ * A finger that goes from one point to another, and rests there before it leaves. What it scrolls is only compared after that,
+ * because the app guesses ahead for each picture and Chrome on a Mac doesn't. So the last step is a quarter of a point.
  */
-export const pull = (at, from, to, { steps = 8, rest = 200 } = {}) => {
-  const way = from.map((start, i) => to[i] - start);
-  const parts = Array.from({ length: steps - 1 }, (_, n) => (n + 1) / steps);
+export const pull = (at, from, to) => {
+  const far = Math.hypot(...from.map((start, i) => to[i] - start));
+  const parts = [1, 2, 3, 4, 5, 6, 7].map((n) => n / 8);
   return [
     touch('down', at, ...from, { ms: 600 }),
-    ...[...parts, 1 - 0.25 / Math.hypot(...way), 1].map((part) => ({
-      ...touch('move', at, ...from.map((start, i) => start + way[i] * part)),
-      isMoving: true,
-    })),
-    { ...touch('up', at, ...to, { ms: rest }), isMoving: rest < 100 },
+    ...moves(at, from, to, [...parts, 1 - 0.25 / far, 1]),
+    touch('up', at, ...to, { ms: 200 }),
   ];
 };
+/** A finger that leaves as fast as it was, so that what it scrolls slides on. */
+export const flick = (at, from, to) => [
+  touch('down', at, ...from, { ms: 600 }),
+  ...moves(at, from, to, [0.2, 0.4, 0.6, 0.8, 1]),
+  { ...touch('up', at, ...to), isMoving: true },
+];
 export const wait = (ms) => ({ kind: 'wait', ms });
 /**
  * Something from the Edit menu: `SelectAll`, or `Copy` with what is selected on the page. The mouse is anywhere after that, and

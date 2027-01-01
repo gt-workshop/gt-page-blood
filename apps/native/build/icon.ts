@@ -27,11 +27,12 @@ function draw(size: number) {
 }
 const png = (size: number) => draw(size).asPng();
 
-/** Writes an icon as `GT.icns`, `GT.ico` or `GT.png`, by the ending of the path. */
+/** Writes an icon as `GT.icns`, `GT.ico`, `GT.argb` or `GT.png`, by the ending of the path. */
 export function writeIcon(path: string) {
   mkdirSync(dirname(path), { recursive: true });
   if (path.endsWith('.icns')) writeIcns(path);
-  else writeFileSync(path, path.endsWith('.ico') ? ico() : png(512));
+  else if (path.endsWith('.ico')) writeFileSync(path, ico());
+  else writeFileSync(path, path.endsWith('.argb') ? argb() : png(512));
   return path;
 }
 
@@ -80,21 +81,39 @@ function bitmap(size: number) {
   head.writeInt32LE(size * 2, 8);
   head.writeUInt16LE(1, 12);
   head.writeUInt16LE(32, 14);
-  const { pixels } = draw(size);
-  const colors = Buffer.alloc(size * size * 4);
-  for (let i = 0; i < size * size; i++) {
-    const from = i * 4;
-    const to = ((size - 1 - Math.floor(i / size)) * size + (i % size)) * 4;
-    const alpha = pixels[from + 3]!;
-    // What comes from the drawing is as dark as it is transparent.
-    for (const part of [0, 1, 2])
-      colors[to + part] =
-        alpha && Math.round((pixels[from + 2 - part]! * 255) / alpha);
-    colors[to + 3] = alpha;
-  }
+  const colors = colorsOf(size);
+  const rows = Array.from({ length: size }, (_, i) =>
+    colors.subarray((size - 1 - i) * size * 4, (size - i) * size * 4)
+  );
   return Buffer.concat([
     head,
-    colors,
+    ...rows,
     Buffer.alloc(Math.ceil(size / 32) * 4 * size),
   ]);
+}
+
+/** The icon as a window brings it along under X11: for each size its width, its height and its pixels. */
+function argb() {
+  const pictures = [16, 32, 48, 128].map((size) => {
+    const head = Buffer.alloc(8);
+    head.writeUInt32LE(size, 0);
+    head.writeUInt32LE(size, 4);
+    return Buffer.concat([head, colorsOf(size)]);
+  });
+  return Buffer.concat(pictures);
+}
+
+/** The pixels of a drawing, each with its blue first. */
+function colorsOf(size: number) {
+  const { pixels } = draw(size);
+  const colors = Buffer.alloc(pixels.length);
+  for (let at = 0; at < pixels.length; at += 4) {
+    const alpha = pixels[at + 3]!;
+    // What comes from the drawing is as dark as it is transparent.
+    for (const part of [0, 1, 2])
+      colors[at + part] =
+        alpha && Math.round((pixels[at + 2 - part]! * 255) / alpha);
+    colors[at + 3] = alpha;
+  }
+  return colors;
 }

@@ -5,6 +5,7 @@ import {
   few,
   h,
   library,
+  link,
   marked,
   numbers,
   p,
@@ -28,6 +29,22 @@ const text = () =>
       p('Nobody has lived there for years.'),
     ],
   });
+
+const LONG =
+  'The river was very cold, and nobody had expected to see the old boats there before the evening came, because all of them had been sold.';
+/**
+ * Lines that somebody has broken by hand, as in many files. Where somebody writes, the original makes one line of those around
+ * it, but no further than up to the next mark, and there are some over each long sentence.
+ */
+const BROKEN = [
+  `We walk home.\nIt rains. ${LONG} They eat bread.\n`,
+  marked('The choir sings\nall night', 'strong'),
+  ' and we read\n',
+  link('what Ann\nwrote', 'https://example.com/ann'),
+  ' in ',
+  marked('ann.txt', 'code'),
+  `.\nIt snows. ${LONG} They sing.\nWe sleep.`,
+];
 
 export const scenes = [
   {
@@ -88,6 +105,38 @@ export const scenes = [
       await capture('in the empty line');
     },
   },
+  ...[
+    ['a paragraph', p(BROKEN)],
+    ['a list', bullets(p(BROKEN))],
+    ['a quotation', quote(p(BROKEN))],
+  ].map(([where, block]) => ({
+    name: `in ${where} with lines broken by hand`,
+    stored: { documents: library({ content: [block] }) },
+    async play({ clickText, press, type, capture }) {
+      await clickText('We sleep', { side: 'end' });
+      await type('x');
+      await capture('a letter');
+      await press('Backspace');
+      await capture('erased');
+      await type(' ');
+      await capture('a space');
+      await clickText('It rains', { side: 'start' });
+      await press('Backspace');
+      await capture('two lines joined');
+      await clickText('sings', { side: 'end' });
+      await type('x');
+      await capture('a letter in bold');
+      await clickText('what Ann', { side: 'end' });
+      await type('x');
+      await capture('a letter in a link');
+      await clickText('ann.txt', { side: 'end' });
+      await type('x');
+      await capture('a letter in code');
+      await clickText('It snows', { side: 'end' });
+      await press('Enter');
+      await capture('two blocks');
+    },
+  })),
   {
     name: 'Enter after a heading',
     stored: {

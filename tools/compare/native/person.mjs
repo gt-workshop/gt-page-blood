@@ -1,5 +1,6 @@
 // What a person does in a scene, in a native window. These are the steps of ../person.mjs as far as they make sense there.
 import { NOTHING } from '../clipboard.mjs';
+import { HERE } from '../systems.mjs';
 import { preferred } from './window.mjs';
 
 const PACE = 1000;
@@ -19,7 +20,10 @@ export const RETURN = 13;
 const MODIFIERS = 14;
 const RELEASE = 18;
 
-export const HELD = { Meta: 1, Shift: 2, Alt: 4, Control: 8 };
+/** The keys that somebody can hold down. The first number is for the one that shortcuts have here, which scenes call Mod. */
+const [SHORTCUT, OTHER] =
+  HERE === 'mac' ? ['Meta', 'Control'] : ['Control', 'Meta'];
+export const HELD = { Mod: 1, [SHORTCUT]: 1, Shift: 2, Alt: 4, [OTHER]: 8 };
 /** Two fingers begin to scroll. In the browser each step of a scene does that anew. */
 export const BEGINS = 2 << 16;
 /** A key that comes again because it is held down. */
@@ -94,7 +98,6 @@ export class NotPlayed extends Error {}
 /** What the system says about a key, or about several together such as Mod+b, while others may be `held` already. */
 export function pressed(combination, held = 0) {
   const names = combination
-    .replaceAll('Mod', 'Meta')
     .split(/\+(?=.)/)
     .map((name) => (name === '' ? '+' : name));
   const key = names.pop();
@@ -225,8 +228,7 @@ export function person({ open, keep, world, size, media }) {
   /** Does something while keys are held down, which the window hears of by themselves, before and after that. */
   async function holding(names, act) {
     const before = held;
-    for (const name of names ?? [])
-      held |= HELD[name.replace('Mod', 'Meta')] ?? 0;
+    for (const name of names ?? []) held |= HELD[name] ?? 0;
     const isHeld = held !== before;
     if (isHeld) await window.post(MODIFIERS, held);
     await act();
@@ -321,8 +323,12 @@ export function person({ open, keep, world, size, media }) {
       await tellMouse(UP);
       await after(options);
     },
-    /** `byMouse` leaves it to the window, as where the system can't move it. */
-    async drag(from, to, { over = [], drop = true, byMouse, ...options } = {}) {
+    /** `byMouse` leaves it to the window, as where the system can't move it. That is so on Windows, for lack of a picture. */
+    async drag(
+      from,
+      to,
+      { over = [], drop = true, byMouse = HERE === 'windows', ...options } = {}
+    ) {
       let at = await place(from);
       await move(at);
       const takesText = await isMarked();
@@ -370,13 +376,13 @@ export function person({ open, keep, world, size, media }) {
       await after(options);
     },
     async keyDown(key) {
-      const mod = HELD[key.replace('Mod', 'Meta')];
+      const mod = HELD[key];
       if (mod) return window.post(MODIFIERS, (held |= mod));
       await strike(key, down.has(key) ? AGAIN : 0);
       down.add(key);
     },
     async keyUp(key) {
-      const mod = HELD[key.replace('Mod', 'Meta')];
+      const mod = HELD[key];
       if (mod) return window.post(MODIFIERS, (held &= ~mod));
       down.delete(key);
       await release(key);

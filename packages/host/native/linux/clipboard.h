@@ -45,5 +45,24 @@ struct way {
   void (*leave)(const char *board);
 };
 extern const struct way GT_X11, GT_WAYLAND;
+
+// What another program drops, in the formats of a page: `read` gets them from there. 0 when that doesn't work.
+typedef bool reader(const void *from, const struct format *const *formats, int count, struct bytes *out);
+uint64_t gt_clip_take_dropped(reader *read, const void *from);
+// That of X11. Whoever drags something says at once what it can be, by the numbers of the server, and some of them only give it
+// to somebody who knows when it was dropped.
+struct dropped { const uint32_t *types; size_t count; uint32_t time; };
+reader gt_x11_read_dropped;
+// Who hears of what is dragged over a window of Wayland, with places in points from its top left corner, and the keys that are
+// held as `ui` has them. `clip` is what gt_clip_take_dropped gives, or 0 for what comes from this program.
+struct drag_listener {
+  void (*over)(void *with, double x, double y, uint32_t held);
+  void (*away)(void *with);
+  void (*fell)(void *with, double x, double y, uint32_t held, uint64_t clip);
+  // What comes from here isn't dragged any more.
+  void (*end)(void *with);
+};
+// Lets the desktop move something, which belongs to it when that has worked.
+bool gt_wayland_drag(struct copied *what);
 // Whether a window of this program is shown over Wayland.
 bool gt_is_on_wayland(void);
