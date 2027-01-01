@@ -1,4 +1,4 @@
-/// Tests of a guest that drags something in itself, in a part of the window that somebody can scroll.
+/// Tests of a guest that drags something in itself, in a part of the window that somebody can scroll, and of clicks there.
 namespace view.native
 
 priv const TRACKS: str = "
@@ -6,8 +6,8 @@ priv const TRACKS: str = "
     .head { height: 20px }
     .page { width: 200px; height: 100px; overflow: auto }
 "
-/// What the guest has heard of the mouse.
-priv struct Track { all: Vec<str> = [] }
+/// What the guest has heard of the mouse, and whether it lets somebody drag something.
+priv struct Track { all: Vec<str> = [], drags: bool = true }
 
 priv fn draw_track(_: Track, mut v: view.View<str>) {
     v.div("head") { mut v => v.text("") }
@@ -17,8 +17,12 @@ priv fn draw_track(_: Track, mut v: view.View<str>) {
             v.foreign()
         }
     }
+    v.div("bar") { mut v =>
+        v.name("bar")
+        v.attr(.Popover, "auto")
+    }
 }
-priv fn on_track(mut t: Track, move msg: str, mut _out: view.Commands<str, str>) { t.all.push(move msg) }
+priv fn on_track(mut _t: Track, move msg: str, mut out: view.Commands<str, str>) { out.show(msg) }
 
 /// Plays with it in a new window.
 priv fn play_track(scene: |mut Program<Track, str, str>| -> ()) needs { std.test.Asserts, ui.WindowHost } fails { styles.Refused } {
@@ -28,18 +32,20 @@ priv fn play_track(scene: |mut Program<Track, str, str>| -> ()) needs { std.test
     let p = Program.new<Track, str, str>(App { draw: draw_track, on: on_track }, Track {}, move w, move sheet, ["Even"])
     scene(mut p)
 }
-/// The guest is 300 points high, and lets somebody drag whatever they press on.
-priv fn answer_about_track(move ask: Ask<str>, mut t: Track, mut screen: Screen) -> Answer<str> {
+/// The guest is 300 points high, and lets somebody drag whatever they press on. A click opens something in front of it.
+priv fn answer_about_track(move ask: Ask<str>, mut desk: Desk<Track, str, str>, mut screen: Screen) -> Answer<str> {
     if ask is .Height { .. } { return .Height(300.0) }
     let .Hear { input, .. } = move ask else { return .Done }
+    let drags = desk.state.drags
     match move input {
-        .Down(_) => {
+        .Down(_) if drags => {
             screen.track()
             return .Taken
         }
-        .Dragged(.Over { x, y, inside }) => t.all.push("${if inside { "over" } else { "beside" }} ${x.to_u64()} ${y.to_u64()}")
-        .Dragged(.Drop) => t.all.push("drop")
-        .Dragged(.End { dragged }) => t.all.push(if dragged { "end" } else { "click" })
+        .Click(_) if !drags => desk.send("bar")
+        .Dragged(.Over { x, y, inside }) => desk.state.all.push("${if inside { "over" } else { "beside" }} ${x.to_u64()} ${y.to_u64()}")
+        .Dragged(.Drop) => desk.state.all.push("drop")
+        .Dragged(.End { dragged }) => desk.state.all.push(if dragged { "end" } else { "click" })
         _ => ()
     }
     .Done
@@ -47,7 +53,7 @@ priv fn answer_about_track(move ask: Ask<str>, mut t: Track, mut screen: Screen)
 /// What was heard since the last time.
 priv fn hears_track(mut p: Program<Track, str, str>) -> str
     needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
-    let _ = p.step(0.0) { move ask, mut desk, mut screen => answer_about_track(move ask, mut desk.state, mut screen) }
+    let _ = p.step(0.0) { move ask, mut desk, mut screen => answer_about_track(move ask, mut desk, mut screen) }
     std.text.join(std.mem.take(mut p.desk.state.all), ", ")
 }
 /// Does something with the mouse, and says what was heard of it.
@@ -108,6 +114,23 @@ test "what is around the guest scrolls while somebody drags near its edge" {
             let _ = with_mouse(mut p, ui.engine.EV_MOVE, 20, 70)
             std.sys.Clock.Test.advance(std.time.millis(50))
             assert hears_track(mut p) == "" && p.screen.scrolled(page).y == 21.0
+        }?
+    }
+}
+
+test "what a click in the guest opens stays there, because what it closes has gone before" {
+    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+        play_track { mut p =>
+            p.desk.state.drags = false
+            let _ = with_mouse(mut p, ui.engine.EV_DOWN, 10, 50)
+            let _ = with_mouse(mut p, ui.engine.EV_UP, 10, 50)
+            let bar = p.screen.named("bar")
+            assert p.screen.is_open(bar)
+            // A press alone closes nothing, and beside the guest nothing opens it again.
+            let _ = with_mouse(mut p, ui.engine.EV_DOWN, 300, 200)
+            assert p.screen.is_open(bar)
+            let _ = with_mouse(mut p, ui.engine.EV_UP, 300, 200)
+            assert !p.screen.is_open(bar)
         }?
     }
 }
