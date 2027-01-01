@@ -12,9 +12,13 @@ priv struct Trial {
     asked: u32 = 0
     /// The nodes of the lists that are open.
     open: Vec<u32> = []
+    menus: Option<access.live.Menus> = .None
 }
 priv fn Trial.window(t: Trial) -> Window {
-    Window { live: t.live, title: t.title, is_loaded: t.is_loaded, language: "en", spots: t.spots, outside: .{ program: "trial", is_in_front: true } }
+    Window {
+        live: t.live, title: t.title, is_loaded: t.is_loaded, language: "en", spots: t.spots, menus: t.menus
+        outside: .{ program: "trial", is_in_front: true }
+    }
 }
 priv fn Trial.show(mut t: Trial, focus: u32, body: |mut view.View<u32>| -> ()) {
     let tree = view.draw<u32>(body)
@@ -175,6 +179,45 @@ test "somebody who listened and never asked anything is gone with what they list
     assert t.talk.has_readers()
     t.hear_of_listener("EventListenerDeregistered")
     assert !t.talk.has_readers()
+}
+
+/// The registry answers the last question, or says something about those who listen to keys.
+priv fn Trial.hear_of_keys(mut t: Trial, member: str = "", answers: u32 = 0, shape: str = "", add: |mut Values|) {
+    let v = Values {}
+    add(mut v)
+    let sort = if member.is_empty() { Sort.Answer } else { Sort.News }
+    t.hear(Head { sort, answers, path: "/", face: KEY_LISTENERS, member: member.clone(), shape: shape.clone() }.with(9, v))
+}
+/// What was sent last, and its number.
+priv fn Trial.last(mut t: Trial) -> (str, u32) {
+    let out = t.talk.take()
+    if out.is_empty() { return ("", 0) }
+    let m = message(out[out.len() - 1].clone()) ?? Message {}
+    ("${m.member} ${m.shape}", m.serial)
+}
+test "whoever listens to keys has them first, and says which ones they keep" {
+    let t = shown(view.NOWHERE) { mut v => v.p("") { mut v => v.text("Snow") } }
+    t.talk.begin(":1.5", "trial")
+    let (asked, number) = t.last()
+    assert asked == "GetKeystrokeListeners " && !t.talk.hears_keys()
+    t.hear_of_keys("", number, "a(souua(iisi)u(bbb))") { mut v => v.list(8) { mut _v => () } }
+    assert !t.talk.hears_keys()
+    t.hear_of_keys("KeystrokeListenerRegistered") { mut _v => () }
+    assert t.talk.hears_keys() && !t.talk.has_readers()
+    for is_kept in [true, false] {
+        t.talk.offer(.{ is_up: false, symbol: 0xFF63, code: 118, held: 0, time: 4000000000 })
+        let (offered, key) = t.last()
+        assert offered == "NotifyListenersSync (uinnisb)" && t.talk.take_answer() is .None
+        t.hear_of_keys("", key, "b") { mut v => v.flag(is_kept) }
+        assert t.talk.take_answer() == .Some(is_kept) && t.talk.take_answer() is .None
+    }
+    // Some of them may be left, so that is asked again, but only once for many that go at the same time.
+    t.hear_of_keys("KeystrokeListenerDeregistered") { mut _v => () }
+    let (again, last) = t.last()
+    t.hear_of_keys("KeystrokeListenerDeregistered") { mut _v => () }
+    assert again == "GetKeystrokeListeners " && t.talk.take().is_empty() && t.talk.hears_keys()
+    t.hear_of_keys("", last, "a(souua(iisi)u(bbb))") { mut v => v.list(8) { mut _v => () } }
+    assert !t.talk.hears_keys()
 }
 
 test "a window is a program with a frame and a page" {
@@ -372,6 +415,86 @@ StateChanged expanded 0 0 | combo box
 "
 }
 
+/// A bar with two menus above the page. The keys are for one of the names, or for a line of the second menu while that is open.
+priv fn menus_with(name: Option<u32>, line: Option<u32>, is_open: bool) -> access.live.Menus {
+    let lines: Vec<access.live.MenuLine> = [
+        access.live.MenuLine { name: "Undo Ctrl+Z", at: paint.rect(44.0, 11.0, 150.0, 28.0) }
+        access.live.MenuLine { name: "", at: paint.rect(44.0, 39.0, 150.0, 17.0) }
+        access.live.MenuLine { name: "Cut", at: paint.rect(44.0, 56.0, 150.0, 28.0) }
+    ]
+    let open = access.live.OpenMenu { of: 1, at: paint.rect(44.0, -1.0, 150.0, 97.0), lines: move lines, focus: line }
+    access.live.Menus {
+        at: paint.rect(0.0, -26.0, 400.0, 26.0), focus: name, open: if is_open { .Some(move open) } else { .None }
+        names: [
+            access.live.MenuLine { name: "File", at: paint.rect(0.0, -26.0, 44.0, 26.0) }
+            access.live.MenuLine { name: "Edit", at: paint.rect(44.0, -26.0, 44.0, 26.0) }
+        ]
+    }
+}
+test "the menus above the page are a bar, and one that is open is a window of its own" {
+    let t = shown(view.NOWHERE) { mut v => v.p("") { mut v => v.text("Snow") } }
+    t.menus = .Some(menus_with(.None, .Some(0), true))
+    assert t.outline() == "application 'trial' '**'
+  frame 'Trial' '**'
+    menu bar '' '**'
+      button 'File' 'File'
+      button 'Edit' 'Edit'
+    document web 'Trial' '*'
+      paragraph '' 'Snow'
+        static 'Snow' 'Snow'
+  frame '' '*'
+    menu '' '***'
+      menu item 'Undo Ctrl+Z' 'Undo Ctrl+Z'
+      separator '' ''
+      menu item 'Cut' 'Cut'
+"
+    let w = t.window()
+    assert w.hit(10.0, -5.0) == .Name(0) && w.hit(300.0, -5.0) == .Bar && w.hit(50.0, 60.0) == .Line(2) && w.hit(300.0, 60.0) == .Page
+    assert w.act(.Name(0), 0) == .Some(.PressName(0)) && w.act(.Line(2), 0) == .Some(.PressLine(2)) && w.act(.Line(1), 0) is .None
+    // A menu counts from its own corner.
+    let m = t.ask(.Line(2), "Component", "GetExtents", "u") { mut v => v.count(1) }
+    assert [m.whole() for _ in 0..4] == [0, 57, 150, 28]
+    let name = t.ask(.Line(2), "Accessible", "GetAttributes", "") { mut _v => () }
+    let (facts, end) = ("", name.list(8))
+    while name.has_more(end) { name.skip_to(8); facts.push("${name.words()}:${name.words()};") }
+    assert facts == "class:MenuItemView;explicit-name:true;name-from:attribute;posinset:2;setsize:2;"
+}
+test "what somebody does with the menus above the page is told as Chromium does it" {
+    let t = shown(view.NOWHERE) { mut v => v.p("") { mut v => v.text("Snow") } }
+    t.menus = .Some(menus_with(.None, .None, false))
+    let _ = t.listen()
+    t.menus = .Some(menus_with(.Some(1), .None, false))
+    assert t.tell() == "StateChanged focused 0 0 | document web
+StateChanged focused 1 0 | button
+"
+    t.menus = .Some(menus_with(.None, .Some(0), true))
+    assert t.tell() == "StateChanged showing 1 0 | menu
+StateChanged active 0 0 | frame
+StateChanged active 1 0 | frame
+StateChanged selected 1 0 | menu item
+SelectionChanged  0 0 | menu
+StateChanged checked 1 0 | button
+"
+    t.menus = .Some(menus_with(.None, .Some(2), true))
+    assert t.tell() == "StateChanged selected 0 0 | menu item
+SelectionChanged  0 0 | menu
+StateChanged selected 1 0 | menu item
+SelectionChanged  0 0 | menu
+"
+    t.menus = .Some(menus_with(.Some(1), .None, false))
+    assert t.tell() == "StateChanged selected 0 0 | nothing
+SelectionChanged  0 0 | nothing
+StateChanged showing 0 0 | nothing
+StateChanged active 0 0 | nothing
+StateChanged active 1 0 | frame
+StateChanged focused 1 0 | button
+"
+    t.menus = .Some(menus_with(.None, .None, false))
+    assert t.tell() == "StateChanged focused 0 0 | button
+StateChanged focused 1 0 | document web
+"
+}
+
 /// Everything that can be asked, with the kinds of what comes with it: `i` is a number, `s` a text, `n` a list of numbers, `t` one
 /// of texts, `f` one of facts, and what is in brackets begins where a group does.
 priv const QUESTIONS: str = "Accessible GetChildAtIndex i, GetChildren, GetIndexInParent, GetRelationSet, GetRole, GetRoleName
@@ -411,7 +534,7 @@ priv fn Values.odd(mut v: Values, kinds: str, mut dice: std.rand.Rng) {
         }
     }
 }
-/// A window with everything that somebody can ask about, in which a text is selected.
+/// A window with everything that somebody can ask about, in which a text is selected and a menu is open.
 priv fn full_window() -> Trial {
     let t = shown(0) { mut v =>
         v.div("") { mut v =>
@@ -433,6 +556,7 @@ priv fn full_window() -> Trial {
     }
     let node = t.texts()[0]
     t.live.select(access.live.Selection { anchor: .{ of: node, at: 2 }, head: .{ of: node, at: 10 } })
+    t.menus = .Some(menus_with(.None, .Some(0), true))
     t
 }
 priv fn Trial.add_all(t: Trial, of: Item, mut out: Vec<Item>) {

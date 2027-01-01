@@ -296,7 +296,7 @@ priv const FOR_A_TEXT: [BarLine; 4] = [
 ]
 /// The button for menus goes down there, and the menu opens.
 priv fn Trial.ask_for_menu(mut t: Trial, x: i32, y: i32) needs { Host } {
-    t.tell(ui.engine.EV_DOWN, x * 16, y * 16, 2 << 16)
+    t.tell(ui.engine.EV_DOWN, x * 16, y * 16, 1 << 16)
     t.program.screen.open_menu_at(FOR_A_TEXT, x.to_f64(), y.to_f64())
     t.program.screen.let_go()
     t.step()
@@ -310,8 +310,9 @@ test "a menu opens at a place of the page, and what somebody chooses there isn't
             t.ask_for_menu(50, 90)
             let _ = t.said()
             assert t.bar() == "here: Cut Copy - All" && t.menu_place().x == 50.0 && t.menu_place().y == 90.0
+            assert t.program.screen.menus_for_readers() is .Some(now) && now.open is .Some(open) && open.of.to_u64() == now.names.len()
             // The button comes up again. The names of the bar are only for its own menus.
-            t.tell(ui.engine.EV_UP, 50 * 16, 90 * 16, 2 << 16)
+            t.tell(ui.engine.EV_UP, 50 * 16, 90 * 16, 1 << 16)
             t.tell(ui.engine.EV_MOVE, 50 * 16, -10 * 16)
             assert t.bar() == "here: Cut Copy - All"
             assert t.bar_after("ArrowDown") == "here: [Cut] Copy - All" && t.bar_after("ArrowUp") == "here: Cut Copy - [All]"
@@ -319,11 +320,13 @@ test "a menu opens at a place of the page, and what somebody chooses there isn't
             assert t.program.screen.take_chosen_there() == .Some(2) && t.program.screen.take_chosen_there() is .None
             t.ask_for_menu(50, 90)
             assert t.bar_after("Escape") == "" && t.program.screen.take_chosen_there() is .None
-            // A press beside it only closes it here.
-            t.ask_for_menu(50, 90)
-            let _ = t.said()
-            t.click(10, 10)
-            assert t.bar() == "" && t.said() == "" && t.program.screen.take_chosen_there() is .None
+            // A press beside it only closes it here, and so does one in the edge above its lines.
+            for (x, y) in [(10i32, 10i32), (55, 93)] {
+                t.ask_for_menu(50, 90)
+                let _ = t.said()
+                t.click(x, y)
+                assert t.bar() == "" && t.said() == "" && t.program.screen.take_chosen_there() is .None
+            }
         }?
     }
 }
@@ -341,14 +344,14 @@ test "such a menu stays in the window, and the press that has opened it below th
             t.ask_for_menu(100, 40)
             assert end == 274.0 && t.menu_place().y == -26.0 && t.menu_place().holds(100.0, 40.0)
             t.tell(ui.engine.EV_MOVE, 102 * 16, 40 * 16)
-            t.tell(ui.engine.EV_UP, 102 * 16, 40 * 16, 2 << 16)
+            t.tell(ui.engine.EV_UP, 102 * 16, 40 * 16, 1 << 16)
             assert t.bar() == "here: Cut [Copy] - All" && t.program.screen.take_chosen_there() is .None
             t.click(102, 40)
             assert t.bar() == "" && t.program.screen.take_chosen_there() == .Some(1)
             // With the button still down, somebody can go to a line and let go there.
             t.ask_for_menu(100, 90)
             t.tell(ui.engine.EV_MOVE, 110 * 16, 40 * 16)
-            t.tell(ui.engine.EV_UP, 110 * 16, 40 * 16, 2 << 16)
+            t.tell(ui.engine.EV_UP, 110 * 16, 40 * 16, 1 << 16)
             assert t.bar() == "" && t.program.screen.take_chosen_there() is .Some(_)
         }?
     }
@@ -363,8 +366,40 @@ test "such a menu is also there while the window fills the screen and hides the 
             t.ask_for_menu(50, 90)
             let _ = t.said()
             assert t.bar() == "here: Cut Copy - All" && t.has(60.0, 95.0, 0xffffff)
+            // Screen readers find only the menu then.
+            let .Some(now) = t.program.screen.menus_for_readers() else { assert false; return }
+            assert now.names.is_empty() && now.open is .Some(open) && open.of == 0 && told(open.lines).starts_with("Cut Ctrl+X 50,")
             t.type_letter('a')
             assert t.bar() == "" && t.program.screen.take_chosen_there() == .Some(2) && t.said() == ""
+        }?
+    }
+}
+
+/// What is in the bar or in the menu that is open for a screen reader, with their places.
+priv fn told(lines: [access.live.MenuLine]) -> str {
+    std.text.join(["${one.name} ${one.at.x},${one.at.y} ${one.at.w}x${one.at.h}" for one in lines], "; ")
+}
+test "a screen reader finds the bar and the menu that is open, and can press what is in there" {
+    provide { Unseen } {
+        play_below_bar { mut t =>
+            let .Some(bar) = t.program.screen.menus_for_readers() else { assert false; return }
+            assert told(bar.names) == "File 0,-26 44x26; Edit 44,-26 44x26; Help 88,-26 44x26" && bar.focus is .None && bar.open is .None
+            t.tap_alt()
+            assert t.program.screen.menus_for_readers() is .Some(bar) && bar.focus == .Some(0)
+            t.program.screen.press_name(0)
+            assert t.bar() == "File: New - Quit"
+            let .Some(now) = t.program.screen.menus_for_readers() else { assert false; return }
+            let .Some(open) = now.open else { assert false; return }
+            let names = [one.name.clone() for one in open.lines]
+            assert names == ["New Ctrl+N", "", "Quit Ctrl+Q"] && open.of == 0 && open.focus is .None
+            // What separates two groups can't be chosen.
+            t.program.screen.press_line(1)
+            assert t.bar() == "File: New - Quit"
+            t.program.screen.press_line(2)
+            assert t.bar() == "" && t.program.screen.take_chosen() == .Some(3)
+            t.program.screen.press_line(0)
+            t.program.screen.press_name(7)
+            assert t.bar() == "" && t.program.screen.take_chosen() is .None
         }?
     }
 }

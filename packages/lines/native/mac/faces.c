@@ -125,8 +125,8 @@ static const Pairs *pairs_in(uint64_t file, CTFontRef font) {
 
 // A font of a file in a weight and a size. `size` counts pixels of the screen, and `points` those of CSS.
 uint64_t lines_face(
-  uint64_t file, uint32_t weight, bool is_italic, double size, double points, bool is_tabular, bool has_ligatures, bool has_kerning,
-  uint32_t forms
+  uint64_t file, uint32_t weight, bool is_italic, double size, double points, bool is_tabular, bool has_ligatures, bool joins_others,
+  bool has_kerning, uint32_t forms
 ) {
   if (!file) return 0;
   const uint32_t tag = 'wght';
@@ -139,7 +139,7 @@ uint64_t lines_face(
   CTFontRef font = whole ? CTFontCreateWithFontDescriptor(whole, size, NULL) : NULL;
   const Face like = {
     .size = size, .points = points, .weight = weight, .is_italic = is_italic, .has_no_kerning = !has_kerning,
-    .has_no_ligatures = !has_ligatures
+    .has_no_ligatures = !joins_others
   };
   Face *face = font ? face_of(font, &like) : NULL;
   if (face) face->pairs = pairs_in(file, font);

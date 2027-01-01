@@ -20,6 +20,7 @@ pub struct Talk {
     clients: Vec<str> = []
     /// What they have asked before it was known what is in the window.
     waiting: Vec<Message> = []
+    keys: Keys = .{}
     told: Told = .{}
 }
 /// Who holds all programs, and where.
@@ -31,7 +32,7 @@ struct Listener { who: str, what: Vec<str> }
 /// The system's own library numbers its messages from 1 on. These are far away from that.
 priv const FIRST: u32 = 0x10000000
 
-priv const REGISTRY: str = "org.a11y.atspi.Registry"
+const REGISTRY: str = "org.a11y.atspi.Registry"
 priv const BUS: str = "org.freedesktop.DBus"
 priv const CACHE: str = "org.a11y.atspi.Cache"
 
@@ -41,6 +42,7 @@ pub fn Talk.begin(mut k: Talk, own: str, program: str) {
     if own.is_empty() { return }
     for rule in [
         "type='signal',sender='$REGISTRY',interface='$REGISTRY'"
+        "type='signal',sender='$REGISTRY',interface='$KEY_LISTENERS'"
         "type='signal',sender='$BUS',interface='$BUS',member='NameOwnerChanged'"
     ] {
         let v = Values {}
@@ -59,6 +61,8 @@ priv fn Talk.join(mut k: Talk) {
     k.asking = k.send(
         Head { sort: .Call, to: REGISTRY, path: "/org/a11y/atspi/registry", face: REGISTRY, member: "GetRegisteredEvents" }, .{}
     )
+    k.keys = .{}
+    k.count_key_listeners()
 }
 
 /// Whether anybody is there who wants to know what is in the window.
@@ -90,6 +94,10 @@ pub fn Talk.hear(mut k: Talk, w: Window, move bytes: Vec<u8>) -> Vec<access.live
         }
         .Answer if m.answers == k.joining => { let (who, path) = m.reference(); k.desktop = Desktop { who: move who, path: move path } }
         .Answer if m.answers == k.asking => k.take_listeners(mut m)
+        .Answer | .Failure if k.keys.have_asked(m) => k.take_about_keys(mut m)
+        .News if m.face == KEY_LISTENERS => {
+            if m.member == "KeystrokeListenerRegistered" { k.keys.is_heard = true } else { k.count_key_listeners() }
+        }
         .News if m.face == REGISTRY => {
             let who = m.words()
             let what = m.words()
@@ -220,9 +228,10 @@ priv fn in_capitals(name: str) -> str {
 }
 
 /// Something that has happened, in the words of AT-SPI: a class such as `Object`, and two names that say more.
-@derive(Copy)
 struct Event {
     of: Item
+    /// In which life it was, for something that is gone.
+    life: Option<u32> = .None
     class: view str = "Object"
     major: view str
     minor: view str = ""
@@ -251,7 +260,8 @@ fn Talk.tell(mut k: Talk, w: Window, e: Event, kind: str, add: |mut Values|) {
     // Nobody here asks for more about the thing.
     v.list(8) { mut _v => () }
     let face = "org.a11y.atspi.Event.${e.class}"
-    let _ = k.send(Head { sort: .News, path: w.path(e.of), face: move face, member: e.major.to_owned(), shape: "siiva{sv}" }, v)
+    let path = if e.life is .Some(life) { path_in(e.of, life) } else { w.path(e.of) }
+    let _ = k.send(Head { sort: .News, path: move path, face: move face, member: e.major.to_owned(), shape: "siiva{sv}" }, v)
 }
 fn Talk.tell_simply(mut k: Talk, w: Window, e: Event) { k.tell(w, e, "i") { mut v => v.whole(0) } }
 fn Talk.tell_words(mut k: Talk, w: Window, e: Event, text: str) { k.tell(w, e, "s") { mut v => v.words(text) } }
@@ -270,7 +280,10 @@ fn Talk.forget_one(mut k: Talk, at: u32, life: u32) {
     if !k.has_readers() { return }
     let _ = k.told.texts.remove(at)
     if k.told.focus == .Some(.Thing(at)) { k.told.focus = .None }
+    k.forget_path(path_in(.Thing(at), life))
+}
+fn Talk.forget_path(mut k: Talk, path: str) {
     let v = Values {}
-    k.refer(path_in(at, life), mut v)
+    k.refer(path, mut v)
     let _ = k.send(Head { sort: .News, path: "/org/a11y/atspi/cache", face: CACHE, member: "RemoveAccessible", shape: "(so)" }, v)
 }
