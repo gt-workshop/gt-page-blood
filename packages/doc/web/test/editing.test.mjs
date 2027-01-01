@@ -206,6 +206,20 @@ async function emptyTable(browser, both) {
   }
 }
 /**
+ * Lets the browser make everything bold. It takes each text out of its block for that, to put it into another element, also
+ * where nothing is laid out.
+ */
+async function makeBold(_, both) {
+  await both.show({ json: LONG, long: true });
+  await both.do(...scrollTo(2000), 500);
+  const ask = (act) => (page) => page.evaluate(act);
+  const all = () =>
+    getSelection().selectAllChildren(document.querySelector('.ProseMirror'));
+  await both.do('selecting all', ask(all), 500);
+  const bold = () => document.execCommand('bold');
+  await both.do("the browser's own bold", ask(bold), 500);
+}
+/**
  * Holds a letter right after scrolling. Until something else happens, no block above it may be left out: on a Mac, somebody
  * may be choosing another letter for it, and the system finds its place by the number of letters before it.
  */
@@ -311,6 +325,8 @@ describe('a person at random', () => {
       compare(name, 1, writeFarAway));
     test(`${name}, taking back the only letter of a table`, () =>
       compare(name, 1, emptyTable));
+    test(`${name}, making everything bold where it's far away`, () =>
+      compare(name, 1, makeBold));
     if (name === 'chrome')
       test(`${name}, holding a letter`, () =>
         compare(name, 1, holdAfterScrolling));
