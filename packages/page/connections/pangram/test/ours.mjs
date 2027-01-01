@@ -17,6 +17,7 @@ const { fast, folder } = await build(
 /// GT Page once its documents are there.
 pub fn open(build: str) -> page.State needs { host.Settings, pangram.Memory } {
     let s = page.start(1440.0, false)
+    s.add_rest(page.Parts { follow, ..page.parts() })
     page.connections.add(mut s, build)
     s.own.add(page.own.parts())
     s.own.has_browser = true
@@ -27,7 +28,15 @@ pub fn open(build: str) -> page.State needs { host.Settings, pangram.Memory } {
 pub fn add(mut s: page.State, move id: str, content: str) -> () fails { json.Bad } {
     s.files.shelf.add(library.Entry.of(.{ id, content: json.parse(content)?, created_at: 0.0, updated_at: 0.0 }), "")
 }
-pub fn set_can_copy(mut s: page.State, can_copy: bool) { s.editor.can_copy = can_copy }
+/// A document says whether it may be copied as soon as it is open, as those of Google Docs do. Here its title says it.
+fn follow(mut s: page.State, at: page.Moment, mut c: view.Commands<page.Msg, page.Job>) {
+    if at is .After { s.editor.can_copy = !(s.files.entry(s.files.active) is .Some(e) && e.document.title == PRIVATE) }
+    (page.parts().follow)(mut s, at, mut c)
+}
+const PRIVATE: str = "private"
+pub fn set_can_copy(mut s: page.State, id: str, can_copy: bool) {
+    s.files.shelf.edit(s.files.place_of(id) ?? return) { mut e => e.document.title = if can_copy { "" } else { PRIVATE } }
+}
 /// From now on documents are shown by an editor of somebody's own, or by ours again.
 pub fn change_editor(is_custom: bool) -> page.Msg {
     let own = library.OwnEditor { id: "own", js: "", css: "", is_current: true }
@@ -188,12 +197,10 @@ export class OurComputer extends Ours {
   open({ key, doc, canCopy }, isCustom) {
     if (!this.#library.has(key)) fast.add(this.state, key, JSON.stringify(doc));
     this.#library.add(key);
+    fast.setCanCopy(this.state, key, canCopy);
     if (isCustom !== this.#isCustom) this.tell(fast.changeEditor(isCustom));
     this.#isCustom = isCustom;
     this.tell({ $: 'Files', _0: { $: 'Open', _0: key } });
-    // A document that closes takes along what its owner allowed.
-    fast.setCanCopy(this.state, canCopy);
-    this.tell({ $: 'Nothing' });
   }
   edit = ({ steps }) => this.tell(fast.edit(this.state, JSON.stringify(steps)));
 
