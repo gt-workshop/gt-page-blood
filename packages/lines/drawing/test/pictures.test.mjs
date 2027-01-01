@@ -1,11 +1,12 @@
 // Random paragraphs as pictures, in Chrome and in ours. A few pixels are different where a letter is right between two of the
-// quarters of a pixel that letters can stand on. Each run has paragraphs of its own. To see those of another one again:
-// LINES_SEED=<the seed that was printed> node --test packages/lines/drawing/test/pictures.test.mjs
+// quarters of a pixel that letters can stand on. SEEDS=new tries other paragraphs, and SEED=<the seed that was printed> tries
+// those again.
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
+import { seedOr } from '../../../../tools/bloodjs/test/seeds.mts';
 import { decode } from '../../../../tools/compare/picture.mjs';
 import { openChrome } from '../../native/test/chrome.mjs';
 import { build, textOf } from '../../native/test/ours.mjs';
@@ -16,9 +17,7 @@ import {
 } from '../../native/test/paragraphs.mjs';
 import { differenceIn, draw, sheetsOf } from './pictures.mjs';
 
-const seed = Number(
-  process.env.LINES_SEED ?? Math.floor(Math.random() * 2 ** 31)
-);
+const seed = seedOr(1);
 const dir = mkdtempSync(join(tmpdir(), 'lines-'));
 const WIDTH = 1500;
 const HEIGHT = 1400;

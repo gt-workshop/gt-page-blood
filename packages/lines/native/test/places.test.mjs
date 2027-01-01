@@ -1,11 +1,11 @@
 // Random paragraphs in Chrome and in ours: they have the same lines, every character is in the same place, and every point and
-// part of the text gives the same answer. Each run has paragraphs of its own. To see those of another one again:
-// LINES_SEED=<the seed that was printed> node --test packages/lines/native/test/places.test.mjs
+// part of the text gives the same answer. SEEDS=new tries others, and SEED=<the seed that was printed> tries those again.
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
+import { seedOr } from '../../../../tools/bloodjs/test/seeds.mts';
 import { openChrome } from './chrome.mjs';
 import { compare, describe } from './compared.mjs';
 import { build } from './ours.mjs';
@@ -17,9 +17,7 @@ import {
   randomFrom,
 } from './paragraphs.mjs';
 
-const seed = Number(
-  process.env.LINES_SEED ?? Math.floor(Math.random() * 2 ** 31)
-);
+const seed = seedOr(1);
 const dir = mkdtempSync(join(tmpdir(), 'lines-'));
 const chromes = {};
 let program;
