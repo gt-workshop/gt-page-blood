@@ -256,6 +256,11 @@ test('a text with other letters gets the whole font for all of its letters', () 
     const asked = await slowFonts(page);
     await page.goto(`${origin}/`, { waitUntil: 'networkidle' });
     asked.length = 0;
+    // Some extensions add a stylesheet that the page can't read.
+    const url = 'http://extension.test/styles.css';
+    const styles = { contentType: 'text/css', body: 'x-y { color: blue }' };
+    await page.route(url, (route) => route.fulfill(styles));
+    await page.addStyleTag({ url });
     const font = 'Katagami Text';
     // The first part has the letters of a name, and no part of the font has the others.
     await page.evaluate(measure, { font, texts: ['Łódź', '你好', '😀 ✅ ⌚'] });
@@ -263,8 +268,8 @@ test('a text with other letters gets the whole font for all of its letters', () 
     await page.evaluate(measure, { font, texts });
     assert.ok(asked.includes(whole), engine);
     await page.waitForFunction(() =>
-      Array.from(document.styleSheets)
-        .flatMap(({ cssRules }) => Array.from(cssRules))
+      Array.from(document.querySelectorAll('style'))
+        .flatMap(({ sheet }) => Array.from(sheet!.cssRules))
         .every(({ cssText }) => !cssText.includes('KatagamiText-latin'))
     );
     // A change of any style must not bring the first part back.
@@ -320,8 +325,8 @@ test('whoever comes back sees a document with its fonts from the start', () =>
     const text = page.getByText('Ταξίδι, Привет and English');
     await slowFonts(page);
     // It takes a moment until the text is saved.
-    while (!(await text.count()))
-      await page.reload({ waitUntil: 'networkidle' });
+    do await page.reload({ waitUntil: 'networkidle' });
+    while (!(await text.count()));
     const seen = await page.evaluate(
       () => (window as unknown as { seen: string[] }).seen
     );
