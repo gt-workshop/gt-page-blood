@@ -363,7 +363,8 @@ export const scenes = [
   {
     name: 'it never starts',
     stored: saved(
-      () => savedEditor({ 'Page.tsx': 'throw new Error("No"); export default 1' }),
+      () =>
+        savedEditor({ 'Page.tsx': 'throw new Error("No"); export default 1' }),
       { documents: few() }
     ),
     async play({ click, capture }) {

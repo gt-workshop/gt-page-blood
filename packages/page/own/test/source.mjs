@@ -107,6 +107,7 @@ fn live(start: Start, steps: Vec<Step>) -> Vec<json.Value> {
 fn open(start: Start) -> Life needs { host.Settings, library.Editors, library.Rules, rules.Engine, highlight.Painter } {
     let l = Life { s: page.start(start.width, false) }
     l.s.origin = "https://gt.page"
+    l.s.add_dialogs(page.dialog_parts())
     l.s.own.add(page.own.parts())
     l.s.own.is_awaited = true
     let entries = [library.Entry.of(d.clone()) for d in start.documents]

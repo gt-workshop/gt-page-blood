@@ -146,7 +146,8 @@ class Storage {
   #all = new Map();
   getItem = (name) => this.#all.get(name) ?? null;
   setItem(name, text) {
-    if (this.isFull && name !== 'gt-page-writing') throw new DOMException('Full', 'QuotaExceededError');
+    if (this.isFull && name !== 'gt-page-writing')
+      throw new DOMException('Full', 'QuotaExceededError');
     this.#all.set(name, text);
   }
   removeItem = (name) => void this.#all.delete(name);
@@ -243,7 +244,11 @@ export class Browser {
     browser = new Browser();
     browser.start = start;
     Object.assign(browser, {
-      ...{ width: start.width, documents: start.documents, active: start.active },
+      ...{
+        width: start.width,
+        documents: start.documents,
+        active: start.active,
+      },
     });
     globalThis.localStorage = browser.local = new Storage();
     globalThis.sessionStorage = browser.session = new Storage();
@@ -282,7 +287,8 @@ export class Browser {
         },
       },
       ownerDocument: {
-        addEventListener: (kind, run) => kind === 'keydown' && this.#keys.add(run),
+        addEventListener: (kind, run) =>
+          kind === 'keydown' && this.#keys.add(run),
         removeEventListener: (_, run) => this.#keys.delete(run),
       },
       closest: () => null,
@@ -308,14 +314,21 @@ export class Browser {
         break;
       case 'key':
         for (const press of this.#keys)
-          press({ key: 'a', metaKey: true, ctrlKey: false, preventDefault() {} });
+          press({
+            key: 'a',
+            metaKey: true,
+            ctrlKey: false,
+            preventDefault() {},
+          });
         break;
       case 'rules':
         this.database?.();
         this.database = undefined;
         break;
       case 'rule':
-        await this.#runRule(text ? { error: ruleErrors.limit } : { matches: spans(value) });
+        await this.#runRule(
+          text ? { error: ruleErrors.limit } : { matches: spans(value) }
+        );
         break;
       case 'colors': {
         const asked = this.#colors.shift();
@@ -371,7 +384,9 @@ export class Browser {
       this.screen
         .find(({ props }) => props.className === name)
         ?.children.map(({ children }) => children[0]);
-    const warning = this.screen.find(({ props }) => props.className === 'warning');
+    const warning = this.screen.find(
+      ({ props }) => props.className === 'warning'
+    );
     const kept = (storage, name) => storage.getItem(`gt-page-${name}`);
     return {
       told: this.told.splice(0),
@@ -381,10 +396,17 @@ export class Browser {
       title: doc.title,
       content: doc.content,
       is_pushed: !doc.githubDirty,
-      checks: [target.hard, target.veryHard, disabled, rules.map(({ id }) => id)],
+      checks: [
+        target.hard,
+        target.veryHard,
+        disabled,
+        rules.map(({ id }) => id),
+      ],
       has_notes: panel,
       width: writingWidth,
-      settings: ['settings', 'writing', 'writing-width'].map((name) => kept(this.local, name)),
+      settings: ['settings', 'writing', 'writing-width'].map((name) =>
+        kept(this.local, name)
+      ),
       kept: [kept(this.local, 'build'), kept(this.session, 'previous-build')],
     };
   }

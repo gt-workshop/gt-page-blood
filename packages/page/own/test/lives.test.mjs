@@ -20,15 +20,27 @@ test('the same happens in both', async (t) => {
   for (let i = 0; i < LIVES; i++) {
     const own = (seed + i * 7919) >>> 0;
     const { start, steps, seen } = await randomLife(new Chance(own), STEPS);
-    for (const what of kinds(seen)) counts.set(what, (counts.get(what) ?? 0) + 1);
-    const given = steps.map(({ value, ...step }) => ({ ...step, given: [value] }));
+    for (const what of kinds(seen))
+      counts.set(what, (counts.get(what) ?? 0) + 1);
+    const given = steps.map(({ value, ...step }) => ({
+      ...step,
+      given: [value],
+    }));
     const where = `SEED=${own}`;
-    ask(['life', JSON.stringify(start), JSON.stringify(given)], seen, where, true, (answer) => {
-      compare(answer, JSON.parse(JSON.stringify(seen)), where, steps);
-      return answer;
-    });
+    ask(
+      ['life', JSON.stringify(start), JSON.stringify(given)],
+      seen,
+      where,
+      true,
+      (answer) => {
+        compare(answer, JSON.parse(JSON.stringify(seen)), where, steps);
+        return answer;
+      }
+    );
   }
-  t.diagnostic(`${LIVES} lives with ${LIVES * STEPS} steps: ${JSON.stringify(Object.fromEntries(counts))}`);
+  t.diagnostic(
+    `${LIVES} lives with ${LIVES * STEPS} steps: ${JSON.stringify(Object.fromEntries(counts))}`
+  );
 });
 
 /** Says the first thing that differs, and after which step. */
@@ -36,13 +48,20 @@ function compare(ours, theirs, where, steps) {
   assert.equal(ours.length, theirs.length, where);
   for (const [n, now] of ours.entries())
     for (const part of Object.keys(theirs[n]))
-      assert.deepEqual(now[part], theirs[n][part], `${where}: ${part} after step ${n}, ${JSON.stringify(steps[n - 1])}`);
+      assert.deepEqual(
+        now[part],
+        theirs[n][part],
+        `${where}: ${part} after step ${n}, ${JSON.stringify(steps[n - 1])}`
+      );
 }
 
 /** What came up. */
 function* kinds(seen) {
   for (const { told, warning, menu } of seen) {
-    for (const message of told) yield typeof message === 'string' ? message.split(' ')[0] : Object.keys(message)[0];
+    for (const message of told)
+      yield typeof message === 'string'
+        ? message.split(' ')[0]
+        : Object.keys(message)[0];
     if (warning[0]) yield warning[0].slice(0, 40);
     if (menu.length > 1) yield 'undo';
   }
