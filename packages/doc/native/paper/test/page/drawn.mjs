@@ -378,7 +378,6 @@ export function places() {
 /**
  * What can't be compared as a picture, each with its sides in points:
  * - Chrome's small picture in front of the words of one that can't be shown.
- * - letters whose font has no bold or slanted form. Chrome makes one of their normal form, and ours doesn't do that yet.
  * - the ends of lines in a mark. If nothing else is in the line, it depends on where the paper is whether Chrome shows that
  *   they are selected: it only does so between two pixels.
  * - the ends of what is selected in a text that starts in the middle of an emoji. Chrome counts its letters wrong.
@@ -394,7 +393,6 @@ export function leftOut() {
     .map(box);
   return [
     ...missing.map(({ x, y }) => [x - 1, y - 1, x + 20, y + 20]),
-    ...[...inTexts(FOREIGN, isShaped)].map((it) => wider(it, 0.25, 0)),
     ...[...inTexts(/\n/g, isInMark), ...breaks].map((it) => wider(it, 1, 0.5)),
     ...wrongEnds().map((it) => wider(it, 2, 0.5)),
   ];
@@ -406,11 +404,6 @@ const wider = ({ x, y, right, bottom, height }, beside, over) => [
   right + height * beside,
   bottom + height * over,
 ];
-const FOREIGN = /[\p{Script=Han}\p{Emoji_Presentation}]+/gu;
-const isShaped = (element) => {
-  const { fontWeight, fontStyle } = getComputedStyle(element);
-  return fontWeight > 400 || fontStyle !== 'normal';
-};
 /** The places of what a pattern finds in the texts of some elements. */
 function* inTexts(pattern, isMeant) {
   const walk = document.createTreeWalker(view.dom, NodeFilter.SHOW_TEXT);

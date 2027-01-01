@@ -44,4 +44,8 @@ test('a package comes with those that only its tests need', (t) => {
   const script = packagesFor('script');
   assert.ok(script.includes('json') && !script.includes('library'));
   assert.ok(packagesFor('rules').includes('library'));
+  // A third one builds the page that it compares a window with.
+  const page = "fs.existsSync('packages/view/dom/trial')";
+  const run = runAlone(t, ['view.native', process.execPath, '-p', page]);
+  assert.equal(run.stdout, 'true\n');
 });
