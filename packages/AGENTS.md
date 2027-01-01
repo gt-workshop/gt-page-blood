@@ -114,6 +114,8 @@ For something new, begin with what Chrome does. `packages/view/native/test` has 
 
 **What only the app has** is behind `page.is_app()`, which the website's build knows to be false, so that its JavaScript doesn't have that code. Work that needs the app's own services, such as the keychain, is a `page.shell.Job`, which only the app's shell does. An account's is a `page.Job.Account`.
 
+**Contrast themes.** Somebody can have one in the settings of Windows, and then a browser shows every page in its few colors. The website needs nothing for that. In the window, [styles/contrast](styles/contrast) does the same to each finished style, so a stylesheet works as it does in Chrome, with its `forced-colors` and its names such as `Highlight`. Code that paints with a color that no stylesheet gives, such as that of a scroll bar or of what is selected, asks `Page.contrast()` for the theme. `pnpm compare:native --contrast dark sidebar` plays scenes with one.
+
 **Time and chance** come from `std.sys.Clock` and `std.sys.Random`, never from JavaScript directly, so that tests can set them.
 
 **The original decides.** `apps/page`, `apps/desktop` and `apps/docs` hold the version in TypeScript. Behavior, texts, limits and timing have to be the same, down to the order of what happens. Port its tests along with the code. Where it uses a library, port what the app needs of that library and compare with the real one on many inputs, including random ones. Such a package gets a `LICENSE` file with the library's. [Before the original can go](ORIGINAL.md) says what still takes something from it.
