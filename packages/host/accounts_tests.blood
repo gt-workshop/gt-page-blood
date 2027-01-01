@@ -1,0 +1,60 @@
+namespace host
+
+/// What happened, one thing after another.
+priv shareable service Diary {
+    fn write(what: str)
+    fn read() -> Vec<str>
+}
+priv layer Paper: Diary {
+    let lines: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new(Vec.new<str>())
+    fn write(what: str) { lines.with { mut all => all.push(what.clone()) } }
+    fn read() -> Vec<str> { lines.with { mut all => all.clone() } }
+}
+/// The same accounts, which write down who has to wait.
+priv layer Watched: Accounts needs { Accounts, Diary } {
+    fn take(name: str) -> bool {
+        let is_free = Accounts.take(name)
+        if !is_free && !Diary.read().contains("$name waits") { Diary.write("$name waits") }
+        is_free
+    }
+    fn leave(name: str) { Accounts.leave(name) }
+}
+priv fn wait_for(what: str) needs { Diary, std.tasks.Tasks } {
+    while !Diary.read().contains(what) { std.tasks.sleep(std.time.millis(1)) ?? () }
+}
+
+test "only one works on an account at a time, and others aren't in its way" {
+    provide { std.tasks.PoolTasks, Accounts.Brief, Paper } { provide { Watched } {
+        let (first, second, other) = all {
+            with_account("one") { =>
+                Diary.write("first")
+                wait_for("one waits")
+                wait_for("another")
+                Diary.write("first is done")
+                1u32
+            }
+            { wait_for("first"); with_account("one") { => Diary.write("second"); 2u32 } }
+            { wait_for("first"); with_account("two") { => Diary.write("another"); 3u32 } }
+        }
+        assert (first, second, other) == (1, 2, 3)
+        let order = [line.clone() for line in Diary.read() if line is "first" | "another" | "first is done" | "second"]
+        assert order == ["first", "another", "first is done", "second"]
+    } }
+}
+
+/// Gets something new, and waits for it a few times.
+priv fn renew() -> str needs { Diary, std.tasks.Tasks } {
+    Diary.write("begun")
+    for _ in 0..3u32 { std.tasks.sleep(std.time.millis(5)) catch { std.tasks.Cancelled => Diary.write("stopped") } }
+    Diary.write("done")
+    "new"
+}
+test "work on an account goes on when nobody waits for it any more" {
+    provide { std.tasks.PoolTasks, Accounts.Brief, Paper } {
+        race {
+            { let _ = with_account("one") { => renew() } }
+            wait_for("begun")
+        }
+        assert Diary.read() == ["begun", "done"] && Accounts.take("one")
+    }
+}

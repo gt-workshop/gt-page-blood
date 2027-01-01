@@ -22,7 +22,9 @@ const { fast, folder } = await build(
 pub fn start(build: str) -> pangram.State needs { host.Settings, pangram.Memory } { pangram.State.start(build) }
 pub fn on(mut s: pangram.State, move msg: pangram.Msg, mut asks: Vec<pangram.Ask>) needs { std.sys.Clock } { s.on(move msg, mut asks) }
 pub fn perform(move job: pangram.Job) -> pangram.Msg
-    needs { host.Net, host.Secrets, host.Settings, host.Browser, host.Visits, pangram.Memory, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    needs {
+        host.Net, host.Secrets, host.Settings, host.Accounts, host.Browser, host.Visits, pangram.Memory, std.sys.Clock, std.sys.Random, std.tasks.Tasks
+    } {
     pangram.perform(move job) { is_connected =>
         host.Page.with_scripts("\${if is_connected { "Pangram connected" } else { "Pangram didn’t connect" }} \${host.NONCE}")
     }
