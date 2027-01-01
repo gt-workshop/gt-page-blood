@@ -1,10 +1,15 @@
-// What settings.c tells of the desktop's font and theme, see desktop.c. None of it is for the main thread.
+// What settings.c tells desktop.c of the desktop's font and theme. Only its own thread does that.
 #pragma once
 #include <stdbool.h>
-#include <stddef.h>
-#include <stdint.h>
 
-void look_at_x11(void);
+// Looks at what can be known without the portal.
+void look_at_desktop(void);
+// What the portal says.
 void note_font(const char *font);
 void note_theme(const char *theme);
 void note_dark(bool is_wanted);
+// From here on nothing more comes that the first window could wait for.
+void end_waiting(void);
+
+// Begins to listen to the portal, for the main thread.
+void begin_to_listen(void);

@@ -16,6 +16,9 @@ pub struct Editor {
     /// is shown, and for a window that nobody should notice.
     priv appears_at: Option<u64>
     priv outside: Outside = .{}
+    /// The app's menus, where the system has no place for them, and what the bar with them in the window looks like now.
+    priv menus: Vec<Line>
+    priv desktop: Option<Desktop> = .None
     /// Lets people drag things from and to other programs.
     priv drops: drops.native.Link
     /// Whether the system has a small window that says more about what is below the pointer.
@@ -44,8 +47,10 @@ pub struct Outside {
     /// Which bars the system has for what is scrolled, and whether a press beside the piece of one goes straight there.
     pub bars: layout.BarKind = .Passing
     pub bars_jump: bool = false
-    /// How it shows selected text and the cursor.
+    /// How it shows selected text, the cursor and its own windows, and the theme of those by its name.
     pub look: view.native.SystemLook = .{}
+    pub theme: str = ""
+    pub fills_screen: bool = false
 }
 /// What the system says of that now.
 pub fn Outside.of(window: u64) -> Outside needs { System } {
@@ -56,7 +61,7 @@ pub fn Outside.of(window: u64) -> Outside needs { System } {
         contrast: contrast_now(), pointers: .{ has_mouse: pointers & 1 != 0, has_touch: pointers & 2 != 0 }
         bars_jump: System.bars_jump()
         bars: if System.keeps_bars() { layout.BarKind.staying() } else { .Passing }
-        look: look_of_system()
+        look: look_of_system(), theme: own_theme(), fills_screen: System.fills_screen(window)
     }
 }
 /// The contrast theme of the system, if it has one.
@@ -79,10 +84,12 @@ pub struct Opening {
     pub is_safe: bool = false
     pub zoom: f64 = 1.0
     pub is_hidden: bool = false
+    /// The app's menus. On Linux the window shows them and hears their keys.
+    pub menus: Vec<Line> = []
 }
 
 pub fn Editor.open(o: Opening) -> Editor
-    needs { drops.native.System, host.Settings, page.native.Errands, page.Shell, std.sys.Clock, std.sys.Fs, System, ui.WindowHost } fails {
+    needs { drops.native.System, host.Settings, lines.Measure, page.native.Errands, page.Shell, std.sys.Clock, std.sys.Fs, System, ui.WindowHost } fails {
         page.native.NotOpened
     } {
     // An automatic run does the same on every computer.
@@ -104,7 +111,7 @@ pub fn Editor.open(o: Opening) -> Editor
         // Nobody drags anything over a window that nobody sees.
         drops: if o.is_hidden { drops.native.no_link() } else { drops.native.link(number) }
         has_hints: !o.is_hidden && std.os.target() is .MacOs
-        is_hidden: o.is_hidden
+        is_hidden: o.is_hidden, menus: o.menus.clone()
     }
     e.show_tips()
     if !o.is_hidden { e.follow(Outside.of(number)) }
@@ -124,9 +131,8 @@ priv fn Editor.show_tips(mut e: Editor) { if !e.is_hidden && !e.has_hints { e.pa
 /// Begins again in the same window.
 pub fn Editor.start_over(mut e: Editor, is_safe: bool) needs { host.Settings, page.native.Errands, page.Shell } { e.page.start_over(is_safe) }
 
-/// Waits until somebody does something, but not for long, and says what the whole app has to hear of it. `menus` are for a
-/// system without a menu bar, where the window hears their keys.
-pub fn Editor.step(mut e: Editor, menus: [Line]) -> Vec<Event> needs { Host } {
+/// Waits until somebody does something, but not for long, and says what the whole app has to hear of it.
+pub fn Editor.step(mut e: Editor) -> Vec<Event> needs { Host } {
     let is_dragging = e.hear_drags()
     let events = e.page.step(if is_dragging { 0.0 } else if e.appears_at is .Some(_) { SOON } else { WAIT })
     e.page.play_videos(e.is_hidden)
@@ -138,7 +144,9 @@ pub fn Editor.step(mut e: Editor, menus: [Line]) -> Vec<Event> needs { Host } {
         e.appears_at = .None
         System.front(e.number)
     }
-    [meant_by(own, menus) ?? continue for own in events]
+    let meant = [meant_by(own, e.menus) ?? continue for own in events]
+    if e.page.take_chosen() is .Some(line) && e.menus[line.to_u64()].choice is .Some(choice) { meant.push(.Chose(choice)) }
+    meant
 }
 /// Tells the page what the system has done with things that somebody drags. Says whether there was any of that, because the
 /// system wants to know soon what the page thinks of it.
@@ -159,7 +167,7 @@ priv fn Editor.answer_drags(mut e: Editor) needs { drops.native.System, lines.Me
     }
 }
 /// Lets the page look as the system's settings want it, and GIFs wait while nobody sees them.
-priv fn Editor.follow(mut e: Editor, now: Outside) needs { ui.WindowHost } {
+priv fn Editor.follow(mut e: Editor, now: Outside) needs { lines.Measure, ui.WindowHost } {
     if now.text_size != e.text_size {
         e.text_size = now.text_size
         e.set_zoom(e.zoom)
@@ -172,10 +180,20 @@ priv fn Editor.follow(mut e: Editor, now: Outside) needs { ui.WindowHost } {
     e.page.set_pointers(now.pointers)
     e.page.set_bars(now.bars, now.bars_jump)
     e.page.follow_look(now.look)
+    if std.os.target() is .Linux { e.show_menus(now) }
+}
+/// Shows the menus above the page, but not while the window fills the screen.
+priv fn Editor.show_menus(mut e: Editor, now: Outside) needs { lines.Measure, ui.WindowHost } {
+    let desktop = Desktop { theme: now.theme.clone(), is_dark: now.look.is_dark, letters: now.look.letters, text_size: now.text_size }
+    if e.desktop != .Some(desktop) {
+        e.page.show_menu_bar(bar_menus(e.menus), desktop.look())
+        e.desktop = .Some(move desktop)
+    }
+    e.page.hide_menu_bar(now.fills_screen)
 }
 /// Tells the page when nobody sees its window any more and when somebody does again, when the computer has a connection again,
 /// and what it should look like. Google Docs looks for news only while somebody could see them.
-pub fn Editor.notice(mut e: Editor, move now: Outside) needs { ui.WindowHost } {
+pub fn Editor.notice(mut e: Editor, move now: Outside) needs { lines.Measure, ui.WindowHost } {
     e.follow(now)
     if e.appears_at is .Some(_) { return }
     if now.is_seen != e.outside.is_seen { e.page.send(.Google(.Docs(.Visible(now.is_seen)))) }

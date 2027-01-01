@@ -1,13 +1,15 @@
-// What somebody has chosen for all programs of their desktop, as far as the bar with the menus shows it: GTK's font and theme,
-// and whether everything should be dark. Under X11 a program of the desktop keeps such settings in a property of a window, for
+// What somebody has chosen for all programs of their desktop, as far as our window shows it: the font and the theme of GTK, and
+// whether everything should be dark. Under X11 a program of the desktop keeps such settings in a property of a window, for
 // everybody to read: see the "XSETTINGS" protocol of freedesktop.org. Under Wayland GTK takes those of GNOME, which the portal
-// knows, see settings.c. This is done beside the main thread, which only looks at what is known so far.
+// knows, see settings.c. Where neither says anything, files of GTK do. All of this is found out beside the main thread.
 #include "desktop.h"
 #include <dlfcn.h>
 #include <pthread.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 // What is used of xcb.h and xproto.h, as they have been since libxcb 1.0. Windows and names are numbers there.
 struct connection;
@@ -38,9 +40,10 @@ static bool is_loaded(void) {
 
 // What is known so far. The main thread reads it.
 enum { ROOM = 128 };
-static struct known { char font[ROOM], theme[ROOM]; } of_x11, of_portal;
-static bool is_dark;
+static struct known { char font[ROOM], theme[ROOM]; } of_desktop, of_files;
+static bool is_dark, is_asked, is_told;
 static pthread_mutex_t knows = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t learned = PTHREAD_COND_INITIALIZER;
 
 // Keeps a text up to the first character that can't be in a name.
 static void keep(char *out, const char *text, size_t size) {
@@ -96,9 +99,10 @@ static void ask(struct connection *c, int screen, struct known *out) {
   find(bytes, size, "Net/ThemeName", out->theme);
   free(all);
 }
-void look_at_x11(void) {
+static bool has_x11(void) { return getenv("DISPLAY") && !getenv("WAYLAND_DISPLAY"); }
+static void look_at_x11(void) {
   static bool was_tried, is_there;
-  if (!was_tried) is_there = getenv("DISPLAY") && is_loaded();
+  if (!was_tried) is_there = is_loaded();
   was_tried = true;
   if (!is_there) return;
   struct known now = {0};
@@ -107,32 +111,103 @@ void look_at_x11(void) {
   if (!xcb_connection_has_error(c)) ask(c, screen, &now);
   xcb_disconnect(c);
   pthread_mutex_lock(&knows);
-  of_x11 = now;
+  of_desktop = now;
   pthread_mutex_unlock(&knows);
+  if (now.font[0]) end_waiting();
 }
-void note_font(const char *font) {
+
+// Takes `text` after the spaces at its start, and without what ends the line.
+static void keep_word(char *out, const char *text) {
+  while (*text == ' ' || *text == '\t') text++;
+  keep(out, text, strlen(text));
+}
+// Reads the settings of GTK in a file, with lines such as "gtk-font-name = Sans 10".
+static void read_file(const char *path) {
+  char line[512], word[ROOM];
+  FILE *file = fopen(path, "re");
+  if (!file) return;
   pthread_mutex_lock(&knows);
-  keep(of_portal.font, font, strlen(font));
+  while (fgets(line, sizeof line, file)) {
+    const char *value = strchr(line, '=');
+    size_t length = strcspn(line, " \t=");
+    if (!value) continue;
+    line[length] = 0;
+    if (!strcmp(line, "gtk-font-name")) keep_word(of_files.font, value + 1);
+    else if (!strcmp(line, "gtk-theme-name")) keep_word(of_files.theme, value + 1);
+    else if (!strcmp(line, "gtk-application-prefer-dark-theme")) {
+      keep_word(word, value + 1);
+      is_dark = !strcmp(word, "1") || !strcmp(word, "true");
+    }
+  }
   pthread_mutex_unlock(&knows);
+  fclose(file);
 }
-void note_theme(const char *theme) {
+void look_at_desktop(void) {
+  char path[4096];
+  const char *config = getenv("XDG_CONFIG_HOME"), *home = getenv("HOME");
+  bool is_moved = config && *config;
+  read_file("/etc/gtk-3.0/settings.ini");
+  snprintf(path, sizeof path, "%s%s/gtk-3.0/settings.ini", is_moved ? config : home ? home : "", is_moved ? "" : "/.config");
+  read_file(path);
+  if (has_x11()) look_at_x11();
+}
+
+// A program of the desktop has told X11 of the same.
+static void note(char *out, const char *text) {
+  if (has_x11()) return look_at_x11();
   pthread_mutex_lock(&knows);
-  keep(of_portal.theme, theme, strlen(theme));
+  keep(out, text, strlen(text));
   pthread_mutex_unlock(&knows);
 }
+void note_font(const char *font) { note(of_desktop.font, font); }
+void note_theme(const char *theme) { note(of_desktop.theme, theme); }
 void note_dark(bool is_wanted) {
   pthread_mutex_lock(&knows);
   is_dark = is_wanted;
   pthread_mutex_unlock(&knows);
 }
-
-// Writes the font, the theme and a 1 if everything should be dark, with tabs between them, and gives the length of that. What
-// nobody knows is empty. The portal has something to say about GTK on every desktop, but under X11 no program asks it for that.
-size_t gt_app_desktop(uint8_t *out, size_t room) {
-  bool has_wayland = getenv("WAYLAND_DISPLAY");
+void end_waiting(void) {
   pthread_mutex_lock(&knows);
-  const struct known *from = of_x11.font[0] || of_x11.theme[0] || !has_wayland ? &of_x11 : &of_portal;
-  int size = snprintf((char *)out, room, "%s\t%s\t%d", from->font, from->theme, is_dark);
+  is_told = true;
+  pthread_cond_broadcast(&learned);
   pthread_mutex_unlock(&knows);
-  return size < 0 || (size_t)size >= room ? 0 : (size_t)size;
+}
+
+// Writes the first of these that says something, and gives its length.
+static uint64_t give(uint8_t *out, size_t room, const char *first, const char *second, const char *third) {
+  const char *text = first && *first ? first : *second ? second : third;
+  int size = snprintf((char *)out, room, "%s", text);
+  return size < 0 || (size_t)size >= room ? 0 : (uint64_t)size;
+}
+// The window needs its fonts before it opens. So the first time this waits for the desktop, which has mostly answered by then.
+uint64_t gt_app_font(uint8_t *out, size_t room) {
+  enum { LONGEST_WAIT = 200000000, SECOND = 1000000000 };
+  struct timespec end;
+  clock_gettime(CLOCK_REALTIME, &end);
+  end.tv_nsec += LONGEST_WAIT;
+  if (end.tv_nsec >= SECOND) end.tv_sec++, end.tv_nsec -= SECOND;
+  pthread_mutex_lock(&knows);
+  while (is_asked && !is_told) if (pthread_cond_timedwait(&learned, &knows, &end)) is_told = true;
+  uint64_t size = give(out, room, of_desktop.font, of_files.font, "Sans 10");
+  pthread_mutex_unlock(&knows);
+  return size;
+}
+uint64_t gt_app_theme(uint8_t *out, size_t room) {
+  pthread_mutex_lock(&knows);
+  uint64_t size = give(out, room, getenv("GTK_THEME"), of_desktop.theme, of_files.theme);
+  pthread_mutex_unlock(&knows);
+  return size;
+}
+bool gt_app_is_dark(void) {
+  pthread_mutex_lock(&knows);
+  bool now = is_dark;
+  pthread_mutex_unlock(&knows);
+  return now;
+}
+// An automatic run doesn't listen, and looks the same everywhere.
+void gt_app_begin(const uint8_t *id, size_t size, bool is_hidden) {
+  (void)id, (void)size;
+  if (is_hidden) return;
+  is_asked = true;
+  begin_to_listen();
 }
