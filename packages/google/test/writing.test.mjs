@@ -6,7 +6,7 @@ import { googleBatch } from '../../../apps/page/src/library/googleWrite.ts';
 import { schema } from '../../doc/test/original.mjs';
 import { Docs, linesOf } from './docs.mjs';
 import { randomEdits } from './edits.mjs';
-import { runs } from './ours.mjs';
+import { natively, runs } from './ours.mjs';
 import { randomSource } from './source.mjs';
 
 const read = (source) => readGoogleDocument(source).tabs[0];
@@ -63,3 +63,4 @@ runs(
     assert.deepEqual(ours(build, source, next), original(tab, next));
   }
 );
+natively();

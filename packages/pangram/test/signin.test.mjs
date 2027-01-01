@@ -20,7 +20,7 @@ const { fast, folder } = await build(
   `
 pub fn perform(move job: pangram.Job) -> pangram.Msg
     needs { host.Net, host.Secrets, host.Settings, host.Browser, host.Visits, pangram.Memory, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
-    pangram.perform(move job, pangram.Endings { connected: "", stopped: "" })
+    pangram.perform(move job) { _ => host.Page.guarded(200, "text/html", "") }
 }`,
   USES,
   { onlyFast: true }
@@ -65,6 +65,7 @@ async function computer(settings = {}, account) {
     },
     browser: { open: (url) => void opened.push(url) },
     visits: { listen() {} },
+    memory: { takeAccount: () => true, leaveAccount() {} },
   };
   const perform = async (job) => (await call(fast.perform, [job], services))._0;
   const saved = () =>

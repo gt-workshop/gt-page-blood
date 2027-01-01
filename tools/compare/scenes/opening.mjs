@@ -151,6 +151,8 @@ export const scenes = [
   },
   {
     name: 'with a document that has an unknown block',
+    differs:
+      'The original shows the bare page of its router, and the new version says that it couldn’t read the document.',
     stored: {
       documents: library({
         title: 'Unknown',

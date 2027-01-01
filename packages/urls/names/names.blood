@@ -1,0 +1,87 @@
+/// Two rules for the names of servers that Blood's library doesn't check. Browsers refuse a name with a part that mixes
+/// writing directions, as in `aא.com` (RFC 5893), and one with an invisible joiner where no script needs it, as in `a\u{200d}b`
+/// (RFC 5892, A.1 and A.2).
+namespace urls
+
+/// What a character counts as. Letters that are written to the left are `Right`, as the standard calls them.
+@derive(Copy, Eq)
+priv enum Kind { Left, Right, Digit, ArabicDigit, Mark, Other }
+
+/// Whether browsers take the name, which comes in ASCII: `xn--1-zhc.com`. Without letters beyond that, neither rule matters.
+priv fn is_name(host: str) -> bool {
+    if !host.contains("xn--") { return true }
+    let parts: Vec<Vec<u32>> = []
+    for part in host.split(".") {
+        // Browsers take a part that somebody has written in ASCII wrongly.
+        let text = if part.starts_with("xn--") { std.url.punycode_decode(part[4..part.len()]) ?? continue } else { part.clone() }
+        let own: Vec<u32> = []
+        for c: u32 in text.chars() { own.push(c) }
+        if !own.is_empty() { parts.push(move own) }
+    }
+    let has_right = parts.any { part => part.any { c => kind_of(c) is .Right | .ArabicDigit } }
+    for part in parts { if !joins_well(part) || has_right && !is_one_way(part) { return false } }
+    true
+}
+
+/// Whether a part has one direction. What neither has can only end it when it is a digit, before its marks.
+priv fn is_one_way(part: Vec<u32>) -> bool {
+    let first = kind_of(part[0])
+    let end = part.len()
+    while end > 1 && kind_of(part[end - 1]) is .Mark { end -= 1 }
+    let last = kind_of(part[end - 1])
+    match first {
+        .Left => last is .Left | .Digit && !part.any { c => kind_of(c) is .Right | .ArabicDigit }
+        .Right => {
+            if !(last is .Right | .Digit | .ArabicDigit) || part.any({ c => kind_of(c) is .Left }) { return false }
+            !(part.any({ c => kind_of(c) is .Digit }) && part.any({ c => kind_of(c) is .ArabicDigit }))
+        }
+        _ => false
+    }
+}
+
+priv const NON_JOINER: u32 = 0x200c
+priv const JOINER: u32 = 0x200d
+/// Whether each joiner follows a sign that takes the vowel away from its letter, as in Hindi. The one that keeps letters
+/// apart can also stand between two that would join, as in Persian.
+priv fn joins_well(part: Vec<u32>) -> bool {
+    for i in 0..part.len() {
+        if !(part[i] == NON_JOINER || part[i] == JOINER) { continue }
+        if i > 0 && has(part[i - 1], KILLS_VOWEL) { continue }
+        if part[i] == JOINER { return false }
+        // Marks between the letters and the joiner change nothing.
+        let (before, after) = (i, i + 1)
+        while before > 0 && has(part[before - 1], IS_CLEAR) { before -= 1 }
+        while after < part.len() && has(part[after], IS_CLEAR) { after += 1 }
+        if before == 0 || after == part.len() || !has(part[before - 1], JOINS_NEXT) || !has(part[after], JOINS_LAST) { return false }
+    }
+    true
+}
+
+// The table in `table.blood` has the kind of each character, in the order of `Kind`, plus these.
+priv const JOINS_NEXT: u32 = 8
+priv const JOINS_LAST: u32 = 16
+priv const IS_CLEAR: u32 = 32
+priv const KILLS_VOWEL: u32 = 64
+
+priv fn has(c: u32, what: u32) -> bool { c >= 128 && run_of(c) & what != 0 }
+priv fn kind_of(c: u32) -> Kind {
+    if c < 128 { return if c >= 'a' && c <= 'z' { .Left } else if c >= '0' && c <= '9' { .Digit } else { .Other } }
+    if c == NON_JOINER || c == JOINER { return .Other }
+    match run_of(c) & 7 {
+        1 => .Right
+        2 => .Digit
+        3 => .ArabicDigit
+        4 => .Mark
+        5 => .Other
+        _ => .Left
+    }
+}
+/// What the last run says that begins at a character or before it.
+priv fn run_of(c: u32) -> u32 {
+    let (low, high): (u64, u64) = (0, RUNS.len())
+    while low + 1 < high {
+        let mid = (low + high) / 2
+        if RUNS[mid] >> 7 <= c { low = mid } else { high = mid }
+    }
+    if RUNS[low] >> 7 > c { 0 } else { RUNS[low] & 127 }
+}

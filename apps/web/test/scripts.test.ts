@@ -10,12 +10,15 @@ const folder = mkdtempSync(join(tmpdir(), 'scripts-'));
 after(() => rmSync(folder, { recursive: true }));
 
 /** Bundles some modules, of which `page.ts` is the page. Gives its code and the names of all files. */
-async function made(modules: Record<string, string>) {
+async function made(
+  modules: Record<string, string>,
+  later?: Record<string, string>
+) {
   for (const [name, code] of Object.entries(modules))
     writeFileSync(join(folder, name), code);
   const { files, scripts } = await bundle(
     { page: join(folder, 'page.ts') },
-    { constants: {}, minify: true }
+    { constants: {}, minify: true, later }
   );
   const names = Array.from(files.keys(), (name) =>
     name.replace(/^\/assets\/|-[\w-]{8}(?=\.js$)/g, '')
@@ -53,4 +56,25 @@ test('a worker that starts more of its kind knows where it is', async () => {
     'worker.ts': `if (self.name !== 'inner') ${START};`,
   });
   assert.deepEqual(names, ['page.js', 'worker.js']);
+});
+
+test('what loads later is one file, without anything that is there already', async () => {
+  const modules = {
+    'page.ts': `
+      import { first } from './first.ts';
+      export const open = () => [first, import('./rest.ts'), import('./other.ts')];`,
+    'rest.ts': `
+      import { first } from './first.ts';
+      import { both } from './both.ts';
+      console.log('rest', first, both);`,
+    'other.ts': `import { both } from './both.ts'; console.log('other', both);`,
+    'first.ts': `export const first = ['first'];`,
+    'both.ts': `export const both = ['both'];`,
+  };
+  const apart = await made(modules);
+  assert.deepEqual(apart.names, ['both.js', 'other.js', 'page.js', 'rest.js']);
+  const { page, names } = await made(modules, { rest: 'rest.ts' });
+  assert.deepEqual(names, ['other.js', 'page.js', 'rest.js']);
+  assert.match(page, /first/);
+  assert.doesNotMatch(page, /both/);
 });

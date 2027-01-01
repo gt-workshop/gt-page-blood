@@ -1,0 +1,75 @@
+namespace app.native
+
+/// An AppImage in a folder of somebody who never had one.
+priv fn downloaded(home: str, name: str, shared: str) -> Shortcut needs { std.sys.Fs } fails { std.sys.IoError } {
+    let s = Shortcut { image: std.path.join(home, name), icon: std.path.join(home, "icon.png"), profile: home.clone(), shared: std.path.join(home, shared) }
+    std.sys.Fs.write(s.image, std.bytes.of_str("portable"))?
+    std.sys.Fs.write(s.icon, std.bytes.of_str("artwork"))?
+    s
+}
+const ENTRY: str = "applications/com.generaltranslation.page.AppImage.desktop"
+const PICTURE: str = "icons/hicolor/512x512/apps/com.generaltranslation.page.AppImage.png"
+
+test "an AppImage is offered once and comes into the person's own list" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let folder = std.test.TempDir.new()?
+        defer folder.close_quiet()
+        let s = downloaded(folder.path(), "GT Page.AppImage", "app data")?
+        assert s.is_new() && !s.is_new()
+        assert !std.sys.Fs.exists(s.shared)?
+        assert s.add() && !s.add()
+        let entry = std.sys.Fs.read_text(std.path.join(s.shared, ENTRY))?
+        std.test.assert_eq("the entry", entry, "[Desktop Entry]\nType=Application\nName=GT Page\nExec=\"${s.image}\"\nIcon=com.generaltranslation.page.AppImage\nStartupWMClass=gt-page\nCategories=Office;WordProcessor;\n")
+        assert std.sys.Fs.read_text(std.path.join(s.shared, PICTURE))? == "artwork"
+        assert std.sys.Fs.read_text(s.image)? == "portable"
+    }
+}
+
+test "a path can't bring other lines into the list, and what is there stays" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let folder = std.test.TempDir.new()?
+        defer folder.close_quiet()
+        let s = downloaded(folder.path(), "GT Page.AppImage", "data")?
+        for image in ["relative", "${s.image}\nExec=other", "${s.image}=", "${s.image}\u{85}", "${s.image}\u{2028}"] {
+            assert !(Shortcut { image: image.clone(), icon: s.icon.clone(), profile: s.profile.clone(), shared: s.shared.clone() }).is_new()
+        }
+        assert s.is_new()
+        let (entry, picture) = (std.path.join(s.shared, ENTRY), std.path.join(s.shared, PICTURE))
+        std.sys.Fs.make_dir_all(std.path.parent(entry)?)?
+        std.sys.Fs.write(entry, std.bytes.of_str("existing"))?
+        assert !s.add()
+        assert std.sys.Fs.read_text(entry)? == "existing" && !std.sys.Fs.exists(picture)?
+        // Once that is out of the way, somebody can try it again.
+        std.sys.Fs.remove(entry)?
+        assert s.add() && std.sys.Fs.exists(entry)?
+    }
+}
+
+test "an AppImage that somebody has moved isn't added" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let folder = std.test.TempDir.new()?
+        defer folder.close_quiet()
+        let s = downloaded(folder.path(), "GT Page.AppImage", "data")?
+        assert s.is_new()
+        std.sys.Fs.remove(s.image)?
+        assert !s.add() && !std.sys.Fs.exists(s.shared)?
+    }
+}
+
+test "the whole path is one argument, and nothing in it has a meaning" {
+    std.test.assert_eq("as the original writes it", as_argument("/me/GT \"$$\" `%u` \\.AppImage"), "/me/GT \\\\\"\\\\$$\\\\\" \\\\`%%u\\\\` \\\\\\\\.AppImage")
+}
+
+test "which apps need it, and where the list is" {
+    provide { std.sys.Env.Test } {
+        let (image, other) = (Place { app: "/home/me/GT.AppImage", resources: "/tmp/.mount/resources", is_image: true }, Place { app: "/opt/GT Page/gt-page", resources: "" })
+        assert Shortcut.of(image, "/home/me/.config/GT Page").is_none()
+        std.sys.Env.Test.set("HOME", "/home/me")
+        assert Shortcut.of(other, "/home/me/.config/GT Page").is_none()
+        for (own, shared) in [("", "/home/me/.local/share"), ("relative", "/home/me/.local/share"), ("/data/me", "/data/me")] {
+            std.sys.Env.Test.set("XDG_DATA_HOME", own)
+            let .Some(s) = Shortcut.of(image, "/home/me/.config/GT Page") else { assert false; return }
+            assert s.shared == shared && s.image == "/home/me/GT.AppImage" && s.icon == "/tmp/.mount/resources/icon.png" && s.profile == "/home/me/.config/GT Page"
+        }
+    }
+}

@@ -9,6 +9,9 @@ pub struct State {
     pub active: str = ""
     /// Whether they are here. Until then the window only shows what stays the same.
     pub is_ready: bool = false
+    /// Whether only the one that is open is here yet. The others are on their way, and until then [[page.leave]] lets
+    /// everything wait that could be about them.
+    pub awaits_others: bool = false
     /// Whether someone has put them in an order. Otherwise those that were saved last come first.
     pub is_ordered: bool = false
     /// The folders that are closed in the list.
@@ -38,7 +41,11 @@ priv struct Moved { path: str, said: str }
 
 @derive(doc.Holder)
 pub enum Msg {
+    /// The document that was open last is here before the others.
+    Active(library.Document)
     Loaded(Loaded)
+    /// They can't be read. This says why.
+    Unloaded(str)
     /// A document whose content was left out is here as a whole. `again` is what has waited for that.
     Read { document: library.Document, again: std.Box<page.Msg> }
     Open(str)
@@ -75,9 +82,18 @@ pub enum Msg {
 }
 
 /// What was saved on this machine. There is at least one document, and the one that opens has its content.
-pub struct Loaded { pub entries: Vec<library.Entry>, pub folders: Vec<library.Folder>, pub is_ordered: bool, pub active: str }
+pub struct Loaded {
+    pub entries: Vec<library.Entry>
+    pub folders: Vec<library.Folder>
+    pub is_ordered: bool
+    pub active: str
+    /// Whether the window has shown the open document since this is here.
+    has_waited: bool = false
+}
 
 pub enum Job {
+    /// Reads the document that was open last.
+    LoadActive
     /// Reads what was saved.
     Load
     /// Reads a document as a whole, and answers with `again` too.
@@ -94,14 +110,25 @@ pub enum Job {
 
 pub fn on(mut s: page.State, move msg: Msg, mut c: view.Commands<page.Msg, page.Job>) {
     match move msg {
-        .Loaded(saved) => load(mut s, move saved)
+        .Active(document) => show_early(mut s, move document)
+        // Drawing a long list takes a while, and the open document can already be read then.
+        .Loaded(saved) => if s.files.awaits_others && saved.entries.len() >= LARGE && !saved.has_waited {
+            c.later(.Files(.Loaded(Loaded { has_waited: true, ..saved })))
+        } else { load(mut s, move saved, mut c) }
+        .Unloaded(problem) => {
+            let _ = page.editor.close(mut s, mut c)
+            s.files.is_ready = false
+            s.problem = problem
+        }
         .Read { document, again } => {
             // By now it may be here, and say something else.
             let is_short = s.files.entry(document.id) is .Some(e) && !e.is_whole
             if is_short { s.files.shelf.put(library.Entry.of(move document)) }
             c.next(again.into_inner())
         }
-        .Open(id) => if page.google.leave(mut s, mut c) { open(mut s, id, mut c) } else { page.google.later(mut s, .Files(.Open(id))) }
+        .Open(id) => if s.files.awaits_others { page.leave(mut s, .Files(.Open(id)), mut c) }
+            else if page.google.leave(mut s, mut c) { open(mut s, id, mut c) }
+            else { page.google.later(mut s, .Files(.Open(id))) }
         .Saving(own) => on_saving(mut s, move own, mut c)
         other => page.leave(mut s, .Files(move other), mut c)
     }
@@ -137,22 +164,36 @@ pub fn on_rest(mut s: page.State, move msg: Msg, mut c: view.Commands<page.Msg, 
         .MoveFile { id, in_bar } => if s.files.entry(id) is .Some(e) { s.files.dialog = .Some(.Folder(FolderDialog.move_file(s.files.folder_of(id), id, e.name, in_bar))) }
         .Dialog(own) => on_dialog(mut s, move own, mut c)
         .Exchange(own) => on_exchange(mut s, move own, mut c)
-        _ => ()
+        // For [[on]].
+        .Active(_) | .Loaded(_) | .Unloaded(_) | .Read { .. } | .Open(_) | .Saving(_) => ()
     }
 }
 /// Comes after everything that happens, whether it was about documents or not.
 pub fn follow(mut s: page.State) {
     follow_headings(mut s)
-    if !s.frame.library.is_open { forget_list(mut s) }
+    if !is_listed(s) { forget_list(mut s) }
     follow_list(mut s.files)
     follow_facts(mut s)
 }
+/// Whether the library shows the documents. It may be closed, or show the files of a repository in their place.
+priv fn is_listed(s: page.State) -> bool { s.frame.library.is_open && !page.github.has_project(s) }
 
-priv fn load(mut s: page.State, move saved: Loaded) {
-    s.files.active = move saved.active
+/// Shows the document that was open last, before the others are here. When the page starts with a link, that decides which
+/// one opens, and when the others can't be read, the window says only that.
+priv fn show_early(mut s: page.State, move document: library.Document) {
+    if s.files.is_ready || s.links.now.is_starting() || !s.problem.is_empty() { return }
+    s.files.active = document.id.clone()
+    s.files.shelf.fill([library.Entry.of(move document)], [])
+    s.files.is_ready = true
+    s.files.awaits_others = true
+}
+priv fn load(mut s: page.State, move saved: Loaded, mut c: view.Commands<page.Msg, page.Job>) {
+    if !s.files.awaits_others { s.files.active = move saved.active }
     s.files.shelf.fill(move saved.entries, move saved.folders)
     s.files.is_ordered = saved.is_ordered
     s.files.is_ready = true
+    s.files.awaits_others = false
+    page.go_on(mut s, mut c)
 }
 
 // Finding them.
@@ -294,11 +335,12 @@ priv fn toggle(mut f: State, path: str) {
     f.closed.push(path.clone())
     f.moved.retain { own => !path.is_empty() && own.path != path && !own.path.starts_with("$path/") }
 }
-/// The list begins anew whenever the library opens.
+/// The list begins anew whenever it comes back, and its dialogs go with it.
 priv fn forget_list(mut s: page.State) {
     s.files.closed.clear()
     s.files.moved.clear()
     s.ui.drop_menu(MENUS)
+    if s.files.dialog is .Some(.Folder(d)) && !d.in_bar { s.files.dialog = .None }
 }
 
 /// Opens a folder in the list, with all those around it.

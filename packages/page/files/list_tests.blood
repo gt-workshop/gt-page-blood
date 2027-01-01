@@ -7,13 +7,46 @@ priv fn is_new(s: page.State) -> bool {
     !s.frame.library.is_open || s.files.list == next && s.files.list.top == next.top && s.files.list.is_end == next.is_end
 }
 
-/// Seven documents. Every third one is empty.
-priv fn seven() -> Vec<library.Document> {
-    [page.page_with("d$i", if i % 3 == 0 { "" } else { "Title $i" }, if i % 3 == 0 { [] } else { [("paragraph", "Text")] }) for i in 0..7]
+/// What is wrong with the calm parts, which a browser may leave out. They say how many rows they have, and nothing reaches out
+/// of them: no menu, and no row that makes room for the document that someone drags.
+priv fn wrong_parts(t: view.Tree) -> Vec<str> {
+    let wrong: Vec<str> = []
+    for i in 0..t.nodes.len() {
+        let n = t.nodes[i]
+        if !n.class.ends_with(" calm") { continue }
+        let rows: u64 = 0
+        for j in i..n.end.to_u64() {
+            let inner = t.nodes[j]
+            let marks = [t.attr(j.to_u32(), name) is .Some(_) for name in [view.Attr.DataShift, .DataInsert, .DataDrop]]
+            if inner.class.starts_with("document-row") { rows += 1 }
+            if marks.contains(true) || inner.class.starts_with("menu ") && inner.end.to_u64() > j + 1 { wrong.push("${n.key} isn't calm") }
+        }
+        let says = [g.value.clone() for g in t.given[n.given_from.to_u64()..n.given_to.to_u64()] if g.property == CALM]
+        if says != ["$rows"] { wrong.push("${n.key} has $rows rows") }
+    }
+    wrong
+}
+
+priv fn calm_groups(p: page.Person) -> u64 { [true for group in p.s.files.list.top.groups if group.is_calm].len() }
+
+/// So many documents. Every third one is empty.
+priv fn made_up(count: u64) -> Vec<library.Document> {
+    [page.page_with("d$i", if i % 3 == 0 { "" } else { "Title $i" }, if i % 3 == 0 { [] } else { [("paragraph", "Text")] }) for i in 0..count]
+}
+/// Enough of them that the list is in groups.
+priv const LOTS: u64 = 150
+/// Puts two thirds of them into folders, most into one within another.
+priv fn sort_in(mut s: page.State) {
+    for path in ["One", "One/Two", "Three"] { s.files.shelf.add_folder(path) }
+    let ids = [e.document.id.clone() for e in s.files.shelf.entries]
+    for i in 0..ids.len() {
+        if i % 3 > 0 { s.files.shelf.move_to_folder(ids[i], if i % 10 == 0 { "One" } else if i % 10 == 1 { "Three" } else { "One/Two" }) }
+    }
 }
 
 /// Does something in the library, and never mind what. Google answers sooner or later.
 priv fn plays(mut p: page.Person, mut r: std.rand.Rng) needs { google.SignIn, library.Store, page.Desk } {
+    if p.s.files.awaits_others && r.below(9) == 0 { return p.wait() }
     match if p.s.files.dialog is .Some(_) { r.below(6) } else if p.s.frame.library.is_open { r.below(24) } else { 24 } {
         0 | 1 | 2 => fills_in(mut p, mut r)
         3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 => clicks(mut p, mut r)
@@ -84,9 +117,9 @@ priv fn uses_google(mut p: page.Person, mut r: std.rand.Rng) needs { google.Sign
 }
 
 test "the list is never old, whatever somebody does" (seed: u64) {
-    provide { page.Desk, library.Store.Brief(seven()) } { provide { page.google.Around } {
-        let p = page.open_page(1280.0)
+    provide { page.Desk, library.Store.Brief(made_up(7)) } { provide { page.google.Around } {
         let r = std.rand.seeded(seed)
+        let p = if r.below(2) == 0 { early("d1") } else { page.open_page(1280.0) }
         for _ in 0..60 {
             plays(mut p, mut r)
             assert is_new(p.s)
@@ -104,5 +137,36 @@ test "the list stays as it is while somebody types, until the document has anoth
             p.tell(.Nothing)
             assert (facts_of(p.s) == was) == is_same && p.html_of("document-list").contains(name)
         }
+    }
+}
+
+test "only a large library is in parts, and a document that moves changes few of them" {
+    for (count, has_parts) in [(LARGE - 1, false), (LOTS, true)] {
+        provide { page.Desk, library.Store.Brief(made_up(count)) } {
+            let p = page.open_page(1280.0)
+            assert (p.s.files.list.top.groups.len() > 2) == has_parts && p.html().contains(" calm\"") == has_parts
+            assert p.s.files.list.top.height == count + 1 && wrong_parts(p.tree()).is_empty()
+            for i in 0..40 {
+                let id = p.s.files.shelf.entries[i * 2].document.id.clone()
+                let was = p.s.files.list.top.groups.clone()
+                assert p.keys(row_of(id), view.Key { key: "ArrowDown", held: view.Held { alt: true } })
+                assert [true for group in p.s.files.list.top.groups if !was.contains(group)].len() <= 2
+            }
+        }
+    }
+}
+
+test "a row that makes room for a document isn't cut off on its way back" {
+    provide { page.Desk, library.Store.Brief(made_up(LOTS)) } {
+        let p = page.open_page(1280.0)
+        let id = p.s.files.shelf.entries[3].document.id.clone()
+        let calm = calm_groups(p)
+        drags(mut p, id, 20.0, 4000.0)
+        let passed = calm_groups(p)
+        drags(mut p, id, 20.0, 130.0)
+        assert marks(p) == "${row_of(id)} dragging" && passed + 1 < calm
+        assert calm_groups(p) == passed && wrong_parts(p.tree()).is_empty()
+        lets_go(mut p, .Stop)
+        assert calm_groups(p) == calm
     }
 }

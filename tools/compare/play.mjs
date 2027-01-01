@@ -5,6 +5,7 @@ import { COMPANION, isForHost } from './app/computer.mjs';
 import { OpenAI } from './app/openai.mjs';
 import { Pangram } from './app/pangram.mjs';
 import { capture } from './capture.mjs';
+import { get } from './get.mjs';
 import { configure, Google, unset } from './google.mjs';
 import { addInstallers } from './installers.mjs';
 import { isFrom, Outside } from './outside.mjs';
@@ -78,8 +79,9 @@ const UNCHECKED = {
 export async function play(
   scene,
   side,
-  { browser, clipboard, without, unchecked }
+  { browser, clipboard, without: left, unchecked }
 ) {
+  const without = [left, scene.without].filter(Boolean).join(', ') || undefined;
   const origin = new URL(side.url).origin;
   const { media = {}, size = [1280, 800] } = scene;
   const system = SYSTEMS[scene.system ?? (scene.phone ? 'iphone' : 'mac')];
@@ -190,6 +192,9 @@ export async function play(
     for (const account of [google, chatgpt, pangram])
       if (account) account.host = host;
     for (const address of scene.holds ?? []) outside.hold(address);
+    if (scene.isCutOff)
+      outside.first = await get(origin).then((page) => page.text());
+    outside.lacks = scene.lacks;
     await outside.open(context, host);
     if (scene.installers) await addInstallers(context, origin);
     if (host) {

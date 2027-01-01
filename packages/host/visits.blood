@@ -1,0 +1,89 @@
+/// What a browser on this computer asks of the app, and what the app answers.
+namespace host
+
+/// Where the app listens. Google, OpenAI and Pangram only send people back to this address, so it has to stay.
+pub const LOOPBACK: str = "http://$LOOPBACK_HOST"
+priv const LOOPBACK_HOST: str = "127.0.0.1:9465"
+
+/// Answers a browser on this machine, which is where a sign-in ends. Only requests to the listener's own address get
+/// this far.
+///
+/// ```blood
+/// host.Visits.listen()?
+/// host.Browser.open(address)?
+/// let visit = host.Visits.next(["/auth/callback"])
+/// host.Visits.answer(visit.id, host.Page { body: "You can close this page." })
+/// ```
+pub service Visits {
+    /// Starts to listen, unless it already does.
+    fn listen() fails { Occupied }
+    /// Waits for the next visit to one of these paths. One that ends in `/` stands for everything below it. A visit
+    /// that nobody waits for gets the status 404 after a moment. When waiting is over without one, because the task was
+    /// stopped or the listener closed, the visit has no path.
+    fn next(paths: Vec<str>) -> Visit
+    fn answer(visit: u32, move page: Page)
+    /// Stops listening until the next `listen`.
+    fn close() {}
+}
+/// Another program uses the address.
+@derive(Eq, Show)
+pub struct Occupied { pub detail: str }
+
+pub struct Visit {
+    pub id: u32
+    pub method: Method = .Get
+    pub path: str
+    /// What follows the `?`.
+    pub query: str = ""
+    /// Names are in lower case.
+    pub headers: Vec<(str, str)> = []
+    pub body: str = ""
+}
+/// The value of a header, whose name is given in lower case.
+pub fn Visit.header(v: Visit, name: str) -> Option<str> {
+    for (own, value) in v.headers { if own == name { return .Some(value.clone()) } }
+    .None
+}
+/// Whether it comes straight from a browser on this computer. A server in between would leave its name.
+pub fn Visit.is_from_here(v: Visit) -> bool {
+    let is_passed_on = v.headers.any { h => h.0 is "forwarded" | "x-forwarded-for" | "x-forwarded-host" }
+    !is_passed_on && [value.clone() for (name, value) in v.headers if name == "host"] == [LOOPBACK_HOST]
+}
+
+pub struct Page {
+    pub status: u32 = 200
+    pub headers: Vec<(str, str)> = []
+    pub body: str = ""
+    /// Sent instead of `body` when there are any, for a picture or a font.
+    pub data: Vec<u8> = []
+}
+
+/// What an answer says so that nothing keeps it, no other page shows it inside itself, and it can't load or run anything.
+pub fn guards() -> Vec<(str, str)> { guards_allowing("") }
+priv fn guards_allowing(more: str) -> Vec<(str, str)> {
+    [
+        ("cache-control", "no-store")
+        ("referrer-policy", "no-referrer")
+        ("x-content-type-options", "nosniff")
+        ("content-security-policy", "default-src 'none'; frame-ancestors 'none'; base-uri 'none'$more")
+    ]
+}
+
+/// An answer with these [[guards]], whose kind is one such as `application/json`.
+pub fn Page.guarded(status: u32, kind: str, move body: str) -> Page {
+    let headers = guards()
+    headers.push(("content-type", kind.clone()))
+    Page { status, headers, body }
+}
+
+/// Stands in a page for a text that is another one every time. Only scripts that have it run there.
+pub const NONCE: str = "{nonce}"
+/// The page at the end of a sign-in, with the same guards. It may run scripts that have [[NONCE]], and use the app's own
+/// styles, pictures and fonts.
+pub fn Page.with_scripts(html: str) -> Page needs { std.sys.Random } {
+    // Without one no script runs, and the page still says everything.
+    let nonce = std.enc.base64_str(std.sys.Random.bytes(18) catch { std.os.Errno { .. } => Vec.new<u8>() }, .Standard)
+    let headers = guards_allowing("; script-src 'nonce-$nonce'; style-src 'self'; img-src 'self'; font-src 'self'")
+    headers.push(("content-type", "text/html; charset=utf-8"))
+    Page { headers, body: html.replace(NONCE, nonce) }
+}

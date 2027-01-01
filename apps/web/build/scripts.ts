@@ -20,7 +20,12 @@ export type Bundle = {
   scripts: Map<string, { address: string; loads: string[] }>;
 };
 
-type Options = { constants: Record<string, unknown>; minify: boolean };
+type Options = {
+  constants: Record<string, unknown>;
+  minify: boolean;
+  /** See `later` of a site. */
+  later?: Record<string, string>;
+};
 type Made = OutputChunk | OutputAsset;
 
 const input = (constants: Options['constants'], isServer = false) => ({
@@ -86,17 +91,28 @@ async function bundleOne(
   options: Options,
   inside: string[] = []
 ): Promise<Made[]> {
-  const { constants, minify } = options;
+  const { constants, minify, later = {} } = options;
   const beside: Made[] = [];
   const build = await rolldown({
     ...input(constants),
     input: { [name]: path },
+    preserveEntrySignatures: 'allow-extension',
     plugins: [workers(options, beside, inside)],
   });
   const { output } = await build.generate({
     format: 'esm',
     minify,
     dir: 'assets',
+    codeSplitting: {
+      groups: [
+        // What a page needs at first is in no other file.
+        { name, tags: ['$initial'], priority: 1 },
+        ...Object.entries(later).map(([name, path]) => ({
+          name,
+          test: (id: string) => id.endsWith(`/${path}`),
+        })),
+      ],
+    },
     entryFileNames: 'assets/[name]-[hash].js',
     chunkFileNames: 'assets/[name]-[hash].js',
     assetFileNames: 'assets/[name]-[hash][extname]',

@@ -1,12 +1,13 @@
 // The original with one mistake in it, to see whether the tool finds the mistake. A small server passes on what the
 // original answers, and adds a few lines to the page that break something.
 import { createServer } from 'node:http';
+import { get } from '../get.mjs';
 
 /** Serves the original with these lines of style or script in every page. Gives the address and a way to stop. */
 export async function breakIt(original, { style = '', script = '' }) {
   const added = `${style && `<style>${style}</style>`}${script && `<script>${script}</script>`}`;
   const server = createServer(async (request, response) => {
-    const answer = await fetch(new URL(request.url, original), {
+    const answer = await get(new URL(request.url, original), {
       headers: { accept: request.headers.accept ?? '*/*' },
     });
     const type = answer.headers.get('content-type') ?? '';

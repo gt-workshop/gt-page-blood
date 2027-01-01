@@ -33,7 +33,7 @@ Many tests in JavaScript try new random input each time. One that fails names it
 
 While you work on one package, `pnpm alone json` does all of that for this package by itself. `pnpm lint:fix packages/json` puts right what the linter and the formatter can.
 
-The same parts run [in GitHub's workflows](.github/workflows/check.yml). `pnpm compare:app` and `pnpm bench:app` are separate, because they need a built original.
+The same parts run [in GitHub's workflows](.github/workflows/check.yml), side by side in about ten minutes. For a branch that has been pushed, `gh workflow run check.yml --ref BRANCH` starts them. `pnpm compare:app` and `pnpm bench:app` are separate, because they need a built original.
 
 ## Blood
 
@@ -43,7 +43,7 @@ The same parts run [in GitHub's workflows](.github/workflows/check.yml). `pnpm c
 - **Layout.** `packages/` holds all Blood code, with what only JavaScript needs in `packages/js` and `packages/npm`. `npm/` holds what we publish to npm: the package files, tests, and a thin `src/` for the few types Blood can't express. `tools/` holds our own tools.
 - **Types.** The declarations we publish are generated from Blood, so give every public function and field its real type. Keep `js.Value` for what may be anything, such as options before they are checked. [Lines for JavaScript](tools/bloodjs/README.md#lines-for-javascript) in a `///` comment say what a Blood signature can't.
 - **Structure.** A package's folder, name and namespace match: `packages/grader/en` is the package and namespace `grader.en`. Give each file one subject and a `///` line that says what it holds. Group three or more files of one subject into a folder. Name things for what they are: no `utils`, `common` or `helpers`.
-- **Visibility.** Mark what other packages use `pub` and the rest `priv`. A `priv` function or struct can be used from every file of its package. A `priv` method can't, so leave the mark off a method, or a struct with methods, that other files of the package call.
+- **Visibility.** Mark what other namespaces use `pub` and the rest `priv`. A `priv` function, struct or constant can be used from every file of its namespace. A `priv` method can't, so leave the mark off a method, or a struct with methods, that other files of the namespace call.
 - **Lint.** Lint advice fails the check. Fix it rather than excusing it.
 - **Text.** Step through text with `chars.at`, `chars.before` and `chars.width`. An offset counts UTF-8 bytes in native code and UTF-16 units in JavaScript, so never assume how wide a character is.
 - **Speed.** Measure with `pnpm bench:app`, `bench:sessions` or `bench:grader` before and after a change to code that runs on every keystroke. Read what the compiler printed when JavaScript is slower than expected.

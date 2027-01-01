@@ -206,15 +206,38 @@ priv fn js_map(file: str, trace: blood.js.Trace, root: str, out: str) -> str nee
     std.json.encode(JsMap { version: 3, file: steps[steps.len() - 1].clone(), sources, contents, names: [], mappings: trace.mappings.clone() })
 }
 
+/// The name of the package that holds a namespace: the longest one above it.
+priv fn js_home(pkgs: Vec<blood.PkgMeta>, ns: str) -> Option<str> {
+    let home = ""
+    for p in pkgs { if p.name.len() > home.len() && (ns == p.name || blood.pkg_name_under(ns, p.name)) { home = p.name.clone() } }
+    if home.is_empty() { .None } else { .Some(home) }
+}
+
+/// The packages below an entry that its own package doesn't depend on, such as `doc.native` below `doc`. They aren't
+/// a part of what it builds.
+priv fn js_apart(pkgs: Vec<blood.PkgMeta>, entry: str) -> Set<str> {
+    let needed = Set.new<str>()
+    let next: Vec<str> = [js_home(pkgs, entry) ?? return Set.new()]
+    while next.try_pop() is .Some(name) {
+        for p in pkgs { if p.name == name && needed.insert(name.clone()) { next.append_cloned(p.deps) } }
+    }
+    let apart = Set.new<str>()
+    for p in pkgs { if blood.pkg_name_under(p.name, entry) && !needed.contains_str(p.name) { let _ = apart.insert(p.name.clone()) } }
+    apart
+}
+
 /// Prints every public function and constant `entry` names, and all they use, into `out`.
 priv fn js_write(mut read: Qv2Read, entry: str, out: str, fast: bool, mut wasm: Vec<str>, fmt: blood.diag.RenderFormat) -> blood.diag.Rendered needs { std.sys.Fs } fails { blood.query.QueryFault } {
     let all = read.entries.clone()
     let by_name = Map.with_capacity<str, u64>(all.len())
     let chosen: Vec<blood_core.DefEntry> = []
-    let inside = "$entry."
+    let pkgs = read.program.pkgs
+    let apart = js_apart(pkgs, entry)
     for i in 0..all.len() {
-        let full = blood.declared_join(all[i].name.ns, all[i].name.label)
-        if full == entry || all[i].name.ns == entry || all[i].name.ns.starts_with(inside) { chosen.push(all[i].clone()) }
+        let ns = all[i].name.ns
+        let full = blood.declared_join(ns, all[i].name.label)
+        let is_below = blood.pkg_name_under(ns, entry) && !(js_home(pkgs, ns) is .Some(home) && apart.contains_str(home))
+        if full == entry || ns == entry || is_below { chosen.push(all[i].clone()) }
         by_name.insert(full, i)
     }
     let seen = JsSeen {}

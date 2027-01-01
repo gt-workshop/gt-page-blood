@@ -9,7 +9,7 @@ pnpm compare:app sidebar links # those that have one of these words
 pnpm compare:app --list        # which scenes there are
 ```
 
-The original has to answer at http://localhost:9464 (`pnpm original:build:web && pnpm original:preview`) and the new version at http://localhost:9463 (`pnpm dev`, or `pnpm build:web && pnpm preview`). Once per machine, install the browsers with `pnpm browsers`.
+The original has to answer at http://localhost:9464 (`pnpm original:build:web && pnpm original:preview`) and the new version at http://localhost:9463 (`pnpm dev:web`, or `pnpm build:web && pnpm preview`). Once per machine, install the browsers with `pnpm browsers`.
 
 | Option                        | What it does                                                             |
 | ----------------------------- | ------------------------------------------------------------------------ |
@@ -24,7 +24,7 @@ The original has to answer at http://localhost:9464 (`pnpm original:build:web &&
 | `--fresh`                     | Plays everything in the original again, also what was kept               |
 | `--random 50`                 | Plays that many scenes that chance makes up, see below                   |
 
-For each moment that differs you get a few lines, the paths of both pictures and a picture of the difference, in which every pixel that isn't the same is red. If a scene can't go on, because a button isn't there for example, you get a picture of that moment. The command fails if anything differs.
+For each moment that differs you get a few lines, the paths of both pictures and a picture of the difference, in which every pixel that isn't the same is red. If a scene can't go on, because a button isn't there for example, you get a picture of that moment. The command fails if anything differs that isn't meant to.
 
 The original doesn't change, so what it shows is kept in `~/.cache/gt-page/compare-original` and the next run only plays the new version. It's played again after a change of this tool, of the scene's file or of the original, and always before a difference is reported.
 
@@ -36,6 +36,7 @@ The original doesn't change, so what it shows is kept in `~/.cache/gt-page/compa
 
 ```
 random › 4711 › press Enter
+  an MDX document, a window of 1280 × 800
   a block     {"type":"paragraph","content":[…]}
   a step      click at 12 % of the blocks, 99 % of its text
   a step      press Enter
@@ -47,6 +48,11 @@ random › 4711 › press Enter
 ## What is compared
 
 Every pixel, the elements with their classes and attributes, the accessibility tree, the focus, the selection with the place of the caret, what is stored, the title, the address, requests to other machines, messages in the console, what was copied, downloaded files and opened windows. [noise.mjs](noise.mjs) is the one list of what is left out, and why.
+
+### What differs on purpose
+
+- **Parts that load later.** The original has most commands from the start, and loads each dialog when somebody asks for it. The new version shows its first screen sooner, and loads nearly everything else in one piece right after it. So a dialog opens even if the connection is gone by then, where the original says that it didn't load. Only who loses the connection in the moment in between reads something like that in the new version: the same words in the place of a dialog, and for other commands a line at the bottom. Once the connection is back, “Try again” opens the dialog, and the line goes away by itself. [missing-parts.mjs](scenes/missing-parts.mjs) plays all of this.
+- **Single scenes** say why with `differs`, and each run ends with a list of them.
 
 ## Writing a scene
 
@@ -70,7 +76,8 @@ Scenes are in [scenes](scenes), in one file for each part of the app. A file say
 - **Steps** find things by role and name, as a person does. All of them are in [person.mjs](person.mjs), also those for fingers, the wheel, dragging, files, input methods and a lost connection. `{ in: ['dialog', 'Rename document'] }` says where to look if two things have the same name, and `{ in: ['frame', 'Custom editor'] }` looks into the frame of a saved editor. [programs.mjs](programs.mjs) has what other programs copy, for `paste`.
 - **Time.** The clock of the page stands still. After a step one second passes, in order and without waiting for it: timers, frames and animations that are due run one after the other, and each waits until the page is calm. `{ time: 0 }` shows what is there right after a step, and `wait(5000)` lets more time pass. `sleep(600_000)` closes the computer for ten minutes: when it wakes up, everything that was due happens at once. A page that is loaded again goes on at the time at which the one before it stopped. Only the list of a native select opens without its fade, because the browser keeps that animation to itself. Animations that never end don't move, because how far they are only says how old their element is.
 - **Chance.** Random numbers are the same each time, and random ids are numbered.
-- **The world outside.** `sites` says what other addresses answer. Every address that isn't there is refused, and the capture says so. Nothing ever leaves the machine, because the browser can only reach the two versions. `hold(address)` keeps an answer back until `release(address)`, and with `{ again: true }` only what waits already is answered. `holds: [address]` does it from the beginning, and `holds: ['scripts']` shows the page before its program is there. `answer(address, { status: 503 })` gives another answer from then on, and `answer(address)` the first one again. An address may end with `*`.
+- **On purpose.** `differs: 'why'` is for a scene in which the new version is meant to be another one, for example because the original breaks there. It doesn't count as a difference, and each run ends with the reasons. `--full` shows how it differs, and a run says so when it doesn't any more. `without: '.stats-slot'` leaves out only some elements, and the scene says why.
+- **The world outside.** `sites` says what other addresses answer. Every address that isn't there is refused, and the capture says so. Nothing ever leaves the machine, because the browser can only reach the two versions. `hold(address)` keeps an answer back until `release(address)`, and with `{ again: true }` only what waits already is answered. `holds: [address]` does it from the beginning, and `holds: ['scripts']` shows the page before its program is there. `isCutOff: true` loses the connection right after the scripts that the page itself names, so what the program loads later is missing until `connect(true)`. `lacks: /\/rest-/` only keeps those scripts away whose address has that in it. `answer(address, { status: 503 })` gives another answer from then on, and `answer(address)` the first one again. An address may end with `*`.
 - **Google.** `google: { files: [file('plan', 'Plan', …)] }` makes up an account with documents, which [google.mjs](google.mjs) keeps and changes as Google does. The original's build has no Google settings, so they are added to its program on the way. The new version needs them when it's built: `VITE_GOOGLE_CLIENT_ID=test-client VITE_GOOGLE_API_KEY=test-key VITE_GOOGLE_APP_ID=1234`. In scenes that say nothing about Google they are taken out again, so that Google knows neither version. Scenes of the app do that with `google: false`.
 
 ## Scenes of the app
@@ -88,6 +95,27 @@ Each account has a server of its own that remembers what the page does. `play` g
 The menu above the window, updates and the offer to add a shortcut come from the app as well. `app: { updates: { current: '1.4.0', phase: 'ready', version: '1.5.0' } }` says how far an update is at the start, and `shortcut: '/home/ada/GT-Page.AppImage'` where the app is, if it offers to add itself to the computer's list of apps. With `tell` of [page/app.mjs](page/app.mjs) the app says more later: `await tell(person, 'menu', { type: 'new' })`. What the page asks the app for is in the messages of a capture.
 
 The new version's app has a window of its own, which isn't a browser. So each run builds [apps/web/app](../../apps/web/app/site.ts) from your checkout: the same screens and accounts in a page that asks this tool for whatever a computer does, such as its keychain, its files and its browser. [app/ours.mjs](app/ours.mjs) answers, and [app/kept.mjs](app/kept.mjs) turns what the original's app kept into what the new version keeps. [app/computer.mjs](app/computer.mjs) is what both versions have in common. An account gets there with its services in `packages/page/web/app/app.blood`.
+
+## The native window
+
+```sh
+pnpm compare:native            # all scenes that a native window can play
+pnpm compare:native sidebar    # those whose name, or whose group's name, has that word
+pnpm compare:native --list     # which scenes there are, and why some can't be played
+```
+
+GT Page in a native window has no browser in it: our own code finds the place of every element and draws it. This plays a scene in the original's app in Chrome and in such a window, which nobody sees, with the same steps and the same clock. For each moment that differs it says which elements and texts are at another place or have another size, and where the pixels differ. Letters and smoothed edges are never the same to the last bit, so only what somebody could see counts: [native/pictures.mjs](native/pictures.mjs) has the limits. Beside the three pictures, each such moment has the places of everything on both sides as text.
+
+It only works on a Mac so far. The first run builds [the program](../../packages/page/native/trial) and plays everything in Chrome, which takes some minutes. What Chrome showed is kept, as above. Scenes about accounts, Google Docs, a phone or a saved editor are left out.
+
+| Option                                   | What it does                                                            |
+| ---------------------------------------- | ----------------------------------------------------------------------- |
+| `--full`, `--keep`, `--pages`, `--fresh` | The same as above                                                       |
+| `--results DIR`                          | Where everything goes, otherwise into `~/.cache/gt-page/compare-native` |
+| `--without scroll-page,notes`            | Leaves elements with these classes out, with all that is in them        |
+| `--program PATH --resources DIR`         | Plays with a program that is there already, and the files that it reads |
+
+[native/window.mjs](native/window.mjs) talks to the window. Anybody else can do that too: each order is a line of JSON, and [player.blood](../../packages/page/native/trial/player.blood) lists them.
 
 ## Measuring
 
