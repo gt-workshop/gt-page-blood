@@ -1,0 +1,140 @@
+/// Where Chrome puts the cursor in the lines of a block, and which position in the document that is.
+namespace doc.native.paper
+
+/// The cursor as Chrome names it: in a text so far from its start, or in an element between two of the things in it.
+@derive(Copy)
+struct Caret { node: u32, offset: u64 = 0, before: Option<u32> = .None, after: Option<u32> = .None }
+
+/// All that is needed to find a place in the lines of one block.
+struct Lines { body: view Body, words: view Words, all: Vec<Atom> }
+
+/// What is at a point in the lines of a block whose text starts at a position.
+fn Paper.place_in_text(s: Paper, b: Block, at: paint.Rect, start: u64, aim: Aim, mut wanted: Vec<u32>) -> Place {
+    let .Some(body) = s.bench.bodies.get(b.id) else {
+        wanted.push(b.id)
+        return Place { pos: start, side: 0 }
+    }
+    let .Words(w) = body.holds else { return Place { pos: start, side: 1 } }
+    let l = Lines { body, words: w, all: body.atoms(w) }
+    let (left, top) = body.corner(at)
+    let (x, y) = (aim.at.x() - left, aim.at.y() - top)
+    let c = l.caret_at(x, y)
+    if l.object_around(c.node) is .Some(object) {
+        let r = l.whole(object)
+        if touches(r, x, y) {
+            let is_after = x >= r.x + r.w / 2.0
+            let pos = if is_after { l.end_of(object) } else { l.place_of(object) }
+            return Place { pos: start + pos, side: if is_after { -1 } else { 1 }, is_held: true }
+        }
+    }
+    c = l.above(c, y)
+    // Chrome goes to the start of a line even if nothing but a line break is before it, and ProseMirror doesn't believe that.
+    if c.before is .Some(n) && l.tag(n) is .Br { return s.look_from(s.root, aim.corner, 0, 0, aim, mut wanted) }
+    Place { pos: start + l.pos_of(c), side: l.side_of(c, x, y) }
+}
+fn Lines.side_of(l: Lines, c: Caret, x: f64, y: f64) -> i32 { closer(l.next_to(c, true), l.next_to(c, false), x, y) }
+
+priv fn Lines.caret_at(l: Lines, x: f64, y: f64) -> Caret {
+    let tree: view view.Tree = l.body.elements.tree
+    let those = l.stretch_at(y)
+    let found = l.words.lines.spot_among(those.first, those.end, x, y)
+    // Nobody can be in these lines. Chrome goes into the first thing in them, or into the block when there is none.
+    let .Some(spot) = found else {
+        let n = those.start ?? return Caret { node: l.body.elements.inside }
+        return Caret { node: n, after: first_in(tree, n) }
+    }
+    if l.all.is_empty() { return Caret { node: l.body.elements.inside } }
+    let i = atom_at(l.all, spot)
+    let a = l.all[i]
+    let offset = spot.at - std.num.min(a.from, spot.at)
+    if l.tag(a.node) is .Text {
+        let object = l.object_around(a.node)
+        // Nobody can be in the words on an object, so Chrome goes on from their end.
+        if object is .Some(n) && offset == a.to - a.from { return l.after_object(n, i + 1) }
+        return Caret { node: a.node, offset }
+    }
+    if l.run_at(a.node) is .Some(r) && r.sort is .Start { return Caret { node: a.node } }
+    if offset > 0 { after_node(tree, a.node) } else { before_node(tree, a.node) }
+}
+/// The place after an object: in the text that comes next, or else between that and the object.
+priv fn Lines.after_object(l: Lines, object: u32, next: u64) -> Caret {
+    if next < l.all.len() && l.tag(l.all[next].node) is .Text {
+        if l.object_around(l.all[next].node) is .None { return Caret { node: l.all[next].node } }
+        let words = l.all[next - 1]
+        return Caret { node: words.node, offset: words.to - words.from }
+    }
+    after_node(l.body.elements.tree, object)
+}
+/// Above something that nobody can be in, Chrome sometimes goes after it. ProseMirror puts that right.
+priv fn Lines.above(l: Lines, c: Caret, y: f64) -> Caret {
+    let n = c.before ?? return c
+    if l.is_open(n) || l.whole(n).y < y { return c }
+    Caret { node: c.node, before: beside_node(l.body.elements.tree, n).0, after: .Some(n) }
+}
+
+/// The lines that Chrome looks into, and the first thing in them. An empty picture that is right in the block makes blocks of
+/// its own of what is before it and after it.
+@derive(Copy)
+priv struct Stretch { first: u64, end: u64, start: Option<u32> }
+/// The first of them that doesn't end above a height, or else the last one.
+priv fn Lines.stretch_at(l: Lines, y: f64) -> Stretch {
+    let tree: view view.Tree = l.body.elements.tree
+    let all: view Vec<lines.Line> = l.words.lines.lines
+    let next = Stretch { first: 0, end: all.len(), start: first_in(tree, l.body.elements.inside) }
+    let found = next
+    for a in l.all {
+        if !l.is_separator(a.node) || tree.nodes[a.node.to_u64()].parent != l.body.elements.inside { continue }
+        let n = l.words.lines.line_of(lines.Spot { at: a.from })
+        if n > next.first {
+            found = Stretch { end: n, ..next }
+            if y < all[n].top { return found }
+        }
+        next = Stretch { first: n + 1, start: beside_node(tree, a.node).1, ..next }
+    }
+    if next.first < next.end { next } else { found }
+}
+
+/// The position of a place in the text of the block.
+fn Lines.pos_of(l: Lines, c: Caret) -> u64 {
+    if l.tag(c.node) is .Text {
+        if l.object_around(c.node) is .Some(object) { return l.place_of(object) }
+        return if l.run_at(c.node) is .Some(r) { r.from + c.offset } else { 0 }
+    }
+    if c.before is .Some(n) { l.end_of(n) } else { l.start_in(c.node) }
+}
+/// The position after something.
+priv fn Lines.end_of(l: Lines, node: u32) -> u64 {
+    if l.run_at(node) is .Some(r) { return r.to }
+    if last_in(l.body.elements.tree, node) is .Some(n) { l.end_of(n) } else { l.place_of(node) }
+}
+/// The position before something.
+priv fn Lines.place_of(l: Lines, node: u32) -> u64 {
+    let tree: view view.Tree = l.body.elements.tree
+    if beside_node(tree, node).0 is .Some(n) { l.end_of(n) } else { l.start_in(tree.nodes[node.to_u64()].parent) }
+}
+/// The position where the content of an element starts. That of a component starts after its controls.
+priv fn Lines.start_in(l: Lines, node: u32) -> u64 {
+    if node == l.body.elements.inside { return 0 }
+    let tree: view view.Tree = l.body.elements.tree
+    for r in l.body.elements.runs { if r.sort is .Start && tree.nodes[r.node.to_u64()].parent == node { return r.to } }
+    l.place_of(node)
+}
+
+/// The part of the document that an element or a text stands for, if it is one. A component is where it ends.
+fn Lines.run_at(l: Lines, node: u32) -> Option<Run> {
+    if l.body.elements.runs.find({ r => r.node == node }) is .Some(r) { .Some(r) } else { .None }
+}
+fn Lines.tag(l: Lines, node: u32) -> view.Tag { l.body.elements.tree.nodes[node.to_u64()].tag }
+fn Lines.is_separator(l: Lines, node: u32) -> bool { l.body.elements.tree.nodes[node.to_u64()].class == SEPARATOR }
+/// Whether somebody can write in an element, as in everything but pictures, objects and the controls of components.
+fn Lines.is_open(l: Lines, node: u32) -> bool {
+    let r = l.run_at(node) ?? return true
+    r.sort is .Text | .End || r.sort is .Thing && l.tag(node) is .Br
+}
+/// The object of Google's that something is, or whose words it is.
+priv fn Lines.object_around(l: Lines, node: u32) -> Option<u32> {
+    if !l.is_open(node) { return if l.run_at(node) is .Some(r) && r.sort is .Thing { .Some(node) } else { .None } }
+    if !(l.tag(node) is .Text) { return .None }
+    let around = l.body.elements.tree.nodes[node.to_u64()].parent
+    if l.is_open(around) { .None } else { .Some(around) }
+}

@@ -11,10 +11,10 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { files } from '../../scripts/grammars.mjs';
 import { find } from '../../scripts/shiki.mjs';
 import { Chance, seed } from '../../test/chance.mjs';
+import { hasGivenUp } from '../../test/patience.mjs';
 import { line } from '../../test/texts.mjs';
 import * as random from './patterns.mjs';
 
-console.log(`SEED=${seed}`);
 const rounds = 4000 * Number(process.env.TIMES ?? 1);
 
 const folder = mkdtempSync(join(tmpdir(), 'regex-'));
@@ -156,7 +156,7 @@ test('patterns find what they find in Oniguruma', (t) => {
         .join('').length;
       const began = performance.now();
       const expected = real.find(text, from);
-      const gaveUp = !expected.length && performance.now() - began > 60;
+      const gaveUp = !expected.length && hasGivenUp(began);
       const found = own(text, from);
       searches++;
       if (expected.length) matches++;
@@ -209,7 +209,7 @@ test('random patterns do too, also when a search is careful from the start', (t)
       const from = k ? c.below(text.length) : 0;
       const began = performance.now();
       const expected = real.find(text, from);
-      if (!expected.length && performance.now() - began > 60) continue;
+      if (!expected.length && hasGivenUp(began)) continue;
       searches++;
       if (expected.length) matches++;
       for (const own of both)

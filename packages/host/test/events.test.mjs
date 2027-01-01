@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { build } from '../../../tools/bloodjs/test/build.mjs';
+import { seedOr } from '../../../tools/bloodjs/test/seeds.mts';
 
 const { checked, fast } = await build(
   `
@@ -29,8 +30,8 @@ function original(stream) {
 }
 
 test('events are read as in the original', () => {
-  const seed = Date.now();
-  let state = seed % 2147483647;
+  const seed = seedOr(1);
+  let state = seed;
   const below = (n) => {
     state = (state * 48271) % 2147483647;
     return state % n;

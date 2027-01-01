@@ -44,7 +44,8 @@ export class Computer {
     return bytes;
   }
 
-  theirs() {
+  /** The app starts, as this build. */
+  theirs(build) {
     const { directory, keychain } = this;
     // Its fixes are encrypted in the same way, and ours don't need the keychain.
     const isProfile = (text) => !text.startsWith('{"scope"');
@@ -70,12 +71,13 @@ export class Computer {
     return new Theirs({
       directory,
       safeStorage,
+      keychainIdentity: build || undefined,
       opened: opened.theirs,
       pages: pages.theirs,
     });
   }
 
-  ours(screen) {
+  ours(screen, build) {
     const { keychain, secrets, settings, files, openai } = this;
     const locked = () => fail('host.Locked', { detail: 'private-keychain' });
     const read = (name) =>
@@ -85,7 +87,6 @@ export class Computer {
       net: openai.netFor((why) => fail('host.NoAnswer', why)),
       secrets: {
         get: read,
-        getQuietly: read,
         set: (name, text) =>
           keychain.noWriting ? locked() : void secrets.set(name, text),
         remove: (name) => void secrets.delete(name),
@@ -171,8 +172,12 @@ export class Computer {
         },
       },
     };
-    return new Ours(services, screen, {
-      isLocked: ({ job }) => keychain.asks && LOCKED.includes(job.$),
+    return new Ours(services, screen, build, {
+      isLocked: ({ job }, memory) =>
+        keychain.asks &&
+        LOCKED.includes(job.$) &&
+        // It only has to be read once, if there is anything.
+        (job.$ !== 'Open' || (!memory.profile && secrets.has('chatgpt'))),
       isHeld({ job }) {
         const url = PATHS[job.$];
         return !openai.given && url && openai.isHeld({ url, body: '' });

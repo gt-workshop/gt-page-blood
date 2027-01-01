@@ -194,6 +194,7 @@ export function pointAt(seed, count) {
     corner: [corner.x, corner.y],
     points,
     elements: points.map(([x, y]) => namedAt(x, y)),
+    hits: points.map(([x, y]) => hitAt(x, y)),
   };
 }
 /** Points in what can be seen of the document. Half of them are at the edges of something. */
@@ -218,6 +219,18 @@ function randomPoints(c, count) {
     ([x, y]) => x > 0 && y > 0 && x < innerWidth - 1 && y < innerHeight - 1
   );
 }
+/** The position that ProseMirror finds at a point, where the innermost node around the point starts, and the side. */
+function hitAt(left, top) {
+  // Close to the document, ProseMirror looks by itself.
+  if (!view.dom.contains(document.elementFromPoint(left, top))) return false;
+  try {
+    const found = view.posAtCoords({ left, top });
+    return found && [found.pos, found.inside, found.affinity];
+  } catch {
+    // ProseMirror can't say anything about some elements, such as those of closed components.
+    return false;
+  }
+}
 /**
  * What Chrome says about the element at a point, and about the mark around it. What the program draws into the controls of
  * a component isn't an element of the document. In a line, ours are as large as that.
@@ -237,13 +250,10 @@ function namedAt(x, y) {
   const mark = found.closest('[data-issue]');
   return [named(found), mark && named(mark)];
 }
-/** Says whether something is at a point that ours doesn't have: a rounded corner, a table, or the marker of a list. */
+/** Says whether something is at a point that ours doesn't have: a rounded corner or the marker of a list. */
 function notInOurs() {
   const isIn = (r, x, y) =>
     x >= r.left - 1 && x <= r.right && y >= r.top - 1 && y <= r.bottom;
-  const tables = [...view.dom.querySelectorAll('table')].map((table) =>
-    table.getBoundingClientRect()
-  );
   const round = [...view.dom.querySelectorAll('*')].flatMap((element) => {
     const radius = parseFloat(getComputedStyle(element).borderRadius);
     return radius > 0
@@ -258,11 +268,7 @@ function notInOurs() {
     const found = document.elementFromPoint(x, y);
     const isMarker =
       found?.localName === 'li' && x < found.getBoundingClientRect().left;
-    return (
-      isMarker ||
-      tables.some((r) => isIn(r, x, y)) ||
-      round.some((one) => isInCorner(one, x, y))
-    );
+    return isMarker || round.some((one) => isInCorner(one, x, y));
   };
 }
 

@@ -13,6 +13,8 @@ pub struct Editor {
     /// is shown, and for a window that nobody should notice.
     priv appears_at: Option<u64>
     priv outside: Outside = .{}
+    /// Lets people drag things from and to other programs.
+    priv drops: drops.native.Link
 }
 /// What goes on around the page.
 @derive(Copy)
@@ -39,7 +41,9 @@ pub struct Opening {
 }
 
 pub fn Editor.open(move o: Opening) -> Editor
-    needs { host.Settings, page.native.Errands, page.Shell, std.sys.Clock, std.sys.Fs, System, ui.WindowHost } fails { page.native.NotOpened } {
+    needs { drops.native.System, host.Settings, page.native.Errands, page.Shell, std.sys.Clock, std.sys.Fs, System, ui.WindowHost } fails {
+        page.native.NotOpened
+    } {
     // On Linux only a window without a place on the screen gives pictures of itself.
     let has_no_place = o.is_hidden && std.os.target() is .Linux
     let page = page.native.open(page.native.Opening {
@@ -50,7 +54,12 @@ pub fn Editor.open(move o: Opening) -> Editor
     System.frame(number, SIZE.0, SIZE.1, LEAST.0, LEAST.1)
     // An automatic run does the same on every computer.
     page.keep_still(!o.is_hidden && System.keeps_still())
-    Editor { page: move page, number, appears_at: if o.is_hidden { .None } else { .Some(std.sys.Clock.now() + UNSEEN) } }
+    Editor {
+        page: move page, number
+        appears_at: if o.is_hidden { .None } else { .Some(std.sys.Clock.now() + UNSEEN) }
+        // Nobody drags anything over a window that nobody sees.
+        drops: if o.is_hidden { drops.native.no_link() } else { drops.native.link(number) }
+    }
 }
 /// Begins again in the same window.
 pub fn Editor.start_over(mut e: Editor, is_safe: bool) needs { host.Settings, page.native.Errands, page.Shell } { e.page.start_over(is_safe) }
@@ -59,15 +68,35 @@ pub fn Editor.start_over(mut e: Editor, is_safe: bool) needs { host.Settings, pa
 /// system without a menu bar, where the window hears their keys.
 pub fn Editor.step(mut e: Editor, menus: [Line]) -> Vec<Event>
     needs {
-        access.native.System, host.Clipboard, host.Window, lines.Measure, page.native.Errands, page.native.OwnMenu, spelling.Checker, std.sys.Clock
-        std.sys.Fs, System, ui.WindowHost
+        access.native.System, drops.native.System, host.Clipboard, host.native.System, host.Window, lines.Measure, page.native.Errands
+        page.native.Live, page.native.OwnMenu, spelling.Checker, std.sys.Clock, std.sys.Fs, System, ui.WindowHost
     } {
-    let events = e.page.step(if e.appears_at is .Some(_) { SOON } else { WAIT })
+    let is_dragging = e.hear_drags()
+    let events = e.page.step(if is_dragging { 0.0 } else if e.appears_at is .Some(_) { SOON } else { WAIT })
+    e.answer_drags()
     if e.appears_at is .Some(at) && (e.page.look({ s => s.files.is_ready }) || std.sys.Clock.now() >= at) {
         e.appears_at = .None
         System.front(e.number)
     }
     [meant_by(own, menus) ?? continue for own in events]
+}
+/// Tells the page what the system has done with things that somebody drags. Says whether there was any of that, because the
+/// system wants to know soon what the page thinks of it.
+priv fn Editor.hear_drags(mut e: Editor) -> bool needs { drops.native.System, host.native.System, lines.Measure } {
+    let news = e.drops.news(e.page.screen().window.zoom)
+    let is_dragging = !news.is_empty()
+    for d in move news { e.page.follow_system(move d) }
+    is_dragging
+}
+/// Says where in the window things can be dropped now, and lets the system have what somebody has begun to drag.
+priv fn Editor.answer_drags(mut e: Editor) needs { drops.native.System, lines.Measure, std.sys.Fs, ui.WindowHost } {
+    if !e.drops.is_on() { return }
+    let (load, zoom) = (e.page.take_load(), e.page.screen().window.zoom)
+    e.drops.allow(e.page.drop_area(), zoom)
+    if load is .Some(l) {
+        let picture = e.page.screen().window.picture(l.picture, l.at)
+        if !e.drops.start(l.clip, move picture, zoom) { e.page.follow_system(.End) }
+    }
 }
 /// Tells the page when nobody sees its window any more and when somebody does again, when the computer has a connection again,
 /// and whether anything may move. Google Docs looks for news only while somebody could see them.
@@ -121,8 +150,8 @@ pub fn Editor.show_update(mut e: Editor, state: updates.State) { e.page.send(.Up
 
 /// Lets the page save what somebody has just written, because the window may close now.
 pub fn Editor.finish(mut e: Editor) needs {
-    access.native.System, host.Clipboard, host.Window, lines.Measure, page.native.Errands, page.native.OwnMenu, spelling.Checker, std.sys.Clock
-    std.sys.Fs, System, ui.WindowHost
+    access.native.System, host.Clipboard, host.Window, lines.Measure, page.native.Errands, page.native.Live, page.native.OwnMenu
+    spelling.Checker, std.sys.Clock, std.sys.Fs, System, ui.WindowHost
 } {
     let end = std.sys.Clock.now() + LONGEST
     // What has happened in the window before this.
@@ -141,7 +170,8 @@ pub fn Editor.set_zoom(mut e: Editor, factor: f64) needs { ui.WindowHost } { e.p
 pub fn Editor.fill_screen(e: Editor) needs { ui.WindowHost } { let _ = ui.WindowHost.toggle_fullscreen(e.number) }
 /// Writes a picture of the window into a file.
 pub fn Editor.keep_picture(e: Editor, path: str) -> bool needs { ui.WindowHost } { e.page.keep_picture(path) }
-pub fn Editor.close(mut e: Editor) needs { access.native.System, page.native.Errands, System, ui.WindowHost } {
+pub fn Editor.close(mut e: Editor) needs { access.native.System, drops.native.System, page.native.Errands, System, ui.WindowHost } {
     System.clear(e.number)
+    e.drops.close()
     e.page.close()
 }

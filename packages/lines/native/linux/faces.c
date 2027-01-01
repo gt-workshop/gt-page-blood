@@ -206,10 +206,11 @@ static void picture_heights(const Face *face, double *up, double *down, double *
 
 // All in pixels of the screen: how far the font goes up and down, the space between lines, the height of an x and of capital
 // letters, how far below the baseline an underline is and its thickness, the width of the sign for a character that isn't
-// there, twice 0 for what only a Mac has, and 1 if no letter changes another one.
+// there, twice 0 for what only a Mac has, 1 if no letter changes another one, 0 again, and the width of a space without
+// any feature.
 void lines_sizes(uint64_t handle, double *out, size_t count) {
   const Face *face = (const Face *)(uintptr_t)handle;
-  if (!face || count < 11) return;
+  if (!face || count < 13) return;
   double up = measure(face, HB_OT_METRICS_TAG_HORIZONTAL_ASCENDER), down = -measure(face, HB_OT_METRICS_TAG_HORIZONTAL_DESCENDER);
   double gap = measure(face, HB_OT_METRICS_TAG_HORIZONTAL_LINE_GAP);
   double x = measure(face, HB_OT_METRICS_TAG_X_HEIGHT), capital = measure(face, HB_OT_METRICS_TAG_CAP_HEIGHT);
@@ -233,6 +234,7 @@ void lines_sizes(uint64_t handle, double *out, size_t count) {
   out[7] = width_of(face, 0) / 65536.0;
   out[8] = out[9] = 0.0;
   out[10] = face->is_plain;
+  out[12] = width_of(face, glyph_of(face, ' ')) / 65536.0;
 }
 
 // How `ui` opens the font: its file, and behind a `#` what it needs to know about it. Gives the length, and only writes it
