@@ -2,6 +2,15 @@
 // machine: an address that no scene knows is refused, and the capture says so.
 const ANYONE = { 'access-control-allow-origin': '*' };
 
+/** Whether a page asks for something itself. A window that it opens may not even have a frame yet. */
+export function isFrom(page, request) {
+  try {
+    return request.frame().page() === page;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * `sites` maps an address to its answer: a text, `{ status, type, text, headers, private }`, or a function of the
  * request that gives one of them. `private` sites don't let other pages read them. `hold()` keeps an answer back.
@@ -11,7 +20,8 @@ export class Outside {
   asked = [];
   #holds = new Map();
 
-  constructor({ sites = {}, origin, traffic }) {
+  constructor({ page, sites = {}, origin, traffic }) {
+    this.page = page;
     this.sites = { ...sites };
     this.origin = origin;
     this.traffic = traffic;
@@ -24,9 +34,25 @@ export class Outside {
       (url) => !isOurs(url) || url.pathname === '/markdown',
       (route) => this.#answer(route)
     );
+    if (this.#holds.has('scripts'))
+      await context.route(
+        (url) => isOurs(url) && /\.m?js$/.test(url.pathname),
+        (route) => this.#wait(route)
+      );
   }
 
-  /** Keeps the answers of an address back until `release` is called. */
+  /** Keeps back the program itself, which the page that comes from the server works without for a moment. */
+  async #wait(route) {
+    const held = this.#holds.get('scripts');
+    if (held && route.request().resourceType() === 'script') {
+      const released = this.traffic.hold(route.request());
+      await held.promise;
+      released();
+    }
+    await route.continue().catch(() => {});
+  }
+
+  /** Keeps the answers of an address back until `release` is called. `scripts` are those of the page itself. */
   hold(address) {
     this.#holds.set(address, Promise.withResolvers());
   }
@@ -44,6 +70,10 @@ export class Outside {
 
   async #answer(route) {
     const request = route.request();
+    if (!isFrom(this.page, request)) {
+      await route.abort().catch(() => {});
+      return;
+    }
     const url = new URL(request.url());
     const isReader = url.origin === this.origin;
     const address = isReader
