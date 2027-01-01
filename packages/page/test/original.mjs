@@ -19,10 +19,6 @@ after(() => rmSync(dir, { recursive: true }));
 const LIBRARIES =
   /^(react(-dom)?(\/.*)?|prosemirror-(model|state|history|transform))$/;
 const SCHEMA = join(SOURCE, 'editor/schema.ts');
-/** The last grader in TypeScript, which is there without being built. */
-const GRADER = fileURLToPath(
-  new URL('../../../node_modules/gt-grader-typescript/dist/', import.meta.url)
-);
 const once = {
   name: 'once',
   setup({ onResolve }) {
@@ -30,9 +26,6 @@ const once = {
       path: pathToFileURL(realpathSync(path)).href,
       external: true,
     });
-    onResolve({ filter: /^gt-grader(\/plugins)?$/ }, ({ path }) => ({
-      path: join(GRADER, path === 'gt-grader' ? 'index.js' : 'plugins.js'),
-    }));
     onResolve({ filter: LIBRARIES }, ({ path, importer }) =>
       share(
         createRequire(importer)
@@ -42,9 +35,7 @@ const once = {
     );
     // Its grader is the last version in TypeScript, which ours is compared with too. It doesn't have to be built first.
     onResolve({ filter: /^gt-grader(\/plugins)?$/ }, ({ path }) =>
-      share(
-        find.resolve(path.replace('gt-grader', 'gt-grader-typescript'))
-      )
+      share(find.resolve(path.replace('gt-grader', 'gt-grader-typescript')))
     );
     onResolve({ filter: /\/schema(\.ts)?$/ }, ({ path, resolveDir }) => {
       const found = resolve(resolveDir, path.replace(/(\.ts)?$/, '.ts'));
