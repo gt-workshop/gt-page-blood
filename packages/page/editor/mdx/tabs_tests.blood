@@ -1,0 +1,139 @@
+namespace page.editor.mdx
+
+/// Three ways to travel, between two lines.
+priv const WAYS: str = "Before.\n\n<Tabs items={[\"Boat\", \"Foot\", \"Train\"]}>\n  <Tab value=\"Boat\">\n    Row.\n  </Tab>\n\n  <Tab value=\"Foot\">\n    Walk.\n  </Tab>\n\n  <Tab value=\"Train\">\n    Sit.\n  </Tab>\n</Tabs>\n\nAfter."
+
+/// Where a tab is in the tree of the window.
+priv fn at_tab(p: page.Person, tab: u64) -> u32 { (p.tree().nodes.find_index({ n => n.name == tab_id(0, tab) }) ?? 0).to_u32() }
+priv fn seen(mut p: page.Person) -> str { "${tabs_of(p)} ${cursor(p)} (${p.asks()})" }
+
+test "a tab opens with the cursor at its start, and keeps the focus" {
+    provide { page.Desk, library.Store.Brief([written("a", WAYS)]) } {
+        let p = open_all()
+        std.test.assert_eq_str("", tabs_of(p), "[Boat] Foot Train")
+        let _ = p.asks()
+        assert p.press("Foot")
+        std.test.assert_eq_str("", seen(mut p), "Boat [Foot] Train |Walk. (focus mdx-0-tab-1)")
+        assert !p.s.editor.tools.can_undo
+    }
+}
+
+test "the arrows go round, and Home and End to the first and the last tab" {
+    provide { page.Desk, library.Store.Brief([written("a", WAYS)]) } {
+        let p = open_all()
+        let steps: Vec<(str, u64, u64)> = [("ArrowLeft", 0, 2), ("ArrowRight", 2, 0), ("ArrowRight", 0, 1), ("End", 1, 2), ("Home", 2, 0)]
+        for (key, from, to) in steps {
+            let _ = p.asks()
+            assert p.keys(tab_id(0, from), view.Key { key: key.clone() })
+            std.test.assert_eq_str(key, p.asks(), "focus ${tab_id(0, to)}")
+        }
+        std.test.assert_eq_str("", seen(mut p), "[Boat] Foot Train |Row. ()")
+    }
+}
+
+test "a tab gets another name with a double click or F2" {
+    provide { page.Desk, library.Store.Brief([written("a", WAYS)]) } {
+        let p = open_all()
+        assert press_twice(mut p, "Foot")
+        std.test.assert_eq_str("", tabs_of(p), "Boat {Foot} Train")
+        assert p.asks().ends_with("select mdx-0-field")
+        assert p.types("Tab name", "  On foot ") && p.keys("mdx-0-field", view.Key { key: "Enter" })
+        std.test.assert_eq_str("", seen(mut p), "Boat [On foot] Train |Walk. (focus document)")
+        assert source_of(p).contains("items={[\"Boat\", \"On foot\", \"Train\"]}") && source_of(p).contains("<Tab value=\"On foot\">")
+        assert p.press("Undo (⌘Z)") && source_of(p) == WAYS
+        // Escape and going elsewhere leave it as it is.
+        for key in ["Escape", ""] {
+            assert p.keys(tab_id(0, 1), view.Key { key: "F2" }) && p.types("Tab name", "Bus")
+            let _ = p.asks()
+            if key.is_empty() { p.tell(does(0, .Leave)) } else { assert p.keys("mdx-0-field", view.Key { key: key.clone() }) }
+            std.test.assert_eq_str(key, seen(mut p), "Boat [Foot] Train |Walk. (${if key.is_empty() { "" } else { "focus document" }})")
+        }
+        assert source_of(p) == WAYS && !p.s.editor.tools.can_undo
+    }
+}
+
+test "a name that another tab has is refused, and the field stays" {
+    provide { page.Desk, library.Store.Brief([written("a", WAYS)]) } {
+        let p = open_all()
+        assert p.press("Component actions") && p.press("Rename tab")
+        for name in ["Foot", " ", "a\nb"] {
+            let _ = p.asks()
+            assert p.types("Tab name", name) && p.keys("mdx-0-field", view.Key { key: "Enter" })
+            std.test.assert_eq_str("", p.asks(), "complain mdx-0-field: This tab name isn’t available. Enter a unique name on one line.")
+            std.test.assert_eq_str("", tabs_of(p), "{$name} Foot Train")
+        }
+        // Enter belongs to the word that is still being put together.
+        assert p.keys("mdx-0-field", view.Key { key: "Enter", composing: true }) && p.asks().is_empty()
+        assert p.types("Tab name", "Boat") && p.keys("mdx-0-field", view.Key { key: "Enter" })
+        std.test.assert_eq_str("", tabs_of(p), "[Boat] Foot Train")
+        assert source_of(p) == WAYS
+    }
+}
+
+test "a new tab gets the next free number, and is named right away" {
+    provide { page.Desk, library.Store.Brief([written("a", WAYS.replace("Foot", "Tab 4"))]) } {
+        let p = open_all()
+        let _ = p.asks()
+        assert p.press("Add tab")
+        std.test.assert_eq_str("", seen(mut p), "Boat Tab 4 Train {Tab 5} | (select mdx-0-field)")
+        assert p.types("Tab name", "Bus") && p.keys("mdx-0-field", view.Key { key: "Enter" })
+        std.test.assert_eq_str("", seen(mut p), "Boat Tab 4 Train [Bus] | (focus document)")
+        // The name and the tab are undone one after the other.
+        assert p.press("Undo (⌘Z)") && tabs_of(p) == "Boat Tab 4 Train [Tab 5]" && p.press("Undo (⌘Z)")
+        std.test.assert_eq_str("", tabs_of(p), "Boat Tab 4 [Train]")
+    }
+}
+
+test "tabs are closed with the keyboard until one is left" {
+    provide { page.Desk, library.Store.Brief([written("a", WAYS)]) } {
+        let p = open_all()
+        assert p.press("Foot") && p.tree().attr(at_tab(p, 1), .AriaKeyshortcuts) == .Some("Delete Backspace")
+        let _ = p.asks()
+        // Holding the key down closes no more than one.
+        assert p.keys(tab_id(0, 1), view.Key { key: "Delete", repeat: true }) && tabs_of(p) == "Boat [Foot] Train"
+        assert p.keys(tab_id(0, 1), view.Key { key: "Delete" })
+        std.test.assert_eq_str("", seen(mut p), "Boat [Train] |Sit. (focus mdx-0-tab-1)")
+        assert p.keys(tab_id(0, 1), view.Key { key: "Backspace" })
+        std.test.assert_eq_str("", seen(mut p), "[Boat] |Row. (focus mdx-0-tab-0)")
+        assert p.keys(tab_id(0, 0), view.Key { key: "Delete" }) && tabs_of(p) == "[Boat]" && p.tree().attr(at_tab(p, 0), .AriaKeyshortcuts) is .None
+        assert p.press("Component actions") && !says(p, "Delete tab “") && p.press("Delete tab group")
+        std.test.assert_eq_str("", source_of(p), "Before.\n\nAfter.")
+        assert p.asks().ends_with("focus document")
+    }
+}
+
+test "undo opens the tab that it brings back, when the cursor is in it" {
+    provide { page.Desk, library.Store.Brief([written("a", WAYS)]) } {
+        let p = open_all()
+        assert p.press("Foot") && p.press("Component actions") && p.press("Delete tab “Foot”") && tabs_of(p) == "Boat [Train]"
+        assert p.press("Undo (⌘Z)")
+        std.test.assert_eq_str("", tabs_of(p), "Boat [Foot] Train")
+        // A tab that someone opened stays open while others come and go before it.
+        assert p.press("Train")
+        p.tell(does(0, .CloseTab(0)))
+        std.test.assert_eq_str("", tabs_of(p), "Foot [Train]")
+    }
+}
+
+test "the tab with the cursor opens" {
+    provide { page.Desk, library.Store.Brief([written("a", WAYS)]) } {
+        let p = open_all()
+        let walk = (if p.s.editor.open is .Some(o) { places(o.pool, o.now.doc)[2] } else { 0 }) + 3
+        select(mut p, walk, walk)
+        std.test.assert_eq_str("", "${tabs_of(p)} ${cursor(p)}", "Boat [Foot] Train W|alk.")
+        // One that someone has opened stays so when the cursor is elsewhere.
+        assert p.press("Train")
+        select(mut p, 2, 2)
+        std.test.assert_eq_str("", "${tabs_of(p)} ${cursor(p)}", "Boat Foot [Train] B|efore.")
+    }
+}
+
+test "tabs that JavaScript names can only be opened" {
+    provide { page.Desk, library.Store.Brief([written("a", "<Tabs items={names}>\n  <Tab>\n    One.\n  </Tab>\n\n  <Tab>\n    Two.\n  </Tab>\n</Tabs>")]) } {
+        let p = open_all()
+        std.test.assert_eq_str("", tabs_of(p), "[1] 2")
+        assert !p.press("Add tab") && p.press("2") && tabs_of(p) == "1 [2]"
+        for key in ["F2", "Delete"] { assert p.keys(tab_id(0, 1), view.Key { key: key.clone() }) && tabs_of(p) == "1 [2]" }
+        assert p.press("Component actions") && !p.press("Rename tab") && p.press("Edit JSX source") && p.s.has_dialog()
+    }
+}

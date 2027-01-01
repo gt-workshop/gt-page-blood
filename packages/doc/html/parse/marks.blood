@@ -1,0 +1,127 @@
+/// Marks such as `<b>` in HTML. They go on in later elements until their own end tags come, even when those come in the
+/// wrong order.
+namespace doc.html
+
+fn Builder.start_mark(mut b: Builder, tag: Tag) {
+    // A link can't be in another one, and ends it.
+    if tag.name == "a" && b.last_mark("a") is .Some(k) {
+        let node = b.marks[k].node
+        b.end_mark("a")
+        b.marks.retain({ m => m.node != node })
+        if b.index_of(node) is .Some(i) { let _ = b.open.try_remove(i) }
+    }
+    b.restore_marks()
+    if tag.name == "nobr" && b.find(.Any, "nobr") is .Some(_) {
+        b.end_mark("nobr")
+        b.restore_marks()
+    }
+    let node = b.add_in(.Html, tag)
+    b.remember_mark(Running { node, tag: tag.clone() })
+}
+/// Adds a mark to those that go on. Of four equal ones the first is forgotten.
+fn Builder.remember_mark(mut b: Builder, move mark: Running) {
+    let (equal, first): (u64, u64) = (0, 0)
+    let k = b.marks.len()
+    while k > 0 && !b.marks[k - 1].is_border {
+        k -= 1
+        if b.marks[k].tag.is_equal(mark.tag) { equal += 1; first = k }
+    }
+    if equal >= 3 { let _ = b.marks.try_remove(first) }
+    b.marks.push(move mark)
+}
+fn Tag.is_equal(t: Tag, other: Tag) -> bool {
+    t.name == other.name && t.attributes.len() == other.attributes.len()
+        && t.attributes.all({ a => other.attributes.contains(a) })
+}
+/// Adds a border, which the marks before it don't cross.
+fn Builder.add_border(mut b: Builder) { b.marks.push(Running { node: ROOT, tag: Tag { name: "" }, is_border: true }) }
+/// Forgets the marks up to the last border.
+fn Builder.forget_marks(mut b: Builder) { while b.marks.try_pop() is .Some(mark) && !mark.is_border {} }
+
+/// The index of the last mark with this name that goes on.
+fn Builder.last_mark(b: Builder, name: str) -> Option<u64> {
+    let k = b.marks.len()
+    while k > 0 && !b.marks[k - 1].is_border {
+        k -= 1
+        if b.marks[k].tag.name == name { return .Some(k) }
+    }
+    .None
+}
+/// Opens the marks again that were only closed because something around them was.
+fn Builder.restore_marks(mut b: Builder) {
+    let from = b.marks.len()
+    while from > 0 && !b.marks[from - 1].is_border && b.index_of(b.marks[from - 1].node) is .None { from -= 1 }
+    for k in from..b.marks.len() {
+        let tag = b.marks[k].tag.clone()
+        b.marks[k].node = b.add_in(.Html, tag)
+    }
+}
+
+/// Takes the end tag of a mark. Blocks that are open in the mark stay open, and get a mark of their own for what they have
+/// so far. The standard calls this the adoption agency.
+fn Builder.end_mark(mut b: Builder, name: str) {
+    let node = b.top().node
+    if b.is_at(name) && !b.marks.any({ m => m.node == node }) { return b.close() }
+    for _ in 0..8 {
+        let k = b.last_mark(name) ?? { return b.end_other(name) }
+        let node = b.marks[k].node
+        let i = b.index_of(node) ?? {
+            let _ = b.marks.try_remove(k)
+            return
+        }
+        if !b.is_in_scope(node) { return }
+        let block = i + 1
+        while block < b.open.len() && !b.open[block].is_special() { block += 1 }
+        if block == b.open.len() {
+            b.close_at(i)
+            let _ = b.marks.try_remove(k)
+            return
+        }
+        b.move_mark(k, i, block)
+    }
+}
+/// Ends the mark with the index `k`, which is open at `i`, before the block that is open at `block` in it, and adds it
+/// again in there.
+fn Builder.move_mark(mut b: Builder, k: u64, i: u64, block: u64) {
+    let inner = b.open[block].node
+    let mark = b.marks[k].node
+    // Where the new mark comes among those that go on.
+    let after: Option<u64> = .None
+    let last = inner
+    let at = block
+    let steps: u32 = 0
+    loop {
+        at -= 1
+        if at == i { break }
+        steps += 1
+        let node = b.open[at].node
+        let own = b.marks.find_index({ m => !m.is_border && m.node == node })
+        if own is .None || steps > 3 {
+            if own is .Some(j) { let _ = b.marks.try_remove(j) }
+            let _ = b.open.try_remove(at)
+            continue
+        }
+        let j = own ?? 0
+        let copy = b.new_element(b.marks[j].tag.clone())
+        b.marks[j].node = copy
+        b.open[at].node = copy
+        b.open[at].inside = copy
+        if last == inner { after = .Some(copy) }
+        b.tree.append(copy, last)
+        last = copy
+    }
+    b.put_at(last, b.place(i - 1))
+    let found = b.marks.find_index({ m => m.node == mark }) ?? { return }
+    let tag = b.marks[found].tag.clone()
+    let copy = b.new_element(tag)
+    let from = b.open[b.index_of(inner) ?? 0].inside
+    while b.tree.first(from) is .Some(child) { b.tree.append(copy, child) }
+    b.tree.append(from, copy)
+
+    let place = if after is .Some(node) { (b.marks.find_index({ m => m.node == node }) ?? 0) + 1 } else { found }
+    b.marks.insert(place, Running { node: copy, tag: tag.clone() }) ?? ()
+    let _ = b.marks.try_remove(if found >= place { found + 1 } else { found })
+    if b.index_of(mark) is .Some(own) { let _ = b.open.try_remove(own) }
+    let end = (b.index_of(inner) ?? 0) + 1
+    b.open.insert(end, Open { node: copy, name: tag.name.clone(), inside: copy }) ?? ()
+}

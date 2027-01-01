@@ -1,0 +1,107 @@
+/// Keys that somebody presses in the document.
+namespace doc.web
+
+// The numbers of some keys.
+pub const BACKSPACE: u32 = 8
+pub const ENTER: u32 = 13
+pub const SHIFT: u32 = 16
+pub const ESCAPE: u32 = 27
+pub const INSERT: u32 = 45
+pub const DELETE: u32 = 46
+/// What browsers say while an input method is at work.
+pub const COMPOSING: u32 = 229
+
+pub fn View.on_key_down(v: View, event: js.Event) {
+    let code = event.key_code()
+    let now = v.now()
+    v.use { mut e =>
+        e.input.is_shift_down = code == SHIFT || event.shift()
+        e.input.last_key = code
+        e.input.last_key_at = now
+        e.input.has_asked = false
+    }
+    // In Chrome on Android, Enter is a part of what its keyboard writes. To answer it would spoil that.
+    if browser().android && browser().chrome && code == ENTER { return }
+    if browser().ios && code == ENTER && !event.ctrl() && !event.alt() && !event.meta() {
+        v.wait_for_enter(now)
+        return
+    }
+    if code != COMPOSING { v.look_now(true) }
+    if v.ask_key(pressed(event), event.is_repeat(), event.is_composing()) || v.capture_key(event) { event.prevent() } else {
+        v.note_source(.Key)
+    }
+}
+/// The keyboard of an iPhone gets confused when somebody prevents its Enter. What it changes in the page then counts as
+/// that key, and if nothing comes, the key itself does.
+priv fn View.wait_for_enter(v: View, now: i64) {
+    let stop = js.after(200) { =>
+        if v.use({ mut e => e.input.enter_at }) == now {
+            let _ = v.ask_named_key("Enter")
+            v.use { mut e => e.input.enter_at = 0 }
+        }
+    }
+    v.use { mut e =>
+        e.input.enter_at = now
+        e.input.stop_enter = .Some(stop)
+    }
+}
+priv fn pressed(event: js.Event) -> doc.KeyPress {
+    doc.KeyPress {
+        key: event.key(), code: event.key_code(), shift: event.shift(), ctrl: event.ctrl(), alt: event.alt()
+        meta: event.meta()
+    }
+}
+
+/// Asks the program to do what a key is for, once for each time that it is pressed. Says whether that was anything.
+priv fn View.ask_key(v: View, move press: doc.KeyPress, is_repeat: bool, is_composing: bool) -> bool {
+    if v.use({ mut e => e.input.has_asked }) || v.is_composing() { return false }
+    let ask = v.use { mut e =>
+        e.input.has_asked = true
+        e.asks.key
+    }
+    let at_edge = js.answer { side: doc.Side => v.is_at_edge(if side is .Before { .Backward } else { .Forward }) }
+    ask.call1(KeyDown { press: move press, is_repeat, is_composing, at_edge })
+}
+/// The same for a key that somebody seems to have pressed: Enter or Backspace.
+pub fn View.ask_named_key(v: View, name: str) -> bool {
+    let code = if name == "Backspace" { BACKSPACE } else { ENTER }
+    v.ask_key(doc.KeyPress { key: name.clone(), code }, false, false)
+}
+
+pub fn View.on_key_up(v: View, event: js.Event) {
+    if event.key_code() == SHIFT { v.use { mut e => e.input.is_shift_down = false } }
+}
+
+/// Types over a selection that isn't all in one textblock, which the browser can't do right.
+pub fn View.on_key_press(v: View, event: js.Event) {
+    let code = event.char_code()
+    if code == 0 || event.ctrl() && !event.alt() || browser().mac && event.meta() { return }
+    let p = pool()
+    let s = v.selection()
+    if s is .Text { .. } && p.resolve(v.doc(), s.from()).same_parent(p.resolve(v.doc(), s.to())) { return }
+    let text = from_char_code(code)
+    if text != "\r" && text != "\n" {
+        let tr = v.tr()
+        if (try tr.insert_text(mut p, text)) is .Ok(_) {
+            tr.scroll_into_view = true
+            v.make(move tr)
+        }
+    }
+    event.prevent()
+}
+priv fn from_char_code(code: u32) -> str { js.expr("String.fromCharCode(#0)", pure: true) }
+
+// What selects something in the page.
+
+pub fn View.note_source(v: View, source: Source) {
+    let now = v.now()
+    v.use { mut e =>
+        e.input.source = .Some(source)
+        e.input.source_at = now
+    }
+}
+/// What has just selected something, if that is known.
+pub fn View.recent_source(v: View) -> Option<Source> {
+    let now = v.now()
+    v.use { mut e => if e.input.source_at > now - 50 { e.input.source } else { .None } }
+}
