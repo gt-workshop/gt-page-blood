@@ -29,8 +29,8 @@ function inCell(c) {
 }
 
 /** A table in which every place belongs to one cell, as it is after somebody has merged some. */
-function table(c) {
-  const columns = c.pick([1, 2, 2, 3, 3, 4, 5, 1 + c.below(30)]);
+function table(c, most) {
+  const columns = c.pick([1, 2, 2, 3, 3, 4, 5, 1 + c.below(most)]);
   const count = 1 + c.below(6);
   const merges = c.pick([0, 0.15, 0.5]);
   const taken = Array.from({ length: count }, () => new Set());
@@ -58,20 +58,23 @@ function table(c) {
   );
 }
 
-function documentOf(c) {
+/**
+ * A document that consists mostly of tables with at most so many columns, or five. Its pictures have addresses that the
+ * original never shows.
+ */
+export function documentOfTables(c, most = 5) {
   const blocks = [];
   do {
     if (c.is(0.3)) blocks.push(...inCell(c));
-    blocks.push(table(c));
+    blocks.push(table(c, most));
   } while (c.is(0.3));
   if (c.is(0.5)) blocks.push(...inCell(c));
-  const doc = schema.nodes.doc.create({ format: 'page' }, blocks);
-  return withPhotos(c, withPictures(c, doc));
+  return schema.nodes.doc.create({ format: 'page' }, blocks);
 }
-/** A document with tables for a seed, and how a window shows it. */
+/** One for a seed, with pictures, and how a window shows it. */
 export function tables(seed) {
   const c = new Chance(seed);
-  const doc = documentOf(c);
+  const doc = withPhotos(c, withPictures(c, documentOfTables(c, 30)));
   return {
     doc: doc.toJSON(),
     dresses: dresses(c, doc),

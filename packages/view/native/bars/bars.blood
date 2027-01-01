@@ -11,9 +11,10 @@ pub struct Bars {
     priv all: Vec<Shown> = []
     /// What the mouse is on.
     priv below: Option<Below> = .None
-    /// What the button does that is down on one of them, and where a press beside a piece is still going.
+    /// The pieces that have the stronger color on a Mac. See [[Screen.tint]].
+    priv strong: Vec<Tinted> = []
+    /// What the button does that is down on one of them.
     priv hold: Option<Hold> = .None
-    priv ride: Option<Ride> = .None
     /// How far the texts of fields are scrolled, to see when that changes.
     priv tops: Map<u32, f64> = Map.new()
 }
@@ -21,6 +22,10 @@ pub struct Bars {
 /// A part of a bar that the mouse is on.
 @derive(Copy, Eq)
 priv struct Below { element: u32, is_across: bool, part: layout.BarPart }
+
+/// A piece with the stronger color, and how long it and its bar were when it got that.
+@derive(Copy)
+priv struct Tinted { element: u32, is_across: bool, length: f64, wide: f64, high: f64 }
 
 @derive(Copy)
 priv struct Shown {
@@ -51,6 +56,7 @@ priv fn Shown.moves(b: Shown, time: f64) -> bool {
 pub fn Screen.set_bars(mut s: Screen, kind: layout.BarKind, jumps: bool) {
     if s.bars.kind != kind {
         s.bars.all.clear()
+        s.bars.strong.clear()
         s.bars.hold = .None
         s.stale = .Places
     }
@@ -73,14 +79,19 @@ fn Screen.extent_of(s: Screen, element: u32) -> Option<layout.Extent> {
         at: .{ x: field.left, y: field.top }, most: .{ x: field.most_left(), y: field.most_top() }, is_bare: e.is_bare || !field.rules.is_long, ..e
     })
 }
-/// Scrolls an element to a place as far as it goes, and gives how far it is then.
-fn Screen.scroll_way(mut s: Screen, element: u32, is_across: bool, to: f64) {
-    let r = s.extent_of(element) ?? return
-    let next = if is_across { layout.Scroll { x: std.num.clamp(to, 0.0, r.most.x), ..r.at } } else { layout.Scroll { y: std.num.clamp(to, 0.0, r.most.y), ..r.at } }
+/// Scrolls an element to a place as far as it goes.
+fn Screen.scroll_there(mut s: Screen, element: u32, to: layout.Scroll) {
+    let most = (s.extent_of(element) ?? return).most
+    let next = layout.Scroll { x: std.num.clamp(to.x, 0.0, most.x), y: std.num.clamp(to.y, 0.0, most.y) }
     if s.controls.index_of(element) is .Some(i) {
         s.controls.fields[i].field.scroll_to(next.x, next.y)
         s.repaint()
     } else { s.set_scroll(element, next) }
+}
+/// The same only to the sides, or only up or down.
+fn Screen.scroll_way(mut s: Screen, element: u32, is_across: bool, to: f64) {
+    let at = (s.extent_of(element) ?? return).at
+    s.scroll_there(element, if is_across { layout.Scroll { x: to, ..at } } else { layout.Scroll { y: to, ..at } })
 }
 
 /// Where a bar is now. None where there isn't more to see, or where the program wants no bar.
@@ -137,9 +148,13 @@ fn Screen.bars_now(s: Screen) -> Vec<layout.Bar> {
         let element = s.elements.of(node)
         for is_across in [false, true] {
             let bar = s.bar_of(element, is_across) ?? continue
+            if s.bars.kind is .Mac {
+                let below: Option<layout.BarPart> = if s.bars.strong.any({ one => one.element == element && one.is_across == is_across }) { .Some(.Piece) } else { .None }
+                out.push(layout.Bar { below, ..bar })
+                continue
+            }
             let pressed: Option<layout.BarPart> = if s.bars.hold is .Some(h) && h.element == element && h.is_across == is_across { .Some(h.part) } else { .None }
-            let below: Option<layout.BarPart> = if s.bars.below is .Some(b) && b.element == element && b.is_across == is_across { .Some(b.part) } else { .None }
-            out.push(layout.Bar { below, pressed, ..bar })
+            out.push(layout.Bar { below: s.bars.part_below(element, is_across), pressed, ..bar })
         }
     }
     out
@@ -148,8 +163,15 @@ fn Screen.bars_now(s: Screen) -> Vec<layout.Bar> {
 /// Notes which bar the mouse is on, once the window knows what is below the mouse.
 fn Screen.follow_bars(mut s: Screen) {
     let below = s.bar_below_mouse()
-    if below != s.bars.below && s.bars.kind.stays() { s.repaint() }
-    s.bars.below = below
+    let before = std.mem.replace(mut s.bars.below, below)
+    if below != before && s.bars.kind.stays() {
+        s.repaint()
+        for one in [before, below] { if one is .Some(b) && b.part is .Piece { s.tint(b.element, b.is_across) } }
+    }
+    for one in s.bars.strong.clone() {
+        let is_same = if s.bar_of(one.element, one.is_across) is .Some(bar) { bar.length == one.length && bar.strip.w == one.wide && bar.strip.h == one.high } else { false }
+        if !is_same { s.tint(one.element, one.is_across) }
+    }
     for i in 0..s.bars.all.len() {
         let one = s.bars.all[i]
         let is_held = s.bars.hold is .Some(h) && h.element == one.element && h.is_across == one.is_across
@@ -160,6 +182,19 @@ fn Screen.follow_bars(mut s: Screen) {
         if is_below && one.grows is .None { s.bars.all[i].grows = .Some(s.now) }
         s.repaint()
     }
+}
+/// Gives a piece the color that is right now: the stronger one while the mouse is anywhere on its bar. On a Mac, Chrome does
+/// that only when the mouse comes to the piece, leaves it or lets go of it, and when its length changes. So the piece stays
+/// strong when the mouse leaves the bar beside it, and isn't when the mouse comes there without touching it.
+fn Screen.tint(mut s: Screen, element: u32, is_across: bool) {
+    s.bars.strong.retain({ one => one.element != element || one.is_across != is_across })
+    if s.bars.part_below(element, is_across) is .None { return }
+    let bar = s.bar_of(element, is_across) ?? return
+    s.bars.strong.push(Tinted { element, is_across, length: bar.length, wide: bar.strip.w, high: bar.strip.h })
+}
+/// The part of this bar that the mouse is on.
+fn Bars.part_below(b: Bars, element: u32, is_across: bool) -> Option<layout.BarPart> {
+    if b.below is .Some(one) && one.element == element && one.is_across == is_across { .Some(one.part) } else { .None }
 }
 /// What the mouse is on of a bar that can be seen, if nothing is in front of it there.
 fn Screen.bar_below_mouse(s: Screen) -> Option<Below> {
@@ -178,7 +213,7 @@ fn Screen.is_on_bar(s: Screen) -> bool { s.bars.below is .Some(_) || s.bars.hold
 
 /// Whether a bar looks different in the next picture.
 fn Screen.bars_move(s: Screen) -> bool {
-    s.bars.ride is .Some(_) || s.bars.hold is .Some(h) && h.does is .Turn { .. } || s.bars.all.any({ one => one.moves(s.pictured) })
+    s.bars.hold is .Some(h) && h.does is .Turn { .. } || s.bars.all.any({ one => one.moves(s.pictured) })
 }
 /// When the next one begins to go.
 fn Screen.next_fading(s: Screen) -> Option<f64> {
@@ -188,8 +223,8 @@ fn Screen.next_fading(s: Screen) -> Option<f64> {
 }
 /// Goes on with what bars do by themselves.
 fn Screen.move_bars(mut s: Screen) {
-    if s.bars.all.is_empty() && s.bars.hold is .None && s.bars.ride is .None { return }
-    s.ride_on()
+    if s.bars.all.is_empty() && s.bars.hold is .None { return }
+    s.repeat_press()
     s.repaint()
     let now = s.now
     s.bars.all.retain({ one => one.is_below_mouse || now < one.used + STAYS + TAKES })

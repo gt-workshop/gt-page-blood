@@ -1,0 +1,85 @@
+diff --git a/ui/win/shell_win.c b/ui/win/shell_win.c
+index 2cf504c..c30e050 100644
+--- a/ui/win/shell_win.c
++++ b/ui/win/shell_win.c
+@@ -633,6 +633,8 @@ typedef struct WinShell {
+     // Animation, live --frames limit & headless script
+     bool              animating;
+     uint64_t          next_tick_ns;
++    bool              tells_free;   // GT Page: the app still has to hear that the display can take the next picture.
++    uint64_t          presented_ns; // GT Page: when the last one was made.
+     int               script_step;
+     int               script_len;
+     // Finite poll limit from --frames N in silent headless mode (0 = unlimited).
+@@ -4291,6 +4293,12 @@ uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_
+     return ok ? 1uLL : 0uLL;
+ }
+ 
++// GT Page: what tells that the display can take the next picture, or NULL when it can already, or when nobody knows.
++static HANDLE win_display_event(WinShell *s) {
++    if ((s->hidden && !s->tells_free) || (s->hwnd && IsIconic(s->hwnd))) return NULL;
++    return (HANDLE)ui_gpu_frame_latency_handle(s->gpu);
++}
++
+ // 10. blood_ui_poll
+ static uint64_t poll_internal(uint64_t host, uint64_t wait_ms, HostEvent *ev_buf, uint64_t ev_cap) {
+     BORROW_SHELL(s, host);
+@@ -4341,7 +4349,7 @@ static uint64_t poll_internal(uint64_t host, uint64_t wait_ms, HostEvent *ev_buf
+     if (empty && !explicit_wake && s->wake_event) (void)ResetEvent(s->wake_event);
+     ReleaseSRWLockExclusive(&s->mu);
+ 
+-    bool drive_ticks = s->animating || (s->live_frame_limit > 0 && !s->live_quit_sent);
++    bool drive_ticks = s->animating || s->tells_free || (s->live_frame_limit > 0 && !s->live_quit_sent); // GT Page
+     if (drive_ticks && s->next_tick_ns == 0uLL) {
+         s->next_tick_ns = now;
+     }
+@@ -4351,9 +4359,7 @@ static uint64_t poll_internal(uint64_t host, uint64_t wait_ms, HostEvent *ev_buf
+         DWORD timeout = wait_ms > 2000uLL ? 2000u : (DWORD)wait_ms;
+         HANDLE frame_ev = NULL;
+         if (drive_ticks) {
+-            if (!s->hidden && (!s->hwnd || !IsIconic(s->hwnd))) {
+-                frame_ev = (HANDLE)ui_gpu_frame_latency_handle(s->gpu);
+-            }
++            frame_ev = win_display_event(s); // GT Page
+             if (frame_ev) {
+                 if (timeout > FRAME_LATENCY_POLL_CAP_MS) timeout = FRAME_LATENCY_POLL_CAP_MS;
+             } else {
+@@ -4459,9 +4465,19 @@ static uint64_t poll_internal(uint64_t host, uint64_t wait_ms, HostEvent *ev_buf
+     }
+ 
+     now = mono_ns();
+-    if (drive_ticks && (frame_ready_woke || now >= s->next_tick_ns)) {
++    // GT Page: each picture is followed by one tick, which comes as soon as the display can take the next one and not before.
++    // So the app makes no picture that has to wait, and hears everything meanwhile. It has to come as well while there is always
++    // something to hear, and after a while when nobody sees the window.
++    HANDLE display = drive_ticks && !frame_ready_woke ? win_display_event(s) : NULL;
++    if (display && WaitForSingleObject(display, 0u) == WAIT_OBJECT_0) {
++        ui_gpu_note_frame_latency_ready(s->gpu);
++        frame_ready_woke = true;
++    }
++    bool is_busy = display && !frame_ready_woke && now < s->presented_ns + FRAME_LATENCY_POLL_CAP_MS * 1000000uLL;
++    if (drive_ticks && !is_busy && (frame_ready_woke || now >= s->next_tick_ns)) {
+         (void)push_event_shell(s, (HostEvent){ .kind = EV_TICK, .t_ns = now });
+         s->next_tick_ns = now + TICK_NS;
++        s->tells_free = false;
+     }
+     return drain_inbox(s, ev_buf, ev_cap);
+ }
+@@ -5423,7 +5439,7 @@ uint64_t blood_ui_present_frame(
+     bool offscreen_only = (flags & UI_PRESENT_OFFSCREEN) != 0uLL;
+     if (!offscreen_only) {
+         bool active = (flags & 1uLL) != 0uLL;
+-        if (active && !s->animating) s->next_tick_ns = mono_ns() + TICK_NS;
++        if (!s->animating && !s->tells_free) s->next_tick_ns = mono_ns() + TICK_NS; // GT Page
+         s->animating = active;
+     }
+     uint32_t qn = (uint32_t)(quad_count < UINT32_MAX ? quad_count : UINT32_MAX);
+@@ -5534,6 +5550,8 @@ uint64_t blood_ui_present_frame(
+         (void)sync_dcomp_swapchain(s);
+     }
+     if (!offscreen_only && !s->headless) {
++        s->tells_free = true; // GT Page
++        s->presented_ns = mono_ns();
+         bool reveal_ready = false;
+         if (us > 0uLL) {
+             s->reveal_fail_count = 0u;
