@@ -4,8 +4,7 @@ namespace doc.native
 priv const WIDTH: u64 = 12
 
 /// A page where a line ends after every 12 letters and after a break.
-@derive(Copy)
-priv struct Even { doc: doc.Node }
+priv struct Even { doc: doc.Node, hidden: Hidden = .{} }
 impl Places for Even {
     fn lines(mut e: Even, p: doc.Pool, start: u64) -> Vec<Line> { lines_from(p, e.doc, start) }
     fn nearest(mut e: Even, p: doc.Pool, piece: Piece, x: f64) -> u64 {
@@ -48,6 +47,7 @@ impl Places for Even {
         let .Some(hit) = e.hit(p, x, y) else { return false }
         from <= hit.pos && hit.pos <= to
     }
+    fn hidden(e: Even) -> Hidden { e.hidden.clone() }
 }
 priv fn lines_from(p: doc.Pool, d: doc.Node, start: u64) -> Vec<Line> {
     let out: Vec<Line> = []
@@ -72,8 +72,8 @@ priv fn line_of(from: u64, to: u64) -> Line {
 struct Writer { pool: doc.Pool, state: doc.State, hands: Hands, now: u64 = 0 }
 
 /// What is selected after some keys such as `Shift+ArrowLeft End`. The document is written as
-/// `some text|{image}|a {object}|> quote|# code|= component`, and what is selected before as `3`, `1-3` or `node 4`. A picture
-/// can have an address, as in `{image a.png}`.
+/// `some text|{image}|a {object}|> quote|# code|= component|+ closed accordion|~ tab that isn't open`, and what is selected before
+/// as `3`, `1-3` or `node 4`. A picture can have an address, as in `{image a.png}`.
 priv fn pressed(text: str, selection: str, names: str) -> str {
     let w = writer(text, selection)
     w.press(names)
@@ -91,14 +91,14 @@ priv fn writer(text: str, selection: str) -> Writer {
                 let inside = paragraph(mut p, part[2..].clone())
                 p.node(.Blockquote, [inside])
             }
-            _ if part.starts_with("= ") => {
-                let inside = paragraph(mut p, part[2..].clone())
-                p.node(.MdxComponent(doc.Element { name: "Note", open: "<Note>", close: "</Note>" }), [inside])
-            }
+            _ if part.starts_with("= ") => component(mut p, "Note", part[2..].clone())
             _ if part.starts_with("# ") => {
                 let inside = words(mut p, part[2..].clone())
                 p.node(.CodeBlock(""), move inside)
             }
+            // An accordion that is closed, and a tab that isn't open.
+            _ if part.starts_with("+ ") => component(mut p, "Accordion", part[2..].clone())
+            _ if part.starts_with("~ ") => component(mut p, "Tab", part[2..].clone())
             _ => paragraph(mut p, part)
         })
     }
@@ -114,6 +114,25 @@ priv fn writer(text: str, selection: str) -> Writer {
 priv fn paragraph(mut p: doc.Pool, text: str) -> doc.Node {
     let inside = words(mut p, text)
     p.node(.Paragraph, move inside)
+}
+priv fn component(mut p: doc.Pool, name: str, text: str) -> doc.Node {
+    let inside = paragraph(mut p, text)
+    p.node(.MdxComponent(doc.Element { name: name.clone(), open: "<$name>", close: "</$name>" }), [inside])
+}
+/// What is hidden of a document that [[writer]] has written.
+priv fn hidden_in(p: doc.Pool, d: doc.Node) -> Hidden {
+    let h = Hidden {}
+    let pos: u64 = 0
+    for i in 0..p.count(d) {
+        let n = p.child(d, i)
+        let after = pos + p.size(n)
+        if p.kind(n) is .MdxComponent(e) {
+            if e.name == "Tab" { h.add(pos, after) }
+            if e.name == "Accordion" { h.add(pos + 1, after - 1) }
+        }
+        pos = after
+    }
+    h
 }
 priv fn words(mut p: doc.Pool, text: str) -> Vec<doc.Node> {
     let out: Vec<doc.Node> = []
@@ -148,8 +167,8 @@ priv fn Writer.press(mut w: Writer, names: str) {
             }
         }
         let before = w.shown()
-        let even = Even { doc: w.state.doc }
-        if move w.hands.press(mut even, mut w.pool, before, k) is .Edit(tr) { w.state.apply(mut w.pool, mut tr, 0) }
+        let page = w.page()
+        if move w.hands.press(mut page, mut w.pool, before, k) is .Edit(tr) { w.state.apply(mut w.pool, mut tr, 0) }
         w.hands.follow(w.pool, before, w.shown())
     }
 }
@@ -158,6 +177,7 @@ priv fn Writer.write(mut w: Writer, text: str) {
     if move write(mut w.pool, before, text) is .Edit(tr) { w.state.apply(mut w.pool, mut tr, 0) }
     w.hands.follow(w.pool, before, w.shown())
 }
+fn Writer.page(w: Writer) -> Even { Even { doc: w.state.doc, hidden: hidden_in(w.pool, w.state.doc) } }
 fn Writer.shown(w: Writer) -> Shown { Shown { doc: w.state.doc, selection: w.state.selection } }
 fn Writer.selected(w: Writer) -> str {
     match w.state.selection {
@@ -189,6 +209,15 @@ test "on Windows and Linux, Control goes by words and leaves its letters to the 
     assert w.selected() == "5" && w.text() == "one |three"
     w.press("Control+End")
     assert w.selected() == "12"
+}
+test "keys go past what nobody can see" {
+    for (from, key, to) in [
+        ("2", "ArrowRight", "14"), ("14", "ArrowLeft", "2"), ("1", "ArrowDown", "14"), ("15", "ArrowUp", "2")
+        ("2", "Alt+ArrowRight", "14"), ("14", "Alt+ArrowLeft", "2"), ("2", "Shift+ArrowRight", "2-14"), ("14", "Shift+ArrowUp", "14-1")
+    ] { std.test.assert_eq_str(key, pressed("a|+ b|~ c|d", from, key), to) }
+    // At the end is nothing but the controls of the accordion. A cursor in it is where the next text starts.
+    assert pressed("a|+ b", "1", "Meta+ArrowDown") == "1"
+    assert pressed("a|+ b|c", "5", "ArrowRight") == "10"
 }
 test "text right after a component goes into it" {
     let w = writer("ab [cd] e", "8")

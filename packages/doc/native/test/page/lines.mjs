@@ -126,12 +126,13 @@ function addAll(view, lines, element) {
   }
 }
 
-/** All lines of the document, and the boxes of its blocks. */
+/** All lines of the document that can be seen, and the boxes of its blocks. */
 export function texts(view) {
   const found = { texts: [], boxes: [] };
   view.state.doc.descendants((node, pos) => {
     if (!node.isBlock) return false;
     const dom = view.nodeDOM(pos);
+    if (!dom.checkVisibility()) return false;
     found.boxes.push({
       ...plain(dom.getBoundingClientRect()),
       from: pos,
