@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { build } from '../../../tools/bloodjs/test/build.mjs';
 import { native } from '../../../tools/bloodjs/test/native.mjs';
+import { seedOr } from '../../../tools/bloodjs/test/seeds.mts';
 
 // Stands between two parts of a question or an answer, and is in no text.
 const BETWEEN = '\u{10fffe}';
@@ -39,7 +40,7 @@ pub fn answer(question: str) -> str {
 const ask = native(shared, ['urls']);
 const { checked, fast } = await build(shared, ['urls']);
 
-const seed = Number(process.env.SEED ?? Date.now() % 1e6);
+const seed = seedOr(1);
 let state = seed;
 function random(n) {
   state = (Math.imul(state, 1103515245) + 12345) >>> 0;

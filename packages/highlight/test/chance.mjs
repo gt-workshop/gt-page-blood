@@ -1,29 +1,34 @@
 // Random numbers that a seed decides.
 
-/** A new seed for every run, unless `SEED` has one to repeat. */
-export const seed = Number(
-  process.env.SEED ?? Math.floor(Math.random() * 1_000_000_000)
-);
+import { seedOr } from '../../../tools/bloodjs/test/seeds.mts';
 
+export const seed = seedOr(1);
+
+/**
+ * The generator is Chris Doty-Humphrey's sfc32. It has 128 bits of state: with 32 bits all runs take their numbers from one
+ * row of four billion, and some thousand runs have seen all of it.
+ */
 export class Chance {
-  #state;
+  #state = [0x9e3779b9, 0x243f6a88, 0xb7e15162, 1];
   constructor(...seeds) {
-    // Seeds that are close to each other have to give other numbers from the first one on.
-    let state = 0x9e3779b9;
     for (const seed of seeds) {
-      state = Math.imul(state ^ seed, 0x85ebca6b);
-      state ^= state >>> 13;
+      this.#state[0] ^= seed;
+      // Seeds that are close to each other have to give other numbers from the first one on.
+      for (let i = 0; i < 15; i++) this.#next();
     }
-    this.#state = state >>> 0 || 1;
+  }
+  #next() {
+    const [a, b, c, count] = this.#state;
+    const sum = (a + b + count) | 0;
+    this.#state[0] = b ^ (b >>> 9);
+    this.#state[1] = (c + (c << 3)) | 0;
+    this.#state[2] = (((c << 21) | (c >>> 11)) + sum) | 0;
+    this.#state[3] = (count + 1) | 0;
+    return sum >>> 0;
   }
   /** A whole number below `n`. */
   below(n) {
-    let x = this.#state;
-    x ^= x << 13;
-    x ^= x >>> 17;
-    x ^= x << 5;
-    this.#state = x >>> 0;
-    return this.#state % n;
+    return this.#next() % n;
   }
   /** Whether what happens once in `n` times does. */
   once(n) {

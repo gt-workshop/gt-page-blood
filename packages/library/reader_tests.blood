@@ -5,12 +5,12 @@ priv fn paragraph_of(mut p: doc.Pool, text: str) -> doc.Node {
     p.node(.Paragraph, move words)
 }
 priv fn page_with(mut p: doc.Pool, move blocks: Vec<doc.Node>) -> doc.Node { p.node(.Doc { format: .Page }, move blocks) }
-priv fn opened_entry(title: str) -> Entry {
-    Entry.of(Document { id: "a", title: title.clone(), content: blank_page(), created_at: 0.0, updated_at: 0.0 })
-}
+priv fn opened(title: str) -> Document { Document { id: "a", title: title.clone(), content: blank_page(), created_at: 0.0, updated_at: 0.0 } }
+priv fn text_of(e: Entry) -> str { if e.body is .Some(own) { plain_text(own.content) } else { "" } }
+priv fn saved_in(e: Entry) -> str { if e.body is .Some(own) { own.content.write() } else { "" } }
 
 test "the name follows what someone writes" {
-    let (p, r, e) = (doc.Pool.new(), Reader {}, opened_entry(""))
+    let (p, r, e) = (doc.Pool.new(), Reader {}, Entry.of(opened("")))
     assert(e.is_blank && e.name == UNTITLED)
     let (empty, line) = (paragraph_of(mut p, ""), paragraph_of(mut p, "Snow fell on the ridge all night"))
     r.follow(p, page_with(mut p, [empty, line]), mut e)
@@ -18,7 +18,7 @@ test "the name follows what someone writes" {
     let (title, words) = (p.words("Winter"), p.words("Ridge"))
     let heading = p.node(.Title, [title])
     r.follow(p, page_with(mut p, [empty, line, heading]), mut e)
-    assert(e.name == "Winter" && plain_text(e.document.content) == "\n\nSnow fell on the ridge all night\n\nWinter")
+    assert(e.name == "Winter" && text_of(e) == "\n\nSnow fell on the ridge all night\n\nWinter")
     // A title that someone chose stays.
     e.change({ mut d => d.title = " Mine " })
     let other = p.node(.Title, [words])
@@ -29,19 +29,19 @@ test "the name follows what someone writes" {
 }
 
 test "only blocks that are new are read" {
-    let (p, r, e) = (doc.Pool.new(), Reader {}, opened_entry(""))
+    let (p, r, e) = (doc.Pool.new(), Reader {}, Entry.of(opened("")))
     let blocks = [paragraph_of(mut p, "$i") for i in 0..9]
     let parts: Vec<(u64, u64)> = [(0, 9), (0, 3), (0, 9), (4, 9), (2, 6), (0, 1), (0, 9)]
     for (from, to) in parts {
         let page = page_with(mut p, blocks.slice(from, to))
         r.follow(p, page, mut e)
-        std.test.assert_eq("$from to $to", plain_text(e.document.content), std.text.join(["$i" for i in from..to], "\n\n"))
+        std.test.assert_eq("$from to $to", text_of(e), std.text.join(["$i" for i in from..to], "\n\n"))
         assert(r.parts.len() == to - from && e.name == "$from")
     }
 }
 
 test "what was saved is the page, whatever changes in it" {
-    let (p, r, e) = (doc.Pool.new(), Reader {}, opened_entry(""))
+    let (p, r, e) = (doc.Pool.new(), Reader {}, Entry.of(opened("")))
     let blocks = [paragraph_of(mut p, "$i") for i in 0..6]
     let (other, empty) = (paragraph_of(mut p, "other"), paragraph_of(mut p, ""))
     let pages = [
@@ -51,26 +51,32 @@ test "what was saved is the page, whatever changes in it" {
     ]
     for page in pages { for page_then in pages {
         r.follow(p, page, mut e)
-        assert e.document.content.write() == p.to_json(page).write()
+        assert saved_in(e) == p.to_json(page).write()
         r.follow(p, page_then, mut e)
-        assert e.document.content.write() == p.to_json(page_then).write()
+        assert saved_in(e) == p.to_json(page_then).write()
         // Somebody else has put something into it.
         e.change({ mut d => d.write(blank_page()) })
     } }
     let mdx = p.node(.Doc { format: .Mdx }, [blocks[0]])
     for page in [pages[0], mdx, pages[0]] {
         r.follow(p, page, mut e)
-        assert e.document.content.write() == p.to_json(page).write()
+        assert saved_in(e) == p.to_json(page).write()
     }
 }
 
 test "an edit of a document on a branch has to be pushed" {
     let target = GitHubTarget { login: "a", source: Repo { name: "a/b", branch: "main", private: false }, repo: "a/b", branch: "c", path: "a.md" }
-    let e = Entry.of(Document { github_target: .Some(target), ..opened_entry("").document })
+    let e = Entry.of(Document { github_target: .Some(target), github_source: .Some("A\n"), ..opened("") })
     e.change({ mut d => d.title = "A" })
     assert(e.document.github_dirty is .None)
     let (p, r) = (doc.Pool.new(), Reader {})
     let line = paragraph_of(mut p, "A")
     r.follow(p, page_with(mut p, [line]), mut e)
-    assert(e.document.github_dirty == .Some(true))
+    assert(e.document.github_dirty == .Some(true) && e.whole() is .Some(d) && d.github_source == .Some("A\n") && plain_text(d.content) == "A")
+}
+
+test "a document without its body stays as it is" {
+    let e = read_listed(Entry.of(opened("A")).listed())?
+    e.change({ mut d => d.title = "B" })
+    assert(e.whole() is .None && e.document.title == "A" && e.changes == 0)
 }

@@ -41,7 +41,6 @@ ${AT}`,
   ['github', 'js', 'json', 'library', 'library.files'],
   { onlyFast: true }
 );
-console.log(`seed ${seed}`);
 
 const FORMATS = ['md', 'mdx'];
 /** What ours says when a file can't be read. The original has the reader's own error then. */

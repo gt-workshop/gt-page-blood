@@ -107,7 +107,8 @@ export function line(c, patterns) {
       if (c.once(6)) out += ' ';
     }
   }
-  return out.replaceAll('\n', '').slice(0, 300);
+  // U+FFFF is no character, and stands for a pattern that matches nowhere. In ours that holds for a text with it too.
+  return out.replace(/[\n\uffff]/g, '').slice(0, 300);
 }
 /** Lines made of the words in some patterns. */
 export const made = (c, patterns) =>

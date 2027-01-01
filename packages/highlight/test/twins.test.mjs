@@ -5,8 +5,6 @@ import { files as grammars } from '../scripts/grammars.mjs';
 import { Chance, seed } from './chance.mjs';
 import { code, samples } from './texts.mjs';
 
-console.log(`SEED=${seed}`);
-
 const play = twins(
   `namespace highlight
 

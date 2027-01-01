@@ -5,62 +5,96 @@ namespace chatgpt
 /// which is told whether that worked.
 pub fn perform(move job: Job, page: |bool| -> host.Page) -> Msg
     needs {
-        host.Net, host.Secrets, host.Settings, host.Files, host.Browser, host.Visits, crypto.Crypto, Signatures
+        host.Net, host.Secrets, host.Settings, host.Accounts, host.Files, host.Browser, host.Visits, crypto.Crypto, Signatures, Memory
         std.sys.Clock, std.sys.Random, std.tasks.Tasks
     } {
     .Done(match move job {
-        .Open { is_quiet } => open(is_quiet)
         .Begin { profile, is_other } => .Begun(try begin(profile, is_other))
         .Visit => .Visited(host.Visits.next([CALLBACK_PATH]))
         .Answer { visit, ending } => {
             host.Visits.answer(visit, ending.answer(page))
             .Nothing
         }
-        .Exchange { profile, attempt, query } => exchange(profile, attempt, query)
-        .Enter(profile) => {
-            let trouble = (try profile.save()).err()
-            if trouble is .None { forget_fixes() }
+        .Exchange { visit, profile, attempt, query } => {
+            let (next, account) = host.with_account(SECRET) { => exchange(profile, attempt, query) }
+            if std.tasks.scope_cancelled() {
+                // The window has closed, and nobody wants this account any more.
+                host.Visits.answer(visit, Ending.Stopped.answer(page))
+                if account is .Ok(c) { give_back(c) }
+            }
+            .Exchanged { profile: next, account }
+        }
+        .Enter { visit, profile } => {
+            let trouble = host.with_account(SECRET) { => keep_choice(profile, true) }
+            if std.tasks.scope_cancelled() {
+                // The next window finds the account.
+                let ending = if trouble is .None { Ending.Connected } else { Ending.Stopped }
+                host.Visits.answer(visit, ending.answer(page))
+            }
             .Entered { profile, trouble }
         }
-        .Undo { profile, account } => {
-            profile.save() ?? ()
-            let _ = account.revoke()
-            .Undone
-        }
         .Revoke(account) => {
-            let _ = account.revoke()
+            give_back(account)
             .Nothing
         }
-        .Save { profile, forgets_fixes } => {
-            let trouble = (try profile.save()).err()
-            if trouble is .None && forgets_fixes { forget_fixes() }
-            .Saved { profile, trouble }
+        .Note(why) => {
+            note(.Some(why))
+            .Nothing
         }
-        .SignOut { profile, account } => .SignedOut(sign_out(profile, account))
+        .List { reader, account } => .Listed { reader, token: account.access_token.clone(), models: try account.models() }
+        .Suggest { id, account, model, questions, pace } => {
+            Memory.change { mut earlier => earlier.pace = pace.clone() }
+            .Suggested { id, token: account.access_token.clone(), replies: try account.suggest(model, questions) }
+        }
+        other => host.with_account(SECRET) { => work_on_account(other) }
+    })
+}
+/// Keeps what there is to know for the next window.
+priv fn note(notice: Option<Trouble>) needs { Memory } { Memory.change { mut earlier => earlier.notice = notice } }
+
+/// The jobs that only need the account.
+priv fn work_on_account(job: Job) -> Done
+    needs {
+        host.Net, host.Secrets, host.Settings, host.Files, crypto.Crypto, Signatures, Memory, std.sys.Clock, std.sys.Random, std.tasks.Tasks
+    } {
+    match job {
+        .Open(build) => open(build)
+        .Undo(profile) => {
+            profile.save() ?? ()
+            .Undone
+        }
+        .Save { profile, forgets_fixes } => .Saved { profile: profile.clone(), trouble: keep_choice(profile, forgets_fixes) }
+        .SignOut { profile, account, why } => .SignedOut(sign_out(profile, account, why))
         .Renew(profile) => renew(profile)
         .Keep { profile, fixes } => {
             profile.save_fixes(fixes)
             .Kept
         }
-        .List { reader, account } => .Listed { reader, token: account.access_token.clone(), models: try account.models() }
-        .Suggest { id, account, model, questions } => {
-            .Suggested { id, token: account.access_token.clone(), replies: try account.suggest(model, questions) }
-        }
-    })
+        _ => .Nothing
+    }
 }
 
-priv fn open(is_quiet: bool) -> Done needs { host.Secrets, host.Settings, host.Files, crypto.Crypto, std.sys.Clock, std.sys.Random } {
-    match try open_profile(is_quiet) {
-        .Ok(p) => .Opened { fixes: if p.enabled { p.fixes() } else { Cache {} }, profile: .Ok(p) }
-        .Err(why) => .Opened { fixes: Cache {}, profile: .Err(why) }
-    }
+priv fn open(build: str) -> Done needs { host.Secrets, host.Settings, host.Files, crypto.Crypto, Memory, std.sys.Clock, std.sys.Random } {
+    let profile = try open_profile(build)
+    let fixes = if profile is .Ok(p) && p.enabled { p.fixes() } else { Cache {} }
+    .Opened { profile, fixes, notice: Memory.earlier().notice }
+}
+priv fn keep_choice(p: Profile, forgets_fixes: bool) -> Option<Trouble> needs { host.Secrets, host.Settings, host.Files, Memory } {
+    let trouble = (try p.save()).err()
+    if trouble is .None && forgets_fixes { forget_fixes() }
+    trouble
 }
 
 /// Opens the page of a new sign-in. What can't be saved isn't begun.
 priv fn begin(p: Profile, is_other: bool) -> Attempt
-    needs { host.Secrets, host.Settings, host.Browser, host.Visits, std.sys.Clock, std.sys.Random } fails { Trouble } {
-    p.save()?
+    needs {
+        host.Secrets, host.Settings, host.Accounts, host.Browser, host.Visits, Memory, std.sys.Clock, std.sys.Random, std.tasks.Tasks
+    } fails { Trouble } {
+    host.with_account(SECRET, { => try p.save() })?
+    // Without its window, nobody would wait for the browser.
+    if std.tasks.scope_cancelled() { fail .Stopped }
     host.Visits.listen() catch { host.Occupied { .. } => fail .Configuration }
+    note(.None)
     let last: Option<Account> = if is_other { .None } else { p.account.clone() }
     let client: Option<str> = if last is .Some(a) { .Some(a.client_id.clone()) } else { p.registering.clone() }
     let subject: Option<str> = if last is .Some(a) { .Some(a.subject.clone()) } else { .None }
@@ -70,8 +104,8 @@ priv fn begin(p: Profile, is_other: bool) -> Attempt
 }
 
 /// Trades what the browser brought back. A new name for this copy of the app is kept even if that fails.
-priv fn exchange(p: Profile, attempt: Attempt, query: str) -> Done
-    needs { host.Net, host.Secrets, host.Settings, Signatures, std.sys.Clock } {
+priv fn exchange(p: Profile, attempt: Attempt, query: str) -> (Profile, Result<Credentials, Trouble>)
+    needs { host.Net, host.Secrets, host.Settings, Signatures, Memory, std.sys.Clock } {
     let profile = p.clone()
     let account = try {
         let permit = attempt.read(query)?
@@ -86,19 +120,27 @@ priv fn exchange(p: Profile, attempt: Attempt, query: str) -> Done
         let refused = Profile { reconsent: true, ..profile.clone() }
         if (try refused.save()) is .Ok(_) { profile = refused }
     }
-    .Exchanged { profile, account }
+    (profile, account)
 }
 
-priv fn sign_out(p: Profile, account: Option<Credentials>) -> Option<Trouble>
-    needs { host.Net, host.Secrets, host.Settings, host.Files, std.tasks.Tasks } {
+/// Removes the account from this computer, and ends its session if there is one to end. `why` is what there is to know then.
+priv fn sign_out(p: Profile, account: Option<Credentials>, why: Option<Trouble>) -> Option<Trouble>
+    needs { host.Net, host.Secrets, host.Settings, host.Files, Memory, std.tasks.Tasks } {
+    // For this run of the app it's gone, even if that can't be saved.
+    p.remember()
+    note(why)
     forget_fixes()
     let trouble = (try p.save()).err()
     let is_over = if account is .Some(c) { c.revoke() } else { true }
-    if trouble is .Some || is_over { trouble } else { .Some(.Revoke) }
+    if trouble is .Some || is_over { return trouble }
+    note(.Some(.Revoke))
+    .Some(.Revoke)
 }
+/// Ends a session that nobody wants. Nothing stops that, and nobody waits for it.
+priv fn give_back(c: Credentials) needs { host.Net, std.tasks.Tasks } { defer { let _ = c.revoke() } }
 
 /// Gets new tokens and saves them. When the session is over, its tokens aren't kept.
-priv fn renew(p: Profile) -> Done needs { host.Net, host.Secrets, host.Settings, host.Files, Signatures, std.sys.Clock } {
+priv fn renew(p: Profile) -> Done needs { host.Net, host.Secrets, host.Settings, host.Files, Signatures, Memory, std.sys.Clock, std.tasks.Tasks } {
     let .Some(c) = p.active else { return .Renewed { profile: p.clone(), trouble: .Some(.Disconnected) } }
     match try c.renew() {
         .Ok(next) => {
@@ -111,8 +153,7 @@ priv fn renew(p: Profile) -> Done needs { host.Net, host.Secrets, host.Settings,
         .Err(NotRenewed { why, is_over }) => {
             if !is_over { return .Renewed { profile: p.clone(), trouble: .Some(why) } }
             let profile = p.signed_out(why == .Plan)
-            forget_fixes()
-            profile.save() ?? ()
+            let _ = sign_out(profile, .None, .Some(why))
             .Renewed { profile, trouble: .Some(why) }
         }
     }
