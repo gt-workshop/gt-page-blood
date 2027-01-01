@@ -247,7 +247,8 @@ export class Editors extends Both {
   }
   /** Drops what nobody needs any more, which the checked build does and the fast one leaves to JavaScript. */
   keepOnly() {
-    this.doc.Pool_keepOnly(this.p, this.ownState, []);
+    const { doc, p, ownState } = this;
+    doc.Pool_keepOnly(p, doc.Held_of(ownState, doc.HolderForState));
   }
   /**
    * Undoes or redoes something. Gives whether there was something.
