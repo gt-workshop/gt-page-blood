@@ -108,21 +108,18 @@ priv fn frames(is_linked: bool) -> Vec<doc.native.paper.Frame> {
 /// Puts into the state what only the view knows, before the program draws.
 priv fn Paper.prepare(mut p: Paper, mut s: page.State, mut screen: view.native.Screen) needs { lines.Measure } {
     p.components.note_rows(mut s)
-    let .Some(v) = p.view.take() else { return }
-    // It doesn't know how large its text is before that was laid out.
-    if !p.is_new { let _ = tell_sizes(mut s, mut v, mut screen) }
-    p.notes.follow(mut s, v)
-    p.view = .Some(move v)
+    // The view doesn't know how large its text is before that was laid out.
+    if !p.is_new { lend(mut p.view) { mut v => let _ = tell_sizes(mut s, mut v, mut screen) } }
+    if p.view is .Some(v) { p.notes.follow(mut s, v) }
 }
 priv fn Paper.fit(
     mut p: Paper, mut desk: view.native.Desk<page.State, page.Msg, page.Job>, mut screen: view.native.Screen
     place: view.native.Place, width: f64
 ) -> f64 needs { lines.Measure, std.sys.Fs } {
     let .Some(o) = desk.state.editor.open else { return 0.0 }
-    let .Some(v) = p.view.take() else { return 0.0 }
-    let height = v.fit(o.pool, mut screen, place, width)
-    p.components.bring(mut desk, screen, v)
-    p.view = .Some(move v)
+    let height = 0.0
+    lend(mut p.view) { mut v => height = v.fit(o.pool, mut screen, place, width) }
+    if p.view is .Some(v) { p.components.bring(mut desk, screen, v) }
     height
 }
 priv fn Paper.paint(
@@ -130,20 +127,17 @@ priv fn Paper.paint(
     place: view.native.Place
 ) needs { lines.Measure, std.sys.Fs } {
     let .Some(o) = desk.state.editor.open else { return }
-    let .Some(v) = p.view.take() else { return }
-    v.paint(o.pool, mut screen, place)
+    lend(mut p.view) { mut v => v.paint(o.pool, mut screen, place) }
+    let .Some(v) = p.view else { return }
     p.components.show_tabs(mut screen, v)
     p.components.bring(mut desk, screen, v)
-    p.view = .Some(move v)
 }
 
 /// Lets the toolbar say how large the text is now that everything has its place.
 priv fn Paper.follow_sizes(
     mut p: Paper, mut desk: view.native.Desk<page.State, page.Msg, page.Job>, mut screen: view.native.Screen
 ) needs { lines.Measure } {
-    let .Some(v) = p.view.take() else { return }
-    if tell_sizes(mut desk.state, mut v, mut screen) { desk.draw_again() }
-    p.view = .Some(move v)
+    lend(mut p.view) { mut v => if tell_sizes(mut desk.state, mut v, mut screen) { desk.draw_again() } }
 }
 /// Tells the program how large the selected text is, if it doesn't know that or if it can be different: there is more or less
 /// room for the text, or a component has got its classes. Says whether the toolbar has to show something else now.
@@ -156,17 +150,13 @@ priv fn tell_sizes(mut s: page.State, mut v: doc.native.View, mut screen: view.n
 /// Lets the view find out how large everything is that is selected.
 priv fn Paper.measure_selected(mut p: Paper, s: page.State, mut screen: view.native.Screen) needs { lines.Measure } {
     let .Some(o) = s.editor.open else { return }
-    let .Some(v) = p.view.take() else { return }
-    v.measure_selected(o.pool, mut screen)
-    p.view = .Some(move v)
+    lend(mut p.view) { mut v => v.measure_selected(o.pool, mut screen) }
 }
 
 /// Lets the view go on with what moves by itself.
 priv fn Paper.pass(mut p: Paper, s: page.State, mut screen: view.native.Screen) needs { lines.Measure, std.sys.Fs } {
     let .Some(o) = s.editor.open else { return }
-    let .Some(v) = p.view.take() else { return }
-    v.tick(o.pool, mut screen)
-    p.view = .Some(move v)
+    lend(mut p.view) { mut v => v.tick(o.pool, mut screen) }
 }
 
 // What happens in the view.
@@ -227,19 +217,15 @@ priv fn Paper.hear(
         }
         .Focus(has_focus) => {
             desk.state.editor.has_focus = has_focus
-            if p.view.take() is .Some(v) {
+            lend(mut p.view) { mut v =>
                 v.set_focus(has_focus, now)
                 if screen.take_entry() is .Some(entry) && desk.state.editor.open is .Some(o) { v.enter(o.pool, mut screen, entry) }
-                p.view = .Some(move v)
             }
             screen.repaint()
             false
         }
         .Active(is_active) => {
-            if p.view.take() is .Some(v) {
-                v.set_active(is_active, now)
-                p.view = .Some(move v)
-            }
+            lend(mut p.view) { mut v => v.set_active(is_active, now) }
             screen.repaint()
             false
         }
@@ -280,10 +266,9 @@ fn pointer_of(at: view.native.Pointer, now: f64) -> doc.native.Pointer {
 
 /// The elements that somebody has clicked on who lets go of the button now, if that is in the document.
 priv fn Paper.clicked(mut p: Paper, screen: view.native.Screen, at: doc.native.Pointer) -> Option<Vec<doc.native.paper.Element>> {
-    let .Some(v) = p.view.take() else { return .None }
-    let path = v.clicked(screen, at)
-    p.view = .Some(move v)
-    move path
+    let path: Option<Vec<doc.native.paper.Element>> = .None
+    lend(mut p.view) { mut v => path = v.clicked(screen, at) }
+    path
 }
 /// Does what such a click is for, besides what it selects. Links come first, then comments, marks and pictures.
 priv fn Paper.click(
@@ -334,6 +319,12 @@ priv fn Paper.write(
     p.use_view(mut desk, mut screen) { mut v, mut pool, _ => v.write(mut pool, text) }
 }
 
+/// Lends out the view if there is one, and has it back whatever somebody does with it.
+fn lend(mut held: Option<doc.native.View>, work: |mut doc.native.View| -> ()) {
+    let .Some(v) = held.take() else { return }
+    work(mut v)
+    held = .Some(move v)
+}
 /// Asks the view, and does what it says. Says whether that was anything.
 fn Paper.use_view(
     mut p: Paper, mut desk: view.native.Desk<page.State, page.Msg, page.Job>, mut screen: view.native.Screen
