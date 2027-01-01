@@ -11,6 +11,8 @@ export type Site = {
   files: () => Promise<Map<string, string>>;
   /** Stylesheets that a script adds to a page later: an address for `file`, and what each is made of. */
   sheets?: Record<string, string[]>;
+  /** The oldest browsers that its styles have to work in, if those aren't the websites' own. */
+  browsers?: string[];
   /** What the code can use by name, because only the build knows it. */
   constants?: (made: Files) => Promise<Record<string, unknown>>;
   /** The pages, once the scripts and files have their names. */

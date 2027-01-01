@@ -1,6 +1,6 @@
 // The world outside of this machine, made up. A scene says what its websites and servers answer. Nothing leaves the
 // machine: an address that no scene knows is refused, and the capture says so.
-import { isForHost } from './app/host.mjs';
+import { isForHost } from './app/computer.mjs';
 
 const ANYONE = { 'access-control-allow-origin': '*' };
 /** Without this header Playwright would allow everyone. */

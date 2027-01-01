@@ -33,7 +33,7 @@ export async function build(name: string, quick: boolean, folder = name) {
   };
   for (const [address, path] of files) output.file(address, readFileSync(path));
   for (const [address, styles] of Object.entries(site.sheets ?? {})) {
-    const content = await join(styles, file);
+    const content = await join(styles, file, site.browsers);
     const made = hashed(address, content);
     output.file(made, content);
     names.set(address, made);
@@ -75,7 +75,7 @@ export async function build(name: string, quick: boolean, folder = name) {
   const trimmed = new Map<string[], string>();
   const style = async ({ styles, markup }: Page) => {
     const key = styles.join();
-    const whole = sheets.get(key) ?? join(styles, file);
+    const whole = sheets.get(key) ?? join(styles, file, site.browsers);
     sheets.set(key, whole);
     if (markup) {
       const own = trimmed.get(markup) ?? trim(await whole, markup);

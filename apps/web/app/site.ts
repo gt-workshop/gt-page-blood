@@ -11,18 +11,33 @@ export const site: Site = {
   scripts: { editor: 'app/editor.ts' },
   files: website.files,
   sheets: website.sheets,
+  // The original's app has this browser with it.
+  browsers: ['chrome150'],
   constants: async (made) => ({
     ...(await website.constants?.(made)),
     IS_APP: true,
   }),
   async pages(made) {
-    const { writePage } = await import('#blood/site/site.js');
-    const head = { ...headOf(made), scripts: made.script('editor') };
+    const { title, font, early } = headOf(made);
     return [
       {
         path: '/',
         styles: SHEETS,
-        html: (styles) => writePage({ ...head, styles }, ''),
+        // The same head as in the original's apps/page/desktop/index.html.
+        html: (styles) => `<!doctype html>
+<html lang="en-US">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>${title}</title>
+    <link rel="preload" as="font" type="font/woff2" href="${font}" crossorigin="anonymous">
+    ${styles}
+    <script>${early}</script>
+    ${made.script('editor')}
+  </head>
+  <body></body>
+</html>
+`,
       },
     ];
   },

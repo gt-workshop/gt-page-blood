@@ -355,9 +355,9 @@ export function person({
     },
 
     async go(address, options) {
-      await page.goto(new URL(address, page.url()).href, {
-        waitUntil: 'commit',
-      });
+      const { href } = new URL(address, page.url());
+      await time.host?.expect(href);
+      await page.goto(href, { waitUntil: 'commit' });
       await after(options);
     },
 
