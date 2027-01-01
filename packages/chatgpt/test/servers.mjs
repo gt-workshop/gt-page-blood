@@ -15,10 +15,27 @@ export function ourNet(reply) {
       wait: request.waitMs,
     });
     const { status, body } = reply(request.url, request.body);
-    return { status, headers: [], body };
+    return { status, headers: [], body, isUtf8: true, hasMark: false };
   };
-  return { asked, net: { send } };
+  // Ours has to say where a stream ends. It doesn't get to see what comes after that.
+  const sendUntil = (request, last) => {
+    const answer = send(request);
+    let body = '';
+    for (const event of answer.body.split(/(?<=\n\r?\n)/)) {
+      body += event;
+      const data = /\n\r?\n$/.test(event) && dataOf(event);
+      if (data && last(data)) break;
+    }
+    return { ...answer, body };
+  };
+  return { asked, net: { send, sendUntil } };
 }
+const dataOf = (event) =>
+  event
+    .split(/\r?\n/)
+    .filter((line) => line.startsWith('data:'))
+    .map((line) => line.slice(5).trimStart())
+    .join('\n');
 
 /** The same server for the original, and what it was asked. */
 export function theirNet(t, reply) {

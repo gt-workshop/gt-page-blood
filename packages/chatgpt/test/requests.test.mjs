@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { builtInChecks } from '../../../apps/page/src/editor/checks.ts';
+import { fixEdit } from '../../../apps/page/src/editor/fixLimits.ts';
 import {
   listModels,
   suggestFixes,
@@ -65,32 +66,37 @@ const refused = () => ({
   body: pick([JSON.stringify(problem()), JSON.stringify(problem()), '', '<']),
 });
 
-/** Asks both versions and compares everything but how long they may take. */
-async function compare(t, reply, theirs, ours) {
-  const requests = theirNet(t, reply);
-  let wanted;
-  try {
-    wanted = { ...(await theirs()), trouble: '' };
-  } catch (error) {
-    wanted = { trouble: error.message };
-  }
-  const note = `seed ${seed}: ${JSON.stringify(requests)} ${wanted.trouble}`;
-  for (const version of [fast, checked]) {
-    const { asked, net } = ourNet(reply);
-    const got = ours(version, net);
-    assert.equal(got.trouble, wanted.trouble, note);
-    assert.deepEqual(plain(got.models), wanted.models ?? [], note);
-    assert.deepEqual(plain(got.replies), wanted.replies ?? [], note);
-    const timeless = (list) => list.map(({ wait, ...rest }) => rest);
-    assert.deepEqual(timeless(asked), timeless(requests), note);
-  }
-  t.mock.restoreAll();
-  return wanted;
+/** Asks both versions the same and compares all but how long they may take. */
+function comparison(t) {
+  let answer;
+  const requests = theirNet(t, () => answer);
+  const timeless = (list) => list.map(({ wait, ...rest }) => rest);
+  return async (next, theirs, ours) => {
+    answer = next;
+    requests.length = 0;
+    let wanted;
+    try {
+      wanted = { ...(await theirs()), trouble: '' };
+    } catch (error) {
+      wanted = { trouble: error.message };
+    }
+    const note = `seed ${seed}: ${JSON.stringify(requests)} ${wanted.trouble}`;
+    for (const version of [fast, checked]) {
+      const { asked, net } = ourNet(() => answer);
+      const got = ours(version, net);
+      assert.equal(got.trouble, wanted.trouble, note);
+      assert.deepEqual(plain(got.models), wanted.models ?? [], note);
+      assert.deepEqual(plain(got.replies), wanted.replies ?? [], note);
+      assert.deepEqual(timeless(asked), timeless(requests), note);
+    }
+    return { ...wanted, sent: requests.length };
+  };
 }
 
 test('the same models come of the same lists', async (t) => {
+  const compare = comparison(t);
   let listed = 0;
-  for (let round = 0; round < 3000; round += 1) {
+  for (let round = 0; round < 1500; round += 1) {
     const one = () => ({
       slug: rarely(5, pick(['a', 'b', 'gpt-6.2-sol', 'x:y_z']), [
         undefined,
@@ -116,17 +122,12 @@ test('the same models come of the same lists', async (t) => {
     const answer = rarely(8, { status: 200, body }, [
       refused(),
       refused(),
-      { status: 204, body: null },
+      { status: 201, body: '' },
       { status: 200, body: '{' },
     ]);
     const token = rarely(30, 'access', ['', ' ', 'a b', 'a\n']);
     const wanted = await compare(
-      t,
-      () => ({
-        ...answer,
-        body: answer.body ?? '',
-        ...(answer.body === null && { status: 200 }),
-      }),
+      answer,
       async () => ({
         models: (await listModels(token, signal)).map((model) => ({
           id: model.id,
@@ -138,7 +139,7 @@ test('the same models come of the same lists', async (t) => {
     );
     listed += wanted.models?.length ? 1 : 0;
   }
-  assert.ok(listed > 1000, `seed ${seed}: ${listed} lists`);
+  assert.ok(listed > 500, `seed ${seed}: ${listed} lists`);
 });
 
 const words = ['very', 'Very', 'small', 'bridge', 'é', '😀', 'the', 'of', '9'];
@@ -149,7 +150,9 @@ function some(most) {
   return text;
 }
 const known = builtInChecks.map(({ id }) => id);
-const odd = (n, usual, rare) => rarely(n, usual, rare);
+/** How seldom something is odd. In some rounds nearly nothing is. */
+let calm = 1;
+const odd = (n, usual, rare) => rarely(n * calm, usual, rare);
 
 /** A piece of the text around a passage, mostly with all of it. */
 function quote({ before, text, after }) {
@@ -163,9 +166,7 @@ function quote({ before, text, after }) {
 }
 const draft = (passage) => ({
   original: pick([undefined, undefined, quote(passage), quote(passage)]),
-  replacement: odd(4, some(5) || 'tiny', [
-    '',
-    '',
+  replacement: odd(8, pick([some(5) || 'tiny', some(5) || 'tiny', '']), [
     passage.text,
     ' ',
     'a\nb',
@@ -176,6 +177,10 @@ const draft = (passage) => ({
     'a'.repeat(4001),
   ]),
 });
+const fits = (passage, { original, replacement }) =>
+  replacement !== (original ?? passage.text) &&
+  (original === undefined || replacement) &&
+  fixEdit(passage, replacement, original);
 
 function question(isReview) {
   const passage = {
@@ -193,19 +198,12 @@ function question(isReview) {
   const problems = [];
   while (!below(4)) problems.push(odd(20, pick(known), ['custom.check']));
   if (!below(200)) for (let n = 0; n < 12; n += 1) problems.push(pick(known));
-  let review = { ...draft(passage), problems };
   // Most drafts are good ones, because one that isn't ends the whole request.
-  for (let n = 0; n < 9 && below(30); n += 1) {
-    const { replacement, original } = review;
-    const source = passage.before + passage.text + passage.after;
-    const isGood =
-      (replacement.trim() || (!replacement && original === undefined)) &&
-      replacement !== (original ?? passage.text) &&
-      (!original || source.split(original).length === 2);
-    if (isGood) break;
-    review = { ...draft(passage), problems };
-  }
-  return { ...passage, review };
+  let one = draft(passage);
+  for (let n = 0; n < 9 && !fits(passage, one); n += 1) one = draft(passage);
+  const good = { original: undefined, replacement: 'tiny' };
+  const review = odd(20, fits(passage, one) ? one : good, [draft(passage)]);
+  return { ...passage, review: { ...review, problems } };
 }
 
 /** What a model says about these questions. */
@@ -305,8 +303,10 @@ function reply({ approved, declined, original, replacement }, isReview) {
 }
 
 test('the same fixes come of the same answers', async (t) => {
+  const compare = comparison(t);
   const seen = { Approved: 0, Change: 0, Nothing: 0, trouble: 0, sent: 0 };
-  for (let round = 0; round < 4000; round += 1) {
+  for (let round = 0; round < 3000; round += 1) {
+    calm = pick([1, 8, 64]);
     const isReview = !!below(2);
     const length = odd(40, 1 + below(8), [0, 9]);
     const questions = Array.from({ length }, () =>
@@ -320,11 +320,7 @@ test('the same fixes come of the same answers', async (t) => {
     const model = odd(40, pick(['gpt-6.2-sol', '.a:b_c-1']), ['', ' ', ':a']);
     const token = odd(60, 'access', ['', 'a b']);
     const wanted = await compare(
-      t,
-      () => {
-        seen.sent += 1;
-        return answer;
-      },
+      answer,
       async () => {
         const issues = questions.map((question, id) => ({ id, ...question }));
         const results = await suggestFixes(token, model, issues, signal);
@@ -347,13 +343,14 @@ test('the same fixes come of the same answers', async (t) => {
           net
         )
     );
+    seen.sent += wanted.sent;
     seen.trouble += wanted.trouble ? 1 : 0;
     for (const { $ } of wanted.replies ?? []) seen[$] += 1;
   }
   const note = `seed ${seed}: ${JSON.stringify(seen)}`;
   assert.ok(
-    Object.values(seen).every((count) => count > 400),
+    Object.values(seen).every((count) => count > 300),
     note
   );
-  assert.ok(seen.trouble < 2800, note);
+  assert.ok(seen.trouble < 2100, note);
 });

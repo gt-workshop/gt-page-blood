@@ -8,21 +8,33 @@ priv const MOST_EVENTS: u32 = 12582912
 /// How long a request may take. Most are stopped earlier, when nobody waits for them any more.
 priv const WAIT_MS: u32 = 120000
 
-/// What OpenAI answers at a path. An empty `body` asks without one.
-priv fn ask_openai(c: Credentials, path: str, move body: str, most: u32) -> str needs { host.Net } fails { Trouble } {
+/// What OpenAI has at an address.
+priv fn get_openai(c: Credentials, path: str) -> str needs { host.Net } fails { Trouble } {
+    let r = host.Request { most: MOST_JSON, ..host.Request.get("$RESOURCE/$path") }
+    let fresh = signed(c, move r)?
+    body_of(host.Net.send(move fresh) catch { why => fail silence(why) })?
+}
+/// The events that come of a request.
+priv fn post_openai(c: Credentials, path: str, move body: str) -> str needs { host.Net } fails { Trouble } {
+    let r = host.Request { most: MOST_EVENTS, ..host.Request.post("$RESOURCE/$path", body) }
+    let fresh = signed(c, r.header("Content-Type", "application/json"))?
+    body_of(host.Net.send_until(move fresh, is_last) catch { why => fail silence(why) })?
+}
+
+/// The same request in the name of an account, which no cache answers and no other address gets.
+priv fn signed(c: Credentials, move r: host.Request) -> host.Request fails { Trouble } {
     if !is_token(c.access_token) { fail .Disconnected }
-    let url = "$RESOURCE/$path"
-    let plain = if body.is_empty() { host.Request.get(url) } else { host.Request.post(url, body).header("Content-Type", "application/json") }
-    let r = host.Request { wait_ms: WAIT_MS, most, redirects: .Refuse, ..plain }
     let fresh = r.header("Pragma", "no-cache").header("Cache-Control", "no-cache")
-    let answer = host.Net.send(fresh.header("Authorization", "Bearer ${c.access_token}")) catch {
-        host.NoAnswer.Unreachable { .. } => fail .Connection
-        host.NoAnswer.Late => fail .Stopped
-        host.NoAnswer.TooLong => fail .Size
-    }
-    if answer.is_ok() { return answer.body }
-    let is_short = answer.body.len() <= MOST_JSON.to_u64()
-    fail refusal(answer.status, if is_short { json.parse(answer.body) ?? json.null() } else { json.null() })
+    host.Request { wait_ms: WAIT_MS, redirects: .Refuse, ..fresh.header("Authorization", "Bearer ${c.access_token}") }
+}
+
+priv fn body_of(move r: host.Response) -> str fails { Trouble } {
+    if r.is_ok() { return r.body }
+    let is_short = r.body.len() <= MOST_JSON.to_u64()
+    fail refusal(r.status, if is_short { json.parse(r.body) ?? json.null() } else { json.null() })
+}
+priv fn silence(why: host.NoAnswer) -> Trouble {
+    match why { .Unreachable { .. } => .Connection, .Late => .Stopped, .TooLong => .Size }
 }
 
 /// Why OpenAI didn't do what it was asked, from the status of its answer and the code in it. What it says in words stays
