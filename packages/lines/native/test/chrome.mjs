@@ -9,7 +9,7 @@ export const FONTS = {
   italic: 'KatagamiText_Italic-s.p.2k9c1o9it6lv2.woff2',
   mono: 'KatagamiMono-s.3ab16mv8-q1q8.woff2',
 };
-const PAGE = `<!doctype html><meta charset=utf-8><style>
+const PAGE = `<!doctype html><html lang=en><meta charset=utf-8><style>
   @font-face { font-family: 'Katagami Text'; src: url(/fonts/${FONTS.text}); font-weight: 100 900 }
   @font-face { font-family: 'Katagami Text'; src: url(/fonts/${FONTS.italic}); font-weight: 100 900; font-style: italic }
   @font-face { font-family: 'Katagami Mono'; src: url(/fonts/${FONTS.mono}); font-weight: 100 700 }
@@ -78,7 +78,10 @@ function build(p, root) {
   };
   const dress = (element, look) => {
     const s = element.style;
-    s.fontFamily = look.family ? "'Katagami Mono'" : "'Katagami Text'";
+    // As in apps/page/src/editor/page.css.
+    s.fontFamily = look.family
+      ? "'Katagami Mono', ui-monospace, monospace"
+      : "'Katagami Text', Arial, sans-serif";
     s.fontWeight = look.weight;
     s.fontStyle = look.italic ? 'italic' : 'normal';
     s.fontSize = `${look.size}px`;

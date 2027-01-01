@@ -8,7 +8,7 @@
  *   node build.ts docs signin
  *
  * It says how much code each script begins with. A visitor of the editor waits
- * for that, so keep it small.
+ * for that, so `test/first-load.test.ts` has a limit for it.
  *
  * `--quick` is for development: it leaves the scripts readable, and lets a
  * page reload itself when a new build is there.

@@ -51,6 +51,7 @@ const SIMPLE = [
   ':first-of-type',
   ':empty',
   ':hover',
+  ':v\\69sited',
   ':root',
   ':any-link',
   '.Apple-converted-space',
@@ -80,6 +81,8 @@ const WRONG = [
   '::before.a',
   '::after > b',
   '[a=b s]',
+  ':visited\\ hover',
+  '::before\\ after',
 ];
 const BETWEEN = [' ', ' ', ' > ', '>', ' + ', '~', ' /* x */ ', '\n'];
 
