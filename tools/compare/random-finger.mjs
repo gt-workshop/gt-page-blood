@@ -8,9 +8,9 @@ import {
   controls,
   KEYS,
   loading,
-  locate,
   PASTED,
   pasting,
+  placeOf,
   pressing,
   randomScene,
   shown,
@@ -59,10 +59,9 @@ function touch(dice) {
   const other = [dice.isLucky(0.6) ? spot[0] : dice.roll(), dice.roll()];
   const part = dice.roll();
   const far = dice.one([-700, -250, -60, 60, 250, 250, 700, 2000]);
-  const at = ({ page }, place) => page.evaluate(locate, place);
   /** Does something at a place in the text, if there is any. */
   const there = (act) => async (person) => {
-    const point = await at(person, spot);
+    const point = await placeOf(person, spot);
     return point ? act(person, point) : 'there is none';
   };
   const key = ([, keys, most]) => {
@@ -115,11 +114,11 @@ function touch(dice) {
           name: `press long at ${where(spot)}${moves ? ` and mark up to ${where(other)}` : ''}`,
           act: there(async (person, { x, y }) => {
             await person.clickAt(x, y, { button: 'right', time });
-            const end = moves && (await at(person, other));
+            const end = moves && (await placeOf(person, other));
             if (!end) return undefined;
             // Looking for the end may have scrolled the page.
-            const start = await at(person, spot);
-            await person.mark(start, await at(person, other), { time });
+            const start = await placeOf(person, spot);
+            await person.mark(start, await placeOf(person, other), { time });
           }),
         };
       },
