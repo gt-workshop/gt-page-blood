@@ -1,6 +1,7 @@
 import {
   bullets,
   component,
+  gif,
   image,
   library,
   mdx,
@@ -205,6 +206,36 @@ export const scenes = [
       bring({ name: 'red.gif', type: 'image/gif', bytes: png(90, 60) });
       await click('button', 'Insert image');
       await capture('another one takes its place');
+    },
+  },
+  {
+    name: 'a GIF that moves',
+    stored: {
+      documents: library({
+        title: 'Rivers',
+        content: [
+          p('Above the boats.'),
+          image(
+            gif(240, 120, [
+              { at: [0, 0, 240, 120], color: [70, 130, 220] },
+              { at: [20, 15, 90, 60], color: [220, 60, 60], line: 9, after: 2 },
+              { at: [150, 20, 60, 70], color: [60, 160, 90], after: 3 },
+              { at: [80, 50, 100, 50], color: [240, 190, 40], line: 12 },
+            ]),
+            'Boats'
+          ),
+          p('Below the boats.'),
+        ],
+      }),
+    },
+    async play({ wait, click, press, capture }) {
+      // A browser plays it in its own time, which is over long before a picture is taken.
+      await wait(1000);
+      await capture('its last frame stays');
+      await click('img', 'Boats');
+      await capture('selected');
+      await press('ArrowDown');
+      await capture('left again');
     },
   },
   {
