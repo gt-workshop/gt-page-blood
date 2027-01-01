@@ -25,8 +25,9 @@ uint64_t blood_ui_unwatch_fd(uint64_t watch);
 // The program is on the bus by this name, or not any more if that is empty.
 void gt_access_joined(uint64_t box, const uint8_t *name, size_t size, const uint8_t *program, size_t program_size);
 // Somebody says something. The window begins at this pixel of the screen. Says what is known then: whether anybody wants to know what is
-// in it, whether anybody wants to have its keys first, and whether they have left or kept the last one.
-enum { IS_READ = 1, HEARS_KEYS = 2, LEFT_KEY = 4, KEPT_KEY = 8 };
+// in it, whether anybody wants to have its keys first, whether they have left or kept the last one, and whether the window has to do
+// something for them.
+enum { IS_READ = 1, HEARS_KEYS = 2, LEFT_KEY = 4, KEPT_KEY = 8, HAS_WISHES = 16 };
 uint32_t gt_access_heard(uint64_t box, const uint8_t *message, size_t size, int32_t left, int32_t top);
 // Somebody is asked whether they keep a key.
 void gt_access_pressed(uint64_t box, uint32_t symbol, uint32_t code, uint32_t held, uint32_t time, bool is_up);
@@ -233,6 +234,8 @@ static void carry(Window *w, int patience) {
     if (!has_news && !has_answers && (patience || !is_asked)) break;
     patience = has_answers ? 0 : NEXT;
   }
+  // The window does it at the beginning of a turn, and this can be the end of one.
+  if (is_asked && (w->known & HAS_WISHES)) blood_linux_wake_ui();
   if (!dbus_connection_get_is_connected(w->bus)) return give_up(w);
   bool waits = dbus_connection_has_messages_to_send(w->bus);
   int fd = -1;
