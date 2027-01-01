@@ -1,0 +1,83 @@
+/// What a call of each function of the runtime does. The passes that move calls, and drop those whose value nobody uses,
+/// ask here. A function that isn't in the table acts, so that a forgotten one costs a few bytes and never a call, and
+/// `acts_tests.blood` fails until it has its line.
+namespace blood.js
+
+/// What a call does beside giving a value.
+@derive(Copy)
+pub enum Deed {
+    /// Nothing, and the same arguments give the same value.
+    Computes
+    /// Nothing, but it reads what may change: the items of a list, or whether a task was stopped.
+    Looks
+    /// It copies a value with two holders before someone changes it. What it gives reads the same as before.
+    Copies
+    /// It gives a part of a value, and marks that part when the value has two holders.
+    Takes
+    /// It marks a value or its parts as having two holders.
+    Marks
+    /// All else: it changes or starts something, waits, stops the program, or runs a function that may do so.
+    Acts
+}
+
+/// What the runtime's function `name` does, when the table has it.
+pub fn deed_of(name: str) -> Option<Deed> {
+    .Some(match name {
+        "own" | "mine" => .Copies
+        "out" | "held" => .Takes
+        "share" | "clone" | "filled" => .Marks
+        // Numbers, and values as bytes.
+        "u8" | "u16" | "u32" | "u64" | "i8" | "i16" | "i32" | "i64" | "long" | "wrap" | "cast" | "saturate" => .Computes
+        "add" | "sub" | "mul" | "div" | "rem" | "wrapping" | "imul" | "floor" | "fround" | "divide" | "dividei8" | "dividei16" | "dividei32" | "remainder" => .Computes
+        "shift" | "shiftLeft" | "shiftRight" | "bits" | "and" | "or" | "xor" | "flip" | "rotate" | "leadingZeros" | "trailingZeros" | "popcount" => .Computes
+        "multiplyHigh" | "carry" | "carryless" | "bitcast" | "swapBytes" | "least" | "greatest" | "round" | "power" => .Computes
+        "load" | "loadSlice" | "loadLanes" => .Looks
+        "store" | "storeSlice" | "storeLanes" | "grow" | "copyItems" | "copyBytes" | "tryPush" | "zero" | "wipe" | "nextId" => .Acts
+        // Nothing changes a vector.
+        "lanes" | "splat" | "movemask" | "select" | "swizzle" | "align" | "sumLanes" | "clampSum" | "dot" | "compress" => .Computes
+        // Options, lists and maps. Those that are given a function by the program may do what it does.
+        "some" | "range" | "isList" | "same" | "findOption" => .Computes
+        "at" | "take" | "itemAt" | "lastItem" | "part" | "window" | "withItem" | "contains" | "eqItems" | "cmpItems" | "seekBytes" => .Looks
+        "setAt" | "pop" | "tryPop" | "appendTo" | "swap" | "truncate" | "sort" | "sortByKey" | "reverse" | "retain" | "find" | "get" | "entries" | "filter" => .Acts
+        "by" | "keepMembers" | "filterMap" | "mapValues" | "unionWithBy" | "unionWith" | "intersectionWith" => .Acts
+        "sortByKeyWith" | "orInsertWith" | "updateWith" | "retainWith" | "filterMapWith" | "mapValuesWith" => .Acts
+        // Places.
+        "ref" | "lent" => .Computes
+        "takeOut" | "replace" | "assign" | "detach" => .Acts
+        // Text never changes, and bytes may.
+        "encoded" | "byteLength" | "byteAt" | "sliceText" | "trimStart" | "trimEnd" | "trim" | "words" | "split" | "lines" | "replaceText" => .Computes
+        "findText" | "findLastText" | "countText" | "matchesAt" | "charCount" | "lower" | "upper" | "compareText" | "wordSet" | "viewOf" | "quoted" => .Computes
+        "isPlain" | "isBoundary" | "floorBoundary" | "decodeChar" | "findUnit" | "findIn" | "stripPrefix" | "stripSuffix" | "splitOnce" | "splitLast" | "splitFirst" => .Computes
+        "parseWhole" | "parseFloating" | "floatText" | "float32Text" | "fixed" | "jsonNumber" | "errnoAt" | "errnoText" => .Computes
+        "bytes" | "decoded" | "findByte" | "findBytes" | "countByte" | "skipSpace" | "jsonStop" | "badUtf8" | "checkUtf8" | "fromUtf8" | "crc32" => .Looks
+        "nextChar" | "trimBytes" | "putText" | "putNext" | "sha256Blocks" => .Acts
+        // Failures, which the code around the call throws.
+        "fail" | "trapped" | "leaving" => .Computes
+        "failed" | "foreign" | "passing" | "caught" | "stopped" => .Looks
+        "stop" | "check" | "live" => .Acts
+        // Tasks and workers.
+        "all" | "race" | "raceOk" | "every" | "timeout" | "sleep" | "scope" | "fork" | "task" | "until" | "waited" | "run" => .Acts
+        "line" | "ask" | "nextFrom" | "tryNext" | "listen" | "listenAll" | "startWorker" | "endWorker" | "here" | "openWasm" => .Acts
+        // These only make a function or an object, and what runs then is for whoever uses it.
+        "refusing" | "asking" | "generator" | "stream" | "rest" | "leavable" | "layer" => .Computes
+        "step" | "props" | "takeCell" => .Looks
+        "reader" | "exchange" | "fetchAnd" | "takeMutex" | "note" => .Acts
+        _ => return .None
+    })
+}
+/// Whether the value of a call is all that it is for.
+priv fn rt_is_pure(name: str) -> bool { !(deed_of(name) is .Some(.Copies) | .Some(.Acts) | .None) }
+
+/// Whether a call of the runtime that doesn't act stops the program, or fails, for some arguments.
+priv fn rt_stops(n: Js) -> bool {
+    if n.id == NEVER_STOPS { return false }
+    match n.kids[0].text {
+        "u8" | "u16" | "u32" | "u64" | "i8" | "i16" | "i32" | "i64" | "long" => true
+        "add" | "sub" | "mul" | "div" | "rem" | "divide" | "dividei8" | "dividei16" | "dividei32" | "remainder" => true
+        "at" | "take" | "withItem" | "part" | "window" | "sliceText" | "byteAt" | "load" | "loadSlice" | "loadLanes" | "align" | "lanes" | "errnoAt" => true
+        "findText" | "findLastText" | "stripPrefix" | "stripSuffix" | "splitOnce" | "splitLast" | "parseWhole" | "parseFloating" | "checkUtf8" | "fromUtf8" => true
+        "own" | "out" => n.kids[2].op != .Text
+        "shift" => n.kids[3].is_lit("true")
+        _ => false
+    }
+}

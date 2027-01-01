@@ -5,15 +5,26 @@ pub fn View.on_drop(v: View, event: js.Event) {
     let dragged = v.use { mut e => std.mem.replace(mut e.dragged, .None) }
     let .Some(transfer) = event.dragged() else { return }
     let .Some(hit) = v.pos_at_point(event.x(), event.y()) else { return }
-    let found: Option<doc.Slice> = if dragged is .Some(own) { .Some(own.use { mut k => k.slice }) } else {
-        v.slice_of(text_of(transfer), transfer.text("text/html"), false, hit.pos)
+    let .Some(own) = dragged else {
+        let clip = Clip.of(transfer, false)
+        if clip.is_empty() { return }
+        event.prevent()
+        return v.drop_clip(js.Ref.of(move clip), hit.pos)
     }
-    let .Some(slice) = found else { return }
     event.prevent()
     // With this key held, the document keeps what was dragged.
     let keeps = if browser().mac { event.alt() } else { event.ctrl() }
+    v.drop(own.use { mut k => k.slice }, hit.pos, if keeps { .None } else { dragged })
+}
+priv fn View.drop_clip(v: View, clip: js.Ref<Clip>, near: u64) {
+    let .Some(reader) = v.reader() else { return v.put_off(js.on_done { => v.drop_clip(clip, near) }) }
+    // The document may have become shorter while this had to wait.
+    let pos = std.num.min(near, pool().content(v.doc()).size())
+    if clip.use({ mut k => (reader.read)(v, k, pos) }) is .Some(slice) { v.drop(slice, pos, .None) }
+}
+priv fn View.drop(v: View, slice: doc.Slice, near: u64, moved: Option<js.Ref<Dragged>>) {
     let tr = v.tr()
-    if (try v.drop_in(mut tr, slice, hit.pos, if keeps { .None } else { dragged })) is .Ok(true) {
+    if (try v.drop_in(mut tr, slice, near, moved)) is .Ok(true) {
         tr.ui_event = .Some(.Drop)
         v.focus()
         v.make(move tr)
@@ -35,8 +46,10 @@ priv fn View.drop_in(
     let before = tr.doc
     let single = only_node(slice)
     if single is .Some(n) { tr.replace_range_with(mut p, pos, pos, n)? } else { tr.replace_range(mut p, pos, pos, slice)? }
-    if p.eq(tr.doc, before) { return false }
-    let whole: Option<doc.Selection> = if single is .Some(n) && is_there(tr.doc, pos, n) { p.select_node(tr.doc, pos) } else { .None }
+    // An open slice with nothing in it can take away the empty block at the end that it was dropped on.
+    if p.eq(tr.doc, before) || pos > p.content(tr.doc).size() { return false }
+    let is_whole = single is .Some(n) && is_there(tr.doc, pos, n)
+    let whole: Option<doc.Selection> = if is_whole { p.select_node(tr.doc, pos) } else { .None }
     tr.set_selection(whole ?? p.selection_between(p.resolve(tr.doc, pos), p.resolve(tr.doc, end_of(tr, place))))
     true
 }

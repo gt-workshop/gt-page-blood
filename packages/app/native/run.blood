@@ -1,0 +1,136 @@
+/// Carries out what [[Shell]] says, on the main thread, until the app ends.
+namespace app.native
+
+/// How long an automatic run stays when nobody says anything to it, in nanoseconds. Nobody would see that it is still there.
+priv const SILENCE: u64 = 120000000000
+
+pub struct App {
+    pub shell: Shell
+    pub lines: Vec<Line>
+    pub version: str
+    /// An automatic run, which nobody should notice.
+    pub is_hidden: bool = false
+    /// The window, if there is one.
+    priv windows: Vec<Editor> = []
+    /// The app ends as soon as this is there, and gives it to the system.
+    priv code: Option<u8> = .None
+}
+
+/// Runs the app, with the tasks beside it. It gives the code for the system.
+pub fn App.run(move a: App) -> u8 needs { host.Files, host.Panels, host.Settings, host.Visits, Inbox, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Random, std.tasks.Tasks, System, ui.WindowHost, updates.Updater } {
+    let is_automatic = a.is_hidden
+    scope {
+        let copies = fork { hear_copies(is_automatic) ?? () }
+        let returns = fork { answer_returns() }
+        let errands = fork { run_errands() }
+        let news = fork { follow_updates() }
+        let updater = fork { updates.Updater.work() }
+        let code = a.go_on()
+        copies.cancel()
+        returns.cancel()
+        errands.cancel()
+        news.cancel()
+        updater.cancel()
+        code
+    }
+}
+priv fn App.go_on(mut a: App) -> u8 needs { host.Settings, Inbox, std.sys.Clock, System, ui.WindowHost, updates.Updater } {
+    let heard = std.sys.Clock.now()
+    a.hears(.Started)
+    loop {
+        if a.code is .Some(code) { return code }
+        if a.is_hidden && std.sys.Clock.now() > heard + SILENCE { return 3 }
+        for e in a.wait() { a.hears(e) }
+        while a.chosen() is .Some(choice) { a.hears(.Chose(choice)) }
+        for n in Inbox.take() {
+            heard = std.sys.Clock.now()
+            a.learns(n)
+        }
+    }
+}
+/// Waits for something to do, and says what happened to the window in the meantime.
+priv fn App.wait(mut a: App) -> Vec<Event> needs { System, ui.WindowHost } {
+    for w in mut a.windows { return w.step(a.lines) }
+    System.wait(1000)
+    []
+}
+priv fn App.chosen(a: App) -> Option<Choice> needs { System } {
+    let line = System.next()
+    if line < 0 || line.to_u64() >= a.lines.len() { .None } else { a.lines[line.to_u64()].choice }
+}
+
+fn App.hears(mut a: App, e: Event) needs { host.Settings, Inbox, System, ui.WindowHost, updates.Updater } {
+    for act in a.shell.on(e) { a.does(act) }
+    System.allow([if a.allows(l) { 1 } else { 0 } for l in a.lines])
+}
+fn App.allows(a: App, l: Line) -> bool { if l.choice is .Some(choice) { a.shell.allows(choice) } else { false } }
+
+fn App.has_window(a: App) -> bool { !a.windows.is_empty() }
+
+/// What a task has for the main thread.
+priv fn App.learns(mut a: App, news: News) needs { host.Settings, Inbox, System, ui.WindowHost, updates.Updater } {
+    match news {
+        .Called => a.hears(.Chose(.Show))
+        .Updates(state) => a.hears(.Updating { is_installing: state.phase is .Installing })
+        .Replaced { is_done } => a.hears(.Replaced { is_done })
+        .Imported { .. } => ()
+        .Unread => a.says(NO_FILE)
+        .Reload => a.hears(.Reload)
+        .Told(line) => a.obeys(line)
+    }
+}
+
+priv fn App.does(mut a: App, act: Act) needs { host.Settings, Inbox, System, ui.WindowHost, updates.Updater } {
+    match act {
+        .Open { is_safe, zoom } => a.open(is_safe, zoom)
+        .Show => if !a.is_hidden { for w in a.windows { System.front(w.number) } }
+        .Ask => { let can_leave = a.can_leave(); a.hears(.Asked { can_leave }) }
+        .StartOver { is_safe } => for w in mut a.windows { w.start_over(is_safe) }
+        .Close => {
+            for w in mut a.windows { w.close() }
+            a.windows = []
+        }
+        .Stay => updates.Updater.tell(.Stay)
+        .Zoom(factor) => {
+            for w in mut a.windows { w.set_zoom(factor) }
+            a.shell.zoom.keep()
+        }
+        .FullScreen => for w in a.windows { w.fill_screen() }
+        .Minimize => for w in a.windows { System.minimize(w.number) }
+        .Maximize => for w in a.windows { System.maximize(w.number) }
+        .Tell(choice) => a.tells(choice)
+        .Replace => Inbox.send(.Replace)
+        .End => a.code = .Some(a.code ?? 0)
+    }
+}
+priv fn App.open(mut a: App, is_safe: bool, zoom: f64) needs { host.Settings, Inbox, System, ui.WindowHost, updates.Updater } {
+    let window = move Editor.open(Opening { is_safe, zoom, is_hidden: a.is_hidden }) ?? {
+        a.says(NO_WINDOW)
+        return a.hears(.Broken)
+    }
+    System.menus(window.number, std.bytes.of_str(encode(a.lines)), a.line_of(.Show), a.line_of(.Quit))
+    a.windows.push(move window)
+}
+priv fn App.line_of(a: App, choice: Choice) -> i64 {
+    for i in 0..a.lines.len() { if a.lines[i].choice == .Some(choice) { return i.to_i64() } }
+    -1
+}
+priv fn App.tells(mut a: App, choice: Choice) needs { Inbox } {
+    if choice == .Import { return Inbox.send(.Import) }
+    for w in mut a.windows { w.tell(choice) }
+}
+
+/// Whether nothing would be lost, or somebody doesn't mind.
+priv fn App.can_leave(mut a: App) -> bool needs { System } {
+    for w in a.windows {
+        if !w.is_unsaved() { continue }
+        if !a.is_hidden { return System.ask(w.number, std.bytes.of_str(LEAVE), std.bytes.of_str(LEAVE_DETAIL), std.bytes.of_str(STAY), std.bytes.of_str(GO)) }
+        a.code = .Some(1)
+        return false
+    }
+    true
+}
+/// Says what went wrong. An automatic run ends with that, because nobody is there to read it.
+priv fn App.says(mut a: App, detail: str) needs { System } {
+    if a.is_hidden { a.code = .Some(1) } else { System.tell(std.bytes.of_str(NAME), std.bytes.of_str(detail)) }
+}

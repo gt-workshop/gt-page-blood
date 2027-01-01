@@ -1,0 +1,124 @@
+/// Boxes beside each other.
+namespace layout
+
+fn Draft.write_row(mut d: Draft, p: Plan, looks: styles.Page, i: u32, b: ui.Box) {
+    let f = p.frame(looks, i)
+    let inside = p.inside(i)
+    if f.wraps && d.about(i).is_tight { return d.write_lines(p, looks, i, b, inside) }
+    let sizes = if d.about(i).is_tight { d.row_sizes(p, looks, i, inside, d.room(i) ?? 0.0) } else { [] }
+    d.note(i)
+    d.put_row(p, looks, i, b, inside, sizes)
+}
+
+/// Writes a row of some of the things in a box. `sizes` is how wide each is, unless `ui` can find that out.
+priv fn Draft.put_row(mut d: Draft, p: Plan, looks: styles.Page, i: u32, b: ui.Box, inside: [u32], sizes: [f64]) {
+    let a = d.along(p, looks, i, inside, false)
+    let slot = d.view.decl.len()
+    let g = d.view.open_row_at("row", inside[0].to_u64(), a.onto(ui.Box { align: side_of(.Normal, p.frame(looks, i).align_items), ..b }))
+    d.write_along(p, looks, i, a, slot, inside, { mut d, c, n => d.put_in_row(p, looks, i, c, if n < sizes.len { .Some(sizes[n]) } else { .None }) })
+    d.view.end(move g)
+}
+
+/// Writes a box into a row: as high as the row, or on one side of it.
+priv fn Draft.put_in_row(mut d: Draft, p: Plan, looks: styles.Page, i: u32, c: u32, width: Option<f64>) {
+    let f = p.frame(looks, c)
+    let around = p.frame(looks, i)
+    let m = d.margins(p, looks, c)
+    let (over, under) = (is_auto(f.margin.top), is_auto(f.margin.bottom))
+    let fills = stretches(f.align_self, around.align_items) && !over && !under
+    let b = d.sized(p, looks, c, if f.grow > 0.0 { .Fill } else { .Hug }, if fills { .Fill } else { .Hug })
+    if f.grow > 0.0 { b.w = .Fill } else if !is_auto(f.basis) { b.w = if d.given_wide(p, c, f.basis) is .Some(n) { fixed(n) } else { .Hug } }
+    if width is .Some(n) { b = ui.Box { w: fixed(n), min_w: 0.0, max_w: 0.0, ..b } }
+    let is_alike = f.align_self is .Normal || fills && around.align_items is .Normal | .Stretch
+    if m.top == 0.0 && m.bottom == 0.0 && !over && !under && is_alike { return d.write(p, looks, c, b) }
+    let at: ui.Justify = if over && under { .Center } else if over { .End } else if under { .Start } else {
+        match side_of(f.align_self, around.align_items) { .Center => .Center, .End => .End, _ => .Start }
+    }
+    if m.top < 0.0 || m.bottom < 0.0 { return d.put_over_edges(p, looks, i, c, b, fills) }
+    let high: ui.Sizing = if fills || over || under || !(f.align_self is .Normal) { .Fill } else { .Hug }
+    d.note_around(c)
+    let g = d.view.open_col_at("around", c.to_u64(), ui.Box {
+        w: b.w, min_w: b.min_w, max_w: b.max_w, h: high, justify: at
+        pad: ui.Insets { top: m.top.to_f32(), right: 0.0, bottom: m.bottom.to_f32(), left: 0.0 }
+    })
+    d.write(p, looks, c, ui.Box { w: if b.w is .Fixed { .. } { b.w } else { .Fill }, min_w: 0.0, max_w: 0.0, ..b })
+    d.view.end(move g)
+}
+
+/// Writes a box into a row that reaches over its edges, because margins above or below are less than nothing. For the
+/// height of the row, it's only as high as its margins leave it.
+priv fn Draft.put_over_edges(mut d: Draft, p: Plan, looks: styles.Page, i: u32, c: u32, b: ui.Box, fills: bool) {
+    let f = p.frame(looks, c)
+    let m = d.margins(p, looks, c)
+    let own = d.about(c).height
+    let room = d.room_down(i)
+    if own < 0.0 || room is .None { return d.write(p, looks, c, ui.Box { h: .Hug, ..b }) }
+    let taken = std.num.max(own + down(m), 0.0)
+    let lead = match side_of(.Normal, p.frame(looks, i).align_items) { .Center => ((room ?? 0.0) - taken) / 2.0, .End => (room ?? 0.0) - taken, _ => 0.0 }
+    let (high, top) = if fills { ((room ?? 0.0) - down(m), m.top - lead) } else {
+        let free = (room ?? 0.0) - own - down(m)
+        let above = match side_of(f.align_self, p.frame(looks, i).align_items) { .Center => free / 2.0, .End => free, _ => 0.0 }
+        (own, m.top + above - lead)
+    }
+    d.note_around(c)
+    let g = d.view.open_col_at("around", c.to_u64(), ui.Box { w: b.w, min_w: b.min_w, max_w: b.max_w, h: fixed(taken) })
+    d.shifts.push(Shift { box: c, x: 0.0, y: top })
+    d.known[(c - d.first).to_u64()].keeps_height = true
+    d.write(p, looks, c, ui.Box { w: if b.w is .Fixed { .. } { b.w } else { .Fill }, h: fixed(high), min_w: 0.0, max_w: 0.0, min_h: 0.0, max_h: 0.0, ..b })
+    d.view.end(move g)
+}
+
+/// Works out how wide everything in a row is that has this much room, as CSS does it.
+fn Draft.row_sizes(mut d: Draft, p: Plan, looks: styles.Page, i: u32, inside: [u32], room: f64) -> Vec<f64> {
+    let gap = d.gap_of(p, i, p.frame(looks, i).column_gap)
+    let taken = gap * (std.num.max(inside.len, 1) - 1).to_f64()
+    let parts: Vec<Part> = []
+    for c in inside {
+        taken += across(d.margins(p, looks, c))
+        parts.push(d.part_of(p, looks, c))
+    }
+    share_out(parts, std.num.max(room - taken, 0.0))
+}
+priv fn Draft.part_of(mut d: Draft, p: Plan, looks: styles.Page, c: u32) -> Part {
+    let f = p.frame(looks, c)
+    let e = d.edges(p, looks, c)
+    let wider = if f.border_box { 0.0 } else { across(e) }
+    let about = d.about(c)
+    let wide = d.given_wide(p, c, f.width)
+    let given = if is_auto(f.basis) { wide } else { d.given_wide(p, c, f.basis) }
+    let least = if d.given_wide(p, c, f.min_width) is .Some(n) { n + wider } else if cuts_off(f) { across(e) } else {
+        let content = if about.least < 0.0 { about.longest } else { about.least }
+        if wide is .Some(n) { std.num.min(n + wider, content) } else { content }
+    }
+    Part {
+        wish: std.num.max(if given is .Some(n) { n + wider } else { about.longest }, across(e))
+        grow: f.grow, shrink: f.shrink, least
+        most: if d.given_wide(p, c, f.max_width) is .Some(n) { n + wider } else { ENDLESS }
+    }
+}
+
+/// Writes a row that goes on in the next line when it is full.
+priv fn Draft.write_lines(mut d: Draft, p: Plan, looks: styles.Page, i: u32, b: ui.Box, inside: [u32]) {
+    let f = p.frame(looks, i)
+    let gap = d.gap_of(p, i, f.column_gap)
+    let room = d.room(i) ?? ENDLESS
+    let g = d.open(i, ui.Box { gap: d.gap_of(p, i, f.row_gap).to_f32(), ..b })
+    let from: u64 = 0
+    while from < inside.len {
+        let to = from
+        let used: f64 = -gap
+        while to < inside.len {
+            let part = d.part_of(p, looks, inside[to])
+            used += gap + part.held(part.wish) + across(d.margins(p, looks, inside[to]))
+            if to > from && used > room + CLOSE { break }
+            to += 1
+        }
+        let sizes = d.row_sizes(p, looks, i, inside[from..to], room)
+        d.put_row(p, looks, i, ui.Box { w: .Fill, h: .Hug }, inside[from..to], sizes)
+        from = to
+    }
+    d.view.end(move g)
+}
+
+/// Two lengths that are closer than this are the same.
+const CLOSE: f64 = 0.01

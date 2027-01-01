@@ -1,0 +1,208 @@
+/// Keys that ProseMirror sees to before the browser does: where nodes are selected as a whole, and around what can't be
+/// edited.
+namespace doc.native
+
+/// What a key is for.
+@derive(Copy)
+priv enum Motion {
+    /// Something that the program does or that nobody should do.
+    Nothing
+    Erase(doc.Side)
+    /// To the previous or the next place in the text.
+    Sideways(doc.Side)
+    Vertical(doc.Side)
+}
+priv fn motion_of(k: doc.KeyPress) -> Option<Motion> {
+    let only_ctrl = k.ctrl && !k.meta && !k.alt && !k.shift
+    match k.key {
+        "Backspace" => .Some(.Erase(.Before))
+        "h" if only_ctrl => .Some(.Erase(.Before))
+        "Delete" if !k.shift => .Some(.Erase(.After))
+        "d" if only_ctrl => .Some(.Erase(.After))
+        "Enter" | "Escape" => .Some(.Nothing)
+        "ArrowLeft" => .Some(.Sideways(.Before))
+        "b" if only_ctrl => .Some(.Sideways(.Before))
+        "ArrowRight" => .Some(.Sideways(.After))
+        "f" if only_ctrl => .Some(.Sideways(.After))
+        "ArrowUp" => .Some(.Vertical(.Before))
+        "p" if only_ctrl => .Some(.Vertical(.Before))
+        "ArrowDown" => .Some(.Vertical(.After))
+        "n" if only_ctrl => .Some(.Vertical(.After))
+        "b" | "i" | "y" | "z" if k.meta && !k.ctrl && !k.alt && !k.shift => .Some(.Nothing)
+        _ => .None
+    }
+}
+
+/// Does what such a key is for, or nothing when it is left to the commands of the Mac.
+pub fn Hands.capture<S: Places>(
+    mut h: Hands, mut s: S, mut p: doc.Pool, now: Shown, k: doc.KeyPress
+) -> Option<Outcome> {
+    let motion = motion_of(k)?
+    let found: Option<Outcome> = match motion {
+        .Nothing => .Some(.Done)
+        .Erase(way) => erase_node(mut p, now, way)
+        .Sideways(way) => select_sideways(mut p, now, way, k)
+        .Vertical(way) => select_vertically(mut s, mut p, now, way, k)
+    }
+    if found is .None && now.selection is .Text { .. } && motion is .Erase(way) | .Sideways(way) | .Vertical(way) {
+        h.step_aside(p, now.doc, way)
+    }
+    found
+}
+/// Where browsers go wrong, the cursor first goes to another place that looks nearly the same. ProseMirror takes it past
+/// the pictures that it hides in the text, and then to the text beside them. And the cursor is never right beside the
+/// controls of a component there, but on the other side of them.
+priv fn Hands.step_aside(mut h: Hands, p: doc.Pool, d: doc.Node, way: doc.Side) {
+    let .Inside(from) = h.ends.head else { return }
+    let head: Stop = match way {
+        .After if has_hidden(p, p.resolve(d, from)) => text_beside(p, d, from)
+        .After => .Inside(after_controls(p, d, from))
+        .Before => .Inside(before_controls(p, d, from))
+    }
+    if head == .Inside(from) { return }
+    h.ends = if h.ends.is_range() { Ends { anchor: h.ends.anchor, head, is_directed: true } }
+        else { Ends { anchor: head, head } }
+}
+/// The start of the text after a hidden picture, or the end of the text before it, where nothing but line breaks and
+/// pictures is between them. Else it is right behind that picture.
+priv fn text_beside(p: doc.Pool, d: doc.Node, pos: u64) -> Stop {
+    if text_on(p, d, pos, .After) is .Some(start) { return .Inside(start) }
+    if text_on(p, d, pos, .Before) is .Some(end) { .Inside(end) } else { .Behind(pos) }
+}
+priv fn text_on(p: doc.Pool, d: doc.Node, from: u64, way: doc.Side) -> Option<u64> {
+    let pos = from
+    loop {
+        let at = p.resolve(d, pos)
+        let next = if way is .After { p.maybe_child(at.parent(), at.index(at.depth)) } else { child_before(p, at) }
+        let .Some(n) = next else {
+            // Before the text of a component come its controls.
+            if p.type_of(at.parent()).is_textblock() || way is .Before { return .None }
+            pos = at.after(at.depth)
+            continue
+        }
+        match p.type_of(n) {
+            .Text => return .Some(pos)
+            .HardBreak | .GoogleImage => pos = if way is .After { pos + 1 } else { pos - 1 }
+            .MdxSpan if way is .Before && p.count(n) > 0 => pos -= 1
+            _ => return .None
+        }
+    }
+}
+/// From the end of a text that a component follows to the start of what is in the component.
+priv fn after_controls(p: doc.Pool, d: doc.Node, from: u64) -> u64 {
+    if !(child_before(p, p.resolve(d, from)) is .Some(text) && p.type_of(text).is_text()) { return from }
+    let pos = from
+    loop {
+        let at = p.resolve(d, pos)
+        if at.text_offset() > 0 { return pos }
+        let .Some(n) = p.maybe_child(at.parent(), at.index(at.depth)) else {
+            if p.type_of(at.parent()).is_textblock() { return from }
+            pos = at.after(at.depth)
+            continue
+        }
+        return if p.type_of(n) is .MdxSpan { pos + 1 } else { from }
+    }
+}
+/// From the start of what is in a component to the place before it.
+priv fn before_controls(p: doc.Pool, d: doc.Node, from: u64) -> u64 {
+    let pos = from
+    loop {
+        let at = p.resolve(d, pos)
+        if at.parent_offset > 0 || !(p.type_of(at.parent()) is .MdxSpan) { return pos }
+        pos -= 1
+    }
+}
+
+// Selecting nodes.
+
+/// Moves the selection to the previous or the next place, if the browser wouldn't do it right.
+priv fn select_sideways(mut p: doc.Pool, now: Shown, way: doc.Side, k: doc.KeyPress) -> Option<Outcome> {
+    match now.selection {
+        .Text { anchor, head } => {
+            if k.shift { return extend_over_leaf(mut p, now, anchor, head, way) }
+            if anchor != head { return .None }
+            if is_at_edge(p, now.doc, head, way) {
+                return if find_beyond(p, now, way) is .Some(next) && next is .Node { .. } { .Some(now.select(next)) }
+                    else { .None }
+            }
+            if k.meta { .None } else { pass_node(mut p, now, head, way) }
+        }
+        .Node { from, to } if p.node_at(now.doc, from) is .Some(n) && p.type_of(n).is_inline() => {
+            .Some(now.select(doc.Selection.cursor_at(if way is .After { to } else { from })))
+        }
+        _ => .Some(now.select(find_beyond(p, now, way)?))
+    }
+}
+/// Extends the selection over something in the text that is no text, such as a line break.
+priv fn extend_over_leaf(mut p: doc.Pool, now: Shown, anchor: u64, head: u64, way: doc.Side) -> Option<Outcome> {
+    let n = node_beside(mut p, now.doc, head, way)?
+    if p.type_of(n).is_text() || !p.type_of(n).is_leaf() { return .None }
+    .Some(now.select(.Text { anchor, head: if way is .After { head + p.size(n) } else { head - p.size(n) } }))
+}
+/// Moves the cursor past a node in the text that can't be edited, or selects it.
+priv fn pass_node(mut p: doc.Pool, now: Shown, pos: u64, way: doc.Side) -> Option<Outcome> {
+    let n = node_beside(mut p, now.doc, pos, way)?
+    let kind = p.type_of(n)
+    if kind.is_text() || !kind.is_atom() { return .None }
+    let size = p.size(n)
+    let start = if way is .After { pos } else { pos - size }
+    if kind.is_selectable() { return .Some(now.select(.Node { from: start, to: start + size })) }
+    .Some(now.select(doc.Selection.cursor_at(if way is .After { start + size } else { start })))
+}
+/// The node right beside a position, if the position isn't in a text.
+priv fn node_beside(mut p: doc.Pool, d: doc.Node, pos: u64, way: doc.Side) -> Option<doc.Node> {
+    let at = p.resolve(d, pos)
+    if at.text_offset() > 0 { return .None }
+    if way is .After { at.node_after(mut p) } else { at.node_before(mut p) }
+}
+/// Whether the cursor is at the start or at the end of its textblock.
+pub fn is_at_edge(p: doc.Pool, d: doc.Node, pos: u64, way: doc.Side) -> bool {
+    let at = p.resolve(d, pos)
+    p.type_of(at.parent()).is_textblock() && pos == if way is .After { at.end(at.depth) } else { at.start(at.depth) }
+}
+
+/// Selects the node above or below, if there is one that has to be selected as a whole.
+priv fn select_vertically<S: Places>(
+    mut s: S, mut p: doc.Pool, now: Shown, way: doc.Side, k: doc.KeyPress
+) -> Option<Outcome> {
+    let sel = now.selection
+    if sel is .Text { .. } && !sel.is_empty() || k.shift || k.meta { return .None }
+    let holds_text = p.type_of(p.resolve(now.doc, sel.from()).parent()).has_inline_content()
+    if !holds_text || is_at_last_line(mut s, p, now.doc, if way is .After { sel.to() } else { sel.from() }, way) {
+        if find_beyond(p, now, way) is .Some(next) && next is .Node { .. } { return .Some(now.select(next)) }
+    }
+    if holds_text { return .None }
+    let side = p.resolve(now.doc, if way is .After { sel.to() } else { sel.from() })
+    if sel is .All { .. } { return .Some(now.select(p.selection_near(side, way))) }
+    .Some(now.select(p.find_selection(side, way)?))
+}
+/// Whether there is no other line of the same textblock before or after a position.
+pub fn is_at_last_line<S: Places>(mut s: S, p: doc.Pool, d: doc.Node, pos: u64, way: doc.Side) -> bool {
+    let .Some(a) = lines_around(mut s, p, d, Place { stop: .Inside(settled(p, d, pos)) }) else { return true }
+    if way is .After { a.at + 1 == a.lines.len() } else { a.at == 0 }
+}
+/// What can be selected before or after the block with the selection.
+priv fn find_beyond(p: doc.Pool, now: Shown, way: doc.Side) -> Option<doc.Selection> {
+    let side = p.resolve(now.doc, if way is .After { now.selection.to() } else { now.selection.from() })
+    if !p.type_of(side.parent()).has_inline_content() { return p.find_selection(side, way) }
+    if side.depth == 0 { return .None }
+    let pos = if way is .After { side.after(side.depth) } else { side.before(side.depth) }
+    p.find_selection(p.resolve(now.doc, pos), way)
+}
+
+// Deleting.
+
+/// Keeps back what would delete too much or the wrong thing, and deletes a node beside the cursor as a whole.
+priv fn erase_node(mut p: doc.Pool, now: Shown, way: doc.Side) -> Option<Outcome> {
+    let .Text { anchor, head } = now.selection else { return .Some(.Done) }
+    let at = p.resolve(now.doc, head)
+    if !at.same_parent(p.resolve(now.doc, anchor)) { return .Some(.Done) }
+    if anchor != head { return .None }
+    if is_at_edge(p, now.doc, head, way) { return .Some(.Done) }
+    let n = node_beside(mut p, now.doc, head, way)?
+    if p.type_of(n).is_text() { return .None }
+    let size = p.size(n)
+    let from = if way is .After { head } else { head - size }
+    let tr = now.tr()
+    .Some(if (try tr.delete(mut p, from, from + size)) is .Ok(_) { .Edit(move tr) } else { .Done })
+}

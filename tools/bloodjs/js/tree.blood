@@ -93,9 +93,13 @@ pub enum Op {
     Put
 }
 
+/// The `id` of a `Raw` that calls a hook.
+pub const HOOKED: u32 = 1
 /// The `id` of a `Raw` that computes from numbers and text alone, and of one that also reads lists or objects.
 pub const PURE: u32 = 2
 pub const LOOKS: u32 = 3
+/// The same for one that may fail, which is all that some calls are for: `let _ = std.num.parse_u32(text)?`.
+pub const MAY_FAIL: u32 = 4
 pub const READS: str = "reads"
 /// The `text` of a call to a hook, whose result React may give again on the next render; `new` on
 /// a call that constructs.
@@ -294,16 +298,18 @@ priv fn effects_into(n: Js, u: Uses, mut e: Effects) {
         .Set => { e.writes.push(n.id); if u.shared[n.id.to_u64()] { e.acts = true } }
         .Call => if !(n.kids[0].op is .Rt) { e.acts = true } else {
             if rt_stops(n) { e.stops = true }
-            match n.kids[0].text {
-                // These copy or mark, and what they give reads the same as before.
-                "own" | "mine" => { e.looks = true; e.asks = true }
-                "out" | "held" => { e.looks = true; e.asks = true; e.marks = true }
-                "clone" | "share" => { if !n.fixed { e.looks = true }; e.marks = true }
-                name => if !rt_is_pure(name) { e.acts = true } else if !n.fixed && rt_looks(name) { e.looks = true }
+            match deed_of(n.kids[0].text) ?? .Acts {
+                .Computes => ()
+                .Looks => if !n.fixed { e.looks = true }
+                .Copies => { e.looks = true; e.asks = true }
+                .Takes => { e.looks = true; e.asks = true; e.marks = true }
+                .Marks => { if !n.fixed { e.looks = true }; e.marks = true }
+                .Acts => e.acts = true
             }
         }
         .Raw if n.id == PURE => ()
         .Raw if n.id == LOOKS => e.looks = true
+        .Raw if n.id == MAY_FAIL => { e.looks = true; e.stops = true }
         .Method | .Assign | .Raw | .Put | .Try | .Await | .Yield | .Later | .Load | .Worker => e.acts = true
         .ForOf => if n.text == ITEMS { e.acts = true }
         .Get | .At => {
@@ -319,26 +325,6 @@ priv fn captures_into(n: Js, u: Uses, mut e: Effects) {
     if n.op is .Var && u.writes[n.id.to_u64()] > 1 { e.reads.push(n.id) }
     for k in n.kids { captures_into(k, u, mut e) }
 }
-/// Runtime helpers that only compute; the rest change an argument.
-priv fn rt_is_pure(name: str) -> bool {
-    !(name == "live" || name == "fork" || name == "by" || name == "replace" || name == "exchange" || name == "fetchAnd" || name == "detach" || name == "takeOut" || name == "assign" || name == "pop" || name == "swap" || name == "truncate" || name == "setAt" || name == "own" || name == "mine" || name == "trap" || name == "check" || name.starts_with("store") || name == "grow" || name == "copyItems" || name == "tryPush" || name == "zero" || name == "sha256Blocks")
-}
-/// Helpers that read items something else can change.
-priv fn rt_looks(name: str) -> bool { name.starts_with("load") || name == "part" || name == "eqItems" || name == "cmpItems" || name == "crc32" || name == "decoded" }
-
-/// Calls of the runtime that stop the program for some arguments.
-priv fn rt_stops(n: Js) -> bool {
-    if n.id == NEVER_STOPS { return false }
-    match n.kids[0].text {
-        "u8" | "u16" | "u32" | "u64" | "i8" | "i16" | "i32" | "i64" => true
-        "add" | "sub" | "mul" | "div" | "rem" | "divide" | "dividei8" | "dividei16" | "dividei32" | "remainder" => true
-        "at" | "take" | "part" | "window" | "sliceText" | "byteAt" | "load" | "loadSlice" | "loadLanes" | "align" | "lanes" => true
-        "own" | "out" => n.kids[2].op != .Text
-        "shift" => n.kids[3].is_lit("true")
-        _ => false
-    }
-}
-
 /// Whether `a` can run after `b` instead of before it.
 pub fn Effects.commutes(a: Effects, b: Effects) -> bool {
     if (a.acts && (b.acts || b.looks || b.leaves)) || (b.acts && a.looks) { return false }

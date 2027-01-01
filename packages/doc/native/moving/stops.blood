@@ -1,0 +1,249 @@
+/// The places where Chrome lets the cursor be, one after another as the document is read. Most are in text. Others are at
+/// both sides of something that holds no text of its own, such as a picture. ProseMirror moves the cursor on from there.
+namespace doc.native
+
+@derive(Copy, Eq, Show)
+pub enum Stop {
+    /// In a line of text, or in a block that is empty.
+    Inside(u64)
+    /// At the front of a picture, a rule or a table, which starts at the position and isn't in a text.
+    Before(u64)
+    /// At the back of one, which ends at the position.
+    After(u64)
+    /// Behind the empty picture that ProseMirror hides at the position, see [[has_hidden]].
+    Behind(u64)
+    /// In front of the controls of a component in the text, whose content starts at the position.
+    Ahead(u64)
+}
+/// The position that ProseMirror reads for a place.
+pub fn Stop.pos(s: Stop) -> u64 { match s { .Inside(pos) | .Before(pos) | .After(pos) | .Behind(pos) | .Ahead(pos) => pos } }
+/// Whether one place comes before another.
+pub fn Stop.is_before(a: Stop, b: Stop) -> bool { a.pos() < b.pos() || a.pos() == b.pos() && a.rank() < b.rank() }
+priv fn Stop.rank(s: Stop) -> u32 { match s { .After(_) | .Ahead(_) => 0, .Inside(_) => 1, .Behind(_) => 2, .Before(_) => 3 } }
+
+/// Whether the cursor can be beside a block, but not directly in it.
+priv fn has_sides(t: doc.Type) -> bool { t.is_block() && t.is_leaf() || t is .GoogleTable }
+/// Whether something in the text can't be edited, such as a picture there.
+priv fn is_object(t: doc.Type) -> bool { t is .GoogleImage | .GoogleObject }
+priv fn is_leaf_in_text(t: doc.Type) -> bool { is_object(t) || t is .HardBreak }
+/// The position in a line of text, if a place is in one.
+pub fn Stop.in_text(s: Stop) -> Option<u64> { if s is .Before(_) | .After(_) { .None } else { .Some(s.pos()) } }
+priv fn holds_text(p: doc.Pool, d: doc.Node, pos: u64) -> bool { p.type_of(p.resolve(d, pos).parent()).has_inline_content() }
+
+/// Whether ProseMirror hides an empty picture at a position, which helps browsers to have the cursor there.
+priv fn has_hidden(p: doc.Pool, at: doc.ResolvedPos) -> bool {
+    if at.text_offset() > 0 { return false }
+    let index = at.index(at.depth)
+    let before: Option<doc.Type> = if index > 0 { .Some(p.type_of(p.child(at.parent(), index - 1))) } else { .None }
+    let after: Option<doc.Type> = if p.maybe_child(at.parent(), index) is .Some(n) { .Some(p.type_of(n)) } else { .None }
+    is_hidden_between(before, after, p.type_of(at.parent()))
+}
+/// It is between two things that aren't text, and between one of them and an end of the textblock.
+priv fn is_hidden_between(before: Option<doc.Type>, after: Option<doc.Type>, around: doc.Type) -> bool {
+    let .Some(next) = after else { return around.is_textblock() && before is .Some(last) && is_object(last) }
+    if !is_leaf_in_text(next) { return false }
+    if before is .Some(kind) { is_leaf_in_text(kind) } else { around.is_textblock() }
+}
+
+// By one character.
+
+/// The next place, or nothing at the end of the document.
+pub fn next_stop(p: doc.Pool, d: doc.Node, from: Stop) -> Option<Stop> {
+    let pos = from.pos()
+    if from is .Before(_) {
+        let n = p.node_at(d, pos)?
+        return if p.type_of(n) is .GoogleTable { first_stop(p, d, pos + 1) } else { .Some(.After(pos + 1)) }
+    }
+    if from is .Ahead(_) { return .Some(.Inside(pos)) }
+    if !holds_text(p, d, pos) { return first_stop(p, d, pos) }
+    if from is .Inside(_) && has_hidden(p, p.resolve(d, pos)) { .Some(.Behind(pos)) } else { beyond(p, d, pos) }
+}
+/// The next place after everything at a position.
+priv fn beyond(p: doc.Pool, d: doc.Node, pos: u64) -> Option<Stop> {
+    let at = p.resolve(d, pos)
+    let .Some(n) = p.maybe_child(at.parent(), at.index(at.depth)) else {
+        let after = at.after(at.depth)
+        // Right behind a component in the text, the cursor looks the same as at the end of it.
+        return if p.type_of(at.parent()).is_textblock() { first_stop(p, d, after) } else { beyond(p, d, after) }
+    }
+    .Some(match p.type_of(n) {
+        .Text => .Inside(pos + step_after(p.text(n), at.text_offset()))
+        .HardBreak => {
+            let next = p.maybe_child(at.parent(), at.index(at.depth) + 1)
+            if next is .Some(m) && p.type_of(m) is .MdxSpan { .Ahead(pos + 2) } else { .Inside(pos + 1) }
+        }
+        _ => .Inside(pos + 1)
+    })
+}
+/// The place before, or nothing at the start of the document.
+pub fn previous_stop(p: doc.Pool, d: doc.Node, from: Stop) -> Option<Stop> {
+    let pos = from.pos()
+    if from is .Behind(_) { return .Some(.Inside(pos)) }
+    if from is .Ahead(_) { return before_all(p, d, pos - 1) }
+    if from is .After(_) && child_before(p, p.resolve(d, pos)) is .Some(n) {
+        return if p.type_of(n) is .GoogleTable { last_stop(p, d, pos - 1) } else { .Some(.Before(pos - 1)) }
+    }
+    if holds_text(p, d, pos) { before_all(p, d, pos) } else { last_stop(p, d, pos) }
+}
+/// The place before everything that ends at a position.
+priv fn before_all(p: doc.Pool, d: doc.Node, pos: u64) -> Option<Stop> {
+    let at = p.resolve(d, pos)
+    let .Some(n) = child_before(p, at) else {
+        let before = at.before(at.depth)
+        return if p.type_of(at.parent()).is_textblock() { last_stop(p, d, before) } else { .Some(ahead_of(p, d, before)) }
+    }
+    match p.type_of(n) {
+        .Text => {
+            let inside = at.text_offset()
+            .Some(.Inside(settled(p, d, pos - step_before(p.text(n), if inside > 0 { inside } else { p.size(n) }))))
+        }
+        .MdxSpan => if p.count(n) > 0 { before_all(p, d, pos - 1) } else { .Some(.Inside(settled(p, d, pos - 2))) }
+        _ => .Some(front_of(p, d, pos - 1))
+    }
+}
+/// The place right before something in the text that isn't text and starts at a position.
+priv fn front_of(p: doc.Pool, d: doc.Node, pos: u64) -> Stop {
+    if has_hidden(p, p.resolve(d, pos)) { .Behind(pos) } else { .Inside(settled(p, d, pos)) }
+}
+/// The place before the controls of a component in the text that starts at a position.
+priv fn ahead_of(p: doc.Pool, d: doc.Node, pos: u64) -> Stop {
+    let is_apart = child_before(p, p.resolve(d, pos)) is .Some(n) && is_leaf_in_text(p.type_of(n))
+    if is_apart { .Ahead(pos + 1) } else { .Inside(settled(p, d, pos)) }
+}
+/// The child that ends at a position or has it inside.
+priv fn child_before(p: doc.Pool, at: doc.ResolvedPos) -> Option<doc.Node> {
+    let index = at.index_after(at.depth)
+    if index == 0 { .None } else { .Some(p.child(at.parent(), index - 1)) }
+}
+
+/// The first of all positions that look the same: at the end of a text in a component, and not right behind that.
+pub fn settled(p: doc.Pool, d: doc.Node, pos: u64) -> u64 {
+    let .Some(n) = child_before(p, p.resolve(d, pos)) else { return pos }
+    if !(p.type_of(n) is .MdxSpan) || p.count(n) == 0 { return pos }
+    let last = p.child(n, p.count(n) - 1)
+    if p.type_of(last).is_text() { return pos - 1 }
+    let inner = settled(p, d, pos - 1)
+    if inner < pos - 1 { inner } else { pos }
+}
+/// Where a selection starts that somebody starts at a place. Of all that look the same it is the last one, nearest to what
+/// is selected. It ends at the first one.
+pub fn Stop.as_start(s: Stop, p: doc.Pool, d: doc.Node) -> Stop {
+    let .Inside(from) = s else { return s }
+    let pos = from
+    loop {
+        let at = p.resolve(d, pos)
+        if at.text_offset() > 0 { return s }
+        let .Some(n) = p.maybe_child(at.parent(), at.index(at.depth)) else {
+            if !p.type_of(at.parent()).is_inline() { return if pos > from { .Inside(pos) } else { s } }
+            pos = at.after(at.depth)
+            continue
+        }
+        let kind = p.type_of(n)
+        if !(kind is .MdxSpan) { return if is_object(kind) && !has_hidden(p, at) { s } else { .Inside(pos) } }
+        if p.count(n) > 0 { return .Ahead(pos + 1) }
+        pos += p.size(n)
+    }
+}
+pub fn Stop.as_end(s: Stop, p: doc.Pool, d: doc.Node) -> Stop {
+    match s {
+        .Inside(pos) => .Inside(settled(p, d, pos))
+        .Ahead(pos) if child_before(p, p.resolve(d, pos - 1)) is .Some(n) && !is_leaf_in_text(p.type_of(n)) =>
+            .Inside(settled(p, d, pos - 1))
+        _ => s
+    }
+}
+
+/// How long the character is that starts at a place in a text, with everything that belongs to it.
+pub fn step_after(text: str, i: u64) -> u64 {
+    let .Some(s) = segments.at(text, i, .Character) else { return 0 }
+    s.to - i
+}
+/// How long the character is that ends at a place in a text.
+pub fn step_before(text: str, i: u64) -> u64 {
+    if i == 0 { return 0 }
+    let .Some(s) = segments.at(text, i - chars.width(chars.before(text, i)), .Character) else { return 0 }
+    i - s.from
+}
+
+// From a position between blocks.
+
+/// What comes first from a position on, or last before it.
+@derive(Copy)
+priv enum Seen {
+    Place(Stop)
+    /// The controls of a component, where the cursor can't be, and the position at the other side of them.
+    Controls(u64)
+}
+
+/// The first place at a position or after it, looking into the blocks there.
+pub fn first_stop(p: doc.Pool, d: doc.Node, from: u64) -> Option<Stop> {
+    let pos = from
+    loop {
+        match first_seen(p, d, pos)? {
+            .Place(stop) => return .Some(stop)
+            .Controls(after) => pos = after
+        }
+    }
+}
+/// The last place at a position or before it.
+pub fn last_stop(p: doc.Pool, d: doc.Node, from: u64) -> Option<Stop> {
+    let pos = from
+    loop {
+        match last_seen(p, d, pos)? {
+            .Place(stop) => return .Some(stop)
+            .Controls(before) => pos = before
+        }
+    }
+}
+priv fn first_seen(p: doc.Pool, d: doc.Node, from: u64) -> Option<Seen> {
+    let pos = from
+    loop {
+        let at = p.resolve(d, pos)
+        let .Some(n) = p.maybe_child(at.parent(), at.index(at.depth)) else {
+            if at.depth == 0 { return .None }
+            pos = at.after(at.depth)
+            if p.type_of(at.parent()) is .GoogleTable { return .Some(.Place(.After(pos))) }
+            continue
+        }
+        let kind = p.type_of(n)
+        if has_sides(kind) { return .Some(.Place(.Before(pos))) }
+        pos += 1
+        if kind is .MdxComponent { return .Some(.Controls(pos)) }
+        if kind.is_textblock() || kind is .GoogleCell && p.count(n) == 0 { return .Some(.Place(.Inside(pos))) }
+    }
+}
+priv fn last_seen(p: doc.Pool, d: doc.Node, from: u64) -> Option<Seen> {
+    let pos = from
+    loop {
+        let at = p.resolve(d, pos)
+        let .Some(n) = child_before(p, at) else {
+            if at.depth == 0 { return .None }
+            pos = at.before(at.depth)
+            if p.type_of(at.parent()) is .GoogleTable { return .Some(.Place(.Before(pos))) }
+            if p.type_of(at.parent()) is .MdxComponent { return .Some(.Controls(pos)) }
+            continue
+        }
+        let kind = p.type_of(n)
+        if has_sides(kind) { return .Some(.Place(.After(pos))) }
+        pos -= 1
+        if kind.is_textblock() { return .Some(.Place(front_of(p, d, pos))) }
+        if kind is .GoogleCell && p.count(n) == 0 { return .Some(.Place(.Inside(pos))) }
+    }
+}
+
+/// Where Chrome has the cursor when a program puts it between two blocks: at the next place, unless only the one before is
+/// in the same block around them. There is none where nothing but the controls of a component can be seen.
+pub fn stop_between(p: doc.Pool, d: doc.Node, pos: u64) -> Option<Stop> {
+    let next: Option<Stop> = if first_seen(p, d, pos) is .Some(.Place(stop)) { .Some(stop) } else { .None }
+    let previous: Option<Stop> = if last_seen(p, d, pos) is .Some(.Place(stop)) { .Some(stop) } else { .None }
+    let (.Some(after), .Some(before)) = (next, previous) else { return if next is .Some(_) { next } else { previous } }
+    let at = p.resolve(d, pos)
+    let depth = at.depth
+    while depth > 0 && p.type_of(at.node(depth)) is .GoogleTable | .GoogleRow { depth -= 1 }
+    let (from, to) = (at.start(depth), at.end(depth))
+    .Some(if after.pos() > to && before.pos() >= from { before } else { after })
+}
+/// The first or the last place of the document, as the keys find it that go there.
+pub fn end_stop(p: doc.Pool, d: doc.Node, is_back: bool) -> Option<Stop> {
+    stop_between(p, d, if is_back { 0 } else { p.content(d).size() })
+}

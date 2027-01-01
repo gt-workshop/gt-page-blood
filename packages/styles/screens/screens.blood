@@ -1,0 +1,97 @@
+/// Screens that a test has written into files, so that they can be shown without the program that they belong to.
+///
+/// Each line has a word and some values, with tabs between them: `file host.css /path`, `window 1440 900 2`,
+/// `element 3 button dark-button` with how deep it is, then lines about it: `given type button`, `style --level 2`,
+/// `is hover`, `room 279`. A text is `text 4 Save`, with `\n` where a line ends. `raw <path/>` has the inside of an icon,
+/// `guest 200` says that somebody else shows what is in an element, this high, and `scrolled 40` how far it is scrolled down.
+namespace styles.screens
+
+pub struct Screen {
+    pub files: Vec<styles.File> = []
+    pub window: styles.Window = .{}
+    pub tree: view.Tree = .{}
+    pub now: styles.Now = .{}
+    /// Where elements are, if that matters, and how wide they are inside.
+    pub areas: Map<u32, styles.Area> = Map.new()
+    /// How high what somebody else shows is in some elements.
+    pub guests: Map<u32, f64> = Map.new()
+    /// How far some elements are scrolled down.
+    pub scrolled: Map<u32, f64> = Map.new()
+    /// The innermost node at each depth.
+    priv path: Vec<u32> = []
+}
+
+/// Reads the file of a screen, and the stylesheets that it names.
+pub fn Screen.read(path: str) -> Option<Screen> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) ?? return .None
+    let names = Names { tags: Map.new(), attributes: Map.new() }
+    for t in view.Tag.values() { let _ = names.tags.put(t.html_name(), t) }
+    for a in view.Attr.values() { let _ = names.attributes.put(a.html_name(), a) }
+    let s = Screen { areas: Map.new() }
+    for line in text.split("\n") { read_line(mut s, names, line.split("\t")) }
+    for i in 0..s.tree.nodes.len() { close(mut s.tree, i.to_u32()) }
+    .Some(s)
+}
+
+priv struct Names { tags: Map<str, view.Tag>, attributes: Map<str, view.Attr> }
+
+priv fn read_line(mut s: Screen, names: Names, words: [str]) needs { std.sys.Fs } {
+    let last = s.tree.nodes.len().to_u32()
+    match words[0] {
+        "file" => s.files.push(styles.File { name: words[1].clone(), text: std.sys.Fs.read_text(words[2]) ?? "" })
+        "window" => s.window = styles.Window { width: number(words[1]), height: number(words[2]), scale: number(words[3]) }
+        "element" => add(mut s, number(words[1]).to_u64(), view.Node {
+            tag: names.tags.lookup(words[2]) ?? .Bdi, class: words[3].clone(), parent: 0, end: 0, given_from: 0, given_to: 0, hears_from: 0, hears_to: 0
+        })
+        "text" => add(mut s, number(words[1]).to_u64(), view.Node {
+            tag: .Text, text: words[2].replace("\\n", "\n"), parent: 0, end: 0, given_from: 0, given_to: 0, hears_from: 0, hears_to: 0
+        })
+        "document" => add(mut s, 0, view.Node { tag: .Document, parent: 0, end: 0, given_from: 0, given_to: 0, hears_from: 0, hears_to: 0 })
+        "given" => if names.attributes.lookup(words[1]) is .Some(name) { give(mut s.tree, view.Given { name, value: words[2].clone() }) }
+        "style" => give(mut s.tree, view.Given { name: .Style, property: words[1].clone(), value: words[2].clone() })
+        "room" => { let _ = s.areas.put(last - 1, styles.Area { top: 0.0, right: 0.0, bottom: 0.0, left: 0.0, room: number(words[1]) }) }
+        "place" => {
+            let (x, y) = (number(words[1]), number(words[2]))
+            let _ = s.areas.put(last - 1, styles.Area { top: y, right: x + number(words[3]), bottom: y + number(words[4]), left: x, room: 0.0 })
+        }
+        "raw" => {
+            s.tree.nodes[(last - 1).to_u64()].raw = true
+            s.tree.nodes[(last - 1).to_u64()].text = if words.len > 1 { words[1].clone() } else { "x" }
+        }
+        "guest" => {
+            s.tree.nodes[(last - 1).to_u64()].foreign = true
+            let _ = s.guests.put(last - 1, number(words[1]))
+        }
+        "scrolled" => { let _ = s.scrolled.put(last - 1, number(words[1])) }
+        "is" => match words[1] {
+            "hover" => s.now.hover = last - 1
+            "press" => s.now.press = last - 1
+            "focus" => s.now.focus = last - 1
+            "focus-visible" => s.now.shows_focus = true
+            "open" => s.now.open.push(last - 1)
+            _ => ()
+        }
+        _ => ()
+    }
+}
+priv fn number(text: str) -> f64 { std.num.parse_f64(text) ?? 0.0 }
+
+priv fn add(mut s: Screen, depth: u64, move n: view.Node) {
+    let at = s.tree.nodes.len().to_u32()
+    let given = s.tree.given.len().to_u32()
+    s.path.truncate(depth)
+    s.tree.nodes.push(view.Node { parent: if depth == 0 { view.NOWHERE } else { s.path[depth - 1] }, end: at + 1, given_from: given, given_to: given, ..n })
+    s.path.push(at)
+}
+/// Makes a node part of all that it is in.
+priv fn close(mut t: view.Tree, at: u32) {
+    let up = t.nodes[at.to_u64()].parent
+    while up != view.NOWHERE {
+        t.nodes[up.to_u64()].end = std.num.max(t.nodes[up.to_u64()].end, at + 1)
+        up = t.nodes[up.to_u64()].parent
+    }
+}
+priv fn give(mut t: view.Tree, move g: view.Given) {
+    t.given.push(move g)
+    t.nodes[t.nodes.len() - 1].given_to += 1
+}

@@ -78,7 +78,7 @@ fn read(v: json.Value) -> library.Document { library.read_document(v) ?? library
 
 /// Does what \`next\` says, and tells it each time what came of it.
 pub fn play(next: fn(move str) -> str, reply: js.Fn<fn(str) -> str>, keep: js.Fn<fn(str, str) -> ()>) {
-    provide { Served(reply), Kept(keep), host.Secrets.Brief, host.Browser.Told({ move _page => host.Visit { id: 0, path: "", query: "" } }), github.Session.Of(github.APP), github.Trees.Brief, At, js.Random } {
+    provide { Served(reply), Kept(keep), host.Secrets.Brief, host.Browser.Told({ move _page => host.Visit { id: 0, path: "", query: "" } }), github.Session.Brief, github.Trees.Brief, At, js.Random } {
         let last = ""
         while true {
             let step = next(last.clone())

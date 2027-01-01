@@ -1,0 +1,73 @@
+/// Their writing rules: which ones there are, and what they find in a text. See the package `rules` for how one runs.
+namespace page.own
+
+struct Rules {
+    all: Vec<library.Rule> = []
+    /// Those that are at work, for each text that somebody waits for.
+    running: Vec<Running> = []
+    /// The number of the last one.
+    last: u32 = 0
+}
+/// The rules at work on a text.
+struct Running { number: u32, asker: Asker, run: rules.Run }
+
+/// Who waits for what they find.
+@derive(Copy)
+enum Asker {
+    /// The checks of the document that is open, which call the text by this number.
+    Checks(u32)
+    /// The editor in the frame with this number. It asked in this turn of [[State]].
+    Frame { frame: u32, turn: u32 }
+}
+/// Whether the text, the rules and the settings are still the same. Nobody needs the rest otherwise.
+priv fn Asker.still_asks(a: Asker, s: page.State) -> bool {
+    match a {
+        .Checks(id) => s.editor.writing.checks.wants(id)
+        .Frame { frame, turn } => s.own.turn == turn && s.own.has_frame(frame)
+    }
+}
+
+/// What the checks call a rule.
+priv fn check_of(r: library.Rule) -> str { "custom.${r.id}" }
+
+/// Uses these rules from now on. Without any, everything stays as it is.
+fn take_rules(mut s: page.State, move all: Vec<library.Rule>, mut c: view.Commands<page.Msg, page.Job>) {
+    if all.is_empty() { return }
+    let known = [grading.Rule { id: check_of(r), name: r.name.clone(), description: r.description.clone(), color: r.color.clone() } for r in all]
+    s.own.rules.all = all
+    s.own.turn += 1
+    page.editor.writing.use_rules(mut s, move known, mut c)
+}
+
+/// Lets the rules that are on look at a text, one after the other.
+fn start_rules(mut s: page.State, asker: Asker, move text: str, mut c: view.Commands<page.Msg, page.Job>) {
+    let on = [
+        rules.Rule { id: check_of(r), source: r.source.clone() }
+        for r in s.own.rules.all if s.editor.writing.checks.settings.is_on(check_of(r))
+    ]
+    s.own.rules.last += 1
+    go_on(mut s, Running { number: s.own.rules.last, asker, run: rules.Run.new(move on, move text) }, mut c)
+}
+/// Takes in what one of them finds.
+fn hear_rule(mut s: page.State, number: u32, answer: Result<Vec<rules.Span>, rules.Trouble>, mut c: view.Commands<page.Msg, page.Job>) {
+    let at = s.own.rules.running.find_index { r => r.number == number } ?? return
+    let .Some(r) = s.own.rules.running.try_remove(at) else { return }
+    r.run.hear(answer)
+    go_on(mut s, move r, mut c)
+}
+/// Asks for the next one, or says what all of them have found.
+priv fn go_on(mut s: page.State, move r: Running, mut c: view.Commands<page.Msg, page.Job>) {
+    if r.asker.still_asks(s) && r.run.source() is .Some(source) {
+        c.run(.Own(.Run { run: r.number, source, text: r.run.text().to_owned() }))
+        s.own.rules.running.push(move r)
+        return
+    }
+    match r.asker {
+        .Checks(id) => {
+            let found = r.run.found()
+            let matches = [grading.Match { check: m.rule.clone(), start: m.start, end: m.end } for m in found.matches]
+            c.next(.Editor(.Writing(.Checks(.Ruled { id, answer: .Some(.{ matches, failed: found.failed.clone() }) }))))
+        }
+        .Frame { frame, .. } => tell_found(mut s, frame, r.run.found_units(), mut c)
+    }
+}

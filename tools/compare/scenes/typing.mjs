@@ -13,11 +13,11 @@ import {
 } from '../documents.mjs';
 
 export const covers = [
-  'src/editor/Page.tsx',
-  'src/editor/schema.ts',
-  'src/editor/pageDocument.ts',
-  'src/editor/linked.ts',
-  'src/library/documentName.ts',
+  'editor/Page.tsx',
+  'editor/schema.ts',
+  'editor/pageDocument.ts',
+  'editor/linked.ts',
+  'library/documentName.ts',
 ];
 
 const text = () =>
@@ -278,6 +278,45 @@ export const scenes = [
       await capture('selected');
       await press('Backspace');
       await capture('deleted');
+    },
+  },
+  {
+    name: 'everything is replaced from outside of the document',
+    stored: { documents: few() },
+    async play({ click, press, type, paste, capture }) {
+      const selectAll = async () => {
+        await click('button', 'Toggle writing suggestions');
+        await press('Mod+a');
+      };
+      await selectAll();
+      await press('Mod+x');
+      await capture('cut');
+      await selectAll();
+      await press('Mod+v');
+      await capture('pasted again');
+      await selectAll();
+      await type('New text');
+      await capture('typed over');
+      await press('Mod+z');
+      await capture('undone');
+      await selectAll();
+      await paste('# A heading\n\nand *text*');
+      await capture('pasted over');
+    },
+  },
+  {
+    name: 'everything in a field or a dialog is selected there',
+    stored: { documents: few() },
+    async play({ clickText, click, press, type, capture }) {
+      await clickText('river', { times: 2 });
+      await press('Mod+k');
+      await type('example.com/river');
+      await press('Mod+a');
+      await capture('an address');
+      await press('Escape');
+      await click('button', 'Settings');
+      await press('Mod+a');
+      await capture('in a dialog');
     },
   },
   {

@@ -1,0 +1,113 @@
+/// Text with all that stands in its lines: elements such as links, and icons.
+namespace layout
+
+/// Makes one paragraph of things that stand beside each other. Nothing comes of spaces alone.
+fn Maker.add_text(mut m: Maker, mut looks: styles.Page, mut s: styles.Scene, t: view.Tree, inside: [Child], up: u32) needs { lines.Measure } {
+    let around = m.plan.style(looks, up)
+    if inside.all({ c => c.sort is .Text && is_blank(text_of(looks, s, t, c), around.letters) }) { return }
+    let node = m.plan.boxes[up.to_u64()].node
+    let p = lines.Paragraph.new(m.families.look(around.letters), rules_of(around, m.scale))
+    let i = m.plan.add(Box { node, piece: .Bare, holds: .Blocks, up, end: 0, look: m.plan.boxes[up.to_u64()].look })
+    let w = Writing { paragraph: move p, spans: [Span { node }], open: 0, box: i }
+    for c in inside { m.write(mut looks, mut s, t, c, mut w) }
+    let laid = lines.Layout.new(move w.paragraph, ENDLESS)
+    m.plan.boxes[i.to_u64()].holds = .Text(m.plan.texts.len().to_u32())
+    m.plan.texts.push(Text { longest: widest(laid), lines: move laid, spans: move w.spans, boxes: move w.boxes, runs: move w.runs })
+    m.plan.close(i)
+}
+
+/// How wide the widest line is.
+fn widest(l: lines.Layout) -> f64 {
+    let most: f64 = 0.0
+    for line in l.lines { most = std.num.max(most, line.width) }
+    most
+}
+
+/// A paragraph while it is put together.
+priv struct Writing {
+    paragraph: lines.Paragraph
+    spans: Vec<Span>
+    /// The number of the one that is open.
+    open: u32
+    boxes: Vec<Inset> = []
+    runs: Vec<Run> = []
+    /// Its own box.
+    box: u32
+}
+
+priv fn Maker.write(mut m: Maker, mut looks: styles.Page, mut s: styles.Scene, t: view.Tree, c: Child, mut w: Writing) needs { lines.Measure } {
+    match c.sort {
+        .Text => {
+            let from = w.paragraph.text.len()
+            w.paragraph.write(text_of(looks, s, t, c))
+            w.runs.push(Run { node: c.node, from, to: w.paragraph.text.len() })
+        }
+        .Break => w.paragraph.break_line()
+        .Inline => {
+            let up = w.open
+            w.open = w.paragraph.open(span_of(style_of(looks, s, c), m.families))
+            w.spans.push(Span { node: c.node, part: c.part, up })
+            let inside: Vec<Child> = []
+            if c.part is .Whole { m.list(mut looks, mut s, t, c.node, mut inside) } else { inside.push(Child { sort: .Text, ..c }) }
+            for one in inside { m.write(mut looks, mut s, t, one, mut w) }
+            w.paragraph.close()
+            w.open = up
+        }
+        .Letter | .Block => {
+            let i = m.add(mut looks, mut s, t, c, w.box)
+            let size = m.plan.letter(mut m.draft, looks, i, -1.0)
+            w.boxes.push(Inset { box: i, size, gives_way: gives_way(m.plan.frame(looks, i)) })
+            let _ = w.paragraph.put(size)
+        }
+        .Free => { let _ = m.add(mut looks, mut s, t, c, w.box) }
+    }
+}
+
+/// What a text node says, or a part such as `::before`, or the field that shows it.
+priv fn text_of(looks: styles.Page, s: styles.Scene, t: view.Tree, c: Child) -> str {
+    if !(c.part is .Whole) { return if style_of(looks, s, c).frame.content is .Some(text) { text.clone() } else { "" } }
+    let n = t.nodes[c.node.to_u64()]
+    match n.tag {
+        .Select => label_of(t, c.node)
+        .Input | .Textarea => t.attr(c.node, .Value) ?? n.text.clone()
+        _ => n.text.clone()
+    }
+}
+
+/// What a `select` shows when its list is closed: the text of the option that is chosen, or of the first one.
+priv fn label_of(t: view.Tree, node: u32) -> str {
+    let value = t.attr(node, .Value)
+    let found = view.NOWHERE
+    for at in node + 1..t.next(node) {
+        if !(t.nodes[at.to_u64()].tag is .Option) { continue }
+        let is_chosen = if value is .Some(v) { (t.attr(at, .Value) ?? "") == v } else { t.attr(at, .Selected) is .Some }
+        if is_chosen || found == view.NOWHERE { found = at }
+        if is_chosen { break }
+    }
+    let out = ""
+    if found == view.NOWHERE { return out }
+    for at in found + 1..t.next(found) { if t.nodes[at.to_u64()].tag is .Text { out.push(t.nodes[at.to_u64()].text) } }
+    out
+}
+
+/// An element in a line, with the room that it takes before and after its text.
+priv fn span_of(s: styles.Style, families: Families) -> lines.Span {
+    let f = s.frame
+    let e = edges_of(f, 0.0)
+    let p = s.paint
+    let is_marked = p.background.a > 0.0 || !(p.picture is .None) || p.decoration.under || p.decoration.through
+    lines.Span {
+        is_marked
+        look: families.look(s.letters), align: align_in_line(f.vertical_align)
+        margin_start: pixels(f.margin.left, 0.0), margin_end: pixels(f.margin.right, 0.0)
+        start: e.left, end: e.right, over: e.top, under: e.bottom
+    }
+}
+fn align_in_line(a: styles.VerticalAlign) -> lines.Align {
+    match a {
+        .Baseline => .Baseline
+        .Middle => .Middle
+        .Top => .Top
+        .Raised(by) => .Raised(by)
+    }
+}

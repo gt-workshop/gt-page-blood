@@ -1,0 +1,174 @@
+/// From one line to another, and to both ends of a line, as in Chrome.
+namespace doc.native
+
+/// The lines around a place, and which of them it is in.
+priv struct Around { lines: Vec<Line>, at: u64 }
+
+/// The lines of the text around a place. There are none beside a picture or in a cell without a paragraph.
+priv fn lines_around<S: Places>(mut s: S, p: doc.Pool, d: doc.Node, place: Place) -> Option<Around> {
+    let pos = place.stop.in_text()?
+    let lines = s.lines(p, textblock_start(p, d, pos)?)
+    if lines.is_empty() { return .None }
+    let at = lines.len() - 1
+    while at > 0 && settled(p, d, lines[at].from) > pos { at -= 1 }
+    if place.side is .Before && at > 0 && settled(p, d, lines[at].from) == pos && settled(p, d, lines[at - 1].to) == pos {
+        at -= 1
+    }
+    .Some(Around { lines, at })
+}
+/// Where the text starts that a position is in.
+pub fn textblock_start(p: doc.Pool, d: doc.Node, pos: u64) -> Option<u64> {
+    let at = p.resolve(d, pos)
+    for up in 0..at.depth {
+        let depth = at.depth - up
+        if p.type_of(at.node(depth)).is_textblock() { return .Some(at.start(depth)) }
+    }
+    .None
+}
+
+/// The place in the line above or below that is nearest to `x`. At the first line it is the start of the document, and at
+/// the last one the end. Above a picture there is only another one.
+pub fn line_beside<S: Places>(mut s: S, p: doc.Pool, d: doc.Node, from: Place, x: f64, is_back: bool) -> Option<Place> {
+    let is_beside = is_beside_leaf(p, d, from.stop)
+    if is_back && is_beside { return .Some(Place { stop: .After(leaf_above(p, d, from.stop)?) }) }
+    let found: Option<Place> = .None
+    let around = lines_around(mut s, p, d, from)
+    if around is .Some(a) && (if is_back { a.at > 0 } else { a.at + 1 < a.lines.len() }) {
+        found = nearest_in(mut s, p, d, a.lines, if is_back { a.at - 1 } else { a.at + 1 }, x)
+    } else {
+        match block_beside(p, d, from.stop, is_back) {
+            .Some(.Text(start)) => {
+                let lines = s.lines(p, start)
+                if !lines.is_empty() {
+                    found = nearest_in(mut s, p, d, lines, if is_back { lines.len() - 1 } else { 0 }, x)
+                }
+            }
+            .Some(.Cell(pos)) => found = .Some(Place { stop: .Inside(pos) })
+            .None => {}
+        }
+    }
+    if found is .Some(_) { return found }
+    // From a picture at the end there is nowhere to go.
+    if is_beside { .None } else { .Some(Place { stop: end_stop(p, d, is_back)? }) }
+}
+
+/// A block that the cursor can go into from the line above or below.
+@derive(Copy)
+priv enum Block {
+    /// A textblock, by where its text starts.
+    Text(u64)
+    /// A cell of a table that has nothing in it.
+    Cell(u64)
+}
+priv fn block_beside(p: doc.Pool, d: doc.Node, from: Stop, is_back: bool) -> Option<Block> {
+    let pos = from.pos()
+    if from.in_text() is .Some(_) {
+        // On from the whole textblock.
+        let at = p.resolve(d, pos)
+        let depth = at.depth
+        while p.type_of(at.node(depth)).is_inline() { depth -= 1 }
+        pos = if is_back { at.before(depth) } else { at.after(depth) }
+    } else if is_back && from is .After(end) && child_before(p, p.resolve(d, end)) is .Some(n) {
+        // Chrome goes up from a table as a whole, even if the cursor is behind it.
+        pos -= p.size(n)
+    }
+    loop {
+        let at = p.resolve(d, pos)
+        let next = if is_back { child_before(p, at) } else { p.maybe_child(at.parent(), at.index(at.depth)) }
+        let .Some(n) = next else {
+            if at.depth == 0 { return .None }
+            pos = if is_back { at.before(at.depth) } else { at.after(at.depth) }
+            continue
+        }
+        let kind = p.type_of(n)
+        let start = if is_back { pos - p.size(n) + 1 } else { pos + 1 }
+        if kind.is_textblock() { return .Some(.Text(start)) }
+        if kind is .GoogleCell && p.count(n) == 0 { return .Some(.Cell(start)) }
+        let step: u64 = if kind.is_leaf() { p.size(n) } else { 1 }
+        pos = if is_back { pos - step } else { pos + step }
+    }
+}
+/// Whether a place is beside a picture or a rule, and not beside a table or in text.
+priv fn is_beside_leaf(p: doc.Pool, d: doc.Node, stop: Stop) -> bool {
+    block_at(p, d, stop) is .Some(n) && p.type_of(n).is_leaf()
+}
+priv fn is_beside_rule(p: doc.Pool, d: doc.Node, stop: Stop) -> bool {
+    block_at(p, d, stop) is .Some(n) && p.type_of(n) is .HorizontalRule
+}
+/// The block that a place is beside.
+priv fn block_at(p: doc.Pool, d: doc.Node, stop: Stop) -> Option<doc.Node> {
+    match stop {
+        .Before(pos) => p.node_at(d, pos)
+        .After(pos) => child_before(p, p.resolve(d, pos))
+        _ => .None
+    }
+}
+/// Where the picture or rule ends that comes before one beside which the cursor is, if nothing that is fixed is between.
+/// That is how Chrome goes up from something that can't be edited.
+priv fn leaf_above(p: doc.Pool, d: doc.Node, from: Stop) -> Option<u64> {
+    let pos = if from is .After(pos) { pos - 1 } else { from.pos() }
+    loop {
+        let at = p.resolve(d, pos)
+        let .Some(n) = child_before(p, at) else {
+            if at.depth == 0 || p.type_of(at.parent()) is .MdxComponent { return .None }
+            pos = at.before(at.depth)
+            continue
+        }
+        let kind = p.type_of(n)
+        if kind.is_block() && kind.is_leaf() { return .Some(pos) }
+        pos -= if kind.is_block() && !kind.is_textblock() { 1 } else { p.size(n) }
+    }
+}
+
+/// The place in a line that is nearest to `x`, if anything there can be edited.
+priv fn nearest_in<S: Places>(mut s: S, p: doc.Pool, d: doc.Node, lines: Vec<Line>, i: u64, x: f64) -> Option<Place> {
+    let best: Option<Piece> = .None
+    let least = 0.0
+    for piece in lines[i].pieces {
+        if piece.is_fixed { continue }
+        let distance = if x < piece.left { piece.left - x } else if x < piece.right { 0.0 } else { x - piece.right + 1.0 }
+        if best is .None || distance < least {
+            best = .Some(piece)
+            least = distance
+        }
+        if distance == 0.0 { break }
+    }
+    let pos = settled(p, d, s.nearest(p, best?, x))
+    .Some(Place { stop: .Inside(pos), side: if is_full_at(p, d, lines, i, pos) { .Before } else { .After } })
+}
+/// Whether a position is at the end of a line that goes on in the next one.
+priv fn is_full_at(p: doc.Pool, d: doc.Node, lines: Vec<Line>, i: u64, pos: u64) -> bool {
+    i + 1 < lines.len() && settled(p, d, lines[i + 1].from) == pos && settled(p, d, lines[i].to) == pos
+}
+
+/// The start or the end of the line that a place is in.
+pub fn line_end<S: Places>(mut s: S, p: doc.Pool, d: doc.Node, from: Place, is_back: bool) -> Option<Place> {
+    if lines_around(mut s, p, d, from) is .Some(a) {
+        let line = a.lines[a.at]
+        if is_back {
+            let at = p.resolve(d, line.from)
+            if at.text_offset() == 0 && p.maybe_child(at.parent(), at.index(at.depth)) is .Some(n) && p.type_of(n) is .MdxSpan {
+                return .Some(Place { stop: .Ahead(line.from + 1) })
+            }
+            return .Some(Place { stop: .Inside(settled(p, d, line.from)) })
+        }
+        // At the end of a line, Chrome goes into a component that has nothing in it.
+        if child_before(p, p.resolve(d, line.to)) is .Some(n) && p.type_of(n) is .MdxSpan && p.count(n) == 0 {
+            return .Some(Place { stop: .Inside(line.to - 1) })
+        }
+        let pos = settled(p, d, line.to)
+        if is_full_at(p, d, a.lines, a.at, pos) { return .Some(Place { stop: .Inside(pos), side: .Before }) }
+        return .Some(Place { stop: front_of(p, d, line.to) })
+    }
+    // Chrome knows no line beside a picture and takes the document for one.
+    if !is_beside_leaf(p, d, from.stop) || is_beside_rule(p, d, from.stop) { return .Some(from) }
+    .Some(Place { stop: end_stop(p, d, is_back)? })
+}
+/// Whether two places are in the same line.
+pub fn is_same_line<S: Places>(mut s: S, p: doc.Pool, d: doc.Node, a: Place, b: Place) -> bool {
+    if a == b { return true }
+    let (.Some(x), .Some(y)) = (a.stop.in_text(), b.stop.in_text()) else { return false }
+    if textblock_start(p, d, x) != textblock_start(p, d, y) { return false }
+    let (.Some(one), .Some(other)) = (lines_around(mut s, p, d, a), lines_around(mut s, p, d, b)) else { return false }
+    one.at == other.at
+}

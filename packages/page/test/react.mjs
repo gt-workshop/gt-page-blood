@@ -6,6 +6,8 @@ import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { SOURCE } from './original.mjs';
 
+// People get this build of React too, and it's quicker than the one for development.
+process.env.NODE_ENV = 'production';
 const require = createRequire(join(SOURCE, 'main.tsx'));
 const React = require('react');
 const { renderToStaticMarkup } = require('react-dom/server');

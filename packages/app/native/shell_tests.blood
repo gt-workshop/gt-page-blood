@@ -1,0 +1,122 @@
+namespace app.native
+
+/// An app that has started, with everything that was done since then.
+priv struct Started { shell: Shell, done: Vec<Act> = [], is_unsaved: bool = false, leaves: bool = false }
+priv fn start(stays: bool) -> Started {
+    let app = Started { shell: Shell { stays } }
+    app.hears(.Started)
+    app.done.clear()
+    app
+}
+/// Does as `main` would, with somebody who answers questions with `leaves`.
+fn Started.hears(mut app: Started, e: Event) {
+    for act in app.shell.on(e) {
+        app.done.push(act)
+        if act == .Ask { app.hears(.Asked { can_leave: !app.is_unsaved || app.leaves }) }
+    }
+}
+fn Started.did(mut app: Started, e: Event) -> Vec<Act> {
+    app.hears(e)
+    std.mem.take(mut app.done)
+}
+
+test "closing the window ends the app, but not on a Mac" {
+    let windows = start(false)
+    assert windows.did(.Closing { is_app: false }) == [.Ask, .Close, .End]
+    let mac = start(true)
+    assert mac.did(.Closing { is_app: false }) == [.Ask, .Close]
+    assert mac.did(.Chose(.New)) == []
+    assert mac.did(.Chose(.Show)) == [.Open { is_safe: false, zoom: 1.0 }]
+    assert mac.did(.Chose(.Show)) == [.Show]
+    assert mac.did(.Chose(.New)) == [.Tell(.New)]
+}
+
+test "the app ends from its menu and the Dock, with or without a window" {
+    let app = start(true)
+    assert app.did(.Closing { is_app: true }) == [.Ask, .Close, .End]
+    let closed = start(true)
+    let _ = closed.did(.Closing { is_app: false })
+    assert closed.did(.Chose(.Quit)) == [.End]
+}
+
+test "nothing is lost when somebody keeps editing" {
+    let app = start(true)
+    app.is_unsaved = true
+    for e in [Event.Closing { is_app: false }, .Closing { is_app: true }, .Chose(.Quit), .Chose(.Reload), .Chose(.ReloadSafely), .Reload] {
+        assert app.did(e) == [.Ask]
+    }
+    app.leaves = true
+    assert app.did(.Chose(.Quit)) == [.Ask, .Close, .End]
+}
+
+test "safe mode lasts until somebody wants their customizations back" {
+    let app = start(true)
+    assert app.did(.Chose(.ReloadSafely)) == [.Ask, .StartOver { is_safe: true }]
+    assert app.did(.Chose(.Reload)) == [.Ask, .StartOver { is_safe: true }]
+    assert app.did(.Chose(.ReloadFully)) == [.Ask, .StartOver { is_safe: false }]
+    assert app.did(.Reload) == [.Ask, .StartOver { is_safe: false }]
+}
+
+test "another window is only in safe mode when the app was started in it" {
+    let app = start(true)
+    let _ = app.did(.Chose(.ReloadSafely))
+    let _ = app.did(.Closing { is_app: false })
+    assert app.did(.Chose(.Show)) == [.Open { is_safe: false, zoom: 1.0 }]
+    let safe = Started { shell: Shell { stays: true, opens_safely: true } }
+    assert safe.did(.Started) == [.Open { is_safe: true, zoom: 1.0 }]
+    let _ = safe.did(.Chose(.ReloadFully))
+    let _ = safe.did(.Closing { is_app: false })
+    assert safe.did(.Chose(.Show)) == [.Open { is_safe: true, zoom: 1.0 }]
+}
+
+test "without a window the app ends, but stays in the Dock of a Mac" {
+    let windows = start(false)
+    assert windows.did(.Broken) == [.End]
+    let mac = start(true)
+    assert mac.did(.Broken) == []
+    assert mac.did(.Chose(.Show)) == [.Open { is_safe: false, zoom: 1.0 }]
+}
+
+test "the size changes in the steps of Electron" {
+    let app = start(true)
+    assert app.did(.Chose(.ZoomIn)) == [.Zoom(std.f64.sqrt(1.2))]
+    assert app.did(.Chose(.ZoomIn)) == [.Zoom(1.2)]
+    assert app.did(.Chose(.ActualSize)) == [.Zoom(1.0)]
+    for _ in 0..40 { let _ = app.did(.Chose(.ZoomOut)) }
+    let least = app.shell.zoom.factor()
+    assert least > 0.25 && least < 0.27
+    for _ in 0..40 { let _ = app.did(.Chose(.ZoomIn)) }
+    let most = app.shell.zoom.factor()
+    assert most > 4.5 && most < 5.0
+    let _ = app.did(.Closing { is_app: false })
+    assert app.did(.Chose(.Show)) == [.Open { is_safe: false, zoom: most }]
+}
+
+test "a new version waits until the window has closed" {
+    let app = start(true)
+    assert app.did(.Updating { is_installing: false }) == []
+    assert app.did(.Updating { is_installing: true }) == [.Ask, .Close, .Replace]
+    // Nobody can open a window in the meantime.
+    assert app.did(.Chose(.Show)) == []
+    assert app.did(.Chose(.LookForUpdates)) == []
+    assert app.did(.Replaced { is_done: true }) == [.End]
+}
+test "the updater hears that somebody keeps editing" {
+    let app = start(false)
+    app.is_unsaved = true
+    assert app.did(.Updating { is_installing: true }) == [.Ask, .Stay]
+    assert app.did(.Updating { is_installing: false }) == []
+    assert app.did(.Closing { is_app: false }) == [.Ask]
+}
+test "the window comes back when the new version can't be installed" {
+    let app = start(false)
+    assert app.did(.Updating { is_installing: true }) == [.Ask, .Close, .Replace]
+    assert app.did(.Replaced { is_done: false }) == [.Open { is_safe: false, zoom: 1.0 }]
+    assert app.did(.Closing { is_app: false }) == [.Ask, .Close, .End]
+}
+test "looking for updates needs a window" {
+    let app = start(true)
+    assert app.did(.Chose(.LookForUpdates)) == [.Show, .Tell(.LookForUpdates)]
+    let _ = app.did(.Closing { is_app: false })
+    assert app.did(.Chose(.LookForUpdates)) == [.Open { is_safe: false, zoom: 1.0 }, .Tell(.LookForUpdates)]
+}
