@@ -46,13 +46,27 @@ export function random(seed) {
 }
 
 let view;
-/** An element with what is in it, for each pair of a tag and a class. */
-function around(room, inside) {
-  const [[tag, name], ...rest] = inside;
-  const element = document.createElement(tag);
-  element.className = name;
-  room.append(element);
-  return rest.length ? around(element, rest) : element;
+/** The elements around a document, from the outermost, as the trial program has them too. */
+const AROUND = [
+  'workspace',
+  'body',
+  'real-page',
+  'page-workspace',
+  'editor-area',
+  'scroll-page',
+  'page-content',
+  'paper',
+  'writing-surface',
+];
+/** Puts elements with these classes into each other, and gives the innermost. */
+function around(classes) {
+  let inside = document.body;
+  for (const name of classes) {
+    const element = document.createElement('div');
+    element.className = name;
+    inside = inside.appendChild(element);
+  }
+  return inside;
 }
 
 /** A component as the app draws it, without controls. */
@@ -70,21 +84,11 @@ const component = (node) => {
 };
 
 /** Shows what a question asks for. Its positions are those of the original. */
-export async function show({ doc, sets = [], chosen, width, height, dark }) {
+export async function show({ doc, sets = [], chosen, dark }) {
   view?.destroy();
   document.body.textContent = '';
-  if (dark) document.documentElement.dataset.theme = 'dark';
-  else delete document.documentElement.dataset.theme;
-  const outer = around(document.body, [
-    ['div', 'page-workspace'],
-    ['main', 'editor-area'],
-    ['div', 'scroll-page'],
-    ['div', 'page-content'],
-    ['article', 'paper'],
-    ['div', 'writing-surface'],
-  ]);
-  const workspace = document.body.firstChild;
-  workspace.style.cssText = `width: ${width}px; height: ${height}px`;
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  const outer = around(AROUND);
   outer.setAttribute('data-match-selected', '');
   outer.style.setProperty('--empty-body', '"Start writing"');
   const node = schema.nodeFromJSON(doc);
@@ -109,7 +113,14 @@ export async function show({ doc, sets = [], chosen, width, height, dark }) {
   return places();
 }
 
-const plain = ({ x, y, width, height }) => [x, y, width, height];
+/** The corner of the document, from which everything is counted. */
+let corner = { x: 0, y: 0 };
+const plain = ({ x, y, width, height }) => [
+  x - corner.x,
+  y - corner.y,
+  width,
+  height,
+];
 /** What is in the lines of a document: texts, pictures and ends of lines, each with its rectangles. */
 function* inLines() {
   const walk = document.createTreeWalker(
@@ -131,7 +142,8 @@ function* inLines() {
 
 /** Where all blocks are and every line of each text, from the corner of the window. */
 export function places() {
-  const area = view.dom.getBoundingClientRect();
+  const area = view.dom.parentNode.getBoundingClientRect();
+  corner = area;
   const blocks = [];
   view.state.doc.descendants((node, pos) => {
     if (!node.isBlock) return false;
