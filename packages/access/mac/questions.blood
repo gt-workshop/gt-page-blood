@@ -1,0 +1,118 @@
+/// Questions that come with something that a Mac wants to know more about, such as a place in a text.
+namespace access.mac
+
+/// What everything in the window can be asked.
+priv const FOR_EVERYTHING: [str; 30] = [
+    "AXAttributedStringForTextMarkerRange", "AXBoundsForRange", "AXBoundsForTextMarkerRange", "AXIndexForChildUIElement"
+    "AXLeftLineTextMarkerRangeForTextMarker", "AXLeftWordTextMarkerRangeForTextMarker", "AXLengthForTextMarkerRange"
+    "AXLineForTextMarker", "AXLineTextMarkerRangeForTextMarker", "AXNextLineEndTextMarkerForTextMarker"
+    "AXNextParagraphEndTextMarkerForTextMarker", "AXNextTextMarkerForTextMarker", "AXNextWordEndTextMarkerForTextMarker"
+    "AXParagraphTextMarkerRangeForTextMarker", "AXPreviousLineStartTextMarkerForTextMarker"
+    "AXPreviousParagraphStartTextMarkerForTextMarker", "AXPreviousTextMarkerForTextMarker"
+    "AXPreviousWordStartTextMarkerForTextMarker", "AXRightLineTextMarkerRangeForTextMarker"
+    "AXRightWordTextMarkerRangeForTextMarker", "AXSentenceTextMarkerRangeForTextMarker", "AXStringForRange"
+    "AXStringForTextMarkerRange", "AXStyleTextMarkerRangeForTextMarker", "AXTextMarkerRangeForLine"
+    "AXTextMarkerRangeForUIElement", "AXTextMarkerRangeForUnorderedTextMarkers", "AXUIElementCountForSearchPredicate"
+    "AXUIElementForTextMarker", "AXUIElementsForSearchPredicate"
+]
+/// What Chrome names too, but never answers.
+priv const UNANSWERED: [str; 7] = [
+    "AXAttributedStringForTextMarkerRangeWithOptions", "AXEndTextMarkerForBounds", "AXNextSentenceEndTextMarkerForTextMarker"
+    "AXPreviousSentenceStartTextMarkerForTextMarker", "AXSelectTextWithCriteria", "AXStartTextMarkerForBounds"
+    "AXTextMarkerForPosition"
+]
+
+/// The names of the questions that something can be asked.
+pub fn Window.questions(w: Window, of: Item) -> Vec<str> {
+    let out: Vec<str> = [name.clone() for name in FOR_EVERYTHING]
+    for name in UNANSWERED { out.push(name.clone()) }
+    match of {
+        .Page => out.append_cloned(["AXIndexForTextMarker", "AXTextMarkerForIndex", "AXTextMarkerIsValid"])
+        .Thing(at) => {
+            if w.is_table(at) { out.push("AXCellForColumnAndRow") }
+            if w.is_editable(at) {
+                out.append_cloned(["AXAttributedStringForRange", "AXLineForIndex", "AXRTFForRange", "AXRangeForIndex"])
+                out.append_cloned(["AXRangeForLine", "AXRangeForPosition", "AXStyleRangeForIndex"])
+            }
+        }
+        _ => ()
+    }
+    out
+}
+
+/// The answer to such a question. What came with it is in `numbers` and `words`: three numbers for each marker, one for a thing
+/// or a number, two for a range, and JSON for a search.
+pub fn Window.answer_about(w: Window, of: Item, name: str, numbers: [f64], words: str) -> Value {
+    match name {
+        "AXUIElementCountForSearchPredicate" => .Number(w.search(of, words).len().to_f64())
+        "AXUIElementsForSearchPredicate" => .Items(w.search(of, words))
+        "AXIndexForChildUIElement" => if numbers.is_empty() { .Nothing } else { w.place_among(of, item_of(numbers[0].to_u64())) }
+        "AXCellForColumnAndRow" if numbers.len() == 2 => {
+            if w.cell_at(thing_of(of), numbers[0].to_u32(), numbers[1].to_u32()) is .Some(cell) { .Item(cell) } else { .Nothing }
+        }
+        "AXTextMarkerRangeForUIElement" => {
+            let item = if numbers.is_empty() { return .Nothing } else { item_of(numbers[0].to_u64()) }
+            if w.has(item) { .Markers(w.range_of(item)) } else { .Nothing }
+        }
+        "AXTextMarkerForIndex" => {
+            if numbers.is_empty() || numbers[0] < 0.0 { return .Nothing }
+            .Marker(w.texts().spot_after(view.NOWHERE, numbers[0].to_u64()))
+        }
+        "AXTextMarkerRangeForLine" => if numbers.is_empty() { .Nothing } else { w.line_in(of, numbers[0]) }
+        // Chrome has it the wrong way round.
+        "AXTextMarkerIsValid" => .Flag(w.spot(numbers) is .None)
+        _ if name.ends_with("ForRange") || name.ends_with("ForIndex") || name == "AXRangeForLine" => w.field_answer(of, name, numbers)
+        _ if numbers.len() == 6 => if w.range(numbers) is .Some(r) { w.range_answer(name, r) } else { .Nothing }
+        _ => if w.spot(numbers) is .Some(s) { w.spot_answer(of, name, s) } else { .Nothing }
+    }
+}
+
+/// Which child of something another thing is.
+priv fn Window.place_among(w: Window, of: Item, child: Item) -> Value {
+    let .Thing(at) = child else { return .Nothing }
+    if w.has(child) && w.around(child) is .Some(up) && up == of { .Number(w.register.entry(at).place.to_f64()) } else { .Nothing }
+}
+
+priv fn Window.range_answer(w: Window, name: str, r: access.texts.Range) -> Value {
+    let t = w.texts()
+    match name {
+        "AXStringForTextMarkerRange" => .Words(t.text(r))
+        "AXLengthForTextMarkerRange" => .Number(chars.units(t.text(r)).to_f64())
+        "AXAttributedStringForTextMarkerRange" => {
+            let all = w.styled(r)
+            if all.is_empty() { .Nothing } else { .Styled(move all) }
+        }
+        "AXBoundsForTextMarkerRange" => .Place(w.place_of(r))
+        "AXTextMarkerRangeForUnorderedTextMarkers" => {
+            .Markers(if t.order(r.from, r.to) is .Greater { access.texts.Range { from: r.to, to: r.from } } else { r })
+        }
+        _ => .Nothing
+    }
+}
+
+priv fn Window.spot_answer(w: Window, of: Item, name: str, s: access.texts.Spot) -> Value {
+    let t = w.texts()
+    match name {
+        "AXUIElementForTextMarker" => .Item(item_at(s.thing))
+        "AXIndexForTextMarker" => .Number(t.units_before(s).to_f64())
+        "AXLineForTextMarker" => .Number(count_before(w.line_starts(of), t.units_before(s)).to_f64())
+        "AXNextTextMarkerForTextMarker" => marker(t.next_letter(s))
+        "AXPreviousTextMarkerForTextMarker" => marker(t.previous_letter(s))
+        "AXNextWordEndTextMarkerForTextMarker" => marker(t.next_end(s, .Word))
+        "AXPreviousWordStartTextMarkerForTextMarker" => marker(t.previous_start(s, .Word))
+        "AXNextLineEndTextMarkerForTextMarker" => marker(t.next_end(s, .Line))
+        "AXPreviousLineStartTextMarkerForTextMarker" => marker(t.previous_start(s, .Line))
+        "AXNextParagraphEndTextMarkerForTextMarker" => marker(t.next_end(s, .Paragraph))
+        "AXPreviousParagraphStartTextMarkerForTextMarker" => marker(t.previous_start(s, .Paragraph))
+        "AXLeftWordTextMarkerRangeForTextMarker" => .Markers(t.left(s, .Word))
+        "AXRightWordTextMarkerRangeForTextMarker" => .Markers(t.right(s, .Word))
+        "AXLineTextMarkerRangeForTextMarker" => .Markers(t.line(s))
+        "AXLeftLineTextMarkerRangeForTextMarker" => .Markers(t.left(s, .Line))
+        "AXRightLineTextMarkerRangeForTextMarker" => .Markers(t.right(s, .Line))
+        "AXSentenceTextMarkerRangeForTextMarker" => .Markers(t.around(s, .Sentence))
+        "AXParagraphTextMarkerRangeForTextMarker" => .Markers(t.around(s, .Paragraph))
+        "AXStyleTextMarkerRangeForTextMarker" => .Markers(t.styled_alike(s))
+        _ => .Nothing
+    }
+}
+priv fn marker(s: Option<access.texts.Spot>) -> Value { if s is .Some(found) { .Marker(found) } else { .Nothing } }

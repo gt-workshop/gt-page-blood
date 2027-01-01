@@ -1,0 +1,48 @@
+/// The view in a window that nobody sees, with a page around it that changes.
+namespace doc.native
+
+priv struct PageAround { pool: doc.Pool, shown: Shown, rows: u32 = 1, view: View }
+@derive(Copy)
+priv enum AroundMsg { Grow, GrowAgain }
+
+priv fn draw_around(p: PageAround, mut v: view.View<AroundMsg>) {
+    for i in 0..p.rows { v.div("") { mut v => v.text("row $i") } }
+    v.div("") { mut v =>
+        v.name("document")
+        v.foreign()
+    }
+}
+priv fn on_around(mut p: PageAround, move msg: AroundMsg, mut out: view.Commands<AroundMsg, str>) {
+    p.rows += 40
+    if msg is .Grow { out.next(.GrowAgain) }
+}
+priv fn answer_around(move ask: view.native.Ask<str>, mut p: PageAround, mut screen: view.native.Screen) -> view.native.Answer<str> needs { lines.Measure, std.sys.Fs } {
+    match move ask {
+        .Changed => {
+            p.view.show(p.pool, p.shown, [], screen.now)
+            p.view.fit_again(p.pool, mut screen)
+        }
+        .Height { place, width } => return .Height(p.view.fit(p.pool, mut screen, place, width))
+        .Paint(place) => p.view.paint(p.pool, mut screen, place)
+        .Work(job) => return .Back(move job)
+        .Awake | .Drawing | .Find { .. } | .Hear { .. } => ()
+    }
+    .Done
+}
+
+test "the document keeps its place when the page around it changes twice before anybody sees it" {
+    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+        let sheet = styles.read([styles.File { name: "a.css", text: "body { margin: 0; font-size: 16px; line-height: 20px }" }])?
+        let opened = paint.native.open(paint.native.Opening { title: "Trial", width: 400.0, height: 300.0, fonts: [], folder: "", is_hidden: true })
+        let .Some(window) = move opened else { return std.test.skip("There are no windows here") }
+        let w = writer("a", "1")
+        let page = PageAround { view: View.new("document", w.pool, w.shown(), [], []), shown: w.shown(), pool: move w.pool }
+        let app = view.native.App<PageAround, AroundMsg, str> { draw: draw_around, on: on_around }
+        let program = view.native.Program.new(app, move page, move window, move sheet, ["Even"])
+        let _ = program.step(0.0) { move ask, mut desk, mut screen => answer_around(move ask, mut desk.state, mut screen) }
+        assert program.desk.state.view.y == 20.0
+        program.send(.Grow)
+        let _ = program.step(0.0) { move ask, mut desk, mut screen => answer_around(move ask, mut desk.state, mut screen) }
+        assert program.desk.state.view.y == 1620.0
+    }
+}

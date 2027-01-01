@@ -1,0 +1,189 @@
+/// The texts of a window in their lines, so that somebody can ask what is in a line and where a word is.
+namespace access.live
+
+/// Some text as it is laid out. Several things can have a part of it.
+pub struct Sheet {
+    pub lines: lines.Layout
+    /// The box that it is in, where that stands in a line of another sheet like a letter.
+    pub inside: Part = .{}
+}
+
+/// Where a sheet begins in the window, and how much larger it is than it was laid out.
+@derive(Copy, Eq, Show)
+pub struct Corner { pub x: f64 = 0.0, pub y: f64 = 0.0, pub by: f64 = 1.0 }
+
+/// A part of a sheet, as offsets into its text. There is none where nobody knows how something is laid out.
+@derive(Copy, Eq, Show)
+pub struct Part { pub sheet: u32 = view.NOWHERE, pub from: u64 = 0, pub to: u64 = 0 }
+
+/// How the letters of a text look, as far as screen readers want to know.
+@derive(Copy, Eq, Show)
+pub struct Letters {
+    pub size: f64
+    pub is_bold: bool = false
+    pub is_italic: bool = false
+    pub is_underlined: bool = false
+    pub is_struck: bool = false
+    pub color: Color
+    /// What is behind them, if they are marked with a color.
+    pub back: Option<Color> = .None
+}
+/// A color in sRGB, each part from 0 to 255.
+@derive(Copy, Eq, Show)
+pub struct Color { pub r: u8, pub g: u8, pub b: u8, pub a: u8 }
+
+/// All sheets of a window. What follows is there for each node of its tree, as far as it is a text or stands between texts.
+pub struct Written {
+    pub sheets: Vec<Sheet> = []
+    pub parts: Vec<Part> = []
+    pub letters: Vec<Option<Letters>> = []
+}
+
+/// What is selected in a thing, as offsets into what it says. Nothing is between the two where only the cursor is.
+@derive(Copy, Eq, Show)
+pub struct Selection {
+    pub thing: u32 = view.NOWHERE
+    /// Where somebody has begun, and the end that moves.
+    pub anchor: u64 = 0
+    pub head: u64 = 0
+    /// Whether the cursor is at the end of a line that goes on in the next one.
+    pub is_before: bool = false
+}
+
+/// A part of a text that stands together: in one line and written in one direction. A tab is one of its own, and so is the
+/// end of a line. These are offsets into what the thing says.
+@derive(Copy, Eq, Show)
+pub struct Stretch {
+    pub from: u64 = 0
+    pub to: u64 = 0
+    /// Whether something else stands before it or after it in the same line.
+    pub has_before: bool = false
+    pub has_after: bool = false
+}
+
+/// From a place in what a thing says on, so many bytes more were written, because several spaces are seen as one.
+@derive(Copy, Eq, Show)
+priv struct Skip { at: u64, more: u64 }
+
+/// Takes over how the texts are laid out that the window shows now.
+pub fn Register.write(mut r: Register, move w: Written) {
+    for at in 0..r.entries.len() {
+        let node = r.entries[at].node
+        if node == view.NOWHERE { continue }
+        r.entries[at].part = w.parts[node.to_u64()]
+        r.entries[at].letters = w.letters[node.to_u64()]
+    }
+    r.sheets = w.sheets
+}
+/// Notes what is selected in a node of the tree that the window showed last, which is [[view.NOWHERE]] when nothing is.
+pub fn Register.select(mut r: Register, node: u32, s: Selection) {
+    r.selection = Selection { thing: r.number_of(node), ..s }
+}
+
+/// Where a thing says less than what was written.
+fn skips_of(written: str, said: str) -> Vec<Skip> {
+    let out: Vec<Skip> = []
+    if written.len() == said.len() { return out }
+    let (i, at, more) = (0u64, 0u64, 0u64)
+    while i < written.len() {
+        let end = chars.skip(written, i, is_space)
+        if end == i {
+            end = chars.skip(written, i, { c => !is_space(c) && c != chars.END })
+            at += end - i
+            i = end
+            continue
+        }
+        let stays: u64 = if at < said.len() && is_space(chars.at(said, at)) { 1 } else { 0 }
+        at += stays
+        if end - i > stays {
+            more += end - i - stays
+            out.push(Skip { at, more })
+        }
+        i = end
+    }
+    out
+}
+priv fn is_space(c: u32) -> bool { c == ' ' || c == '\n' || c == '\t' || c == '\r' || c == 12 }
+
+/// Where in the sheet a place in what the thing says is.
+fn Entry.written(e: Entry, at: u64) -> u64 {
+    let more: u64 = 0
+    for skip in e.skips { if skip.at <= at { more = skip.more } }
+    std.num.min(e.part.from + at + more, e.part.to)
+}
+/// The other way round.
+priv fn Entry.said(e: Entry, written: u64) -> u64 {
+    let at = std.num.max(written, e.part.from) - e.part.from
+    let more: u64 = 0
+    for skip in e.skips {
+        if at < skip.at + skip.more { return std.num.min(at - more, skip.at) }
+        more = skip.more
+    }
+    at - more
+}
+
+/// The stretch that a place in a text of `size` bytes is in. Where one ends and the next one begins, `is_before` means the one
+/// that ends. Without lines it is all of the text.
+pub fn Register.stretch(r: Register, thing: u32, size: u64, at: u64, is_before: bool) -> Stretch {
+    let e = r.entries[thing.to_u64()]
+    if e.part.sheet == view.NOWHERE { return Stretch { to: size } }
+    let l: view lines.Layout = r.sheets[e.part.sheet.to_u64()].lines
+    let n = line_of(l, e.written(at), is_before && at > 0)
+    let all = e.stretches(l, n)
+    // Only spaces that nobody sees can be in the line where a text begins or ends.
+    while all.is_empty() && n + 1 < l.lines.len() && l.lines[n + 1].from < e.part.to { n += 1; all = e.stretches(l, n) }
+    while all.is_empty() && n > 0 && l.lines[n].from > e.part.from { n -= 1; all = e.stretches(l, n) }
+    if all.is_empty() { return Stretch { to: size } }
+    let i: u64 = 0
+    while i + 1 < all.len() && (all[i].to < at || all[i].to == at && !is_before) { i += 1 }
+    let found = all[i]
+    found.has_before = i > 0 || found.from == 0 && r.stands_beside(e.part, n, false)
+    found.has_after = i + 1 < all.len() || found.to == size && r.stands_beside(e.part, n, true)
+    found
+}
+
+/// What a text has in a line.
+priv fn Entry.stretches(e: Entry, l: lines.Layout, line: u64) -> Vec<Stretch> {
+    let all = [Stretch { from: e.said(run.from), to: e.said(run.to) } for run in runs_in(l, line, e.part)]
+    [one for one in all if one.from < one.to]
+}
+
+/// The line of a place in a sheet.
+fn line_of(l: lines.Layout, at: u64, is_before: bool) -> u64 {
+    let (low, high) = (0u64, l.lines.len())
+    while low + 1 < high {
+        let middle = (low + high) / 2
+        let from = l.lines[middle].from
+        if from < at || from == at && !is_before { low = middle } else { high = middle }
+    }
+    low
+}
+
+/// Whether something stands in the same line as a part of a sheet, before it or after it. What is in a box stands beside what
+/// that box stands beside. Chrome asks for no more than that, even where there are more lines in the box.
+priv fn Register.stands_beside(r: Register, part: Part, line: u64, is_after: bool) -> bool {
+    let sheet: view Sheet = r.sheets[part.sheet.to_u64()]
+    if sheet.has_beside(part, line, is_after) { return true }
+    let up = sheet.inside
+    while up.sheet != view.NOWHERE {
+        let around: view Sheet = r.sheets[up.sheet.to_u64()]
+        if around.has_beside(up, line_of(around.lines, up.from, false), is_after) { return true }
+        up = around.inside
+    }
+    false
+}
+priv fn Sheet.has_beside(s: Sheet, part: Part, line: u64, is_after: bool) -> bool {
+    s.lines.pieces_of(s.lines.lines[line]).any({ p =>
+        !(p.kind is .Hyphen | .Dots) && (if is_after { p.from >= part.to } else { p.to <= part.from })
+    })
+}
+
+/// The same for something without a text, which stands in a line itself. There's nothing beside all of the window.
+pub fn Register.box_stretch(r: Register, thing: u32) -> Stretch {
+    if thing == view.NOWHERE { return .{} }
+    let part = r.entries[thing.to_u64()].part
+    if part.sheet == view.NOWHERE { return .{} }
+    let sheet: view Sheet = r.sheets[part.sheet.to_u64()]
+    let n = line_of(sheet.lines, part.from, false)
+    Stretch { has_before: sheet.has_beside(part, n, false), has_after: sheet.has_beside(part, n, true) }
+}

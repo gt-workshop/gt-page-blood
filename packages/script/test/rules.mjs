@@ -7,10 +7,12 @@ const run = await createRuleEngine();
 const names = new Map(
   Object.entries(ruleErrors).map(([name, text]) => [text, name])
 );
+/** A machine at GitHub computes a few times slower, so this clock is slower there too, for both engines. */
+const SLOWER = process.env.CI ? 4 : 1;
 /** Milliseconds */
-const computed = () => {
+export const computed = () => {
   const { user, system } = process.threadCpuUsage();
-  return (user + system) / 1000;
+  return (user + system) / 1000 / SLOWER;
 };
 
 /** What a rule marks in a text, or why it can't: `Syntax`, `Failed`, `Range`, `Limit` or `Input`. */

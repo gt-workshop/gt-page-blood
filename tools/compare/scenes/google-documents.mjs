@@ -513,6 +513,26 @@ export const scenes = [
     },
   },
   ...Object.entries({
+    'its text is dragged': rivers,
+    'its text may not be dragged, as it may not be copied': {
+      ...rivers,
+      can: { ...rivers.can, copy: false },
+    },
+  }).map(([name, document]) => ({
+    name,
+    stored,
+    google: { files: [document] },
+    address,
+    async play(person) {
+      await connect(person);
+      await person.select(' high');
+      await person.drag({ text: 'high' }, { text: 'stayed', side: 'end' });
+      await person.capture('let go');
+      await person.wait(5000);
+      await person.capture('later');
+    },
+  })),
+  ...Object.entries({
     'what is around it is copied': everything,
     'what is around it may not be copied either': {
       ...everything,

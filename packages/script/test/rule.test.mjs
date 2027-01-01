@@ -20,6 +20,16 @@ const many = (count, then = '') => `function* detect() {
   ${then}
 }`;
 
+/** A rule that runs code, and marks as much as the code finds: another text, or error, is nearly always another length. */
+const telling = (code) => [
+  `const detect = () => {
+    const found = [];
+    try { ${code} } catch (error) { found.push(error) }
+    return [{ start: 0, end: 1 + [...found.join()].reduce((sum, c) => (sum * 31 + c.charCodeAt(0)) % 997, 7) }];
+  }`,
+  'a'.repeat(1000),
+];
+
 /** Rules by what they are about, each with a text. */
 const rules = {
   'passages from generators, lists and other things': [
@@ -115,6 +125,64 @@ const rules = {
     'const detect = (t) => { new Function("return 1 +"); return [] }',
     'const detect = (t) => { const f = eval("() => late"); const late = 4; return [{ start: 0, end: f() }] }',
   ].map((source) => [source, 'a longer passage']),
+  'whole numbers of any size': [
+    ...['64, -1n', '31, -1n', '200, -5n', '65, -(2n ** 64n)', '0, -5n'].map(
+      (args) => `BigInt.asUintN(${args})`
+    ),
+    '(2n ** 64n - 1n) ** 2n % 1000000007n',
+    '-5n >> 1n',
+    '5n << -(1n << 70n)',
+    '-5n >> (1n << 70n)',
+    '(-1n) ** ((1n << 1000000n) + 1n)',
+    '5n / 0n',
+    '2n ** -1n',
+    ...[1048574, 1048575, 1048576].flatMap((bits) => [
+      `(1n << ${bits}n) > 0n`,
+      `(-1n << ${bits}n) < 0n`,
+      `2n ** ${bits}n > 0n`,
+      `(-2n) ** ${bits}n > 0n`,
+    ]),
+    '(1n << 1048574n) + (1n << 1048574n) > 0n',
+    '-((1n << 1048574n) + (1n << 1048574n)) < 0n',
+    '(1n << 524287n) * (1n << 524287n) > 0n',
+    '(1n << 1048500n) % 3n',
+    '(1n << 1048574n) % 3n',
+    '3n ** (1n << 40n)',
+    ...[262143, 262144].map(
+      (count) => `BigInt("0x" + "f".repeat(${count})) > 0n`
+    ),
+    'BigInt("9".repeat(310689))',
+    'BigInt("9".repeat(1000000))',
+    'BigInt("9".repeat(1000000) + "x")',
+  ].map((code) => telling(`found.push(${code})`)),
+  'loops over the keys of objects that change': [
+    'for (const k in o) { found.push(k); delete o.c }',
+    'for (const k in o) { found.push(k); o.z = 1 }',
+    'for (const k in o) { found.push(k); delete o[k]; o[k] = 2 }',
+    'for (const k in Object.create(o, { b: { value: 1 }, n: { value: 1, enumerable: true } })) found.push(k)',
+    'for (const k in Object.assign(Object.create({ x: 1, a: 2 }), o)) found.push(k)',
+    'o[2] = 1; o[1] = 1; o.a = 3; delete o.b; o.b = 1; found.push(...Object.keys(o))',
+    'for (let i = 0; i < 100; i++) o["k" + i] = i; for (const k in o) if (o[k] % 3) delete o[k]; found.push(...Object.keys(o))',
+    'const read = (v) => v.b; read(o); delete o.b; o.b = 7; found.push(read(o)); delete o.b; found.push(read(o))',
+    `for (let i = 0; i < 80; i++) o["k" + i] = i;
+     const read = (v) => v.k70; read(o); delete o.k3; found.push(read(o)); delete o.k70; found.push(read(o));
+     o.k70 = 1; found.push(read(o), Object.keys(o).at(-1))`,
+    'for (const k in "abc") found.push(k); for (const k in [1, , 3]) found.push(k)',
+    'for (const k in new Proxy(o, { ownKeys: () => ["b", "q", "a"] })) found.push(k)',
+  ].map((code) => telling(`const o = { a: 1, b: 2, c: 3 }; ${code}`)),
+  'objects that are closed': [
+    'o.a = 2; o.b = 2; found.push(o.a, o.b)',
+    'found.push(Reflect.set(o, "a", 2), Reflect.set(o, "b", 2), o.a, o.b)',
+    'found.push(Reflect.set({ a: 1 }, "a", 2, o), Reflect.set({}, "a", 2, o), Reflect.set({}, "b", 2, o), o.a)',
+    'found.push(Reflect.set([7], 0, 2, Object.preventExtensions([1, 2])), Reflect.set(o, "b", 2, {}))',
+    'found.push(Reflect.set([7], 0, 2, Object.preventExtensions(new Uint8Array(2))))',
+    'found.push(Reflect.set({ a: 1 }, "a", 2, new Proxy(o, {})), o.a)',
+    'class A { a = 1; set() { super.a = 2 } } const a = new A(); a.set(); found.push(a.a); Object.seal(a).set()',
+    'found.push(Object.isFrozen(Object.freeze(o)), Object.isSealed(o)); o.a = 2',
+    'found.push(delete o.a); o.a = 1',
+  ].map((code) =>
+    telling(`const o = Object.preventExtensions({ a: 1 }); ${code}`)
+  ),
   'nothing but the text': [
     ...['first document', 'second document'].map((text) => [
       `function detect(text) {
