@@ -73,7 +73,7 @@ export const FONTS = {
 /** Installers from this machine are only for someone who builds them, never for the website. */
 const built = process.env.VERCEL
   ? undefined
-  : join(root, 'apps/desktop/dist/downloads');
+  : join(root, 'apps/native/dist/downloads');
 
 /** What the settings say about this build. The checks are those that the original has installed. */
 function versions() {
