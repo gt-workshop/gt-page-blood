@@ -217,6 +217,8 @@ static bool read_board(const char *name, const struct format *const *formats, in
     struct bytes offered = ask(board, asking.names[TARGETS]);
     for (int i = 0; i < count && asking.c; i++) out[i] = ask_for(board, offered, formats[i]);
     free(offered.data);
+    // Somebody who doesn't answer isn't the same as an empty clipboard.
+    is_there = asking.c;
   }
   pthread_mutex_unlock(&asks);
   return is_there;
@@ -259,7 +261,10 @@ static void send_part(uint32_t window, uint32_t property) {
   size_t rest = p->all->size - p->sent, size = rest < PART ? rest : PART;
   write_property(window, property, p->type, 8, p->all->data + p->sent, size);
   p->sent += size;
-  if (!size) free_parcel(at);
+  if (size) return;
+  free_parcel(at);
+  for (p = parcels; p; p = p->next) if (p->asker == window) return;
+  listen_to(window, 0);
 }
 // Forgets what goes to a window that is gone, or to one of its properties when that is asked for something else.
 static void drop_parcels(uint32_t window, uint32_t property) {
@@ -321,9 +326,12 @@ static void take_boards(uint32_t time) {
   for (struct board *b = boards; b; b = b->next) {
     if (!b->next_one) continue;
     xcb_set_selection_owner(giving.c, giving.window, b->name, time);
-    if (owner_of(giving.c, b->name) != giving.window) continue;
-    if (b->now) gt_copied_free(b->now);
-    *b = (struct board){ b->name, time, b->next_one, NULL, b->next };
+    // Another program may have copied something a moment later, and that counts.
+    bool is_ours = owner_of(giving.c, b->name) == giving.window;
+    struct copied *old = is_ours ? b->now : b->next_one;
+    if (is_ours) *b = (struct board){ b->name, time, b->next_one, NULL, b->next };
+    b->next_one = NULL;
+    if (old) gt_copied_free(old);
   }
   pthread_cond_broadcast(&is_taken);
 }
@@ -372,6 +380,7 @@ static struct board *add_board(uint32_t name) {
 static bool write_board(const char *name, struct copied *what) {
   pthread_mutex_lock(&gives);
   struct board *b = start_giving() ? add_board(board_of(&giving, name)) : NULL;
+  bool is_there = false;
   if (b) {
     for (int i = 0; i < what->count; i++) {
       int count = 0;
@@ -387,10 +396,11 @@ static bool write_board(const char *name, struct copied *what) {
     clock_gettime(CLOCK_REALTIME, &until);
     until.tv_sec += PATIENCE / 1000;
     while (b->next_one == what && pthread_cond_timedwait(&is_taken, &gives, &until) == 0) {}
-    if (b->next_one == what) b = (struct board *)(b->next_one = NULL);
+    is_there = b->next_one != what;
+    if (!is_there) b->next_one = NULL;
   }
   pthread_mutex_unlock(&gives);
-  return b;
+  return is_there;
 }
 
 // Before the program ends, the desktop may have another one that keeps what was copied here. It asks for that meanwhile.
