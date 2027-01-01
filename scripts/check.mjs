@@ -100,9 +100,12 @@ for (const name of wanted) {
   if (!names) skipped.push(name);
   if (!names || failed) continue;
   const started = performance.now();
-  for (const [program, ...args] of PARTS[name].run(names)) {
-    console.log(`\n${styleText('bold', name)} ${program} ${args.join(' ')}`);
-    const run = spawnSync(program, args, { cwd: root, stdio: 'inherit' });
+  for (const words of PARTS[name].run(names)) {
+    const command = words.join(' ');
+    console.log(`\n${styleText('bold', name)} ${command}`);
+    // On Windows only the shell finds `pnpm`. None of our names means anything to it.
+    const options = { cwd: root, stdio: 'inherit', shell: true };
+    const run = spawnSync(command, options);
     if (run.status === 0) continue;
     failed = name;
     break;
