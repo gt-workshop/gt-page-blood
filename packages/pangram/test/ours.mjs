@@ -13,8 +13,9 @@ export class Ours {
   opened = [];
   pages = [];
   timers = new Map();
-  /** What the app knows until it ends. */
+  /** What the app knows until it ends, and whether work on the account is under way. */
   #earlier;
+  #isAtWork = false;
   /** `services` are the network, the clock and chance, and `blood` has `start`, `on`, `perform` and what the screens show. */
   static async make(blood, folder, keychain, services) {
     const ours = new this();
@@ -51,6 +52,8 @@ export class Ours {
       memory: {
         earlier: () => ours.#earlier,
         keep: (now) => void (ours.#earlier = now),
+        takeAccount: () => !ours.#isAtWork && (ours.#isAtWork = true),
+        leaveAccount: () => void (ours.#isAtWork = false),
       },
       browser: { open: (url) => void ours.opened.push(url) },
       visits: {

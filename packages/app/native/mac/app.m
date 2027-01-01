@@ -203,6 +203,8 @@ void gt_app_front(uint64_t number) {
     [window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
 }
+// Nobody does while it is in the Dock, hidden, on another desktop or behind other windows.
+bool gt_app_is_seen(uint64_t number) { return (window_of(number).occlusionState & NSWindowOcclusionStateVisible) != 0; }
 // Only a Mac's own menus do these.
 void gt_app_minimize(uint64_t number) { [window_of(number) miniaturize:nil]; }
 void gt_app_maximize(uint64_t number) { [window_of(number) zoom:nil]; }

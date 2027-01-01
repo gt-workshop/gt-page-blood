@@ -77,6 +77,52 @@ test('a guide loads its fonts and the logo, and the rest when someone is about t
   assert.equal(files.length, new Set(files).size, files.join(', '));
 });
 
+/** Lets the search come late, as over a slow connection. */
+const slowSearch = (page: Page) =>
+  page.route(/\/assets\/(?:search|page)-/, async (route) => {
+    await new Promise((done) => setTimeout(done, 400));
+    await route.continue();
+  });
+
+test('what someone types while the search is loading goes into it', async () => {
+  const { page } = await open('/page/writing');
+  await slowSearch(page);
+  await page.keyboard.press('ControlOrMeta+k');
+  await page.keyboard.type('drafy');
+  await page.keyboard.press('Backspace');
+  await page.keyboard.type('t');
+  const field = page.getByRole('combobox');
+  await field.waitFor();
+  await page.keyboard.type('s');
+  assert.equal(await field.inputValue(), 'drafts');
+  await page.keyboard.press('Enter');
+  await heading(page, 'Managing drafts');
+
+  const { page: other } = await open('/page/writing');
+  await slowSearch(other);
+  await other.keyboard.press('ControlOrMeta+k');
+  await other.keyboard.type('drafts');
+  await other.keyboard.press('Enter');
+  await heading(other, 'Managing drafts');
+});
+
+test('the search stays closed for someone who has changed their mind', async () => {
+  const { page } = await open('/page/writing');
+  await slowSearch(page);
+  await page.click(SEARCH);
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(700);
+  assert.equal(await page.locator('dialog').count(), 0);
+
+  const { page: other } = await open('/page/writing');
+  await slowSearch(other);
+  await other.click(SEARCH);
+  await other.click(DRAFTS);
+  await heading(other, 'Managing drafts');
+  await other.waitForTimeout(700);
+  assert.equal(await other.locator('dialog').count(), 0);
+});
+
 test('after a change to the website, a link loads the whole page', async () => {
   const { page } = await open('/page');
   await page.route('**/page/documents', async (route) => {

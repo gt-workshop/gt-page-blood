@@ -14,7 +14,7 @@ const RELOAD = `<script>new EventSource('/_/changes').onmessage = () => location
 /** `quick` leaves the scripts readable, for development. */
 export async function build(name: string, quick: boolean, folder = name) {
   const { site } = (await import(`../${name}/site.ts`)) as { site: Site };
-  compile(site.blood);
+  await compile(site.blood);
   const output = new Output(folder);
   const files = await site.files();
   const names = new Map<string, string>();
@@ -49,6 +49,7 @@ export async function build(name: string, quick: boolean, folder = name) {
   const served: Files = {
     file,
     font: (address) => fonts.first(address),
+    letters: (font, text) => fonts.only(font, text),
     text: (address, content) => output.file(address, content),
     keep(name, content) {
       const address = hashed(name, content);

@@ -8,6 +8,8 @@ tools/bloodjs/bloodjs --test                                    # the backend's 
 node --test 'tools/bloodjs/test/*.test.mjs'                     # programs built both ways and run
 ```
 
+You build a function, or a namespace with all that is `pub` in it and below it. A package with a name below it is only a part of that when it is one of its dependencies: `build npm` has `npm.core` in it, and `build doc` doesn't have `doc.native`.
+
 It is the official compiler at a pinned commit with one more backend laid over it:
 
 - `js/` is the backend, the namespace `blood.js`. It lowers checked Blood to JavaScript syntax trees, tidies them (`tidy.blood`, `shorten.blood`) and prints one ES module per namespace with its declarations (`types.blood`). `runtime.blood` and `fast.blood` hold the small runtime it writes beside them. A new function there needs a line in `acts.blood`, which says whether a call may go when nobody uses its value.

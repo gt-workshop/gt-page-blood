@@ -16,12 +16,12 @@ import { copyPackages, workspaceOf } from './packages.mjs';
 
 // Stands between two texts, and is never in one, because it isn't a character.
 const BETWEEN = '\u{10ffff}';
-const main = `namespace demo
+const mainOf = (ask) => `namespace demo
 pub fn main() -> () needs { std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
     let questions = std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()?
     let out = std.bytes.Bytes.new()
     for question in questions.split("\\u{10ffff}") {
-        out.push_str(answer(question))
+        out.push_str(${ask})
         out.push_str("\\u{10ffff}")
     }
     std.sys.Stdio.write_out(out)?
@@ -30,19 +30,25 @@ pub fn main() -> () needs { std.sys.Stdio, std.sys.Clock } fails { std.sys.IoErr
 
 /**
  * Takes Blood with a function `answer(question: str) -> str`, and the names of our packages that it uses. Gives a
- * function from a list of questions to the answers. `answer` may need `std.sys.Clock`. `flags` are for the compiler, such as
- * `--release` for a program that is measured.
+ * function from a list of questions to the answers. `answer` may need `std.sys.Clock`, and an `extern service` of the source
+ * with functions of the system. `flags` are for the compiler, such as `--release` for a program that is measured.
  */
 export function native(source, uses = [], flags = []) {
   const cwd = mkdtempSync(join(tmpdir(), 'native-'));
   after(() => rmSync(cwd, { recursive: true }));
   const { members, deps } = copyPackages(uses, cwd, '[.Scheduler]');
+  const [, system] = /^extern service (\w+)/m.exec(source) ?? [];
+  const named = [...source.matchAll(/^ *fn .* = ("\w+")$/gm)].map((m) => m[1]);
+  const ffi = system ? `, ffi: Ffi { symbols: [${named}] }` : '';
+  const ask = 'answer(question)';
   mkdirSync(join(cwd, 'demo'));
   for (const [name, text] of Object.entries({
     'workspace.blood': workspaceOf(['demo', ...members]),
-    'demo/package.blood': `Package { name: "demo", caps: [.Fs, .Stdio, .Env, .Clock, .Scheduler], deps: [${deps}] }\n`,
+    'demo/package.blood': `Package { name: "demo", caps: [.Fs, .Stdio, .Env, .Clock, .Scheduler], deps: [${deps}]${ffi} }\n`,
     'demo/demo.blood': `namespace demo\n${source}`,
-    'demo/main.blood': main,
+    'demo/main.blood': mainOf(
+      system ? `provide { ${system} } { ${ask} }` : ask
+    ),
   }))
     writeFileSync(join(cwd, name), text);
   build('blood', ['build', 'demo.main', ...flags, '-o', 'demo.out'], { cwd });

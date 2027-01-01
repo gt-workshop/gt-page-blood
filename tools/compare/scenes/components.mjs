@@ -30,6 +30,8 @@ const note = () =>
     p('After it.')
   );
 const menu = ['button', 'Component actions'];
+const lines = (count) =>
+  Array.from({ length: count }, (_, i) => p(`Line ${i + 1}.`));
 
 export const scenes = [
   {
@@ -322,6 +324,117 @@ export const scenes = [
     },
   },
   {
+    name: 'a menu near the lower edge',
+    stored: {
+      documents: guide(
+        ...lines(11),
+        component('Callout', 'title="Mind"', p('The gap.')),
+        ...lines(6),
+        component('Files', '', component('File', 'name="package.json"')),
+        ...lines(20)
+      ),
+    },
+    async play({ click, press, scroll, capture }) {
+      await click(...menu);
+      await capture('of a callout');
+      await press('Escape');
+      await scroll({ x: 640, y: 400 }, 330);
+      await click('button', 'package.json');
+      await capture('of a file');
+    },
+  },
+  {
+    name: 'a card leads to a heading that is hidden',
+    stored: {
+      documents: guide(
+        component(
+          'Cards',
+          '',
+          component('Card', 'title="Down the river" href="#the-river"'),
+          component('Card', 'title="To the sea" href="#the-sea"')
+        ),
+        ...lines(30),
+        component(
+          'Accordion',
+          'title="Water"',
+          component(
+            'Tabs',
+            '',
+            component('Tab', 'value="Lakes"', p('They stay.')),
+            component('Tab', 'value="Rivers"', h(2, 'The river'), p('It runs.'))
+          )
+        ),
+        ...lines(30)
+      ),
+    },
+    async play({ click, scroll, capture }) {
+      // Nothing is hidden before the accordion comes into sight for the first time. Then it closes over the heading.
+      await click('button', 'Down the river');
+      await capture('that nobody has seen yet');
+      await scroll({ x: 640, y: 400 }, -30_000);
+      await click('button', 'Down the river');
+      await capture('opens all that it is in');
+    },
+  },
+  {
+    name: 'their controls come on the way down',
+    stored: {
+      documents: guide(
+        ...Array.from({ length: 20 }, (_, i) => [
+          h(2, `Part ${i + 1}`),
+          component('Accordion', 'title="More"', ...lines(4)),
+          component('Callout', `title="Mind ${i + 1}"`, p('The gap.')),
+          component(
+            'Tabs',
+            '',
+            component('Tab', 'value="One"', p('Row.')),
+            component('Tab', 'value="Two"', ...lines(3))
+          ),
+        ]).flat()
+      ),
+    },
+    async play({ scroll, capture }) {
+      const middle = { x: 640, y: 400 };
+      await scroll(middle, 900, { times: 3 });
+      await capture('some way down');
+      await scroll(middle, 30_000);
+      await capture('at the end');
+      await scroll(middle, -2000);
+      await capture('and back up');
+    },
+  },
+  {
+    name: 'the caret goes through them',
+    stored: {
+      documents: guide(
+        p('Before them.'),
+        component('Callout', 'title="Mind"', p('The gap.')),
+        component('Accordion', 'title="Closed"', p('Behind it.')),
+        component(
+          'Tabs',
+          '',
+          component('Tab', 'value="One"', p('Row.')),
+          component('Tab', 'value="Two"', p('Walk.'))
+        ),
+        component('Empty', ''),
+        p('After them.')
+      ),
+    },
+    async play({ clickText, press, capture }) {
+      await clickText('Before them.', { side: 'end' });
+      await press('ArrowDown');
+      await capture('into a callout');
+      await press('ArrowDown');
+      await capture('past what is closed');
+      await press('ArrowRight', { times: 7 });
+      await capture('letter by letter');
+      await press('ArrowDown', { times: 3 });
+      await capture('to the end');
+      await press('Shift+ArrowUp', { times: 3 });
+      await capture('back with Shift');
+    },
+  },
+  {
     name: 'familiar names with other contents',
     stored: {
       documents: guide(
@@ -416,10 +529,7 @@ export const scenes = [
   {
     name: 'their editor does not load',
     stored: {
-      documents: guide(
-        ...Array.from({ length: 40 }, (_, i) => p(`Line ${i + 1}.`)),
-        component('Note', '', p('Mind the gap.'))
-      ),
+      documents: guide(...lines(40), component('Note', '', p('Mind the gap.'))),
     },
     async play({ connect, scroll, capture }) {
       // The component comes near only now. In a document that is opened now, the original couldn't check the writing either.
