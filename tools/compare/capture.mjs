@@ -39,10 +39,14 @@ export async function capture({
       );
   }
   const { nodes } = await devtools.send('Accessibility.getFullAXTree');
-  const copied = await page.evaluate(() => {
-    const was = window.__still.copied;
+  const { copied, hints } = await page.evaluate(() => {
+    const noted = {
+      copied: window.__still.copied,
+      hints: window.__still.hints,
+    };
     window.__still.copied = false;
-    return was;
+    window.__still.hints = [];
+    return noted;
   });
   const copies = copied ? await clipboard.read() : [];
   if (copied) await page.bringToFront();
@@ -58,7 +62,9 @@ export async function capture({
     address: [seen.address],
     stored: seen.stored.flatMap(([key, value]) => entry(key, value)),
     requests: outside.asked.splice(0),
-    messages: log.splice(0).filter((text) => !silent.some((p) => p.test(text))),
+    messages: [...log.splice(0), ...hints].filter(
+      (text) => !silent.some((p) => p.test(text))
+    ),
     clipboard: copies.flatMap(([type, text]) => block(type, text)),
     files: files.flatMap(([file, text]) => block(file, text)),
   };

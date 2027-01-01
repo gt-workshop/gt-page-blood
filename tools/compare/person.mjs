@@ -6,25 +6,32 @@ const PACE = 1000;
 const KEY = 50;
 const PATIENCE = 5000;
 
-/** Where a text is in the page. Runs there. */
+/** Where a text is: in the document if it's there, otherwise anywhere in the page. Runs in the page. */
 function locate({ text, nth, within }) {
-  const root = within ? document.querySelector(within) : document.body;
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-  const pieces = [];
-  let all = '';
-  while (walker.nextNode()) {
-    const node = walker.currentNode;
-    const box = node.parentElement;
-    if (!box.checkVisibility({ visibilityProperty: true })) continue;
-    if (box.closest('script, style, select')) continue;
-    pieces.push({ node, from: all.length });
-    all += node.data;
-  }
+  const roots = within
+    ? [within]
+    : ['[role="textbox"][aria-multiline="true"]', 'body'];
+  let pieces;
   let at = -1;
-  for (let i = 0; i <= nth; i++) {
-    at = all.indexOf(text, at + 1);
-    if (at < 0) return undefined;
+  for (const root of roots.map((where) => document.querySelector(where))) {
+    if (!root || at >= 0) continue;
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    pieces = [];
+    let all = '';
+    while (walker.nextNode()) {
+      const node = walker.currentNode;
+      const box = node.parentElement;
+      if (!box.checkVisibility({ visibilityProperty: true })) continue;
+      if (box.closest('script, style, select')) continue;
+      pieces.push({ node, from: all.length });
+      all += node.data;
+    }
+    for (let i = 0; i <= nth; i++) {
+      at = all.indexOf(text, at + 1);
+      if (at < 0) break;
+    }
   }
+  if (at < 0) return undefined;
   const point = (offset, isEnd) => {
     const piece = pieces.findLast(({ from }) =>
       isEnd ? from < offset : from <= offset
@@ -152,7 +159,10 @@ export function person({
       await after(options);
     },
 
-    /** Clicks a text, such as a word in the document. `side` puts the caret before or after it. */
+    /**
+     * Clicks a text, which is looked for in the document first. `side` puts the caret before or after it, and `within`
+     * is a selector for looking somewhere else.
+     */
     async clickText(text, options = {}) {
       await press(await word(text, options), options);
       await after(options);
@@ -282,7 +292,25 @@ export function person({
         typeof content === 'string' ? { text: content } : content
       );
       await page.bringToFront();
-      await keyboard.press(keys(options.plain ? 'Mod+Shift+v' : 'Mod+v'));
+      const held = ['Mod', ...(options.plain ? ['Shift'] : [])];
+      // Which command a key stands for depends on the system that runs the browser, so name it.
+      const key = {
+        key: options.plain ? 'V' : 'v',
+        code: 'KeyV',
+        windowsVirtualKeyCode: 86,
+        modifiers: (isApple ? 4 : 2) + (options.plain ? 8 : 0),
+      };
+      await holding(held, async () => {
+        await devtools.send('Input.dispatchKeyEvent', {
+          ...key,
+          type: 'rawKeyDown',
+          commands: [options.plain ? 'pasteAndMatchStyle' : 'paste'],
+        });
+        await devtools.send('Input.dispatchKeyEvent', {
+          ...key,
+          type: 'keyUp',
+        });
+      });
       await after(options);
     },
 
@@ -372,6 +400,12 @@ export function person({
         }
       }
       await send('touchEnd');
+      await after(options);
+    },
+
+    /** Loses the connection to the network, also to the app's own server, or gets it back. */
+    async connect(isOn, options) {
+      await page.context().setOffline(!isOn);
       await after(options);
     },
 
