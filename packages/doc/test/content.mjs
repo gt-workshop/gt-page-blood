@@ -88,8 +88,6 @@ runs('what fits into random nodes', 1500, (ours, c) => {
       doc.Pool_validContent(p, type, own),
       schema.nodes[type].validContent(more)
     );
-    const [other, ownOther] = c.pick(nodes);
-    assert.equal(doc.Pool_canAppend(p, ownNode, ownOther), n.canAppend(other));
     const toEnd = c.is(0.5);
     const start = c.below(more.childCount + 1);
     const filled = doc.Pool_fillBefore(

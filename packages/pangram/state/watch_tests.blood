@@ -55,7 +55,7 @@ test "an edit that was undone leaves nothing to check" { provide { Around } {
 
 test "the page can need longer to read a text than somebody to stop typing" { provide { Around } {
     let w = watching()
-    w.tell(.Open { document: "one", can_copy: true })
+    w.tell(.Open { document: "one", barrier: .None })
     assert w.state.marks() is .None
     w.tell(.Edit)
     w.wait(3000)
@@ -71,17 +71,17 @@ test "code and expressions stay on this computer, and the passages are where the
     let masked = "${text[0..from]}${" ".repeat(to - from)}${text[to..text.len()]}"
     let at = text.find("A passage")?
     w.answers = [.Ok([Passage { from: at, to: text.len(), confidence: .None }])]
-    w.tell(.Open { document: "one", can_copy: true })
+    w.tell(.Open { document: "one", barrier: .None })
     w.tell(.Read { text: text.clone(), gaps: [Span { from, to }] })
     assert w.texts() == [masked.clone()] && w.passages() == [Passage { from: at, to: text.len(), confidence: .None }]
-    assert digest_of(masked) == w.state.known.texts[0].digest
+    assert digest_of(masked) == w.state.earlier.known.texts[0].digest
 } }
 
 test "there is nothing to check in an empty document" { provide { Around } {
     let w = watching()
     let empty: Vec<(str, Vec<Span>)> = [("", []), (" \n\n ", []), ("const hidden = 1;", [Span { from: 0, to: 17 }])]
     for (text, gaps) in empty {
-        w.tell(.Open { document: "about $text", can_copy: true })
+        w.tell(.Open { document: "about $text", barrier: .None })
         w.tell(.Read { text: text.clone(), gaps: gaps.clone() })
         assert w.state.marks() == .Some(Marks {})
     }
@@ -136,8 +136,8 @@ test "a check ends with its text, and what comes of it later doesn't count" { pr
         assert w.has_job("Check") && w.state.marks() == .Some(CHECKING_MARKS)
         match way {
             "edit" => w.tell(.Edit)
-            "document" => w.tell(.Open { document: "two", can_copy: true })
-            "sharing" => w.tell(.Open { document: "one", can_copy: false })
+            "document" => w.tell(.Open { document: "two", barrier: .None })
+            "sharing" => w.tell(.Open { document: "one", barrier: .Some(.Sharing) })
             "off" => w.turn(false)
             "sign out" => w.disconnect()
             _ => {
@@ -149,7 +149,7 @@ test "a check ends with its text, and what comes of it later doesn't count" { pr
         let marks = w.state.marks()
         w.tell(.Done(.Checked { run: 1, found: .Ok(FLAGGED) }))
         std.test.assert_eq(way, w.state.marks(), marks)
-        assert w.passages().is_empty() && w.sent.is_empty() && w.state.known.texts.is_empty()
+        assert w.passages().is_empty() && w.sent.is_empty() && w.state.earlier.known.texts.is_empty()
         host.Settings.remove("pangram-account")
     }
 } }
@@ -202,7 +202,7 @@ test "a check may take two minutes, without the wait for room" { provide { Aroun
     w.show("two", "Another sample.")
     w.wait(120000)
     w.let_go("Unlock")
-    assert w.sent.is_empty() && w.state.pace.wait() == 0
+    assert w.sent.is_empty() && w.state.earlier.pace.wait() == 0
     assert w.problem() == "GT Page couldn’t finish the Pangram check. Check your connection and API usage before trying again."
 } }
 
@@ -217,24 +217,30 @@ test "nobody waits longer than that" { provide { std.tasks.PoolTasks, Silent } {
     assert (try ask_within(SAMPLE, Pass { token: "private-access" }, std.time.millis(20))) is .Err(.Failed)
 } }
 
-test "a document that may not be copied stays on this computer, and the settings say why" { provide { Around } {
-    let w = watching()
-    w.tell(.Open { document: "one", can_copy: false })
-    w.tell(.Read { text: SAMPLE, gaps: [] })
-    assert w.sent.is_empty() && w.state.marks() == .Some(Marks {})
-    w.tell(.Press)
-    let error = "This document’s sharing settings don’t allow copying its text."
-    assert w.state.settings_window() == .Some(SettingsWindow { is_on: true, can_choose: true, can_save: false, can_stop_check: false, is_busy: false, error })
-    w.tell(.Settings(.Choose(false)))
-    w.tell(.Settings(.Save))
-    w.tell(.Press)
-    assert !(w.state.settings_window() ?? fail Trouble.Failed).can_choose
-    w.tell(.Settings(.Close))
-    w.turn(true)
-    // The page has read it, so it is checked as soon as that is allowed.
-    w.tell(.Open { document: "one", can_copy: true })
-    assert w.texts() == [SAMPLE]
-} }
+test "a document that can't be checked stays on this computer, and the settings say why" {
+    for (why, error) in [
+        (Barrier.Sharing, "This document’s sharing settings don’t allow copying its text.")
+        (.OwnEditor, "Use the built-in editor to check this document.")
+    ] {
+        provide { Around } {
+            let w = watching()
+            w.tell(.Open { document: "one", barrier: .Some(why) })
+            w.tell(.Read { text: SAMPLE, gaps: [] })
+            assert w.sent.is_empty() && w.state.marks() == .Some(Marks {})
+            w.tell(.Press)
+            assert w.state.settings_window() == .Some(SettingsWindow { is_on: true, can_choose: true, can_save: false, can_stop_check: false, is_busy: false, error: error.clone() })
+            w.tell(.Settings(.Choose(false)))
+            w.tell(.Settings(.Save))
+            w.tell(.Press)
+            assert !(w.state.settings_window() ?? fail Trouble.Failed).can_choose
+            w.tell(.Settings(.Close))
+            w.turn(true)
+            // The page has read it, so it is checked as soon as that is allowed.
+            w.tell(.Open { document: "one", barrier: .None })
+            assert w.texts() == [SAMPLE]
+        }
+    }
+}
 
 // What is remembered, and how often Pangram is asked.
 
@@ -271,7 +277,7 @@ test "only the last 64 texts are remembered, for a day, and none with too many p
         w.show("$i", "Document $i")
     }
     w.show("1 again", "Document 1")
-    assert w.sent.len() == 65 && w.state.known.texts.len() == 64
+    assert w.sent.len() == 65 && w.state.earlier.known.texts.len() == 64
     w.show("0 again", "Document 0")
     assert w.sent.len() == 66
     w.wait(24 * 60 * 60 * 1000)
@@ -313,5 +319,5 @@ test "a check that nobody wants any more counts once it was sent" { provide { Ar
     let w = watching()
     w.held = ["Check"]
     for i in 0..30u64 { w.show("$i", "Document $i") }
-    assert w.state.runs == 30 && w.state.pace.wait() == 60000
+    assert w.state.runs == 30 && w.state.earlier.pace.wait() == 60000
 } }

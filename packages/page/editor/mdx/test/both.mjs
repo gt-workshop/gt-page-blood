@@ -68,7 +68,10 @@ export class Both {
   /** Runs a function of the page in both, and gives what it says in the original. */
   async ask(name, ...given) {
     const ask = (page) =>
-      page.evaluate(([name, given]) => tests[name](...given), [name, given]);
+      page.evaluate(
+        ([name, given]) => globalThis.tests[name](...given),
+        [name, given]
+      );
     return (await Promise.all(this.pages.map(ask)))[0];
   }
   /** Shows a document in both. */
@@ -90,7 +93,7 @@ export class Both {
     for (const wait of WAITS) {
       await new Promise((done) => setTimeout(done, wait));
       const [theirs, ours] = await Promise.all(
-        this.pages.map((page) => page.evaluate(() => tests.look()))
+        this.pages.map((page) => page.evaluate(() => globalThis.tests.look()))
       );
       for (const { errors } of this.pages)
         if (errors.length) throw new Error(this.tell([`Error ${errors[0]}`]));

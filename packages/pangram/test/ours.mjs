@@ -12,7 +12,10 @@ export const ENDINGS = {
 export class Ours {
   opened = [];
   pages = [];
-  /** `services` are the network, the clock and chance, and `blood` has `start`, `again`, `on`, `perform` and what the screens show. */
+  timers = new Map();
+  /** What the app knows until it ends. */
+  #earlier;
+  /** `services` are the network, the clock and chance, and `blood` has `start`, `on`, `perform` and what the screens show. */
   static async make(blood, folder, keychain, services) {
     const ours = new this();
     const { BloodError } = await import(
@@ -45,6 +48,10 @@ export class Ours {
         },
         remove: (name) => void secrets.delete(name),
       },
+      memory: {
+        earlier: () => ours.#earlier,
+        keep: (now) => void (ours.#earlier = now),
+      },
       browser: { open: (url) => void ours.opened.push(url) },
       visits: {
         listen() {},
@@ -59,15 +66,15 @@ export class Ours {
     };
     return ours;
   }
+  /** Starts this build of the app, which knows nothing of the time before. */
   start(build) {
-    this.#begin(call(this.blood.start, [build], this.services));
+    this.#earlier = undefined;
+    this.build = build;
+    this.reload();
   }
-  /** Loads the window again. */
+  /** Loads its window. */
   reload() {
-    this.#begin(call(this.blood.again, [this.state], this.services));
-  }
-  #begin(state) {
-    this.state = state;
+    this.state = call(this.blood.start, [this.build], this.services);
     this.isExpecting = false;
     this.jobs = [];
     this.timers = new Map();
