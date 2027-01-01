@@ -18,7 +18,10 @@ export function differences(theirs, ours) {
   say('focus-visible', theirs.isShown, ours.isShown);
   say('wrong', theirs.wrong, ours.wrong);
   say('open', theirs.open, ours.open);
-  say('log', once(theirs.log), once(ours.log));
+  // The window of a page hears that it is left when Tab goes on in Chrome's own toolbar.
+  const heard = (log) =>
+    once(log).filter((line) => !theirs.isOut || !/ Dismiss\b/.test(line));
+  say('log', heard(theirs.log), heard(ours.log));
   say('fields', theirs.fields, ours.fields);
   for (const kind of ['places', 'scrolled']) {
     const all = new Map(ours[kind].map((one) => [one.id, one]));
@@ -69,9 +72,8 @@ export function nameOf(step) {
  */
 export async function compare(
   sessions,
-  { atOnce = 4, isKnown = () => false } = {}
+  { atOnce = 4, isKnown = () => false, ours = player()(sessions) } = {}
 ) {
-  const ours = player()(sessions);
   const found = { sessions: 0, steps: 0, differences: [] };
   const waiting = [...sessions.entries()];
   const chrome = await openChrome();
@@ -80,7 +82,11 @@ export async function compare(
     while (waiting.length > 0) {
       const [n, session] = waiting.shift();
       let different = [];
+      let focus = '';
       const theirs = await page.play(session, (seen, i) => {
+        // From the only stop of a page Tab comes back to it in Chrome, and never leaves it in the window of an app.
+        if (seen.isOut && seen.focus === focus) return false;
+        focus = seen.focus;
         different = differences(seen, ours[n][i]).filter(
           (what) => !isKnown(what, session.steps[i], seen, ours[n][i])
         );
