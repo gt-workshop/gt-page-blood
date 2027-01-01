@@ -41,10 +41,10 @@ pub fn dismiss(s: page.State) -> Option<page.Msg> {
     let listener = listener_of(t, dialog_of(t) ?? return .None, .Dismiss) ?? return .None
     .Some(told(s, listener, .Plain))
 }
-/// What it hears before that when a menu is open, unless someone presses the button of the menu itself.
+/// What it hears before that when a menu is open, even behind a dialog, unless someone presses the button of the menu itself.
 pub fn leave(s: page.State, name: str) -> Option<page.Msg> {
     let t = tree_of(s)
-    for at in in_front(t) {
+    for at in 0..t.nodes.len() {
         if t.nodes[at].tag != .Div || t.attr(at.to_u32(), .Popover) is .Some(_) { continue }
         if listener_of(t, at, .Dismiss) is .Some(i) && name_of(t, at + 1) != name { return .Some(told(s, i, .Plain)) }
     }
