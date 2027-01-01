@@ -133,6 +133,10 @@ test "Repetitions" {
         Row { source: r"x{0}y", text: "xy", found: "1-2" }
         Row { source: r"(?:a+)?a", text: "aa", found: "0-2" }
         Row { source: r"(?:a??)*b", text: "aab", found: "0-3" }
+        // What has to come again can fail, so that the turn before it gives something back.
+        Row { source: r"(?:([^a]cb*)){2}", text: "aa cbcb a", found: "2-7 4-7" }
+        Row { source: r"(?:x(a*)){2,}a", text: "xaxaa", found: "0-5 3-4" }
+        Row { source: r"(?:x(a*)){8}a", text: "xxxxxxxxaa", found: "0-10 8-9" }
     ])
 }
 
@@ -165,6 +169,28 @@ test "Groups and what refers to them" {
     ])
 }
 
+test "Calls of groups" {
+    check([
+        Row { source: r"(?:\g<1>){2}(b+)", text: "bbb", found: "0-3 2-3" }
+        Row { source: r"\g<1>(?>\g<1>)(b+)", text: "bbb", found: "" }
+        Row { source: r"\g<1>(?=\g<1>*+\B)(a+)", text: "aaa", found: "" }
+        // A group that is in the middle of a loop, or of a part that isn't tried in another way, when it calls itself.
+        Row { source: r"(?<p>\((?:(?:x\g<p>?){2,9}|y)\))", text: "(x(xx)x(y)x)", found: "0-12 0-12" }
+        Row { source: r"(?<p>\[(?>(?:[a-c]{2,}|\g<p>){2,}+)\])", text: "[ab[ab[bcab]]cc]", found: "0-16 0-16" }
+        Row { source: r"(?<l>(?:ab?){2,9}){0}\g<l>(?>\g<l>)c", text: "abababaac", found: "0-9 6-8" }
+    ])
+}
+
+test "Calls go twenty deep, where a group that is called counts as one" {
+    let (pairs, letters) = ("", "")
+    for _ in 0..21u64 { pairs = "(${pairs})" }
+    for _ in 0..20u64 { letters = "(x${letters})" }
+    check([
+        Row { source: r"(?<a>\(\g<a>?\))", text: pairs, found: "1-41 1-41" }
+        Row { source: r"(?<a>\((?<b>x)\g<a>?\))\g<b>?", text: letters, found: "2-59 2-59 39-40" }
+    ])
+}
+
 test "Alternatives" {
     check([
         Row { source: r"a|b|c", text: "xcb", found: "1-2" }
@@ -194,6 +220,34 @@ test "Case" {
         Row { source: r"(?i)\x41", text: "a", found: "0-1" }
         Row { source: r"(?i)end|function|for", text: "FUNCTION", found: "0-8" }
     ])
+}
+
+test "A pattern is only tried in a line with all characters that it needs" {
+    check([
+        Row { source: r"(?i)mask", text: "ma\u{17f}\u{212a}", found: "0-4" }
+        Row { source: r"(?i)MASK", text: "mask", found: "0-4" }
+        Row { source: r"(?:ab|ac)d", text: "acd", found: "0-3" }
+        Row { source: r"(?:x|yx)?z", text: "z", found: "0-1" }
+        Row { source: r"(?!b)c", text: "c", found: "0-1" }
+        Row { source: r"(?<=\[)a", text: "[a", found: "1-2" }
+        // These two share a bit.
+        Row { source: r"\[a", text: "{a", found: "" }
+    ])
+    let engine = Engine.new()
+    let scanner = engine.scanner([engine.pattern("b", [])])
+    let lines = Lines.new()
+    let first = lines.add("ab", 0, 2)
+    lines.add("a", 0, 1)
+    assert engine.find(scanner, lines, at(first, first)) == 0
+}
+
+test "A search can end at a place" {
+    let engine = Engine.new()
+    let scanner = engine.scanner([engine.pattern("b", [])])
+    let lines = Lines.new()
+    let line = lines.add("aab", 0, 3)
+    assert engine.find(scanner, lines, Search { to: line.to_u32() + 1, ..at(line, line) }) == NONE
+    assert engine.find(scanner, lines, Search { to: line.to_u32() + 2, ..at(line, line) }) == 0
 }
 
 test "Places" {
@@ -278,5 +332,7 @@ test "A search that could take forever ends soon, and finds what there is" {
         Row { source: "(?>(?:a+;?)+b)|a+(?=c)", text: "${many}c", found: "0-60" }
         Row { source: r"(\[(?:[^\[\]]*+\g<1>?)++\])|x", text: "[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[x", found: "30-31 -" }
         Row { source: r"(x)(?:a+;?)+\1|a+c", text: "x${many}c", found: "1-62 -" }
+        // What a group matched counts as well, also after a part that isn't tried in another way.
+        Row { source: r"(?:a|aa)+(?<!a)b|(?:(?>(a+))b?)+\1c", text: "aaaaaaaaaaaaaaaaaaaa aabaaabaac", found: "25-31 25-27" }
     ])
 }

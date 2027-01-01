@@ -1,0 +1,124 @@
+/// What the steps do with properties when these aren't where they were the last time.
+///
+/// A step remembers the shape of the object and the slot of the property. When the object inherits the property, it also
+/// remembers who has it, which holds until a prototype changes.
+namespace script.machine
+
+/// Stands for texts where a step remembers a shape. No object has it.
+pub const OF_TEXTS: u32 = 0x3fff_fffe
+
+fn Machine.remember(mut m: Machine, step: u64, shape: u32, slot: u32, holder: u32) -> () {
+    m.steps[step].shape = shape
+    m.steps[step].slot = slot
+    m.steps[step].holder = holder
+    m.steps[step].epoch = m.epoch
+}
+/// `v.key`
+fn Machine.look_up(mut m: Machine, v: Value, key: u32, step: u64) -> Value needs { World } fails { Thrown } {
+    let first = m.handle(TEXT_PROTOTYPE)
+    let shape = OF_TEXTS
+    if v is .Object(o) {
+        m.open(o)
+        first = o
+        shape = m.objects[o.id.to_u64()].shape
+    } else if !(v is .Text) || key == LENGTH { return m.read_any(v, key)? }
+    let at = first
+    loop {
+        let id = at.id.to_u64()
+        if m.objects[id].kind != .Plain {
+            if m.objects[id].kind == .Proxy { return m.read(at, key, v)? }
+            let value = m.special(at, key)
+            if !is_missing(value) { return value }
+            if m.ends_search(at, key) { return .Undefined }
+        }
+        let slot = m.slot_of(at, key)
+        if slot != NOWHERE {
+            let value = m.objects[id].slots[slot.to_u64()]
+            if m.slot_flags(at, slot) & ACCESSOR != 0 {
+                let get = m.pair_of(value).0
+                return if get is .Undefined { .Undefined } else { m.call(get, v, [])? }
+            }
+            let is_own = at.id == first.id && shape != OF_TEXTS
+            // An object with a shape of its own can get the property itself and keep its shape.
+            if is_own || shape == OF_TEXTS || !m.shapes[shape.to_u64()].is_own {
+                m.remember(step, shape, slot, if is_own { 0 } else { at.id })
+            }
+            return value
+        }
+        let .Object(next) = m.proto_plain(at) else { return .Undefined }
+        m.fuel -= 1
+        at = next
+    }
+}
+/// `v[key]`
+fn Machine.get_item(mut m: Machine, v: Value, key: Value) -> Value needs { World } fails { Thrown } {
+    if v is .Undefined { fail m.type_error("cannot read property of undefined") }
+    if v is .Null { fail m.type_error("cannot read property of null") }
+    let name = m.to_key(key)?
+    m.read_any(v, name)?
+}
+
+/// `v.key = value`
+fn Machine.set_name(
+    mut m: Machine, v: Value, key: u32, value: Value, is_strict: bool, step: u64
+) -> () needs { World } fails { Thrown } {
+    let .Object(o) = v else { return m.set_on_plain(v, key, value, is_strict)? }
+    if !(m.kind_of(o) is .Proxy | .Typed) && key != LENGTH { m.learn_place(o, key, step) }
+    if !m.write(o, key, value, v)? && is_strict { fail m.cannot_write(o, key, v) }
+}
+/// Lets a step remember where it can write a property or add it, when nobody has to be asked about that.
+priv fn Machine.learn_place(mut m: Machine, o: Handle, key: u32, step: u64) -> () {
+    let slot = m.slot_of(o, key)
+    let (shape, locks) = (m.objects[o.id.to_u64()].shape, m.objects[o.id.to_u64()].locks)
+    if slot != NOWHERE {
+        let is_easy = m.slot_flags(o, slot) & (ACCESSOR | WRITABLE) == WRITABLE && locks & WATCHED == 0
+        if is_easy { m.remember(step, shape, slot, 0) }
+        return
+    }
+    if locks & (CLOSED | PROTO) != 0 || m.shapes[shape.to_u64()].is_own || !m.can_hide(o, key) { return }
+    let grown = m.grown_shape(shape, key, OPEN)
+    if !m.shapes[grown.to_u64()].is_own { m.remember(step, shape, 0, grown) }
+}
+/// Whether an object can get a property of its own, as far as what it inherits says.
+priv fn Machine.can_hide(mut m: Machine, o: Handle, key: u32) -> bool {
+    let at = m.proto_plain(o)
+    while at is .Object(h) {
+        if m.kind_of(h) is .Proxy | .Typed | .Text { return false }
+        let slot = m.slot_of(h, key)
+        if slot != NOWHERE { return m.slot_flags(h, slot) & (ACCESSOR | WRITABLE) == WRITABLE }
+        m.fuel -= 1
+        at = m.proto_plain(h)
+    }
+    true
+}
+/// `v[key] = value`
+fn Machine.set_item(
+    mut m: Machine, v: Value, key: Value, value: Value, is_strict: bool
+) -> () needs { World } fails { Thrown } {
+    if key is .Number(n) && v is .Object(list) && m.is_free_list(list)
+        && n == m.objects[list.id.to_u64()].items.len().to_f64() {
+        m.room_for(list, 1)?
+        return m.push(list, value)
+    }
+    let name = m.to_key(key)?
+    let .Object(o) = v else { return m.set_on_plain(v, name, value, is_strict)? }
+    if !m.write(o, name, value, v)? && is_strict { fail m.cannot_write(o, name, v) }
+}
+/// The same for a value that is no object. Only a setter that it inherits can do something with it.
+priv fn Machine.set_on_plain(
+    mut m: Machine, v: Value, key: u32, value: Value, is_strict: bool
+) -> () needs { World } fails { Thrown } {
+    if v is .Undefined { fail m.type_error("cannot set property ${m.quoted(key)} of undefined") }
+    if v is .Null { fail m.type_error("cannot set property ${m.quoted(key)} of null") }
+    let proto = m.handle(m.proto_of_plain_value(v))
+    if !m.write(proto, key, value, v)? && is_strict { fail m.cannot_write(proto, key, v) }
+}
+/// `delete v.key`
+fn Machine.delete_from(mut m: Machine, v: Value, key: u32, is_strict: bool) -> bool needs { World } fails { Thrown } {
+    let o = m.to_object(v)?
+    let is_gone = m.remove(o, key)?
+    if !is_gone && is_strict { fail m.type_error("could not delete property") }
+    is_gone
+}
+/// `typeof v` as a text.
+fn Machine.type_text(mut m: Machine, v: Value) -> Words { m.text_of(m.type_of(v)) }

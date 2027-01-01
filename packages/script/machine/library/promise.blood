@@ -1,0 +1,304 @@
+/// `Promise`.
+///
+/// Nobody ever learns what becomes of a promise, for the original runs nothing after a program. What is left is what
+/// happens at once: functions are called, and what a promise gets is asked for its `then`.
+namespace script.machine
+
+/// js: numbers
+@derive(Copy, Eq)
+pub enum PromiseFunction {
+    Resolve
+    Reject
+    All
+    AllSettled
+    Any
+    Race
+    Try
+    WithResolvers
+    Species
+    Then
+    Catch
+    Finally
+    // These belong to no object. They hold what they need.
+    /// Gets the two functions that settle a promise from whoever makes it
+    Receive
+    /// The functions that settle a promise
+    Settle
+    Refuse
+    /// The functions that one promise of `all`, `allSettled` or `any` tells its result
+    TakeValue
+    TakeSettled
+    TakeRefused
+    TakeError
+    /// The functions that call the one that `finally` got
+    AfterValue
+    AfterError
+    /// The functions that bring back what there was before
+    GiveValue
+    GiveError
+}
+priv const PROMISE_FUNCTIONS: [(str, u32, PromiseFunction); 9] = [
+    ("resolve", 1, .Resolve)
+    ("reject", 1, .Reject)
+    ("all", 1, .All)
+    ("allSettled", 1, .AllSettled)
+    ("any", 1, .Any)
+    ("try", 1, .Try)
+    ("race", 1, .Race)
+    ("withResolvers", 0, .WithResolvers)
+    ("get Symbol.species", 0, .Species)
+]
+fn Machine.fill_promise(mut m: Machine, o: Handle) -> () {
+    for (name, length, does) in PROMISE_FUNCTIONS { m.give(o, name, length, .Promise(does)) }
+}
+fn Machine.fill_promise_prototype(mut m: Machine, o: Handle) -> () {
+    m.give(o, "then", 2, .Promise(.Then))
+    m.give(o, "catch", 1, .Promise(.Catch))
+    m.give(o, "finally", 1, .Promise(.Finally))
+    m.give_tag(o, "Promise")
+}
+
+/// A promise that was settled keeps this at its `at`.
+priv const SETTLED: u32 = 1
+
+/// A promise, which nobody settled yet.
+pub fn Machine.new_promise(mut m: Machine) -> Handle {
+    let proto = m.known(PROMISE_PROTOTYPE)
+    m.blocks += 1
+    m.new_object(.Promise, proto)
+}
+/// A function that holds values and that a program can call.
+priv fn Machine.new_holder(mut m: Machine, does: PromiseFunction, length: u32, move held: Vec<Value>) -> Value {
+    let f = m.new_builtin(NAMES, length, .Promise(does), 0)
+    m.functions[m.function_at(f)].held = move held
+    m.keep(f)
+}
+
+/// `new Promise(f)`
+fn Machine.construct_promise(mut m: Machine, args: Args) -> Value needs { World } fails { Thrown } {
+    if args.target is .Undefined { fail m.type_error("must be called with new") }
+    let f = m.argument(args, 0)
+    if !m.is_callable(f) { fail m.type_error("not a function") }
+    let promise: Value = .Object(m.new_from(args.target, .Promise, PROMISE_PROTOTYPE)?)
+    m.blocks += 1
+    let settle = m.new_holder(.Settle, 1, [promise])
+    let refuse = m.new_holder(.Refuse, 1, [promise])
+    m.call(f, .Undefined, [settle, refuse]) catch { Thrown { .. } => {
+        let error = m.caught()?
+        m.call(refuse, .Undefined, [error])?
+    } }
+    promise
+}
+/// The error that a function of the library just caught. The end of the program isn't one.
+fn Machine.caught(mut m: Machine) -> Value fails { Thrown } {
+    if m.is_stopped { fail Thrown {} }
+    m.keep(m.thrown)
+}
+
+/// A promise of any class, with the functions that settle it.
+@derive(Copy)
+priv struct Settler { promise: Value, settle: Value, refuse: Value }
+priv fn Machine.new_settler(mut m: Machine, class: Value) -> Settler needs { World } fails { Thrown } {
+    let receiver = m.new_holder(.Receive, 2, [.Undefined, .Undefined])
+    let promise = m.construct(class, [receiver], class)?
+    let f = m.function_at(receiver)
+    let (settle, refuse) = (m.functions[f].held[0], m.functions[f].held[1])
+    if !m.is_callable(settle) || !m.is_callable(refuse) { fail m.type_error("not a function") }
+    Settler { promise, settle, refuse }
+}
+/// What `class.resolve(value)` gives: the value itself when it's a promise of that class.
+priv fn Machine.promise_of(mut m: Machine, class: Value, value: Value) -> Value needs { World } fails { Thrown } {
+    if value is .Object(o) && m.kind_of(o) == .Promise {
+        let maker = m.get(o, CONSTRUCTOR)?
+        if m.is_same(maker, class) { return value }
+    }
+    let made = m.new_settler(class)?
+    m.call(made.settle, .Undefined, [value])?
+    made.promise
+}
+/// A promise gets a value, which could be a promise itself: it is asked for its `then`. An error there is one of the
+/// promise.
+fn Machine.ask_for_then(mut m: Machine, value: Value) -> () needs { World } fails { Thrown } {
+    let .Object(o) = value else { return }
+    let _ = m.get(o, THEN) catch { Thrown { .. } => m.caught()? }
+}
+/// What happens at once when something is waited for, as if `Promise.resolve` got it.
+fn Machine.ask_awaited(mut m: Machine, value: Value) -> () needs { World } fails { Thrown } {
+    if value is .Object(o) && m.kind_of(o) == .Promise {
+        let maker = m.get(o, CONSTRUCTOR)?
+        if m.is_same(maker, m.known(PROMISE_CLASS)) { return }
+    }
+    m.ask_for_then(value)?
+}
+/// Calls the method of a value that has the name `key`.
+fn Machine.invoke(
+    mut m: Machine, v: Value, key: u32, args: Vec<Value>
+) -> Value needs { World } fails { Thrown } {
+    let method = m.get_of(v, key)?
+    m.call(method, v, args)?
+}
+
+fn Machine.do_promise(mut m: Machine, does: PromiseFunction, args: Args) -> Value needs { World } fails { Thrown } {
+    let (this, first) = (m.this_of(args), m.argument(args, 0))
+    match does {
+        .Species => return this
+        .Then => return m.promise_then(this)?
+        .Catch => return m.invoke(this, THEN, [.Undefined, first])?
+        .Finally => return m.promise_finally(this, first)?
+        .Resolve | .Reject | .All | .AllSettled | .Any | .Race | .Try | .WithResolvers => {}
+        _ => return m.do_held(does, m.function_at(m.stack[args.row]), args)?
+    }
+    if !(this is .Object) { fail m.type_error("not an object") }
+    if does == .Resolve { return m.promise_of(this, first)? }
+    let made = m.new_settler(this)?
+    match does {
+        .Reject => { m.call(made.refuse, .Undefined, [first])? }
+        .WithResolvers => {
+            let out = m.new_plain()
+            m.add(out, PROMISE, made.promise, OPEN)
+            m.add(out, RESOLVE, made.settle, OPEN)
+            m.add(out, REJECT, made.refuse, OPEN)
+            return .Object(out)
+        }
+        .Try => {
+            let rest: Vec<Value> = []
+            for i in 1..args.count { rest.push(m.argument(args, i)) }
+            let then = made.settle
+            let value = m.call(first, .Undefined, rest) catch { Thrown { .. } => {
+                then = made.refuse
+                m.caught()?
+            } }
+            m.call(then, .Undefined, [value])?
+        }
+        _ => m.ask_promises(does, this, first, made) catch { Thrown { .. } => {
+            let error = m.caught()?
+            let _ = m.call(made.refuse, .Undefined, [error])?
+        } }
+    }
+    made.promise
+}
+priv fn Machine.promise_then(mut m: Machine, this: Value) -> Value needs { World } fails { Thrown } {
+    if !m.has_kind(this, .Promise) { fail m.type_error("Promise object expected") }
+    let .Object(o) = this else { return .Undefined }
+    let class = m.species_of(o, PROMISE_CLASS)?
+    m.new_settler(class)?.promise
+}
+priv fn Machine.promise_finally(mut m: Machine, this: Value, f: Value) -> Value needs { World } fails { Thrown } {
+    let .Object(o) = this else { fail m.type_error("not an object") }
+    // Like the original, this knows no usual class.
+    let class = m.wanted_species(o)? ?? .Undefined
+    if !m.is_callable(f) { return m.invoke(this, THEN, [f, f])? }
+    let after = m.new_holder(.AfterValue, 1, [class, f])
+    let after_error = m.new_holder(.AfterError, 1, [class, f])
+    m.invoke(this, THEN, [after, after_error])?
+}
+
+/// Goes through the promises of `all`, `allSettled`, `any` and `race`.
+priv fn Machine.ask_promises(
+    mut m: Machine, how: PromiseFunction, class: Value, list: Value, made: Settler
+) -> () needs { World } fails { Thrown } {
+    let resolve = m.get_of(class, RESOLVE)?
+    if !m.is_callable(resolve) { fail m.type_error("not a function") }
+    let w = m.walk(list)?
+    let results = m.new_list([])
+    // How many of them are open. This loop counts as one.
+    let open = m.new_list([.Number(1.0)])
+    let i = 0.0
+    while m.next_of(w)? is .Some(item) {
+        m.spend(1)?
+        let end = if how == .Any { made.refuse } else { made.settle }
+        let held: Vec<Value> = [.Bool(false), .Number(i), .Object(results), end, .Object(open)]
+        m.ask_promise(how, class, resolve, item, made, held) catch { Thrown { .. } => fail m.give_up_walk(w) }
+        i += 1.0
+    }
+    m.end_walk(w)
+    if how != .Race { m.count_result(how == .Any, results, if how == .Any { made.refuse } else { made.settle }, open)? }
+}
+/// One of them. `held` is what the functions for its result need.
+priv fn Machine.ask_promise(
+    mut m: Machine, how: PromiseFunction, class: Value, resolve: Value, item: Value, made: Settler, held: Vec<Value>
+) -> () needs { World } fails { Thrown } {
+    let promise = m.call(resolve, class, [item])?
+    let (then, otherwise) = match how {
+        .All => (m.new_holder(.TakeValue, 1, script.copied(held)), made.refuse)
+        .AllSettled => {
+            let settled = m.new_holder(.TakeSettled, 1, script.copied(held))
+            (settled, m.new_holder(.TakeRefused, 1, script.copied(held)))
+        }
+        .Any => (made.settle, m.new_holder(.TakeError, 1, script.copied(held)))
+        _ => (made.settle, made.refuse)
+    }
+    if how == .Any && held[2] is .Object(results) && held[1] is .Number(i) { m.create_element(results, i, .Undefined)? }
+    if how != .Race && held[4] is .Object(open) { m.change_count(open, 1.0) }
+    let _ = m.invoke(promise, THEN, [then, otherwise])?
+}
+priv fn Machine.change_count(mut m: Machine, open: Handle, by: f64) -> () {
+    let count = if m.items_of(open)[0] is .Number(n) { n } else { 0.0 }
+    m.objects[open.id.to_u64()].items[0] = .Number(count + by)
+}
+/// There is one result more. Once all are there, `tell` gets them.
+priv fn Machine.count_result(
+    mut m: Machine, are_errors: bool, results: Handle, tell: Value, open: Handle
+) -> () needs { World } fails { Thrown } {
+    m.change_count(open, -1.0)
+    if !(m.items_of(open)[0] is .Number(n) && n == 0.0) { return }
+    let all: Value = .Object(results)
+    if are_errors {
+        let error = m.new_object(.Error, m.known(error_prototype(.Aggregate)))
+        m.add(error, ERRORS, all, HIDDEN)
+        all = .Object(error)
+    }
+    let _ = m.call(tell, .Undefined, [all])?
+}
+
+/// The functions that hold something. `f` is the place of the one that was called.
+priv fn Machine.do_held(
+    mut m: Machine, does: PromiseFunction, f: u64, args: Args
+) -> Value needs { World } fails { Thrown } {
+    let given = m.argument(args, 0)
+    let held = m.functions[f].held[0]
+    match does {
+        .Receive => {
+            for i in 0..2 {
+                if !(m.functions[f].held[i] is .Undefined) { fail m.type_error("resolving function already set") }
+                m.functions[f].held[i] = m.argument(args, i)
+            }
+        }
+        .Settle | .Refuse => if held is .Object(promise) {
+            if m.objects[promise.id.to_u64()].at == SETTLED { return .Undefined }
+            m.objects[promise.id.to_u64()].at = SETTLED
+            if does == .Settle && !m.is_same(given, held) { m.ask_for_then(given)? }
+        }
+        .TakeValue | .TakeSettled | .TakeRefused | .TakeError => m.take_result(does, f, given)?
+        .AfterValue | .AfterError => {
+            let answer = m.call(m.functions[f].held[1], .Undefined, [])?
+            if !(held is .Object) { fail m.type_error("not an object") }
+            let promise = m.promise_of(held, answer)?
+            let back = m.new_holder(if does == .AfterValue { .GiveValue } else { .GiveError }, 0, [given])
+            return m.invoke(promise, THEN, [back])?
+        }
+        .GiveValue => return held
+        .GiveError => fail m.throwing(held)
+        _ => {}
+    }
+    .Undefined
+}
+/// Puts one result in its place. Only the first one counts.
+priv fn Machine.take_result(
+    mut m: Machine, does: PromiseFunction, f: u64, given: Value
+) -> () needs { World } fails { Thrown } {
+    let held = script.copied(m.functions[f].held)
+    if m.is_true(held[0]) { return }
+    m.functions[f].held[0] = .Bool(true)
+    let result = given
+    if does is .TakeSettled | .TakeRefused {
+        let out = m.new_plain()
+        m.add(out, STATUS, .Text(m.text_of(if does == .TakeSettled { "fulfilled" } else { "rejected" })), OPEN)
+        m.add(out, if does == .TakeSettled { VALUE } else { REASON }, given, OPEN)
+        result = .Object(out)
+    }
+    if held[1] is .Number(i) && held[2] is .Object(results) && held[4] is .Object(open) {
+        m.create_element(results, i, result)?
+        m.count_result(does == .TakeError, results, held[3], open)?
+    }
+}

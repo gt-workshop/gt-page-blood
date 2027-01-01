@@ -1,0 +1,155 @@
+/// Writes lists, objects and templates.
+namespace script.code
+
+/// How many values are gathered in registers before they go into a list or an object.
+priv const TOGETHER: u32 = 32
+
+priv fn list_to(mut k: Maker, t: script.syntax.Tree, items: Vec<Option<u64>>, target: u32) -> () {
+    let is_made = false
+    let i: u64 = 0
+    while i < items.len() || !is_made {
+        let mark = k.next
+        let count: u32 = 0
+        while i < items.len() && count < TOGETHER && items[i] is .Some(item) && !(t.nodes[item] is .Spread) {
+            evaluate_to(mut k, t, item, take(mut k))
+            count += 1
+            i += 1
+        }
+        if !is_made { put(mut k, .MakeList, target, mark, count) }
+            else if count > 0 { put(mut k, .Append, target, mark, count) }
+        is_made = true
+        k.next = mark
+        if i == items.len() { return }
+        if items[i] is .Some(item) {
+            if t.nodes[item] is .Spread(source) {
+                put(mut k, .AppendAll, target, evaluate(mut k, t, source), 0)
+                i += 1
+            }
+        } else {
+            put(mut k, .Skip, target, 0, 0)
+            i += 1
+        }
+        k.next = mark
+    }
+}
+
+/// A key that is written in the program, as a constant.
+priv fn static_key(mut k: Maker, t: script.syntax.Tree, key: u64) -> u32 {
+    match t.nodes[key] {
+        .Name(name) => text_constant(mut k, script.Text.from_str(name))
+        .Text(text) => text_constant(mut k, text)
+        .Number(n) => number_constant(mut k, n)
+        .BigInt(digits) => text_constant(mut k, script.Text.from_str(big_text(digits)))
+        _ => nothing_constant(k)
+    }
+}
+/// A `BigInt` in the decimal digits that it has as a key.
+priv fn big_text(digits: str) -> str { script.big.show(script.big.read_literal(digits), 10) }
+/// The key of a property that an object can have from the start, or [[NONE]] when it needs a step of its own.
+priv fn early_key(mut k: Maker, t: script.syntax.Tree, item: u64, known: Vec<u32>) -> u32 {
+    let .Property { key, kind: .Value, computed: false, .. } = t.nodes[item] else { return NONE }
+    let name = match t.nodes[key] {
+        .Name(word) => k.program.names.key_of_str(word)
+        .Text(text) => k.program.names.key(text)
+        _ => return NONE
+    }
+    if script.machine.is_element(name) || sets_proto(t, item) || known.contains(name) { NONE } else { name }
+}
+/// Whether a property is `__proto__: value`, which isn't one but sets the prototype.
+priv fn sets_proto(t: script.syntax.Tree, item: u64) -> bool {
+    let .Property { key, value, kind: .Value, computed: false } = t.nodes[item] else { return false }
+    match t.nodes[key] {
+        .Name(name) => name == "__proto__" && t.start(key) != t.start(value)
+        .Text(text) => text == script.Text.from_str("__proto__")
+        _ => false
+    }
+}
+
+priv fn object_to(mut k: Maker, t: script.syntax.Tree, items: Vec<u64>, target: u32) -> () {
+    let mark = k.next
+    let keys: Vec<u32> = []
+    for item in items {
+        if keys.len() == TOGETHER.to_u64() { break }
+        let key = early_key(mut k, t, item, keys)
+        if key == NONE { break }
+        keys.push(key)
+        if t.nodes[item] is .Property { value, .. } { evaluate_named_to(mut k, t, value, take(mut k), key) }
+    }
+    let count = keys.len()
+    if count == 0 { put(mut k, .MakeObject, target, 0, 0) }
+        else { put_all(mut k, .MakeShaped, target, mark, count.to_u32(), add_literal(mut k, .Keys(move keys))) }
+    for i in count..items.len() {
+        k.next = mark
+        if t.nodes[items[i]] is .Spread(source) { put(mut k, .DefineAll, target, evaluate(mut k, t, source), 0) }
+            else { define_item(mut k, t, items[i], target) }
+    }
+    k.next = mark
+}
+priv fn define_item(mut k: Maker, t: script.syntax.Tree, item: u64, target: u32) -> () {
+    let .Property { key, value, kind, computed } = t.nodes[item] else { return }
+    if sets_proto(t, item) { return put(mut k, .SetProto, target, evaluate(mut k, t, value), 0) }
+    let name = if computed { made_key(mut k, t, key) } else { static_key(mut k, t, key) }
+    let held = take(mut k)
+    if kind != .Value {
+        method_to(mut k, t, value, item, held, .Method)
+        let what = match kind { .Get => GETTER, .Set => SETTER, _ => PLAIN }
+        return put_all(mut k, .DefineMethod, target, held, name, what | IN_OBJECT)
+    }
+    define_to(mut k, t, value, held, key, name, computed)
+    put(mut k, .Define, target, held, name)
+}
+/// Evaluates what a property or a field holds. A function without a name gets that of the property.
+priv fn define_to(
+    mut k: Maker, t: script.syntax.Tree, value: u64, held: u32, key: u64, name: u32, computed: bool
+) -> () {
+    if computed {
+        evaluate_to(mut k, t, value, held)
+        if is_nameless(t, value) { put(mut k, .NameFunction, held, name, 0) }
+        return
+    }
+    evaluate_named_to(mut k, t, value, held, name_key(mut k, t, key))
+}
+/// The key that a property has as a name.
+priv fn name_key(mut k: Maker, t: script.syntax.Tree, key: u64) -> u32 {
+    match t.nodes[key] {
+        .Name(name) => k.program.names.key_of_str(name)
+        .PrivateName(name) => private_key(mut k.program.names, name)
+        .Text(text) => k.program.names.key(text)
+        .Number(n) => k.program.names.key_of_str(script.number.show(n))
+        .BigInt(digits) => k.program.names.key_of_str(big_text(digits))
+        _ => NONE
+    }
+}
+/// A key in brackets, made once.
+priv fn made_key(mut k: Maker, t: script.syntax.Tree, key: u64) -> u32 {
+    let known = constant_of(mut k, t, key)
+    if known != NONE { return known }
+    let made = take(mut k)
+    evaluate_to(mut k, t, key, made)
+    put(mut k, .ToKey, made, made, 0)
+    made
+}
+/// The function of a method. What it says its text is starts with its name.
+priv fn method_to(mut k: Maker, t: script.syntax.Tree, value: u64, item: u64, target: u32, kind: Kind) -> () {
+    let code = add_job(mut k, k.plan.function_of[value] - 1, value, .Function)
+    describe(mut k, code, kind, script.machine.NAMES, t.start(item), t.end(value))
+    put(mut k, .MakeFunction, target, code, 0)
+}
+
+priv fn template_to(
+    mut k: Maker, t: script.syntax.Tree, texts: Vec<script.syntax.TemplateText>, values: Vec<u64>, target: u32
+) -> () {
+    let first = k.next
+    let count: u32 = 0
+    for i in 0..texts.len() {
+        if texts[i].text is .Some(text) && text.len() > 0 {
+            load(mut k, take(mut k), text_constant(mut k, text))
+            count += 1
+        }
+        if i < values.len() {
+            evaluate_to(mut k, t, values[i], take(mut k))
+            count += 1
+        }
+    }
+    put(mut k, .Join, target, first, count)
+}

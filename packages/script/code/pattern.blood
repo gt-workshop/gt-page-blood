@@ -1,0 +1,130 @@
+/// Writes what takes values apart: `{ a, b: [c] } = d`.
+namespace script.code
+
+/// Gives the names in a pattern their parts of the value in `source`. When the pattern declares them, these are their
+/// first values.
+priv fn take_apart(mut k: Maker, t: script.syntax.Tree, pattern: u64, source: u32, is_declared: bool) -> () {
+    let mark = k.next
+    match t.nodes[pattern] {
+        .ObjectPattern(items) => take_properties(mut k, t, items, source, is_declared)
+        .ArrayPattern(items) => take_items(mut k, t, items, source, is_declared)
+        _ => start_target(mut k, t, pattern, source)
+    }
+    k.next = mark
+}
+/// Gives a name that is declared, or the names in a pattern, their first values.
+priv fn start_target(mut k: Maker, t: script.syntax.Tree, target: u64, value: u32) -> () {
+    if t.nodes[target] is .Name { start_variable(mut k, variable_of(k, target), value) }
+        else { take_apart(mut k, t, target, value, true) }
+}
+
+/// A part of a pattern: what gets the value, what it gets when there is none, and where the value comes in.
+@derive(Copy)
+priv struct Part { target: u64, other: u64, place: Target, held: u32 }
+/// Gets a part ready before its value is read, as what it assigns to has to be known first.
+priv fn open_part(mut k: Maker, t: script.syntax.Tree, node: u64, is_declared: bool) -> Part {
+    let target = node
+    let other = NO_NODE
+    if t.nodes[node] is .Default { target: inner, value } {
+        target = inner
+        other = value
+    }
+    if !is_declared { target = without_parens(t, target) }
+    let place = if t.nodes[target] is .Member { target_of(mut k, t, target, t.end(node), false) } else { Target.Name(target) }
+    // A new variable can take the value right where it belongs.
+    let own = if is_declared && t.nodes[target] is .Name { plain_register(k, variable_of(k, target)) } else { NONE }
+    Part { target, other, place, held: if own != NONE { own } else { take(mut k) } }
+}
+/// Passes the value of a part on.
+priv fn close_part(mut k: Maker, t: script.syntax.Tree, part: Part, is_declared: bool) -> () {
+    if part.other != NO_NODE { default_to(mut k, t, part.target, part.other, part.held) }
+    if t.nodes[part.target] is .ObjectPattern | .ArrayPattern { take_apart(mut k, t, part.target, part.held, is_declared) }
+        else if is_declared { start_target(mut k, t, part.target, part.held) }
+        else { write_target(mut k, t, part.place, part.held) }
+}
+/// Puts a default into a register that has `undefined`.
+priv fn default_to(mut k: Maker, t: script.syntax.Tree, target: u64, value: u64, held: u32) -> () {
+    let end = new_label(mut k)
+    jump(mut k, .JumpUnlessUndefined, end, held, 0)
+    evaluate_named_to(mut k, t, value, held, if t.nodes[target] is .Name { key_of(mut k, t, target) } else { NONE })
+    set_label(mut k, end)
+}
+
+priv fn take_properties(mut k: Maker, t: script.syntax.Tree, items: Vec<u64>, source: u32, is_declared: bool) -> () {
+    put(mut k, .NeedObject, source, 0, 0)
+    let count = items.len().to_u32()
+    let has_rest = count > 0 && t.nodes[items[items.len() - 1]] is .Rest
+    // The rest of an object is everything but for these keys.
+    let keys = if has_rest { take_row(mut k, count) } else { NONE }
+    for i in 0..items.len() {
+        let mark = k.next
+        match t.nodes[items[i]] {
+            .Property { key, value, computed, .. } => {
+                let (step, name) = member_key(mut k, t, key, computed)
+                if has_rest {
+                    let known = keys + i.to_u32()
+                    if step == .GetName { load(mut k, known, static_key(mut k, t, key)) }
+                        else if name >= CONSTANT { load(mut k, known, name) }
+                        else {
+                            put(mut k, .ToKey, known, name, 0)
+                            name = known
+                        }
+                }
+                let part = open_part(mut k, t, value, is_declared)
+                put(mut k, step, part.held, source, name)
+                close_part(mut k, t, part, is_declared)
+            }
+            .Rest(target) => {
+                let part = open_part(mut k, t, target, is_declared)
+                put_all(mut k, .CopyRest, part.held, source, keys, count - 1)
+                close_part(mut k, t, part, is_declared)
+            }
+            _ => {}
+        }
+        k.next = mark
+    }
+}
+
+priv fn take_items(mut k: Maker, t: script.syntax.Tree, items: Vec<Option<u64>>, source: u32, is_declared: bool) -> () {
+    // The fourth register is for an error.
+    let state = take_row(mut k, 4)
+    put(mut k, .Iterate, state, source, 0)
+    let from = here(k)
+    k.around.push(Around { kind: .Walk, state })
+    for item in items {
+        let mark = k.next
+        if item is .Some(node) && t.nodes[node] is .Rest(target) {
+            let part = open_part(mut k, t, target, is_declared)
+            take_rest(mut k, state, part.held)
+            close_part(mut k, t, part, is_declared)
+        } else if item is .Some(node) {
+            let part = open_part(mut k, t, node, is_declared)
+            take_step(mut k, state, part.held)
+            close_part(mut k, t, part, is_declared)
+        } else { take_step(mut k, state, take(mut k)) }
+        k.next = mark
+    }
+    let _ = k.around.try_pop()
+    close_after_error(mut k, from, state)
+    put(mut k, .Close, state, 0, 0)
+}
+/// Puts the next value into a register, or `undefined` after the last one.
+priv fn take_step(mut k: Maker, state: u32, target: u32) -> () {
+    let end = new_label(mut k)
+    jump(mut k, .Step, end, state, target)
+    set_label(mut k, end)
+}
+/// Puts all values that are left into a list.
+priv fn take_rest(mut k: Maker, state: u32, target: u32) -> () {
+    let list = take(mut k)
+    let item = take(mut k)
+    put(mut k, .MakeList, list, 0, 0)
+    let top = new_label(mut k)
+    let end = new_label(mut k)
+    set_label(mut k, top)
+    jump(mut k, .Step, end, state, item)
+    put(mut k, .Append, list, item, 1)
+    jump(mut k, .Jump, top, 0, 0)
+    set_label(mut k, end)
+    put(mut k, .Move, target, list, 0)
+}

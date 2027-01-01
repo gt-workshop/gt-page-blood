@@ -1,8 +1,9 @@
-// Compares the engine with Oniguruma: some patterns of a grammar at a time, in random lines made of their own words.
+// Compares the engine with Oniguruma: some patterns of a grammar at a time, in random lines made of their own words, and
+// random patterns.
 // `SEED=1` repeats a run, and `TIMES=10` makes a longer one.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
@@ -11,6 +12,7 @@ import { files } from '../../scripts/grammars.mjs';
 import { find } from '../../scripts/shiki.mjs';
 import { Chance, seed } from '../../test/chance.mjs';
 import { line } from '../../test/texts.mjs';
+import * as random from './patterns.mjs';
 
 console.log(`SEED=${seed}`);
 const rounds = 4000 * Number(process.env.TIMES ?? 1);
@@ -23,9 +25,17 @@ execFileSync(
   ['build', 'highlight.regex', '--emit', 'js', '--fast', '-o', folder],
   { cwd: root }
 );
-const lib = await import(
-  pathToFileURL(join(folder, 'highlight/regex.js')).href
+const open = (file) =>
+  import(pathToFileURL(join(folder, 'highlight', file)).href);
+const normal = await open('regex.js');
+// The same engine, but it remembers from the first step on what it has tried, and not only once a search takes long.
+const code = readFileSync(join(folder, 'highlight/regex.js'), 'utf8');
+assert.match(code, /const EAGER = 4000;/);
+writeFileSync(
+  join(folder, 'highlight/careful.js'),
+  code.replace('const EAGER = 4000;', 'const EAGER = 0;')
 );
+const careful = await open('careful.js');
 
 const { createOnigurumaEngine } = await import(
   pathToFileURL(find('shiki/engine/oniguruma')).href
@@ -79,11 +89,13 @@ function theirs(patterns) {
   }
 }
 
-const engine = lib.Engine_new();
-const lines = lib.Lines_new();
+const engines = new Map(
+  [normal, careful].map((lib) => [lib, [lib.Engine_new(), lib.Lines_new()]])
+);
 const every = Array.from({ length: 1000 }, (_, i) => i);
 /** The package's function for some patterns. */
-function ours(patterns, first, searched) {
+function ours(lib, patterns, first, searched) {
+  const [engine, lines] = engines.get(lib);
   const scanner = lib.Engine_scanner(
     engine,
     patterns.map((source) => lib.Engine_pattern(engine, source, every))
@@ -95,6 +107,7 @@ function ours(patterns, first, searched) {
     const index = lib.Engine_find(engine, scanner, lines, {
       line: start,
       from: at,
+      to: lib.NONE,
       long: Buffer.byteLength(text) >= 1000,
       first: first ? start : 0,
       searchedFrom: searched ? at : 0,
@@ -129,7 +142,7 @@ test('patterns find what they find in Oniguruma', (t) => {
       bad++;
       continue;
     }
-    const own = ours(patterns, first, searched);
+    const own = ours(normal, patterns, first, searched);
     for (let k = 0; k < 6; k++) {
       let text = `${line(c, patterns)}\n`;
       if (c.once(20)) text = `${'x '.repeat(450)}${text}`;
@@ -159,4 +172,33 @@ test('patterns find what they find in Oniguruma', (t) => {
   t.diagnostic(
     `${searches} searches, ${matches} matches, ${bad} rounds with a bad pattern`
   );
+});
+
+test('random patterns do too, also when a search is careful from the start', (t) => {
+  const c = new Chance(seed, 1);
+  let [searches, matches] = [0, 0];
+  for (let i = 0; i < rounds / 2; i++) {
+    const patterns = [random.pattern(c)];
+    const real = theirs(patterns);
+    if (!real) continue;
+    const both = [normal, careful].map((lib) =>
+      ours(lib, patterns, true, true)
+    );
+    for (let k = 0; k < 4; k++) {
+      const text = random.text(c);
+      const began = performance.now();
+      const expected = real.find(text, 0);
+      if (!expected.length && performance.now() - began > 60) continue;
+      searches++;
+      if (expected.length) matches++;
+      for (const own of both)
+        assert.deepEqual(
+          own(text, 0),
+          expected,
+          JSON.stringify({ patterns, text })
+        );
+    }
+    real.dispose();
+  }
+  t.diagnostic(`${searches} searches, ${matches} matches`);
 });

@@ -1,0 +1,240 @@
+/// Objects that ask others about everything: `new Proxy(target, handler)`.
+///
+/// Each function here does one thing of an object, as its handler says it, and checks the answer against the target.
+namespace script.machine
+
+@derive(Copy)
+pub struct ProxyState {
+    target: Handle
+    /// The handler, or nothing once the proxy was revoked
+    handler: Value
+    is_callable: bool
+    is_constructor: bool
+}
+/// What a proxy asks: its target, its handler, and the handler's method, which can be missing.
+@derive(Copy)
+priv struct Asking { target: Handle, handler: Value, method: Value }
+
+fn Machine.ask(mut m: Machine, o: Handle, name: str) -> Asking needs { World } fails { Thrown } {
+    let at = m.objects[o.id.to_u64()].at.to_u64()
+    let handler = m.proxies[at].handler
+    let .Object(h) = handler else { fail m.type_error("revoked proxy") }
+    // One proxy can be the target of another, and so on.
+    m.go_deeper()?
+    let key = m.key_of_str(name)
+    let method = m.get(h, key)?
+    Asking { target: m.proxies[at].target, handler, method: if method is .Null { .Undefined } else { method } }
+}
+/// Calls the method of a handler with the target in front of the other arguments.
+priv fn Machine.ask_method(
+    mut m: Machine, a: Asking, args: Vec<Value>
+) -> Value needs { World } fails { Thrown } {
+    let all: Vec<Value> = [.Object(a.target)]
+    all.append_copy(args)
+    m.call(a.method, a.handler, all)?
+}
+/// Ends an answer that went one level deeper.
+fn Machine.done<T>(mut m: Machine, move answer: T) -> T {
+    m.inner -= 1
+    answer
+}
+
+fn Machine.proxy_proto(mut m: Machine, o: Handle) -> Value needs { World } fails { Thrown } {
+    let a = m.ask(o, "getPrototypeOf")?
+    if a.method is .Undefined { return m.done(m.proto_of(a.target)?) }
+    let answer = m.ask_method(a, [])?
+    if !(answer is .Object | .Null) { fail m.type_error("proxy: inconsistent prototype") }
+    if !m.is_open(a.target)? && !m.is_same(answer, m.proto_of(a.target)?) {
+        fail m.type_error("proxy: inconsistent prototype")
+    }
+    m.done(answer)
+}
+fn Machine.proxy_set_proto(mut m: Machine, o: Handle, proto: Value) -> bool needs { World } fails { Thrown } {
+    let a = m.ask(o, "setPrototypeOf")?
+    if a.method is .Undefined { return m.done(m.set_proto(a.target, proto)?) }
+    let answer = m.ask_method(a, [proto])?
+    if !m.is_true(answer) { return m.done(false) }
+    if !m.is_open(a.target)? && !m.is_same(proto, m.proto_of(a.target)?) {
+        fail m.type_error("proxy: inconsistent prototype")
+    }
+    m.done(true)
+}
+fn Machine.proxy_is_open(mut m: Machine, o: Handle) -> bool needs { World } fails { Thrown } {
+    let a = m.ask(o, "isExtensible")?
+    if a.method is .Undefined { return m.done(m.is_open(a.target)?) }
+    let answer = m.is_true(m.ask_method(a, [])?)
+    if answer != m.is_open(a.target)? { fail m.type_error("proxy: inconsistent isExtensible") }
+    m.done(answer)
+}
+fn Machine.proxy_close(mut m: Machine, o: Handle) -> bool needs { World } fails { Thrown } {
+    let a = m.ask(o, "preventExtensions")?
+    if a.method is .Undefined { return m.done(m.close(a.target)?) }
+    let answer = m.is_true(m.ask_method(a, [])?)
+    if answer && m.is_open(a.target)? { fail m.type_error("proxy: inconsistent preventExtensions") }
+    m.done(answer)
+}
+
+/// Whether the target lets go of its properties.
+priv fn Machine.is_loose(mut m: Machine, a: Asking, there: Property) -> bool {
+    there.flags & CONFIGURABLE != 0 && m.objects[a.target.id.to_u64()].locks & CLOSED == 0
+}
+fn Machine.proxy_has(mut m: Machine, o: Handle, key: u32) -> bool needs { World } fails { Thrown } {
+    let a = m.ask(o, "has")?
+    if a.method is .Undefined { return m.done(m.has(a.target, key)?) }
+    let name = m.value_of_key(key)
+    let answer = m.is_true(m.ask_method(a, [name])?)
+    if !answer && m.own(a.target, key)? is .Some(there) && !m.is_loose(a, there) {
+        fail m.type_error("proxy: inconsistent has")
+    }
+    m.done(answer)
+}
+fn Machine.proxy_get(
+    mut m: Machine, o: Handle, key: u32, receiver: Value
+) -> Value needs { World } fails { Thrown } {
+    let a = m.ask(o, "get")?
+    if a.method is .Undefined { return m.done(m.read(a.target, key, receiver)?) }
+    let name = m.value_of_key(key)
+    let answer = m.ask_method(a, [name, receiver])?
+    if m.own(a.target, key)? is .Some(there) && there.flags & CONFIGURABLE == 0 {
+        let is_wrong = if there.flags & ACCESSOR != 0 { there.get is .Undefined && !(answer is .Undefined) }
+            else { there.flags & WRITABLE == 0 && !m.is_identical(there.value, answer) }
+        if is_wrong { fail m.type_error("proxy: inconsistent get") }
+    }
+    m.done(answer)
+}
+fn Machine.proxy_set(
+    mut m: Machine, o: Handle, key: u32, value: Value, receiver: Value
+) -> bool needs { World } fails { Thrown } {
+    let a = m.ask(o, "set")?
+    if a.method is .Undefined { return m.done(m.write(a.target, key, value, receiver)?) }
+    let name = m.value_of_key(key)
+    if !m.is_true(m.ask_method(a, [name, value, receiver])?) { return m.done(false) }
+    if m.own(a.target, key)? is .Some(there) && there.flags & CONFIGURABLE == 0 {
+        let is_wrong = if there.flags & ACCESSOR != 0 { there.set is .Undefined }
+            else { there.flags & WRITABLE == 0 && !m.is_identical(there.value, value) }
+        if is_wrong { fail m.type_error("proxy: inconsistent set") }
+    }
+    m.done(true)
+}
+fn Machine.proxy_own(mut m: Machine, o: Handle, key: u32) -> Option<Property> needs { World } fails { Thrown } {
+    let a = m.ask(o, "getOwnPropertyDescriptor")?
+    if a.method is .Undefined { return m.done(m.own(a.target, key)?) }
+    let name = m.value_of_key(key)
+    let answer = m.ask_method(a, [name])?
+    let there = m.own(a.target, key)?
+    if answer is .Undefined {
+        if there is .Some(p) && !m.is_loose(a, p) { fail m.type_error("proxy: inconsistent getOwnPropertyDescriptor") }
+        return m.done(Option<Property>.None)
+    }
+    let .Object(said) = answer else { fail m.type_error("proxy: inconsistent getOwnPropertyDescriptor") }
+    let is_open = m.is_open(a.target)?
+    let p = m.read_property(.Object(said))?
+    let is_accessor = p.said & (SAYS_GET | SAYS_SET) != 0
+    let whole = Property {
+        value: p.value, get: p.get, set: p.set
+        flags: p.flags & p.said & OPEN | if is_accessor { ACCESSOR } else { 0 }
+        said: ENUMERABLE | CONFIGURABLE | if is_accessor { SAYS_GET | SAYS_SET } else { WRITABLE | SAYS_VALUE }
+    }
+    let is_kept = whole.flags & CONFIGURABLE == 0
+    let fits = match there {
+        .None => is_open && !is_kept
+        .Some(t) => allows(m, t, whole) && !(is_kept && (t.flags & CONFIGURABLE != 0
+            || whole.flags & (ACCESSOR | WRITABLE) == 0 && t.flags & WRITABLE != 0))
+    }
+    if !fits { fail m.type_error("proxy: inconsistent getOwnPropertyDescriptor") }
+    m.done(Option.Some(whole))
+}
+fn Machine.proxy_define(
+    mut m: Machine, o: Handle, key: u32, p: Property
+) -> bool needs { World } fails { Thrown } {
+    let a = m.ask(o, "defineProperty")?
+    if a.method is .Undefined { return m.done(m.define(a.target, key, p)?) }
+    let name = m.value_of_key(key)
+    let said = Value.Object(m.show_property(p))
+    if !m.is_true(m.ask_method(a, [name, said])?) { return m.done(false) }
+    let keeps = p.said & CONFIGURABLE != 0 && p.flags & CONFIGURABLE == 0
+    let fits = match m.own(a.target, key)? {
+        .None => m.objects[a.target.id.to_u64()].locks & CLOSED == 0 && !keeps
+        .Some(t) => allows(m, t, p) && !(t.flags & CONFIGURABLE != 0 && keeps)
+            && !(t.flags & (ACCESSOR | CONFIGURABLE | WRITABLE) == WRITABLE
+                && p.said & WRITABLE != 0 && p.flags & WRITABLE == 0)
+    }
+    if !fits { fail m.type_error("proxy: inconsistent defineProperty") }
+    m.done(true)
+}
+fn Machine.proxy_delete(mut m: Machine, o: Handle, key: u32) -> bool needs { World } fails { Thrown } {
+    let a = m.ask(o, "deleteProperty")?
+    if a.method is .Undefined { return m.done(m.remove(a.target, key)?) }
+    let name = m.value_of_key(key)
+    if !m.is_true(m.ask_method(a, [name])?) { return m.done(false) }
+    if m.own(a.target, key)? is .Some(there) && (there.flags & CONFIGURABLE == 0 || !m.is_open(a.target)?) {
+        fail m.type_error("proxy: inconsistent deleteProperty")
+    }
+    m.done(true)
+}
+fn Machine.proxy_keys(mut m: Machine, o: Handle) -> Vec<u32> needs { World } fails { Thrown } {
+    let a = m.ask(o, "ownKeys")?
+    if a.method is .Undefined { return m.done(m.keys_of(a.target)?) }
+    let answer = m.ask_method(a, [])?
+    let .Object(list) = answer else { fail m.type_error("not an object") }
+    let keys: Vec<u32> = []
+    let count = m.length_of(list)?
+    for i in 0..count.to_u64() {
+        let item = m.get_element(list, i.to_f64())?
+        if !(item is .Text | .Symbol) { fail m.type_error("proxy: properties must be strings or symbols") }
+        keys.push(m.to_key(item)?)
+    }
+    let known: Set<u32> = Set.new()
+    for key in keys { if !known.insert(key) { fail m.type_error("proxy: duplicate property") } }
+    let is_open = m.is_open(a.target)?
+    let there = m.keys_of(a.target)?
+    for key in there {
+        let .Some(p) = m.own(a.target, key)? else { continue }
+        if (p.flags & CONFIGURABLE == 0 || !is_open) && !known.contains(key) {
+            fail m.type_error("proxy: target property must be present in proxy ownKeys")
+        }
+    }
+    if !is_open && there.len() < keys.len() {
+        fail m.type_error("proxy: property not present in target were returned by non extensible proxy")
+    }
+    m.done(move keys)
+}
+
+fn Machine.proxy_call(mut m: Machine, o: Handle, args: Args) -> Value needs { World } fails { Thrown } {
+    let given = m.all_arguments(args)
+    let this = m.this_of(args)
+    let a = m.ask(o, "apply")?
+    if !m.is_callable(.Object(o)) { fail m.type_error("not a function") }
+    if a.method is .Undefined { return m.done(m.call(.Object(a.target), this, given)?) }
+    let list = Value.Object(m.new_list(move given))
+    m.done(m.ask_method(a, [this, list])?)
+}
+fn Machine.proxy_construct(mut m: Machine, o: Handle, args: Args) -> Value needs { World } fails { Thrown } {
+    let given = m.all_arguments(args)
+    let a = m.ask(o, "construct")?
+    if a.method is .Undefined { return m.done(m.construct(.Object(a.target), given, args.target)?) }
+    let list = Value.Object(m.new_list(move given))
+    let answer = m.ask_method(a, [list, args.target])?
+    if !(answer is .Object) { fail m.type_error("not an object") }
+    m.done(answer)
+}
+/// All arguments of a call.
+pub fn Machine.all_arguments(m: Machine, args: Args) -> Vec<Value> {
+    m.stack.slice(args.row + 2, args.row + 2 + args.count)
+}
+
+/// A new proxy.
+fn Machine.new_proxy(mut m: Machine, target: Value, handler: Value) -> Handle fails { Thrown } {
+    let .Object(t) = target else { fail m.type_error("not an object") }
+    let .Object = handler else { fail m.type_error("not an object") }
+    let o = m.new_object(.Proxy, .Null)
+    let state = ProxyState { target: t, handler, is_callable: m.is_callable(target), is_constructor: m.is_constructor(target) }
+    if m.free_proxies.try_pop() is .Some(at) {
+        m.proxies[at.to_u64()] = move state
+        m.objects[o.id.to_u64()].at = at
+    } else {
+        m.proxies.push(move state)
+        m.objects[o.id.to_u64()].at = (m.proxies.len() - 1).to_u32()
+    }
+    o
+}

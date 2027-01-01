@@ -1,0 +1,218 @@
+/// `Number`, `Boolean` and `BigInt`.
+namespace script.machine
+
+/// js: numbers
+@derive(Copy, Eq)
+pub enum NumberFunction {
+    ParseInt
+    ParseFloat
+    IsNan
+    IsFinite
+    IsInteger
+    IsSafeInteger
+    // The ones that are everywhere take anything for a number.
+    AnyIsNan
+    AnyIsFinite
+    ToExponential
+    ToFixed
+    ToPrecision
+    ToText
+    ToLocaleText
+    ValueOf
+    // `Boolean.prototype`
+    BoolToText
+    BoolValueOf
+    // `BigInt`
+    AsUnsigned
+    AsSigned
+    BigToText
+    BigValueOf
+}
+priv const NUMBER_FUNCTIONS: [(str, NumberFunction); 4] =
+    [("isNaN", .IsNan), ("isFinite", .IsFinite), ("isInteger", .IsInteger), ("isSafeInteger", .IsSafeInteger)]
+priv const NUMBER_VALUES: [(str, f64); 8] = [
+    ("MAX_VALUE", 1.7976931348623157e+308)
+    ("MIN_VALUE", 5e-324)
+    ("NaN", std.f64.NAN)
+    ("NEGATIVE_INFINITY", std.f64.NEG_INFINITY)
+    ("POSITIVE_INFINITY", std.f64.INFINITY)
+    ("EPSILON", 2.220446049250313e-16)
+    ("MAX_SAFE_INTEGER", 9007199254740991.0)
+    ("MIN_SAFE_INTEGER", -9007199254740991.0)
+]
+priv const NUMBER_METHODS: [(str, u32, NumberFunction); 6] = [
+    ("toExponential", 1, .ToExponential)
+    ("toFixed", 1, .ToFixed)
+    ("toPrecision", 1, .ToPrecision)
+    ("toString", 1, .ToText)
+    ("toLocaleString", 0, .ToLocaleText)
+    ("valueOf", 0, .ValueOf)
+]
+
+fn Machine.fill_number(mut m: Machine, o: Handle) -> () {
+    m.give_known(o, PARSE_INT)
+    m.give_known(o, PARSE_FLOAT)
+    for (name, does) in NUMBER_FUNCTIONS { m.give(o, name, 1, .Number(does)) }
+    for (name, value) in NUMBER_VALUES { m.add(o, m.key_of_str(name), .Number(value), 0) }
+}
+/// What the prototypes of numbers, truth values and whole numbers of any size have.
+fn Machine.fill_number_prototype(mut m: Machine, o: Handle) -> () {
+    match o.id {
+        NUMBER_PROTOTYPE => for (name, length, does) in NUMBER_METHODS { m.give(o, name, length, .Number(does)) }
+        BOOL_PROTOTYPE => {
+            m.give(o, "toString", 0, .Number(.BoolToText))
+            m.give(o, "valueOf", 0, .Number(.BoolValueOf))
+        }
+        _ => {
+            m.give(o, "toString", 0, .Number(.BigToText))
+            m.give(o, "valueOf", 0, .Number(.BigValueOf))
+            m.give_tag(o, "BigInt")
+        }
+    }
+}
+
+/// `Number(v)` and `new Number(v)`
+fn Machine.construct_number(mut m: Machine, args: Args) -> Value needs { World } fails { Thrown } {
+    let n: f64 = 0.0
+    if args.count > 0 {
+        n = match m.to_numeric(m.argument(args, 0))? {
+            .Number(x) => x
+            .Big(b) => script.big.to_f64(m.integer(b))
+            _ => 0.0
+        }
+    }
+    m.around(args, .Number, NUMBER_PROTOTYPE, .Number(n))?
+}
+fn Machine.construct_bool(mut m: Machine, args: Args) -> Value needs { World } fails { Thrown } {
+    let value = m.is_true(m.argument(args, 0))
+    m.around(args, .Bool, BOOL_PROTOTYPE, .Bool(value))?
+}
+/// A plain value, or the object around it that `new` asks for.
+fn Machine.around(
+    mut m: Machine, args: Args, kind: Kind, proto: u32, value: Value
+) -> Value needs { World } fails { Thrown } {
+    if args.target is .Undefined { return value }
+    let o = m.new_from(args.target, kind, proto)?
+    m.objects[o.id.to_u64()].value = value
+    .Object(o)
+}
+/// The plain value that a function of numbers and the like is called for.
+fn Machine.plain_for(mut m: Machine, this: Value, kind: Kind) -> Value fails { Thrown } {
+    if this is .Object(o) { if m.kind_of(o) == kind { return m.objects[o.id.to_u64()].value } } else {
+        let is_right = match this {
+            .Number => kind == .Number
+            .Bool => kind == .Bool
+            .Big => kind == .Big
+            .Symbol => kind == .Symbol
+            _ => false
+        }
+        if is_right { return this }
+    }
+    fail m.type_error(match kind {
+        .Number => "not a number"
+        .Bool => "not a boolean"
+        .Big => "not a BigInt"
+        _ => "not a symbol"
+    })
+}
+
+fn Machine.do_number(mut m: Machine, does: NumberFunction, args: Args) -> Value needs { World } fails { Thrown } {
+    let (this, first) = (m.this_of(args), m.argument(args, 0))
+    match does {
+        .ParseInt => {
+            let text = m.read_text(first)?
+            let radix = m.to_i32(m.argument(args, 1))?
+            if radix != 0 && (radix < 2 || radix > 36) { return .Number(std.f64.NAN) }
+            m.spend(text.len() / 16)?
+            .Number(script.number.read_whole(text, radix.to_u32()))
+        }
+        .ParseFloat => .Number(script.number.read_start(m.read_text(first)?))
+        .AnyIsNan => .Bool(m.to_number(first)?.is_nan())
+        .AnyIsFinite => .Bool(m.to_number(first)?.is_finite())
+        .IsNan => .Bool(first is .Number(n) && n.is_nan())
+        .IsFinite => .Bool(first is .Number(n) && n.is_finite())
+        .IsInteger => .Bool(first is .Number(n) && n.is_finite() && n.trunc() == n)
+        .IsSafeInteger => .Bool(first is .Number(n) && n.trunc() == n && n.abs() <= MAX_LENGTH)
+        .ToText => {
+            let value = m.plain_for(this, .Number)?
+            let .Number(n) = value else { return value }
+            if first is .Undefined { return .Text(m.text_of_number(n)) }
+            .Text(m.text_of(script.number.show_radix(n, m.to_radix(first)?)))
+        }
+        .ToLocaleText => .Text(m.to_text(m.plain_for(this, .Number)?)?)
+        .ValueOf => m.plain_for(this, .Number)?
+        .ToFixed | .ToExponential | .ToPrecision => m.show_number(does, this, first)?
+        .BoolToText => .Text(m.to_text(m.plain_for(this, .Bool)?)?)
+        .BoolValueOf => m.plain_for(this, .Bool)?
+        .BigToText => {
+            let value = m.plain_for(this, .Big)?
+            let .Big(b) = value else { return value }
+            .Text(m.text_of_big(b, if first is .Undefined { 10 } else { m.to_radix(first)? }))
+        }
+        .BigValueOf => m.plain_for(this, .Big)?
+        .AsUnsigned | .AsSigned => {
+            let bits = m.to_place_number(first)?
+            let b = m.to_big(m.argument(args, 1))?
+            // No number here has as many bits as that.
+            let count = std.num.min(bits, (MOST_BITS * 2).to_f64()).to_u64()
+            if does == .AsUnsigned { m.made_big(script.big.as_unsigned(m.integer(b), count))? }
+                else { m.made_big(script.big.as_signed(m.integer(b), count))? }
+        }
+    }
+}
+priv fn Machine.to_radix(mut m: Machine, v: Value) -> u32 needs { World } fails { Thrown } {
+    let n = m.to_whole(v)?
+    if n < 2.0 || n > 36.0 { fail m.range_error("radix must be between 2 and 36") }
+    n.to_u32()
+}
+/// The place of a byte or a bit, which has to be a whole number from 0 on.
+fn Machine.to_place_number(mut m: Machine, v: Value) -> f64 needs { World } fails { Thrown } {
+    let n = m.to_whole(v)?
+    if n < 0.0 || n > MAX_LENGTH { fail m.range_error("invalid array index") }
+    n
+}
+priv fn Machine.show_number(
+    mut m: Machine, does: NumberFunction, this: Value, digits: Value
+) -> Value needs { World } fails { Thrown } {
+    let value = m.plain_for(this, .Number)?
+    let .Number(n) = value else { return value }
+    if does == .ToPrecision && digits is .Undefined { return .Text(m.text_of_number(n)) }
+    let count = m.to_whole(digits)?
+    if does != .ToFixed && !n.is_finite() { return .Text(m.text_of_number(n)) }
+    if does == .ToExponential && digits is .Undefined { return .Text(m.text_of(script.number.exponential(n, .None))) }
+    let least: f64 = if does == .ToPrecision { 1.0 } else { 0.0 }
+    if count < least || count > 100.0 { fail m.range_error("invalid number of digits") }
+    if does == .ToFixed && !(n.abs() < 1e21) { return .Text(m.text_of_number(n)) }
+    let places = count.to_u64()
+    .Text(m.text_of(match does {
+        .ToFixed => script.number.fixed(n, places)
+        .ToExponential => script.number.exponential(n, .Some(places))
+        _ => script.number.precision(n, places)
+    }))
+}
+
+/// `BigInt(v)`
+fn Machine.construct_big(mut m: Machine, args: Args) -> Value needs { World } fails { Thrown } {
+    if !(args.target is .Undefined) { fail m.not_a_constructor(args.target)? }
+    let plain = m.to_plain(m.argument(args, 0), .Number)?
+    if plain is .Number(n) {
+        if !n.is_finite() { fail m.range_error("cannot convert NaN or Infinity to BigInt") }
+        if n.trunc() != n { fail m.range_error("cannot convert to BigInt: not an integer") }
+        return .Big(m.big(script.big.from_f64(n)))
+    }
+    if is_nothing(plain) || plain is .Symbol { fail m.type_error("cannot convert to BigInt") }
+    .Big(m.to_big(plain)?)
+}
+/// A `BigInt` where nothing else will do.
+pub fn Machine.to_big(mut m: Machine, v: Value) -> Big needs { World } fails { Thrown } {
+    match m.to_plain(v, .Number)? {
+        .Big(b) => b
+        .Bool(b) => m.big(script.big.from_u64(if b { 1 } else { 0 }))
+        .Text(t) => {
+            m.spend(m.length(t))?
+            let .Some(b) = m.big_of_text(t) else { fail m.syntax_error("invalid bigint literal") }
+            b
+        }
+        _ => fail m.type_error("cannot convert to bigint")
+    }
+}

@@ -1,0 +1,111 @@
+/// Reading programs: the one that the machine runs, and what it asks for with `eval` and `Function`.
+namespace script.machine
+
+/// How strict the code of an `eval` is, unless it says itself that it is strict.
+@derive(Copy, Eq)
+pub enum Rigor { Loose, Strict }
+
+/// Compiles a program and adds it to the machine. Answers the number of its code. `outer` are the variables around the
+/// code of an `eval`.
+pub fn Machine.load(
+    mut m: Machine, source: str, file: str, rigor: Rigor, outer: Option<Vec<script.code.Visible>>
+) -> u64 needs { World } fails { Thrown } {
+    m.need_time_for(source.len())?
+    let number = m.sources.len()
+    m.sources.push(Source { text: source.clone(), name: file.clone() })
+    let p = script.syntax.Parser.new(source, script.syntax.Dialect { is_strict: rigor == .Strict, patterns: .QuickJs })
+    let top = p.program() catch {
+        script.syntax.Error { message, at, .. } => fail m.mistake(number, at, message)
+    }
+    let offsets = script.code.Offsets {
+        steps: m.steps.len(), codes: m.codes.len(), constants: m.constants.len(), literals: m.literals.len()
+        boxes: m.fixed.len(), sources: number
+    }
+    let names = std.mem.replace(mut m.names, Names.none())
+    let program = script.code.compile(p.tree, top, move names, offsets, outer)
+    m.add_program(move program)?
+    offsets.codes
+}
+priv fn Machine.add_program(mut m: Machine, move program: script.code.Program) -> () fails { Thrown } {
+    let script.code.Program { names, steps, codes, constants, literals, declared, problem } = move program
+    m.names = move names
+    if problem is .Some(script.code.Problem { message, at }) { fail m.mistake(m.sources.len() - 1, at, message) }
+    for key in declared {
+        if m.declared.find(key.to_u64()) != NOWHERE { fail m.syntax_error("redeclaration of ${m.quoted(key)}") }
+    }
+    for step in steps { m.steps.push(step) }
+    for code in move codes { m.codes.push(move code) }
+    for constant in constants { m.constants.push(m.constant_value(constant)) }
+    for literal in move literals {
+        m.literals.push(move literal)
+        m.made.push(.Undefined)
+    }
+    for key in declared {
+        m.declared.put(key.to_u64(), m.fixed.len().to_u32())
+        m.fixed.push(MISSING)
+    }
+}
+priv fn Machine.constant_value(mut m: Machine, c: script.code.Constant) -> Value {
+    match c {
+        .Undefined => .Undefined
+        .Null => .Null
+        .Bool(b) => .Bool(b)
+        .Number(n) => .Number(n)
+        .Text(t) => .Text(m.text(t.clone()))
+        .Big(digits) => .Big(m.big(script.big.read_literal(digits)))
+    }
+}
+/// The error for a program that isn't correct at place `at`.
+fn Machine.mistake(mut m: Machine, source: u64, at: u64, message: str) -> Thrown {
+    let _ = m.syntax_error(message)
+    let (line, column) = m.line_of(source, at)
+    let file = m.sources[source].name.clone()
+    if m.thrown is .Object(o) {
+        let rest = if m.own_plain(o, STACK) is .Some(p) && p.value is .Text(t) { m.str_of(t) } else { "" }
+        let stack = m.text_of("    at $file:$line:$column\n$rest")
+        m.add(o, STACK, .Text(stack), HIDDEN)
+        m.add(o, FILE_NAME, .Text(m.text_of(file)), HIDDEN)
+        m.add(o, LINE_NUMBER, .Number(line.to_f64()), HIDDEN)
+        m.add(o, COLUMN_NUMBER, .Number(column.to_f64()), HIDDEN)
+    }
+    Thrown {}
+}
+
+/// Runs a program in the global scope and answers what it is worth.
+pub fn Machine.evaluate(mut m: Machine, source: str, rigor: Rigor) -> Value needs { World } fails { Thrown } {
+    let code = m.load(source, "<input>", rigor, .None)?
+    m.run_program(code, .None)?
+}
+/// Runs a program that was loaded. `held` are the boxes of the variables around it.
+pub fn Machine.run_program(
+    mut m: Machine, code: u64, move held: Option<Vec<Value>>
+) -> Value needs { World } fails { Thrown } {
+    let at = m.add_function(Function { code: code.to_u32(), held: held ?? [] })
+    let f = m.new_shaped(.Function, LAZY_FUNCTION)
+    m.objects[f.id.to_u64()].at = at
+    m.call(.Object(f), m.known(GLOBAL_OBJECT), [])?
+}
+
+/// A call of something named `eval`. Only the real one sees the variables around it.
+fn Machine.call_eval(
+    mut m: Machine, row: u64, count: u64, to: u64, literal: u64, base: u64
+) -> () needs { World } fails { Thrown } {
+    let f = m.stack[row]
+    if !m.is_same(f, m.known(EVAL_FUNCTION)) {
+        m.turn()?
+        m.stack[row + 1] = .Undefined
+        return m.begin(f, row, count, to, .Plain)?
+    }
+    let given: Value = if count > 0 { m.stack[row + 2] } else { .Undefined }
+    let .Text(t) = given else {
+        m.stack[to] = given
+        return
+    }
+    let is_strict = m.codes[m.frames[m.depth].code].is_strict
+    let outer: Vec<script.code.Visible> = []
+    if m.literals[literal] is .Scope(all) { for v in all { outer.push(v) } }
+    let held = [m.stack[base + v.register.to_u64()] for v in outer]
+    let source = m.str_of(t)
+    let code = m.load(source, "<input>", if is_strict { .Strict } else { .Loose }, .Some(move outer))?
+    m.stack[to] = m.run_program(code, .Some(move held))?
+}

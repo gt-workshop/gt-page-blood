@@ -1,0 +1,182 @@
+/// `Function`, what functions inherit, and the own properties of functions.
+namespace script.machine
+
+/// js: numbers
+@derive(Copy, Eq)
+pub enum FunctionFunction {
+    Bind
+    ToText
+    FileName
+    LineNumber
+    ColumnNumber
+    HasInstance
+    Eval
+    /// Fails, for what strict code can't ask of a function.
+    Refuse
+}
+/// js: numbers
+@derive(Copy, Eq)
+pub enum FunctionSort { Plain, Generator, Async, AsyncGenerator }
+
+fn Machine.fill_function_prototype(mut m: Machine, o: Handle) -> () {
+    let pair = m.new_pair(m.known(REFUSAL), m.known(REFUSAL))
+    m.add(o, CALLER, pair, CONFIGURABLE | ACCESSOR)
+    m.add(o, ARGUMENTS, pair, CONFIGURABLE | ACCESSOR)
+    m.give(o, "call", 1, .Call)
+    m.give(o, "apply", 2, .Apply)
+    m.give(o, "bind", 1, .Function(.Bind))
+    m.give(o, "toString", 0, .Function(.ToText))
+    m.give(o, "get fileName", 0, .Function(.FileName))
+    m.give(o, "get lineNumber", 0, .Function(.LineNumber))
+    m.give(o, "get columnNumber", 0, .Function(.ColumnNumber))
+    m.add(o, SYMBOL_HAS_INSTANCE, m.known(HAS_INSTANCE), 0)
+}
+/// What generators and async functions inherit.
+fn Machine.fill_sort_prototype(mut m: Machine, o: Handle, sort: FunctionSort) -> () {
+    m.add(o, CONSTRUCTOR, m.known(o.id - 1), CONFIGURABLE)
+    match sort {
+        .Generator => {
+            m.add(o, PROTOTYPE, m.known(GENERATOR_PROTOTYPE), CONFIGURABLE)
+            m.give_tag(o, "GeneratorFunction")
+        }
+        .AsyncGenerator => {
+            m.add(o, PROTOTYPE, m.known(ASYNC_GENERATOR_PROTOTYPE), CONFIGURABLE)
+            m.give_tag(o, "AsyncGeneratorFunction")
+        }
+        _ => m.give_tag(o, "AsyncFunction")
+    }
+}
+
+/// What sort of function a code makes.
+priv fn Machine.sort_of(m: Machine, code: u32) -> FunctionSort {
+    if code == NOWHERE { return .Plain }
+    match (m.codes[code.to_u64()].is_async, m.codes[code.to_u64()].is_generator) {
+        (false, false) => .Plain
+        (false, true) => .Generator
+        (true, false) => .Async
+        (true, true) => .AsyncGenerator
+    }
+}
+/// Gives a function its own properties.
+fn Machine.fill_function(mut m: Machine, o: Handle) -> () {
+    let at = m.objects[o.id.to_u64()].at
+    let (code, length) = (m.functions[at.to_u64()].code, m.functions[at.to_u64()].length)
+    let sort = m.sort_of(code)
+    let proto = m.known(match sort {
+        .Plain => FUNCTION_PROTOTYPE
+        .Generator => GENERATOR_FUNCTION_PROTOTYPE
+        .Async => ASYNC_FUNCTION_PROTOTYPE
+        .AsyncGenerator => ASYNC_GENERATOR_FUNCTION_PROTOTYPE
+    })
+    m.objects[o.id.to_u64()].shape = m.root_shape(proto)
+    m.add(o, LENGTH, .Number(length), CONFIGURABLE)
+    let name = m.name_of_function(at)
+    m.add(o, NAME, .Text(name), CONFIGURABLE)
+    if code == NOWHERE || !(m.functions[at.to_u64()].does is .None) { return }
+    if sort == .Generator || sort == .AsyncGenerator {
+        let inherits = m.known(if sort == .Generator { GENERATOR_PROTOTYPE } else { ASYNC_GENERATOR_PROTOTYPE })
+        let made = m.new_object(.Plain, inherits)
+        m.add(o, PROTOTYPE, .Object(made), WRITABLE)
+    } else if sort == .Plain && m.codes[code.to_u64()].kind == .Plain {
+        let made = m.new_plain()
+        m.add(made, CONSTRUCTOR, .Object(o), HIDDEN)
+        m.add(o, PROTOTYPE, .Object(made), WRITABLE)
+    }
+}
+
+/// `Function("a", "b", "return a + b")` and its like for the other sorts.
+fn Machine.construct_function(
+    mut m: Machine, sort: FunctionSort, args: Args
+) -> Value needs { World } fails { Thrown } {
+    let text = script.Text.from_str(match sort {
+        .Plain => "(function anonymous("
+        .Generator => "(function* anonymous("
+        .Async => "(async function anonymous("
+        .AsyncGenerator => "(async function* anonymous("
+    })
+    for i in 0..args.count {
+        if i + 1 == args.count { text = text.plus_str("\n) {\n") } else if i > 0 { text = text.plus_str(",") }
+        text = text.plus(m.read_text(m.argument(args, i))?)
+    }
+    if args.count == 0 { text = text.plus_str("\n) {\n") }
+    let f = m.evaluate(text.plus_str("\n})").to_str(), .Loose)?
+    if args.target is .Object(target) && f is .Object(o) && target.id != FUNCTION {
+        let proto = m.get(target, PROTOTYPE)?
+        if proto is .Object { m.replace_proto(o, proto) }
+    }
+    f
+}
+
+fn Machine.do_function(
+    mut m: Machine, does: FunctionFunction, args: Args
+) -> Value needs { World } fails { Thrown } {
+    let this = m.this_of(args)
+    match does {
+        .HasInstance => return .Bool(m.has_in_chain(m.argument(args, 0), this)?)
+        .Eval => {
+            let .Text(t) = m.argument(args, 0) else { return m.argument(args, 0) }
+            return m.evaluate(m.str_of(t), .Loose)?
+        }
+        .Refuse => {
+            let code = if m.has_kind(this, .Function) { m.functions[m.function_at(this)].code } else { NOWHERE }
+            if code == NOWHERE || m.codes[code.to_u64()].is_strict { fail m.type_error("invalid property access") }
+            return .Undefined
+        }
+        .FileName | .LineNumber | .ColumnNumber => {
+            let code = if m.has_kind(this, .Function) { m.functions[m.function_at(this)].code } else { NOWHERE }
+            if code == NOWHERE || code < m.first_code { return .Undefined }
+            let (source, from) = (m.codes[code.to_u64()].source.to_u64(), m.codes[code.to_u64()].from)
+            if does == .FileName { return .Text(m.text_of(m.sources[source].name)) }
+            let (line, column) = m.line_of(source, from)
+            return .Number((if does == .LineNumber { line } else { column }).to_f64())
+        }
+        _ => {}
+    }
+    if !m.is_callable(this) { fail m.type_error("not a function") }
+    if does == .Bind { m.bind(this, args)? } else { .Text(m.function_text(this)?) }
+}
+/// The text of a function as it is in the program.
+priv fn Machine.function_text(mut m: Machine, f: Value) -> Words needs { World } fails { Thrown } {
+    let code = if m.has_kind(f, .Function) { m.functions[m.function_at(f)].code } else { NOWHERE }
+    if code != NOWHERE && code >= m.first_code {
+        let source = m.codes[code.to_u64()].source.to_u64()
+        let (from, to) = (m.codes[code.to_u64()].from, m.codes[code.to_u64()].to)
+        return m.text_of(m.sources[source].text[from..to])
+    }
+    let name = m.get_of(f, NAME)?
+    let text = if name is .Undefined { "" } else { m.str_of(m.to_text(name)?) }
+    m.text_of("function $text() {\n    [native code]\n}")
+}
+fn Machine.bind(mut m: Machine, f: Value, args: Args) -> Value needs { World } fails { Thrown } {
+    let .Object(target) = f else { return .Undefined }
+    let held: Vec<Value> = [f, m.argument(args, 0)]
+    let at = m.function_at(f)
+    // What is bound twice calls the function itself, with the first `this`.
+    if m.kind_of(target) == .Function && m.functions[at].does is .Bound { held = script.copied(m.functions[at].held) }
+    for i in 1..args.count { held.push(m.argument(args, i)) }
+    let length: f64 = 0.0
+    if m.own(target, LENGTH)? is .Some && m.get(target, LENGTH)? is .Number(n) {
+        length = std.num.max(whole(n) - std.num.max(args.count.to_f64() - 1.0, 0.0), 0.0)
+    }
+    let name = m.get(target, NAME)?
+    let text = m.text_of("bound ${if name is .Text(t) { m.str_of(t) } else { "" }}")
+    let bound = m.add_function(Function { does: .Bound, held, length })
+    let o = m.new_object(.Function, m.proto_plain(target))
+    m.objects[o.id.to_u64()].at = bound
+    m.add(o, LENGTH, .Number(length), CONFIGURABLE)
+    m.add(o, NAME, .Text(text), CONFIGURABLE)
+    .Object(o)
+}
+
+/// The list-like object `arguments` of a call.
+fn Machine.new_arguments(mut m: Machine, move given: Vec<Value>, function: Value, is_strict: bool) -> Handle {
+    let o = m.new_object(.Arguments, m.known(OBJECT_PROTOTYPE))
+    m.add(o, LENGTH, .Number(given.len().to_f64()), HIDDEN)
+    m.add(o, SYMBOL_ITERATOR, m.known(LIST_VALUES), HIDDEN)
+    if is_strict {
+        let pair = m.new_pair(m.known(REFUSAL), m.known(REFUSAL))
+        m.add(o, CALLEE, pair, ACCESSOR)
+    } else { m.add(o, CALLEE, function, HIDDEN) }
+    m.objects[o.id.to_u64()].items = move given
+    o
+}
