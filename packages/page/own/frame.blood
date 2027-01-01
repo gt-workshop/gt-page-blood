@@ -1,0 +1,142 @@
+/// The frame in which their editor shows a document. It has no rights: it reaches neither the page nor what is saved here.
+/// All that it hears and says goes over one port, and what it says is only taken when it is right, see [[read]].
+namespace page.own
+
+struct Frame {
+    /// The document with its beginning, and the editor. Another one of them gets another frame.
+    key: str
+    /// No other frame has this number, so that nobody takes what an old one says for an answer of this one.
+    number: u32
+    /// What is in it at first.
+    shell: str
+    is_loaded: bool = false
+    /// What the editor was told last, once it has asked for the document.
+    told: Option<Told> = .None
+    /// Whether the editor is there, so that it hears of changes.
+    is_ready: bool = false
+    /// Whether it waits for colors, or for what the rules find.
+    is_coloring: bool = false
+    is_checking: bool = false
+}
+
+pub enum FrameMsg {
+    /// The frame is there.
+    Loaded
+    /// The one with this number says something.
+    Said { frame: u32, said: Said }
+    Colored { frame: u32, colors: Vec<Vec<highlight.Range>> }
+    /// Somebody wants to select everything, and no field has the focus.
+    SelectAll
+}
+
+/// What the frame needs of the page around it.
+pub enum Ask {
+    /// Gives the frame with this number a port. What it says there is for [[read]], and then for [[FrameMsg.Said]].
+    Connect(u32)
+    /// Says something to it.
+    Post(json.Value)
+    /// The frame is gone, and nobody listens to its port any more.
+    Close
+}
+
+/// What commands call the frame.
+pub const FRAME: str = "custom-frame"
+/// Tells the frame to select everything.
+pub const SELECT_ALL: str = "gt.page:select-all"
+
+priv fn frame(mut v: view.View<page.Msg>, f: Frame) {
+    v.el(.Iframe, "custom-frame") { mut v =>
+        v.key("${f.number}")
+        v.name(FRAME)
+        v.title(FRAME_TITLE)
+        v.attr(.Sandbox, "allow-scripts")
+        v.attr(.Referrerpolicy, "no-referrer")
+        v.attr(.Srcdoc, f.shell)
+        v.on(.Load, .Own(.Frame(.Loaded)))
+    }
+}
+
+/// Whether the frame with this number is the one that is there.
+fn State.has_frame(o: State, number: u32) -> bool { o.frame is .Some(f) && f.number == number }
+pub fn State.is_framed(o: State) -> bool { o.frame is .Some(_) }
+fn State.change_frame(mut o: State, change: |mut Frame| -> ()) {
+    let was = std.mem.take(mut o.frame)
+    let .Some(f) = move was else { return }
+    change(mut f)
+    o.frame = .Some(move f)
+}
+fn post(mut c: view.Commands<page.Msg, page.Job>, move message: json.Value) { c.run(.Own(.Frame(.Post(move message)))) }
+
+// What happens in it.
+
+fn on_frame(mut s: page.State, move msg: FrameMsg, mut c: view.Commands<page.Msg, page.Job>) {
+    let .Some(f) = s.own.frame else { return }
+    match move msg {
+        // Whatever the frame shows after that gets no port any more.
+        .Loaded => if !f.is_loaded {
+            c.run(.Own(.Frame(.Connect(f.number))))
+            s.own.change_frame { mut f => f.is_loaded = true }
+        }
+        .Said { frame, said } => if frame == f.number { hear(mut s, said, mut c) }
+        .Colored { frame, colors } => if frame == f.number {
+            s.own.change_frame { mut f => f.is_coloring = false }
+            tell_colors(colors, mut c)
+        }
+        .SelectAll => if f.is_ready {
+            c.focus_still(FRAME)
+            post(mut c, json.text(SELECT_ALL))
+        }
+    }
+}
+
+priv fn hear(mut s: page.State, move said: Said, mut c: view.Commands<page.Msg, page.Job>) {
+    let .Some(f) = s.own.frame else { return }
+    match move said {
+        .Connected => if f.told is .None { open(mut s, mut c) }
+        .Ready => s.own.change_frame { mut f => f.is_ready = true }
+        .Edit { title, content } => edit(mut s, title, content, mut c)
+        .Highlight(asked) => if !f.is_coloring {
+            let .Some(blocks) = asked else { return tell_colors([], mut c) }
+            c.run(.Own(.Color { frame: f.number, blocks }))
+            s.own.change_frame { mut f => f.is_coloring = true }
+        }
+        .Check(asked) => if !f.is_checking {
+            let .Some(text) = asked else { return tell_rules(.{}, mut c) }
+            let asker: Asker = .Frame { frame: f.number, turn: s.own.turn }
+            s.own.change_frame { mut f => f.is_checking = true }
+            start_rules(mut s, asker, text, mut c)
+        }
+        .Settings(kept) => {
+            s.own.turn += 1
+            page.editor.writing.choose(mut s, grading.Settings {
+                hard: kept.target.hard, very_hard: kept.target.very_hard, disabled: kept.disabled.clone()
+                rules: s.editor.writing.checks.settings.rules.clone()
+            }, mut c)
+        }
+        .Panel(is_open) => page.frame.show_writing(mut s, is_open, mut c)
+        .Width(width) => page.frame.on(mut s, .Size { side: .Writing, width }, mut c)
+        .Wrong(problem) => s.problem = problem.text()
+    }
+}
+
+/// Shows the document in the editor that has just asked for one.
+priv fn open(mut s: page.State, mut c: view.Commands<page.Msg, page.Job>) {
+    let .Some(editor) = s.own.editor.usable() else { return }
+    let .Some(e) = s.files.entry(s.files.active) else { return }
+    // It can only put the cursor into an empty page when the frame has the focus.
+    if e.facts.is_empty { c.focus_still(FRAME) }
+    let now = told_now(s)
+    post(mut c, opening(s, editor, e, now))
+    s.own.change_frame { mut f => f.told = .Some(now.clone()) }
+}
+
+/// Takes in what somebody has changed there.
+priv fn edit(mut s: page.State, title: Option<str>, content: Option<json.Value>, mut c: view.Commands<page.Msg, page.Job>) {
+    let at = s.files.place_of(s.files.active) ?? return
+    s.files.entries[at].change { mut d =>
+        if title is .Some(text) { d.title = text.clone() }
+        if content is .Some(json) { d.write(json.clone()) }
+    }
+    s.files.entries[at].document.updated_at = s.now.to_f64()
+    page.files.save_again(mut s, at, mut c)
+}
