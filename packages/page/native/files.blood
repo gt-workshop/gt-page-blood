@@ -1,0 +1,67 @@
+/// The files that somebody chooses in a panel of the system for a field of GT Page, and what is in them.
+namespace page.native
+
+/// What somebody has chosen for a field of the window.
+pub struct Picked { pub field: u32, pub files: Vec<view.File> }
+/// A file that somebody has chosen, before it has a number.
+pub struct Found { pub path: str, pub size: u64 }
+
+/// Lets somebody choose files for one field after the other, until its own task is stopped.
+fn show_panels() needs { Errands, host.Panels, std.sys.Fs } {
+    while Errands.next_wish() is .Some(wish) {
+        let ask = host.OpenPanel { title: wish.label, endings: endings_for(wish.takes), is_many: wish.is_many }
+        Errands.choose(wish.field, [Found { path: path.clone(), size: size_of(path) } for path in host.Panels.open(ask)])
+    }
+}
+priv fn size_of(path: str) -> u64 needs { std.sys.Fs } { if (try std.sys.Fs.stat(path)).ok() is .Some(about) { about.len } else { 0 } }
+
+/// A file as GT Page hears of it.
+fn told(f: Found, slot: u32) -> view.File {
+    let name = std.path.file_name(f.path) ?? f.path.clone()
+    view.File { kind: kind_of(name), name, size: f.size, slot }
+}
+/// What a file says that it is, by the end of its name as in Chrome. Only pictures are asked for that way.
+priv fn kind_of(name: str) -> str {
+    let from = name.rfind(".") ?? name.len()
+    let end = std.text.ascii_lower_str(name[from..].clone())
+    for kind in ["image/png", "image/jpeg", "image/webp", "image/gif"] { if endings_of(kind).any({ one => end == ".$one" }) { return kind.clone() } }
+    ""
+}
+/// How the names of such files end, the usual end first.
+priv fn endings_of(kind: str) -> Vec<str> {
+    match kind {
+        "image/png" => ["png"]
+        "image/jpeg" => ["jpg", "jpeg", "jfif", "pjpeg", "pjp"]
+        "image/webp" => ["webp"]
+        "image/gif" => ["gif"]
+        _ => if kind.starts_with(".") { [kind[1..].clone()] } else { [] }
+    }
+}
+/// The ends of the names that a field takes, or none when it takes more than anybody here knows.
+priv fn endings_for(takes: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for one in takes.split(",") {
+        let own = endings_of(one.trim())
+        if own.is_empty() { return own }
+        out.append_move(move own)
+    }
+    out
+}
+
+/// Reads what somebody has chosen.
+pub layer OnDisk: view.Files needs { Errands, std.sys.Fs } {
+    fn text(file: view.File) -> str fails { view.NotRead } {
+        let text = std.text.from_utf8_lossy(read_chosen(file)?)
+        // A browser leaves out the mark that some programs put in front of a text.
+        text.strip_prefix("\u{FEFF}") ?? text
+    }
+}
+priv fn read_chosen(file: view.File) -> Vec<u8> needs { Errands, std.sys.Fs } fails { view.NotRead } {
+    let path = Errands.path_of(file) ?? fail view.NotRead { detail: "Nobody has chosen ${file.name}" }
+    try { std.sys.Fs.read(path)? } catch { e => fail view.NotRead { detail: "${e.path}: ${e.kind.message()}" } }
+}
+/// A document holds its pictures, so this one becomes an address with everything in it.
+fn read_picture(file: view.File) -> page.Msg needs { Errands, std.sys.Fs } {
+    let bytes = try { read_chosen(file)? } catch { view.NotRead { .. } => return .Editor(page.editor.unreadable_picture()) }
+    .Editor(.AddPicture { name: file.name.clone(), address: "data:${file.kind};base64,${std.enc.base64_str(bytes, .Standard)}" })
+}

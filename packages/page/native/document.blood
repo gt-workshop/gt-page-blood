@@ -12,6 +12,8 @@ struct Paper {
     components: Components = .{}
     notes: Notes = .{}
     passage: Passage = .{}
+    /// The picture that somebody moves.
+    held: Option<Held> = .None
 }
 
 /// What the window asks about the place of the document.
@@ -30,9 +32,14 @@ fn Paper.answer(
                 screen.wake(0.0)
             }
         }
-        .Painted => p.look_at_notes(mut desk, screen)
+        .Painted => {
+            p.look_at_notes(mut desk, screen)
+            p.paint_held(mut screen)
+        }
         .Find { place, from, to } => if p.view is .Some(v) && v.find(place, from, to) is .Some(at) { return .Found(at) }
         .Hear { input, .. } => return if p.hear(mut desk, mut screen, move input) { .Taken } else { .Done }
+        // A task beside the window reads the file.
+        .Work(.Document(.ReadPicture(file))) => return .Back(.Document(.ReadPicture(file.clone())))
         .Work(.Document(own)) => p.work(mut desk, mut screen, move own)
         .Work(job) => return .Back(move job)
     }
@@ -41,10 +48,12 @@ fn Paper.answer(
 
 /// Shows the document of the program whenever its state has changed.
 priv fn Paper.follow(mut p: Paper, mut s: page.State, mut screen: view.native.Screen) needs { lines.Measure, std.sys.Fs } {
-    let was = p.view.take()
+    p.check_hold(s, mut screen)
+    let is_same = if s.editor.open is .Some(o) { p.id == o.id && p.generation == o.generation } else { false }
+    if !is_same && move p.view.take() is .Some(old) { old.leave(mut screen) }
     let .Some(o) = s.editor.open else { return }
     let sets = s.editor.decorations(o)
-    if p.id == o.id && p.generation == o.generation && move was is .Some(v) {
+    if move p.view.take() is .Some(v) {
         v.show(o.pool, shown_of(s.editor, o), move sets, screen.now)
         v.proofread(o.pool, mut screen.spelling)
         p.components.follow(mut s, mut v)
@@ -138,20 +147,19 @@ priv fn Paper.hear(
         .Down(at) => {
             if p.press_for_menu(mut desk, mut screen, at) { return true }
             if p.press_for_own_menu(mut desk, mut screen, at) { return false }
-            p.components.note_press(screen, at)
-            let (there, is_for_menu, opens_link) = (pointer_of(at, now), at.button == 2 || at.held.ctrl, p.presses_link(screen, at))
+            let (there, is_for_menu) = (pointer_of(at, now), at.button == 2 || at.held.ctrl)
+            let is_done = p.presses_link(screen, at) || p.pick_up(mut desk, mut screen, at)
             let _ = p.use_view(mut desk, mut screen) { mut v, mut pool, mut screen =>
                 v.note_press(there, at.within)
-                if opens_link || !at.within.is_empty() { .Nothing } else if is_for_menu { v.push_menu(mut pool, mut screen, there) }
+                if is_done || !at.within.is_empty() { .Nothing } else if is_for_menu { v.push_menu(mut pool, mut screen, there) }
                     else if at.button == 0 { v.push(mut pool, mut screen, there) } else { .Nothing }
             }
-            opens_link
+            is_done
         }
         .Move(at) => {
-            let (there, starts_drag) = (pointer_of(at, now), p.components.starts_drag(at))
+            let there = pointer_of(at, now)
             let _ = p.use_view(mut desk, mut screen) { mut v, mut pool, mut screen =>
                 v.follow_mouse(pool, mut screen)
-                if starts_drag { v.carry(mut pool) }
                 if v.is_pressing() { v.pull(mut pool, mut screen, there) } else { .Nothing }
             }
             p.give_dragged(mut desk.state, mut screen)
@@ -165,13 +173,14 @@ priv fn Paper.hear(
             false
         }
         .Up(at) => {
-            p.components.note_release()
             let there = pointer_of(at, now)
-            let clicked: Option<Vec<doc.native.paper.Element>> = if at.button == 0 { p.clicked(screen, there) } else { .None }
             let _ = p.use_view(mut desk, mut screen) { mut v, mut pool, mut screen =>
                 if v.is_pressing() { v.let_go(mut pool, mut screen, there) } else { .Nothing }
             }
-            if move clicked is .Some(path) { p.click(mut desk, path, at.held) }
+            false
+        }
+        .Click(at) => {
+            if move p.clicked(screen, pointer_of(at, now)) is .Some(path) { p.click(mut desk, path, at.held) }
             false
         }
         .Focus(has_focus) => {
@@ -197,13 +206,18 @@ priv fn Paper.hear(
             p.pass(desk.state, mut screen)
             false
         }
-        .DragStart(_) => {
-            p.drag_selected(mut desk, mut screen)
+        .Dragged(what) => {
+            p.move_picture(mut desk, mut screen, what)
+            false
+        }
+        .DragStart { at, waited } => {
+            p.drag_controls(mut desk, mut screen, at.within, waited)
             true
         }
         .DragOver(_) => desk.state.editor.can_edit
+        // The editor never hears of what somebody drops on the controls of a component.
         .Drop { at, clip } => {
-            p.drop(mut desk, mut screen, at, clip)
+            if at.within.is_empty() { p.drop(mut desk, mut screen, at, clip) }
             true
         }
         .DragEnd => {
@@ -288,7 +302,7 @@ fn Paper.use_view(
         .Nothing => false
         .Done | .Scroll(_) => true
         .Edit(tr) => {
-            // Somebody can have dragged it by a grip, which has the focus then.
+            // Whoever has dropped something goes on with it.
             if tr.ui_event is .Some(.Drop) { screen.focus_on(page.editor.DOCUMENT, false) }
             desk.send(.Editor(.Edit(move tr)))
             true

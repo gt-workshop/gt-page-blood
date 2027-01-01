@@ -14,6 +14,8 @@ const LAYOUT = `
   .scroll-page { overflow-anchor: none }
   .library, .topbar, .writing, .scrim, .doc-stats { display: none }
 `;
+/** How much taller a field for a name can be than what it takes the place of, in pixels. */
+const STEP = 10;
 /** How long the versions have until they show the same, in milliseconds. Some things come a moment later. */
 const WAITS = [0, 30, 100, 300, 1000, 2000];
 
@@ -86,8 +88,21 @@ export class Both {
   /** Does something in both, and compares what came of it. */
   async do(name, act) {
     this.story.push(name);
+    const wasNaming = await this.ask('isNaming');
     await Promise.all(this.pages.map(act));
+    if (wasNaming && !(await this.ask('isNaming'))) await this.stepAlike();
     await this.compare();
+  }
+  /**
+   * When a name has been written, the original gives the button beside it the focus while the field is still there. That is
+   * a bit taller, so Chrome can scroll a step to where the button is no longer.
+   */
+  async stepAlike() {
+    const [theirs, ours] = this.pages;
+    const scrolled = (page) => page.evaluate(() => globalThis.tests.scrolled());
+    const to = await scrolled(theirs);
+    if (Math.abs(to - (await scrolled(ours))) > STEP) return;
+    await ours.evaluate((to) => globalThis.tests.scrollTo(to), to);
   }
   async compare() {
     let said;

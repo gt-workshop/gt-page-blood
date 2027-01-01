@@ -3,8 +3,9 @@ namespace view.native
 
 /// What becomes of a press on something that can be dragged.
 priv struct Dragging {
-    /// The element, or [[view.NOWHERE]] while nothing is pressed.
+    /// The element, or [[view.NOWHERE]] while nothing is pressed. A guest drags something in itself, see [[Screen.track]].
     element: u32 = view.NOWHERE
+    is_guest: bool = false
     /// The area in which it can be dropped, and what scrolls around that.
     area: u32 = view.NOWHERE
     around: u32 = view.NOWHERE
@@ -25,6 +26,11 @@ priv struct Dragging {
 fn Screen.follow_drag(mut s: Screen, element: u32, d: view.Draggable, h: Happened) {
     let .Pointer(p) = h.event else { return }
     if h.kind is .PointerDown && p.button == 0 && s.front.drag.element == view.NOWHERE { return s.pick_up(element, d, p) }
+    s.drag_along(element, h)
+}
+/// Goes along with the mouse if it is this element that somebody drags.
+fn Screen.drag_along(mut s: Screen, element: u32, h: Happened) {
+    let .Pointer(p) = h.event else { return }
     if s.front.drag.element != element { return }
     match h.kind {
         .PointerMove => {
@@ -51,13 +57,28 @@ priv fn Screen.pick_up(mut s: Screen, element: u32, d: view.Draggable, p: view.P
     s.catch_mouse(element)
     s.tell_drag(s.front.drag.clone(), .Press)
 }
+/// Follows the mouse, which has just pressed on something in the guest, until its button is released. The guest hears as
+/// [[Input.Dragged]] what becomes of that. What scrolls around it does so near its edges, as for [[view.Draggable]].
+pub fn Screen.track(mut s: Screen) {
+    let (area, around) = (s.asked, s.around(s.asked))
+    while around != view.NOWHERE && !s.scrolls_down(around) {
+        area = around
+        around = s.around(around)
+    }
+    if s.front.drag.element != view.NOWHERE || around == view.NOWHERE { return }
+    s.front.drag = Dragging { element: s.asked, is_guest: true, area, around, x: s.mouse.x, y: s.mouse.y }
+    s.catch_mouse(s.asked)
+}
+/// Ends that early, such as when what somebody drags is gone.
+pub fn Screen.stop_tracking(mut s: Screen) { if s.front.drag.is_guest { s.end_drag(false) } }
+
 priv fn Screen.tell_drag(mut s: Screen, d: Dragging, step: view.DragStep) {
     s.say(d.element, .Drag, .Drag(view.Drag { step, x: d.x, y: d.y, from: d.from, grab: d.y - d.from.top }))
 }
 
 /// Tells where the mouse is, or that something else is below it now. It can only drop something in a part of the area that is
 /// in sight.
-priv fn Screen.look_below_drag(mut s: Screen) {
+fn Screen.look_below_drag(mut s: Screen) {
     let d = s.front.drag.clone()
     if !d.has_moved { return }
     let (area, around) = (s.place(d.area) ?? return, s.place(d.around) ?? return)
@@ -65,6 +86,7 @@ priv fn Screen.look_below_drag(mut s: Screen) {
     let step = view.drag_scroll(x, y, bounds_of(area), bounds_of(around))
     s.front.drag.speed = step ?? 0.0
     s.front.drag.next = s.now + FRAME
+    if d.is_guest { return s.ask(d.element, .Dragged(.Over { x, y, inside: step is .Some(_) })) }
     let places = if step is .Some(_) { s.spots_at(x, y, d.area) } else { [] }
     s.say(d.element, .Drag, .Drag(view.Drag { step: .Move, x, y, from: d.from, grab: d.y - d.from.top, places }))
 }
@@ -92,7 +114,8 @@ priv fn Screen.spot_of(s: Screen, element: u32, own: bool) -> Option<view.Spot> 
 priv fn Screen.end_drag(mut s: Screen, is_dropped: bool) {
     let d = s.front.drag.clone()
     if d.element == view.NOWHERE { return }
-    s.front.drag = Dragging { dragged: if d.has_moved { d.element } else { view.NOWHERE } }
+    s.front.drag = Dragging { dragged: if d.has_moved && !d.is_guest { d.element } else { view.NOWHERE } }
+    if d.is_guest { return s.ask(d.element, .Dragged(if is_dropped { .Drop } else { .End { dragged: d.has_moved } })) }
     s.tell_drag(d, if is_dropped { .Drop } else { .Stop })
 }
 /// The element goes away, or can't be dragged any more.
@@ -100,12 +123,10 @@ fn Screen.give_up_drag(mut s: Screen, element: u32) { if s.front.drag.element ==
 /// Whether a click is only the end of a drag.
 fn Screen.is_end_of_drag(s: Screen, at: u32) -> bool { s.is_within(at, s.front.drag.dragged) }
 
-/// What else a drag has to do with: Escape ends it, as does another window, and when something scrolls below the mouse, other
-/// places are there.
+/// What else a drag has to do with: Escape ends it, as does another window.
 fn Screen.watch_drag(mut s: Screen, mut h: Happened) {
     if s.front.drag.element == view.NOWHERE { return }
     match h.kind {
-        .Scroll => if h.at == s.front.drag.around { s.look_below_drag() }
         .KeyDown if h.event is .Key(k) && k.key == "Escape" => {
             h.is_prevented = true
             // The click that is still to come does nothing either.
