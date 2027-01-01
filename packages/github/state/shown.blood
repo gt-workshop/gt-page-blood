@@ -1,0 +1,104 @@
+/// What the library, the bar and the menu show of the connection.
+namespace github
+
+/// The button in the library. It opens the settings, or starts a sign-in to open something.
+@derive(Eq, Show)
+pub struct Connection {
+    pub label: str
+    /// Whose account it is, such as `@alex`.
+    pub title: str = ""
+    pub is_disabled: bool = false
+    /// How pushing goes, below the button, and whether it goes on.
+    pub status: str = ""
+    pub is_pushing: bool = false
+    pub opens: Action
+}
+pub fn State.connection(s: State) -> Connection {
+    let .Some(login) = s.login else { return Connection { label: CONNECT_GITHUB, opens: .Open } }
+    let is_pushing = s.is_pushing()
+    let status = if s.workspace is .None { "" } else if is_pushing { PUSHING_CHANGES } else if !s.sync.error.is_empty() { s.sync.error.clone() }
+        else if s.is_pending() { PENDING } else if !s.sync.last.is_empty() { "Pushed at ${s.sync.last}" } else { "" }
+    Connection { label: GITHUB_SETTINGS, title: "@$login", is_disabled: is_pushing, status, is_pushing, opens: .Account }
+}
+
+/// Where a draft goes and how far it got, in place of what the bar says about other documents once they are saved.
+@derive(Eq, Show)
+pub struct Saved {
+    /// Repository, branch and path.
+    pub to: str
+    pub status: str
+    pub is_pushing: bool = false
+    pub has_failed: bool = false
+}
+pub fn State.saved(s: State, d: library.Document) -> Option<Saved> {
+    let .Some(t) = d.github_target else { return .None }
+    let to = "${t.repo} · ${t.branch} · ${t.path}"
+    let .Some(w) = s.workspace else { return .Some(Saved { to, status: SAVED_LOCALLY }) }
+    if !w.is_target(t) { return .Some(Saved { to, status: SAVED_LOCALLY }) }
+    .Some(if d.github_dirty != .Some(true) { Saved { to, status: if w.base is .Some { SAVED_LOCALLY } else { SAVED_TO_GITHUB } } }
+    else if s.is_pushing() { Saved { to, status: PUSHING_CHANGES, is_pushing: true } }
+    else if !s.sync.error.is_empty() { Saved { to, status: PUSH_FAILED, has_failed: true } }
+    else { Saved { to, status: if w.interval == 0 { SAVED_LOCALLY } else { WAITING_TO_PUSH } } })
+}
+
+/// Something in the menu of a document.
+@derive(Eq, Show)
+pub struct MenuItem {
+    pub label: str
+    /// What the pointer shows when it rests there.
+    pub title: str = ""
+    pub is_disabled: bool = false
+    pub does: MenuStep
+}
+@derive(Eq, Show)
+pub enum MenuStep {
+    Go(Action)
+    /// Opens a page in the browser.
+    Visit(str)
+}
+/// What the menu of the open document has for GitHub, from the top. A website has no account, so that it can only show the
+/// file there.
+pub fn State.menu(s: State, d: library.Document, is_app: bool) -> Vec<MenuItem> {
+    let out: Vec<MenuItem> = []
+    let is_covered = s.workspace is .Some(w) && w.covers(d)
+    let page = source_of(d)
+    let is_disabled = s.is_pushing()
+    if is_app {
+        if d.github_target is .Some(t) {
+            let label = if is_covered { REVIEW } else if s.login is .Some { OTHER_TARGET } else { CONNECT_GITHUB }
+            out.push(MenuItem { label, title: if is_covered { t.branch.clone() } else { INACTIVE }, is_disabled, does: .Go(if is_covered { .Review } else { .Resume }) })
+            if is_covered { out.push(MenuItem { label: REFRESH, is_disabled, does: .Go(.Refresh) }) }
+        } else {
+            if s.workspace is .Some { out.push(MenuItem { label: COPY_TO_GITHUB, is_disabled, does: .Go(.Copy) }) }
+            if page is .Some { out.push(MenuItem { label: if s.login is .Some { REVIEW_AND_COMMIT } else { CONNECT_GITHUB }, does: .Go(.Commit) }) }
+        }
+    }
+    // A new branch has no page before the first push, and neither has a new file.
+    let is_there = d.github_source is .Some && !(is_covered && s.workspace is .Some(w) && w.base is .Some)
+    if page is .Some(own) && (d.github_target is .None || is_there) { out.push(MenuItem { label: VIEW_ON_GITHUB, does: .Visit(own.url) }) }
+    out
+}
+
+/// What opens when a link leads to a file that only an account may see, and the name of the button for that.
+pub fn State.account_step(s: State) -> (str, Action) { if s.login is .Some { (OPEN_FROM_GITHUB, .Open) } else { (CONNECT_GITHUB, .Link) } }
+
+/// The way along a link in a document, or nothing when that isn't from GitHub.
+pub fn State.trail(s: State, d: library.Document, href: str, docs: [library.Entry]) -> Option<Trail> {
+    let trail = Trail.of(d, href, docs, s.login is .Some)?
+    if d.github_target is .Some(t) && s.workspace is .Some(w) && w.is_project && w.is_target(t) {
+        let files: Option<Vec<str>> = if s.files.listed is .Some(count) { .Some(s.files.paths.files[..count].to_vec()) } else { .None }
+        trail.project = .Some(Imported { workspace: w.clone(), path: t.path.clone(), files, drafts: w.drafts(docs) })
+    }
+    .Some(trail)
+}
+
+pub const PUSH_STATUS: str = "GitHub push status"
+priv const CONNECT_GITHUB: str = "Connect GitHub"
+priv const PUSHING_CHANGES: str = "Pushing changes"
+priv const PENDING: str = "Changes waiting to push"
+priv const SAVED_LOCALLY: str = "Saved locally"
+priv const SAVED_TO_GITHUB: str = "Saved to GitHub"
+priv const WAITING_TO_PUSH: str = "Waiting to push"
+priv const PUSH_FAILED: str = "Push failed · Saved locally"
+priv const INACTIVE: str = "Switch back to this file’s target to push changes."
+priv const REVIEW_AND_COMMIT: str = "Review and commit"

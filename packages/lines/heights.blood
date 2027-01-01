@@ -1,0 +1,149 @@
+/// How high a line is, and how far each part of it stands above or below its baseline. This follows Blink's
+/// `inline_box_state.cc`.
+namespace lines
+
+/// How far something reaches above and below its baseline, in 64ths of a pixel.
+@derive(Copy, Eq, Show)
+struct Reach { over: i64, under: i64 }
+
+/// Nothing at all, which doesn't even count when something else is lower.
+const NOTHING: Reach = Reach { over: -1_000_000_000_000, under: -1_000_000_000_000 }
+
+fn Reach.with(a: Reach, b: Reach) -> Reach { Reach { over: std.num.max(a.over, b.over), under: std.num.max(a.under, b.under) } }
+fn Reach.lowered(r: Reach, by: i64) -> Reach { if r == NOTHING { r } else { Reach { over: r.over - by, under: r.under + by } } }
+fn Reach.height(r: Reach) -> i64 { r.over + r.under }
+
+/// How high the text of every span is.
+struct Heights {
+    texts: Vec<Reach>
+    /// The spans that are open, from the outermost. The line itself is the first.
+    levels: Vec<Level> = []
+    waiting: Vec<Waiting> = []
+}
+@derive(Copy, Eq)
+struct Level {
+    span: u32
+    align: Align
+    reach: Reach
+    /// The first piece in it.
+    first: u64
+}
+/// Something that is placed when it is known how high everything around it is.
+@derive(Copy, Eq)
+struct Waiting { level: u64, align: Align, reach: Reach, first: u64, end: u64 }
+
+fn Heights.of(c: Content) -> Heights {
+    Heights { texts: [text_reach(c.look(n.to_u32()), c.metrics[n], c.rules.scale) for n in 0..c.spans.len()] }
+}
+/// The reach of a text with the room above and below it that CSS calls `line-height`.
+fn text_reach(look: Look, m: Metrics, scale: f64) -> Reach {
+    let over = m.ascent.to_i64() * 64
+    let under = m.descent.to_i64() * 64
+    let height = match look.height {
+        .Normal => std.f64.round(m.ascent + m.descent + m.gap).to_i64() * 64
+        .Times(n) => (units(look.size, scale).to_f64() * n).to_i64()
+        .Px(n) => units(n, scale)
+    }
+    let half = ((height - over - under) >> 7) * 64
+    Reach { over: over + half, under: height - over - half }
+}
+
+/// Starts a line in which the spans from the outermost to `span` are open.
+fn Heights.start(mut h: Heights, c: Content, span: u32, piece: u64) {
+    h.levels.clear()
+    h.waiting.clear()
+    let n = span
+    loop {
+        h.levels.push(Level { span: n, align: c.spans[n.to_u64()].align, reach: h.texts[n.to_u64()], first: piece })
+        if n == 0 { break }
+        n = c.outer(n)
+    }
+    h.levels.reverse()
+}
+fn Heights.open(mut h: Heights, c: Content, span: u32, piece: u64) {
+    h.levels.push(Level { span, align: c.spans[span.to_u64()].align, reach: NOTHING, first: piece })
+}
+/// Notes that the innermost span has text, or an edge that is seen.
+fn Heights.has_text(mut h: Heights) {
+    let n = h.levels.len() - 1
+    let l = h.levels[n]
+    h.levels[n] = Level { reach: l.reach.with(h.texts[l.span.to_u64()]), ..l }
+}
+
+/// Ends the innermost span, and places it in the one around it.
+fn Heights.close(mut h: Heights, c: Content, mut pieces: Vec<Piece>) {
+    let n = h.levels.len() - 1
+    h.settle(c, n, mut pieces)
+    if n == 0 { return }
+    let l = h.levels[n]
+    h.levels.truncate(n)
+    h.add(c, l.align, l.reach, l.first, mut pieces)
+}
+/// Places the pieces from `first` on, which reach as far as `reach`, in the innermost span.
+fn Heights.add(mut h: Heights, c: Content, align: Align, reach: Reach, first: u64, mut pieces: Vec<Piece>) {
+    let n = h.levels.len() - 1
+    let parent = h.levels[n]
+    let size = units(c.look(parent.span).size, c.rules.scale)
+    let lower = match if first == pieces.len() { Align.Baseline } else { align } {
+        .Baseline => 0
+        .Sub => size / 5 + 64
+        .Super => -(size / 3 + 64)
+        .Raised(by) => -units(by, c.rules.scale)
+        .Middle => (reach.over - reach.under) / 2 - std.f64.round(c.metrics[parent.span.to_u64()].x_height * 32.0).to_i64()
+        .TextTop | .TextBottom => {
+            h.waiting.push(Waiting { level: n, align, reach, first, end: pieces.len() })
+            return
+        }
+        .Top | .Bottom => {
+            h.waiting.push(Waiting { level: h.outer_top(n), align, reach, first, end: pieces.len() })
+            return
+        }
+    }
+    move_down(mut pieces, first, pieces.len(), lower, c.rules.scale)
+    h.levels[n] = Level { reach: parent.reach.with(reach.lowered(lower)), ..parent }
+}
+/// The level whose height decides where something at the top or the bottom goes.
+priv fn Heights.outer_top(h: Heights, from: u64) -> u64 {
+    let n = from
+    while n > 0 && !(h.levels[n].align is .Top | .Bottom) { n -= 1 }
+    n
+}
+
+/// Places what waited for the height of a level.
+priv fn Heights.settle(mut h: Heights, c: Content, n: u64, mut pieces: Vec<Piece>) {
+    if h.waiting.is_empty() { return }
+    let l = h.levels[n]
+    for w in h.waiting {
+        if w.level != n { continue }
+        let text = c.metrics[l.span.to_u64()]
+        let lower = match w.align {
+            .TextTop => w.reach.over - text.ascent.to_i64() * 64
+            .TextBottom => text.descent.to_i64() * 64 - w.reach.under
+            _ => continue
+        }
+        move_down(mut pieces, w.first, w.end, lower, c.rules.scale)
+        l.reach = l.reach.with(w.reach.lowered(lower))
+    }
+    let most = l.reach
+    for w in h.waiting {
+        if w.level != n || w.reach.height() <= most.height() { continue }
+        if w.align is .Top { most = Reach { over: l.reach.over, under: w.reach.height() - l.reach.over } }
+        if w.align is .Bottom { most = Reach { over: w.reach.height() - l.reach.under, under: l.reach.under } }
+    }
+    for w in h.waiting {
+        if w.level != n { continue }
+        let lower = match w.align {
+            .Top => w.reach.over - most.over
+            .Bottom => most.under - w.reach.under
+            _ => continue
+        }
+        move_down(mut pieces, w.first, w.end, lower, c.rules.scale)
+        l.reach = l.reach.with(w.reach.lowered(lower))
+    }
+    h.levels[n] = l
+    h.waiting = [w for w in h.waiting if w.level != n]
+}
+priv fn move_down(mut pieces: Vec<Piece>, from: u64, to: u64, by: i64, scale: f64) {
+    if by == 0 { return }
+    for i in from..to { pieces[i] = Piece { drop: pieces[i].drop + px(by, scale), ..pieces[i] } }
+}

@@ -1,0 +1,56 @@
+/// Where an image lands that somebody drags over the document. What only the page can measure comes from whoever shows it.
+namespace page.editor.drag
+
+/// The point in the document that is closest to one in the window. The pointer can be beside the document.
+pub fn nearest_point(paper: view.Bounds, x: f64, y: f64) -> (f64, f64) { (within(x, paper.left, paper.right), within(y, paper.top, paper.bottom)) }
+priv fn within(at: f64, first: f64, last: f64) -> f64 { std.num.max(first + 1.0, std.num.min(last - 1.0, at)) }
+
+/// The closest gap that takes an image. The innermost block comes first, so that an image can go into a quote or a
+/// component, and then the blocks around it. The pointer is at the height `y`, over the position `pos`, in the node that
+/// starts at `inside`. `box_of` says where the node that starts at a position is in the window.
+pub fn gap_at(p: doc.Pool, page: doc.Node, pos: u64, inside: Option<u64>, y: f64, box_of: |u64| -> Option<view.Bounds>) -> Option<u64> {
+    if inside is .Some(at) && is_single(p, page, at) && gap_beside(p, page, at, y, box_of) is .Some(gap) { return .Some(gap) }
+    let at = p.resolve(page, pos)
+    let here = at.index(at.depth)
+    if p.can_replace_with(at.parent(), here, here, .Image) { return .Some(pos) }
+    for up in 0..at.depth {
+        if gap_beside(p, page, at.before(at.depth - up), y, box_of) is .Some(gap) { return .Some(gap) }
+    }
+    .None
+}
+/// Whether the node at a position is a block with nothing in it, such as an image.
+priv fn is_single(p: doc.Pool, page: doc.Node, at: u64) -> bool {
+    p.node_at(page, at) is .Some(n) && p.type_of(n).is_block() && p.type_of(n).is_leaf()
+}
+/// The gap before or after the block at a position, on the side where the pointer is, if an image can go there.
+priv fn gap_beside(p: doc.Pool, page: doc.Node, pos: u64, y: f64, box_of: |u64| -> Option<view.Bounds>) -> Option<u64> {
+    let at = p.resolve(page, pos)
+    let block = p.maybe_child(at.parent(), at.index(at.depth))?
+    let area = box_of(pos)?
+    let is_after = y > (area.top + area.bottom) / 2.0
+    let index = at.index(at.depth) + if is_after { 1 } else { 0 }
+    if !p.can_replace_with(at.parent(), index, index, .Image) { return .None }
+    .Some(if is_after { pos + p.size(block) } else { pos })
+}
+
+/// The line that marks a gap: where it starts in the window, and how long it is.
+@derive(Copy, Eq, Show)
+pub struct Line { pub left: f64, pub top: f64, pub width: f64 }
+/// How far it is from a block that has no other one on this side.
+priv const ROOM: f64 = 6.0
+/// Half of how thick it is.
+priv const HALF: f64 = 1.5
+
+/// The line for a gap, in the middle between the blocks beside it. There is none when that is out of sight in the `window`
+/// around the document.
+pub fn line_at(p: doc.Pool, page: doc.Node, gap: u64, window: view.Bounds, box_of: |u64| -> Option<view.Bounds>) -> Option<Line> {
+    let at = p.resolve(page, gap)
+    let index = at.index(at.depth)
+    let above: Option<view.Bounds> = if index > 0 { box_of(gap - p.size(p.child(at.parent(), index - 1))) } else { .None }
+    let below: Option<view.Bounds> = if index < p.count(at.parent()) { box_of(gap) } else { .None }
+    let beside = below ?? above ?? return .None
+    let middle = if above is .Some(a) && below is .Some(b) { (a.bottom + b.top) / 2.0 }
+        else if below is .Some(b) { b.top - ROOM } else { beside.bottom + ROOM }
+    if middle < window.top || middle > window.bottom { return .None }
+    .Some(Line { left: beside.left, top: middle - HALF, width: beside.right - beside.left })
+}

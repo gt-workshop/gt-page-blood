@@ -64,8 +64,10 @@ export class Screen {
     this.#isStale = true;
     this.#show();
   }
+  /** Takes it away. Nothing that comes later shows anything. */
   close() {
     for (const [place, part] of this.#parts) this.#drop(place, part);
+    this.#isStale = true;
   }
 
   /** The first element that is like this, with its `tag` and its `props`. */
@@ -94,10 +96,14 @@ export class Screen {
     this.#show();
     return true;
   }
-  /** Presses Escape in the dialog that is open. */
+  /** Whether a dialog is in front of everything else. */
+  get hasDialog() {
+    return this.#inFront()[0]?.tag === 'dialog';
+  }
+  /** Presses Escape in it. */
   dismiss() {
+    if (!this.hasDialog) return false;
     const [found] = this.#inFront();
-    if (found.tag !== 'dialog') return false;
     found.props.onCancel(eventOn(found));
     this.#show();
     return true;
@@ -184,7 +190,6 @@ export class Screen {
 
   /** Runs a component, and again while it changes what it keeps. */
   #run(draw, place) {
-    this.#seen.add(place);
     if (!this.#parts.has(place)) this.#parts.set(place, { kept: [] });
     const part = this.#parts.get(place);
     const before = running.H;
@@ -196,7 +201,10 @@ export class Screen {
       given = draw();
     }
     running.H = before;
-    return this.#expand(given, place);
+    const nodes = this.#expand(given, place);
+    // The effects of what is inside come first.
+    this.#seen.add(place);
+    return nodes;
   }
   #hooks(part) {
     let at = 0;
@@ -215,9 +223,7 @@ export class Screen {
       return [own.value, own.set];
     };
     const useEffect = (start, needs) => {
-      const own = keep(() => ({}));
-      own.start = isSame(own.needs, needs) ? undefined : start;
-      own.needs = needs;
+      keep(() => ({})).next = { start, needs };
     };
     return {
       useState,
@@ -250,16 +256,17 @@ export class Screen {
     if (Object.is(value, own.value)) return;
     own.value = value;
     part.isStale = true;
-    if (!this.#isStale) queueMicrotask(() => this.#show());
+    if (!this.#isStale) setImmediate(() => this.#show());
     this.#isStale = true;
   }
+  /** Runs the effects whose needs have changed since they last ran. */
   #settle({ kept }) {
     for (const own of kept) {
-      if (!own.start) continue;
+      const { next } = own;
+      if (!next || isSame(own.needs, next.needs)) continue;
       own.stop?.();
-      const { start } = own;
-      own.start = undefined;
-      own.stop = start();
+      own.needs = next.needs;
+      own.stop = next.start();
     }
   }
   #drop(place, { kept }) {

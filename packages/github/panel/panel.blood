@@ -1,0 +1,107 @@
+/// An imported repository in the library: its files, what opens from there, and what can be done with it.
+namespace github
+
+@derive(Copy, Eq, Show)
+pub enum PanelMsg {
+    /// Shows the documents again instead.
+    Leave
+    /// Reads the list of files again.
+    Refresh
+    /// Begins another writing branch. The drafts of this one stay.
+    Fresh
+}
+
+/// What goes on there while it is in sight. Nothing of it is left afterwards.
+pub struct Panel {
+    /// The branch that it belongs to. Each has a panel of its own.
+    branch: str
+    /// The job that reads the list, the one that opens a file with the file's path, and the one that begins a new branch.
+    lists: Option<u32> = .None
+    opens: Option<u32> = .None
+    path: str = ""
+    begins: Option<u32> = .None
+    error: str = ""
+    /// It is missing when there are no files.
+    tree: Option<FileTree> = .None
+}
+fn Panel.waits_for(p: Panel, turn: u32) -> bool { p.lists == .Some(turn) || p.opens == .Some(turn) || p.begins == .Some(turn) }
+
+/// Opens and closes it, and lets its tree follow the drafts and the document on the screen.
+fn State.follow_panel(mut s: State, now: Now) {
+    let .Some(w) = s.workspace.clone() else { return }
+    if !w.is_project || !s.shows_project || !now.has_library { return s.drop_panel() }
+    if s.panel is .None {
+        let lists: Option<u32> = if s.files.listed is .None { .Some(s.work.start(.ListProject(w.clone()))) } else { .None }
+        s.panel = .Some(Panel { branch: w.branch, lists })
+    }
+    let has_changed = s.files.follow(s.drafts)
+    let active: Option<str> = .None
+    if !now.is_covered { for d in s.drafts { if d.id == now.active { active = .Some(d.path.clone()) } } }
+    let .Some(p) = s.panel.take() else { return }
+    if s.files.paths.files.is_empty() { p.tree = .None } else if p.tree.take() is .Some(t) {
+        t.follow(has_changed, active, mut s.files.paths, mut s.work)
+        p.tree = .Some(t)
+    } else { p.tree = .Some(FileTree.of(active, now.is_touch, mut s.files.paths, mut s.work)) }
+    s.panel = .Some(p)
+}
+fn State.drop_panel(mut s: State) {
+    let .Some(p) = s.panel.take() else { return }
+    s.work.stop(p.lists)
+    s.work.stop(p.opens)
+}
+
+fn State.on_panel(mut s: State, msg: PanelMsg) {
+    let (.Some(p), .Some(w)) = (s.panel.take(), s.workspace.clone()) else { return }
+    match msg {
+        .Leave => s.shows_project = false
+        .Refresh => if p.lists is .None && p.opens is .None && !s.is_pushing() {
+            p.error = ""
+            p.lists = .Some(s.work.start(.ListProject(w)))
+        }
+        .Fresh => if p.begins is .None && p.opens is .None && !s.is_pushing() && !s.is_pending() {
+            p.begins = .Some(s.work.save(.Import { login: w.login, source: w.source, is_fresh: true }))
+        }
+    }
+    s.panel = .Some(p)
+}
+
+fn State.on_tree(mut s: State, move msg: TreeMsg) {
+    let .Some(p) = s.panel.take() else { return }
+    if p.tree.take() is .Some(t) {
+        let wanted = t.on(move msg, p.path, mut s.files.paths, mut s.work)
+        p.tree = .Some(t)
+        if wanted is .Some(path) { s.open_in(mut p, path) }
+    }
+    s.panel = .Some(p)
+}
+/// Opens a file instead of the one that is opening. A draft of it opens at once, with its edits and the version that they
+/// began with.
+priv fn State.open_in(mut s: State, mut p: Panel, path: str) {
+    s.work.stop(p.opens)
+    p.opens = .None
+    p.path = ""
+    p.error = ""
+    if draft_at(s.drafts, path) is .Some(id) { return s.work.ask(.Open(id)) }
+    if s.workspace is .Some(w) {
+        p.path = path.clone()
+        p.opens = .Some(s.work.start(.OpenFile { workspace: w.clone(), path: path.clone() }))
+    }
+}
+
+fn State.hear_panel(mut s: State, turn: u32, move done: Done) {
+    let .Some(p) = s.panel.take() else { return }
+    if p.lists == .Some(turn) { p.lists = .None }
+    if p.begins == .Some(turn) { p.begins = .None }
+    if p.opens == .Some(turn) {
+        p.opens = .None
+        p.path = ""
+    }
+    match move done {
+        .Files(files) => s.files.list(move files)
+        .Opened(d) => s.work.ask(.Add(d))
+        .Selected(home) => return s.settle(move home)
+        .Failed(why) => p.error = why.text()
+        _ => ()
+    }
+    s.panel = .Some(p)
+}
