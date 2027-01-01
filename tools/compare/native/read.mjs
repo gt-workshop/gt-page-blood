@@ -36,18 +36,24 @@ export function read() {
   const hides = (node) => node.localName === 'details' && !node.open;
   /**
    * What is shown of the lines of a text. Chrome says twice where one is that ends with dots: first with all of its
-   * letters, and then with those that are left.
+   * letters, and then with those that are left. What comes after them in the line, such as words that run the other way, has
+   * a place too.
    */
-  const shownOf = (rects) =>
-    rects.filter((rect, i) => {
-      const next = rects[i + 1];
-      const isWhole =
-        next?.top === rect.top &&
-        next.width > 0 &&
-        next.left >= rect.left &&
-        next.right <= rect.right;
-      return !isWhole;
+  const shownOf = (rects) => {
+    const cut = rects.findIndex((rect, i) => {
+      const whole = rects[i - 1];
+      return (
+        whole?.top === rect.top &&
+        rect.width > 0 &&
+        rect.left >= whole.left &&
+        rect.right <= whole.right
+      );
     });
+    if (cut < 0) return rects;
+    const isShown = ({ top }, i) =>
+      i !== cut - 1 && (i <= cut || top !== rects[cut].top);
+    return rects.filter(isShown);
+  };
   /** What comes after the last line that a passage may have has a place too. Its first line can reach into the padding. */
   const endOf = (node) => {
     const style = getComputedStyle(node);
