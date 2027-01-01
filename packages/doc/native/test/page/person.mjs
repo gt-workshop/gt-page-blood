@@ -179,17 +179,22 @@ globalThis.clearTimeout = (timer) => {
   due.delete(timer);
   forget(timer);
 };
+/** Whether the page is on its way to where a key has sent it. */
+let isScrolling = false;
+addEventListener('scroll', () => (isScrolling = true));
+addEventListener('scrollend', () => (isScrolling = false));
 /** Gives the browser time to tell of what it did, and the view to answer. */
 async function settle() {
   await new Promise((done) =>
     later(() => requestAnimationFrame(() => later(done, 20)), 0)
   );
-  while (due.size) await new Promise((done) => later(done, 5));
+  while (due.size || isScrolling) await new Promise((done) => later(done, 5));
 }
 
 /** How far a page is, as Chrome counts it. */
 function pageStep() {
-  const height = Math.min(Math.round(view.dom.clientHeight), innerHeight);
+  const { height: all } = view.dom.getBoundingClientRect();
+  const height = Math.min(Math.trunc(all), innerHeight);
   return Math.max(Math.trunc(height * 0.875), height - 40, 1);
 }
 
