@@ -1,0 +1,186 @@
+/// The checks of the document that somebody writes: when to grade it, and what to mark. This is told what happens, and
+/// answers with what to do, so that nothing here waits.
+///
+/// ```blood
+/// let asks: Vec<grading.Ask> = []
+/// s.grading.edit(pool, tr, mut asks)
+/// // Do what it asks for, and tell it with `on` what comes of that.
+/// ```
+namespace grading
+
+pub struct State {
+    pub settings: Settings
+    /// The marks of the findings. They move along with every edit.
+    pub marks: doc.decorations.DecorationSet = no_marks()
+    /// The last grade. It stays until there is another one.
+    pub report: Option<Report> = .None
+    /// Whether the document or the settings have changed since then.
+    pub is_stale: bool = true
+    /// The passages that a service still looks at. It is missing when the service is done. After an edit that follows, it
+    /// is missing until the new text has been read.
+    pub waiting: Option<Vec<Span>> = .Some([])
+
+    /// The text that was read last, and whether that is still the text of the document.
+    reading: Option<Reading> = .None
+    is_read: bool = false
+    known: Known = .{}
+    unread: Option<Unread> = .None
+    work: Work = .{}
+    /// The score of this text, once it is there.
+    score: Option<Score> = .None
+    rules: Rules = .{}
+    service: Service = .{}
+    /// What somebody has dismissed, in the order of the document.
+    dismissed: Vec<Finding> = []
+    /// The finding that the next edit mends.
+    mended: Option<u32> = .None
+    shown: Shown = .{}
+    /// How many more units the text of the document has here than in UTF-16.
+    extra: u64 = 0
+}
+fn no_marks() -> doc.decorations.DecorationSet { doc.decorations.DecorationSet.default() }
+
+/// The grader's side.
+struct Work {
+    /// The number of the last text that was handed out.
+    id: u32 = 0
+    /// Whether the document or the settings have changed since then.
+    is_due: bool = true
+    /// Whether an answer is on the way, and whether a time is set for the next text.
+    is_busy: bool = false
+    is_timed: bool = false
+    /// Whether somebody works beside the page. Otherwise the page stands still for that time.
+    has_worker: bool = true
+    /// The settings that the grader works with, once it has some.
+    settings: Option<Settings> = .None
+    /// Everything that it found in the last text that it graded.
+    found: Vec<Found> = []
+}
+@derive(Copy)
+struct Score { score: u64, counts: grader.core.Counts }
+
+/// Somebody's rules. They run on one text at a time.
+struct Rules {
+    is_busy: bool = false
+    /// Whether the last text waits for them.
+    is_due: bool = false
+    /// What they found in it.
+    ruling: Option<Ruling> = .None
+}
+/// A service that checks the document too.
+struct Service {
+    rule: Option<Rule> = .None
+    findings: Vec<Finding> = []
+    waiting: Option<Vec<Span>> = .Some([])
+}
+
+/// Nothing is graded until a document is opened.
+pub fn State.new(move settings: Settings) -> State { State { settings } }
+
+/// Another document is on the screen.
+pub fn State.open(mut s: State, p: doc.Pool, document: doc.Node, mut asks: Vec<Ask>) {
+    let old = std.mem.replace(mut s, State.new(s.settings.clone()))
+    // What is at work answers later, and nothing that it says is about this document.
+    s.work = old.work
+    s.work.is_due = true
+    s.rules.is_busy = old.rules.is_busy
+    s.service.rule = old.service.rule
+    s.shown.last = old.shown.last
+    s.extra = extra_in(p, document, 0, p.content(document).size())
+    s.wake(0, mut asks)
+}
+/// No document is on the screen.
+pub fn State.close(mut s: State) -> Ask {
+    let old = std.mem.replace(mut s, State.new(s.settings.clone()))
+    s.work = Work { is_due: true, is_timed: false, ..old.work }
+    s.rules.is_busy = old.rules.is_busy
+    s.service.rule = old.service.rule
+    s.shown.last = old.shown.last
+    .Sleep
+}
+
+/// Follows an edit: moves the marks along, and says when to grade the document.
+pub fn State.edit(mut s: State, p: doc.Pool, tr: doc.Transaction, mut asks: Vec<Ask>) {
+    if !tr.doc_changed() { return }
+    let mended = s.mended.take()
+    if mended is .Some(id) { s.drop_finding(id) }
+    s.marks = std.mem.take(mut s.marks).map(p, tr.doc, tr.mapping)
+    s.shown.follow(tr.mapping)
+    follow_dismissed(mut s.dismissed, p, tr)
+    if s.waiting is .Some(spans) { s.waiting = .Some(moved_spans(spans, tr.mapping)) }
+    s.service.findings = []
+    s.service.waiting = .Some([])
+    s.is_read = false
+    let wait = s.time_after(p, tr)
+    s.change(if mended is .Some(_) { 0 } else { wait }, mut asks)
+}
+/// The next edit mends a finding. Its marks go with that edit, and the document is graded at once.
+pub fn State.mend(mut s: State, id: u32) { s.mended = .Some(id) }
+
+/// Grades the document again after so many milliseconds.
+priv fn State.change(mut s: State, ms: u32, mut asks: Vec<Ask>) {
+    s.is_stale = true
+    s.work.is_due = true
+    s.wake(ms, mut asks)
+}
+priv fn State.wake(mut s: State, ms: u32, mut asks: Vec<Ask>) {
+    s.work.is_timed = true
+    asks.push(.Wake(ms))
+}
+
+/// `document` is what the document says now.
+pub fn State.on(mut s: State, move msg: Msg, p: doc.Pool, document: doc.Node, mut asks: Vec<Ask>) {
+    match move msg {
+        .Due => {
+            s.work.is_timed = false
+            s.run(p, document, mut asks)
+        }
+        .Done(done) => s.hear(move done, p, document, mut asks)
+        .Choose(settings) => {
+            s.settings = settings
+            s.marks = no_marks()
+            s.change(0, mut asks)
+        }
+        .Dismiss(id) => {
+            if s.is_stale { return }
+            let .Some(f) = s.finding(id) else { return }
+            let at = s.dismissed.find_index({ other => f.from < other.from }) ?? s.dismissed.len()
+            s.dismissed.insert(at, f.to_owned()) ?? ()
+            s.show(p, document)
+        }
+        .Ruled { id, answer } => {
+            s.rules.is_busy = false
+            if id == s.work.id && !s.work.is_due {
+                let failed = [rule.id.clone() for rule in s.settings.rules if s.settings.is_on(rule.id)]
+                s.rules.ruling = .Some(answer ?? Ruling { matches: [], failed })
+                s.show(p, document)
+            }
+            s.start_rules(mut asks)
+        }
+        .Ask(rule) => {
+            if s.service.rule is .Some(old) { s.dismissed.retain { f => f.check != old.id } }
+            let had_findings = !s.service.findings.is_empty()
+            s.service = Service { rule }
+            s.waiting = .Some([])
+            if had_findings { s.show(p, document) }
+        }
+        .Tell(opinion) => if s.is_read && s.reading is .Some(r) && s.service.rule is .Some(rule) {
+            s.service.findings = r.snapshot.place_passages(rule.id, opinion.passages)
+            s.service.waiting = if opinion.waiting is .Some(ranges) { .Some(r.snapshot.place_ranges(ranges)) } else { .None }
+            s.show(p, document)
+        }
+    }
+}
+
+/// The finding with a number.
+pub fn State.finding(s: State, id: u32) -> Option<view Finding> {
+    let .Some(report) = s.report else { return .None }
+    let i = report.findings.find_index({ f => f.id == id })?
+    report.findings.get_view(i)
+}
+/// The text that is graded, if it was read since the last edit.
+pub fn State.text(s: State) -> Option<view Snapshot> {
+    if !s.is_read { return .None }
+    let .Some(r) = s.reading else { return .None }
+    .Some(r.snapshot)
+}
