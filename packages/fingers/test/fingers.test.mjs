@@ -2,7 +2,7 @@
 // gestures Chrome makes of them, how far the page scrolls and how fast it slides on. Chance moves them.
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
-import { Chance } from '../../../tools/bloodjs/test/chance.mjs';
+import { Chance } from '../../../tools/bloodjs/test/chance.mts';
 import { seedsOr } from '../../../tools/bloodjs/test/seeds.mts';
 import { Ours } from './ours.mjs';
 import { Theirs } from './theirs.mjs';
