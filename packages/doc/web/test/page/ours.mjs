@@ -38,6 +38,10 @@ export class Ours {
     if (scrolledIntoView) trial.Trial_scroll(this.trial);
     trial.Trial_set(this.trial, ourNode(doc), ourSelection(selection), own, marks);
   }
+  mark(marks) {
+    trial.Trial_setMarks(this.trial, marks);
+    trial.Trial_show(this.trial);
+  }
   setEditable(on) {
     trial.Trial_setEditable(this.trial, on);
     trial.Trial_show(this.trial);

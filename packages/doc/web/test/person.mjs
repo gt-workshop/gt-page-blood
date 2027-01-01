@@ -74,9 +74,17 @@ const KEYS = [
   ...['Meta+z', 'Meta+z', 'Meta+Shift+z', 'Meta+b', 'Meta+i', 'Meta+a', 'Escape'],
 ];
 
+/** Uses a document for some steps, and does something of these kinds in each. */
+export async function use(both, c, kinds, steps) {
+  let last = '';
+  for (let i = 0; i < steps; i++) {
+    // Whoever uses an input method goes on with it for a while.
+    last = last === 'compose' && c.is(0.6) ? last : c.pick(kinds);
+    await both.do(...randomDeed(c, both.box, last), randomPause(c));
+  }
+}
 /** Something that a person could do next: what it is called, and what does it. The document is in this box. */
-export function randomDeed(c, box, kinds) {
-  const kind = c.pick(kinds);
+function randomDeed(c, box, kind) {
   if (kind === 'type') {
     const text = Array.from({ length: 1 + c.below(4) }, () => c.pick(TYPED)).join('');
     return [`typing "${text}"`, (page) => page.keyboard.type(text)];
@@ -85,15 +93,23 @@ export function randomDeed(c, box, kinds) {
     const key = c.pick(KEYS);
     return [key, (page) => page.keyboard.press(key)];
   }
+  if (kind === 'insert') {
+    const text = c.pick(['😀', 'two words', 'é']);
+    return [`inserting ${text}`, (page) => page.keyboard.insertText(text)];
+  }
   if (kind === 'copy') return randomCopy(c);
   if (kind === 'paste') return randomPaste(c);
+  if (kind === 'compose') return randomWriting(c);
+  if (kind === 'correct') return seeded(c, 'correcting a word', 'correct');
+  if (kind === 'mark') return seeded(c, 'other marks', 'mark');
+  if (kind === 'allow') return seeded(c, 'allowing to edit', 'allow', c.is(0.7));
   const points = [0, 1].map(() => [box.left + c.next() * box.width, box.top + c.next() * box.height]);
   if (kind === 'drop') return randomDrop(c, points[0]);
   if (kind === 'move' && box.grips.length) return dragOver(c.pick(box.grips), points[1], c.is(0.3) ? ['Alt'] : []);
   return kind === 'click' ? randomClick(c, points[0]) : dragOver(...points);
 }
 /** How long the person waits after that, in milliseconds. */
-export const randomPause = (c) => c.pick([0, 5, 25, 30, 60, 250, 700]);
+const randomPause = (c) => c.pick([0, 5, 25, 30, 60, 250, 700]);
 
 const rounded = (point) => point.map((n) => n.toFixed(1)).join(', ');
 /** Does something while keys are held. */
@@ -124,6 +140,10 @@ const dragOver = (from, to, held = []) => [
     });
   },
 ];
+/** Something that the page does by itself, with a seed of its own unless something else is given. */
+function seeded(c, name, what, given = c.below(2 ** 31)) {
+  return [`${name}: ${given}`, (page) => page.evaluate(([what, given]) => tests[what](given), [what, given])];
+}
 function randomDrop(c, point) {
   const seed = c.below(2 ** 31);
   return [`dropping ${seed} at ${rounded(point)}`, taking('', 'dropRandom', seed, point)];
@@ -151,5 +171,34 @@ function randomPaste(c) {
   return [
     `pasting ${seed} with ${held}, where the program takes "${taken}"`,
     (page) => holding(page, held, () => taking(taken, 'pasteRandom', seed)(page)),
+  ];
+}
+
+const WRITTEN = ['m', 'み', 'みず', '水', 'にほんご', '日本語', 'ㅎ', '한', 'e', 'é', 'ni hao', '你好'];
+const sessions = new WeakMap();
+/** Chrome's own protocol, which can do what an input method does. */
+async function protocol(page) {
+  if (!sessions.has(page)) sessions.set(page, await page.context().newCDPSession(page));
+  return sessions.get(page);
+}
+/** Writes on with an input method, takes over what was written, or gives up. */
+function randomWriting(c) {
+  const text = c.pick(WRITTEN);
+  const kind = c.pick(['on', 'on', 'on', 'done', 'done', 'nothing']);
+  const caret = c.is(0.8) ? text.length : c.below(text.length + 1);
+  const hasKey = c.is(0.6);
+  return [
+    { on: `writing ${text} with the cursor at ${caret}`, done: `writing ${text} for good`, nothing: 'writing nothing' }[kind],
+    async (page) => {
+      const session = await protocol(page);
+      const key = { key: 'Process', code: 'KeyA', windowsVirtualKeyCode: 229 };
+      if (hasKey) await session.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...key });
+      if (kind === 'done') await session.send('Input.insertText', { text });
+      else {
+        const shown = kind === 'on' ? { text, selectionStart: caret, selectionEnd: caret } : { text: '', selectionStart: 0, selectionEnd: 0 };
+        await session.send('Input.imeSetComposition', shown);
+      }
+      if (hasKey) await session.send('Input.dispatchKeyEvent', { type: 'keyUp', ...key });
+    },
   ];
 }

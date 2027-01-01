@@ -4,13 +4,16 @@ import { describe, test } from 'node:test';
 import { Chance } from '../../test/random.mjs';
 import { open, start } from './browsers.mjs';
 import { bundle } from './build.mjs';
-import { Both, randomDeed, randomPause } from './person.mjs';
+import { Both, use } from './person.mjs';
 
 /** A new seed for every run, unless SEED says which. TIMES runs everything more often. */
 const seed = Number(process.env.SEED ?? Math.floor(Math.random() * 2 ** 32));
 const times = Number(process.env.TIMES ?? 1);
 const names = (process.env.BROWSERS ?? 'chrome').split(',');
-const DEEDS = (process.env.DEEDS ?? 'type,type,key,key,key,click,click,copy,paste,drag,move,drop').split(',');
+const DEEDS = (
+  process.env.DEEDS ??
+  'type,type,type,key,key,key,key,click,click,copy,paste,drag,move,drop,compose,compose,insert,correct,mark,allow'
+).split(',');
 /** How many documents there are, how many at a time, and how much is done to each. */
 const [DOCUMENTS, AT_ONCE, STEPS] = [process.env.SEED ? 1 : 80 * times, 4, 20];
 console.log(`SEED=${seed}`);
@@ -18,9 +21,8 @@ console.log(`SEED=${seed}`);
 const script = await bundle('person.mjs');
 /** Edits one document at random. */
 async function edit(both, own) {
-  const c = new Chance(own);
   await both.show({ seed: own });
-  for (let i = 0; i < STEPS; i++) await both.do(...randomDeed(c, both.box, DEEDS), randomPause(c));
+  await use(both, new Chance(own), DEEDS, STEPS);
 }
 /** Edits documents until none is left, and gives what went wrong. */
 async function editAll(browser, seeds) {

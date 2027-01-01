@@ -37,7 +37,7 @@ export function randomClipboard(c) {
   return c.is(0.3) ? {} : { 'text/uri-list': 'https://a.b/1\r\nhttps://a.b/2' };
 }
 
-function transferOf(formats) {
+export function transferOf(formats) {
   const transfer = new DataTransfer();
   for (const [name, text] of Object.entries(formats)) transfer.setData(name, text);
   return transfer;

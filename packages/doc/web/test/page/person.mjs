@@ -2,7 +2,7 @@
 import { pass } from './time.mjs';
 import { schema } from 'app/editor/schema.ts';
 import { Chance, randomDocument } from '../../../test/random.mjs';
-import { copy, dragged, dropFrom, instead, paste, randomClipboard, randomForeign } from './clipboard.mjs';
+import { copy, dragged, dropFrom, instead, paste, randomClipboard, randomForeign, transferOf } from './clipboard.mjs';
 import { randomFeatures, randomLongDocument } from './draw.mjs';
 import { Ours } from './ours.mjs';
 import { selected } from './places.mjs';
@@ -65,13 +65,13 @@ function grips() {
 /** What there is to see and to know some time after something was done, and where the document is in the window. */
 export async function look(ms = 30) {
   await pass(ms);
-  const { doc, selection, storedMarks } = view.state;
+  const { selection, storedMarks } = view.state;
   const asked = told.join('\n');
   told = [];
   const { left, top, width, height } = view.dom.getBoundingClientRect();
   return {
     box: { left, top, width, height: Math.min(height, 700), grips: grips() },
-    document: JSON.stringify(schema.nodeFromJSON(doc.toJSON?.() ?? doc)),
+    document: JSON.stringify(nodeNow()),
     selection: JSON.stringify(selection),
     'marks for the next text': JSON.stringify(storedMarks ?? null),
     html: view.dom.outerHTML,
@@ -89,3 +89,28 @@ export function pasteRandom(seed) {
 }
 /** Drops something random from another window at a point. */
 export const dropRandom = (seed, point) => dropFrom(randomClipboard(new Chance(seed)), point);
+const nodeNow = () => schema.nodeFromJSON(view.state.doc.toJSON?.() ?? view.state.doc);
+/** Puts other decorations over the document, as a program does after its checks. */
+export const mark = (seed) => view.mark(randomFeatures(new Chance(seed), nodeNow()));
+/** Lets people edit the document, or only read it. */
+export const allow = (on) => view.setEditable(on);
+
+/** Puts another word in the place of one, as a browser does when somebody chooses a correction. */
+export function correct(seed) {
+  const c = new Chance(seed);
+  const words = [];
+  const walker = document.createTreeWalker(view.dom, NodeFilter.SHOW_TEXT);
+  while (walker.nextNode())
+    for (const { index, 0: word } of walker.currentNode.data.matchAll(/\p{L}+/gu))
+      if (walker.currentNode.parentNode.isContentEditable) words.push([walker.currentNode, index, word.length]);
+  if (!words.length || document.activeElement !== view.dom) return 'nothing';
+  const [node, start, length] = c.pick(words);
+  document.getSelection().setBaseAndExtent(node, start, node, start + length);
+  const dataTransfer = transferOf({ 'text/plain': c.pick(['word', 'a', 'two words']) });
+  const how = { inputType: 'insertReplacementText', dataTransfer, bubbles: true };
+  if (!view.dom.dispatchEvent(new InputEvent('beforeinput', { ...how, cancelable: true }))) return 'prevented';
+  node.replaceData(start, length, dataTransfer.getData('text/plain'));
+  document.getSelection().collapse(node, start + dataTransfer.getData('text/plain').length);
+  view.dom.dispatchEvent(new InputEvent('input', how));
+  return 'corrected';
+}
