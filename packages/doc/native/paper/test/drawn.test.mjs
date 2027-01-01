@@ -17,17 +17,8 @@ test('random documents', { timeout: 600_000 }, async () => {
   try {
     const page = await chrome.open();
     const seeds = Array.from({ length: COUNT }, (_, i) => (seed + i * 7919) >>> 0);
-    const asked = await page.evaluate(
-      async (seeds) => {
-        const all = [];
-        for (const seed of seeds) {
-          const question = globalThis.tests.random(seed);
-          all.push([question, await globalThis.tests.show(question)]);
-        }
-        return all;
-      },
-      seeds
-    );
+    const asked = [];
+    for (const seed of seeds) asked.push(await chrome.show(page, seed));
     const answers = await ask(program, asked.map(([question]) => ({ ...question, scale })));
     const wrong = [];
     for (const [i, [question, theirs]] of asked.entries()) {

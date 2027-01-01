@@ -13,8 +13,7 @@ export function build() {
   const fonts = join(app, 'public/fonts');
   for (const name of readdirSync(fonts))
     if (name.endsWith('.woff2')) copyFileSync(join(fonts, name), join(dir, name));
-  for (const [name, path] of Object.entries(SHEETS))
-    copyFileSync(join(app, path), join(dir, name));
+  for (const [name, css] of SHEETS) writeFileSync(join(dir, name), css);
   const program = join(dir, 'trial');
   const args = ['build', 'doc.native.paper.trial.main', '-o', program];
   execFileSync(process.env.BLOOD ?? 'blood', args, {
