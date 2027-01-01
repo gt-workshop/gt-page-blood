@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import { setTimeout as wait } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { build } from './build.mjs';
-import { event, openPage, paint } from './page.mjs';
+import { event, Node, openPage, paint } from './page.mjs';
 
 const dir = build('note');
 const trial = await import(pathToFileURL(join(dir, 'view/dom/trial.js')).href);
@@ -19,7 +19,7 @@ function open() {
   const say = ($, text) =>
     trial.tellNote(note, text === undefined ? $ : { $, _0: text });
   const shows = (id) => page.find(id).inside();
-  return { page, drawn, say, shows };
+  return { page, note, drawn, say, shows };
 }
 
 test('the page follows once the browser has painted', async () => {
@@ -72,4 +72,33 @@ test('a timer doesn’t need the page to be drawn', async () => {
   assert.deepEqual(drawn, []);
   await paint();
   assert.deepEqual(drawn, ['']);
+});
+
+test('the program fills elements that somebody else has', () => {
+  const { page, note, say } = open();
+  const bar = (name) => {
+    const node = new Node('span');
+    trial.lend(note, name, node);
+    return node;
+  };
+  const shown = (name) => `<b>${name}</b><button type="button">Remove</button>`;
+  const a = bar('a');
+  say('Label', ['a', 'b']);
+  assert.equal(a.inside(), shown('a'));
+  // Nobody sees what is drawn before its element is there.
+  const b = bar('b');
+  assert.equal(b.inside(), shown('b'));
+  assert.equal(page.find('labels').inside(), '');
+  // They can change places, and only the parts inside matter.
+  say('Label', ['b', 'c', 'a']);
+  assert.equal(a.inside() + b.inside(), shown('a') + shown('b'));
+  const other = bar('a');
+  assert.equal(a.inside(), '');
+  assert.equal(other.inside(), shown('a'));
+  b.children[1].dispatchEvent(event('click'));
+  assert.equal(b.inside(), '');
+  assert.equal(other.inside(), shown('a'));
+  trial.takeBack(note, 'a');
+  say('Label', []);
+  assert.equal(other.inside(), '');
 });

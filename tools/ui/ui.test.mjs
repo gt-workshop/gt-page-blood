@@ -1,0 +1,42 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { layOut, lockWithout, useOurs } from './ui.mjs';
+
+// After an update of Blood this is the first thing that says which patch has to be renewed.
+test('the patches fit the ui of this version of Blood', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'ui-'));
+  t.after(() => rmSync(dir, { recursive: true }));
+  layOut(join(dir, 'ui'));
+  const host = readFileSync(join(dir, 'ui/ui/mac/metal_mac.m'), 'utf8');
+  assert.match(host, /#define MTLPixelFormatBGRA8Unorm_sRGB/);
+  assert.match(host, /with_axis_weight/);
+  const manifest = readFileSync(join(dir, 'ui/ui/package.blood'), 'utf8');
+  assert.match(manifest, /name: "gpu", source: \.Blood/);
+  assert.doesNotMatch(manifest, /test_deps/);
+});
+
+test('a workspace with our ui asks nobody else for it', () => {
+  const manifest = `deps: [
+    Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["a", "b"] }
+    Dep { name: "ui.tokens", source: .Blood }
+    Dep { name: "crypto", source: .Blood }
+  ]`;
+  assert.equal(
+    useOurs(manifest),
+    `deps: [
+    Dep { name: "ui", allow_ffi: true }
+    Dep { name: "ui.tokens" }
+    Dep { name: "crypto", source: .Blood }
+  ]`
+  );
+  const root = new URL('../../package.lock', import.meta.url);
+  const lock = lockWithout(readFileSync(root, 'utf8'));
+  assert.doesNotMatch(lock, /name: "ui/);
+  assert.equal(
+    lock.match(/LockedDep/g).length,
+    lock.match(/ref: "refs/g).length
+  );
+});

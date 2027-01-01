@@ -115,6 +115,7 @@ test('a draft makes the same edit', () => {
       ? {
           before: 0 - wanted.from,
           after: wanted.to - text.length,
+          replacement,
           result: wanted.result,
           copiesContext: wanted.copiesContext,
         }

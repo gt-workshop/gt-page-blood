@@ -1,0 +1,200 @@
+/// Which passages ChatGPT is asked about, and when.
+namespace chatgpt
+
+test "asks about eight passages at most and once for each, and knows its fixes again" {
+    provide { std.sys.Clock.Test } {
+        let d = Desk.new()
+        let marks = [adverb(i, "Group $i ", "quickly", " left.") for i in 0..10u32]
+        d.report([marks[0].clone()])
+        d.wait(750)
+        d.q.pause(mut d.asks)
+        d.work()
+        d.wait(1000)
+        assert d.asked().is_empty()
+        marks.push(adverb(10, "Group 0 ", "quickly", " left."))
+        d.report(marks.clone())
+        d.wait(900)
+        // Drafts and reviews take turns.
+        let sizes: Vec<u64> = []
+        while !d.asked().is_empty() {
+            sizes.push(d.asked().len())
+            d.answer("")
+        }
+        assert sizes == [8, 8, 2, 2] && d.card(0) == "Group 0 left." && d.card(10) == "Group 0 left."
+        d.write([Mark { at: 22, ..marks[0].clone() }])
+        assert d.card(0) == "Group 0 left."
+        d.q.turn_to_another()
+        d.write(marks)
+        assert d.card(9) == "Group 9 left."
+        d.wait(15000)
+        assert d.asked().is_empty()
+    }
+}
+
+test "from forty marks on a person asks for each fix, also when some of them go" {
+    provide { std.sys.Clock.Test } {
+        let d = Desk.new()
+        let same = [adverb(i, "We ", "quickly", " left.") for i in 0..39u32]
+        let all = same.clone()
+        all.push(adverb(39, "He ", "carefully", " read."))
+        d.report(same.clone())
+        d.wait(750)
+        d.report(all)
+        d.wait(15000)
+        assert d.asked().is_empty() && d.card(0) == "manual" && d.card(39) == "manual"
+        d.report(same.clone())
+        d.write(same.clone())
+        d.wait(15000)
+        assert d.asked().is_empty() && d.card(0) == "manual"
+        // With one mark less it isn't a long document yet, and the same passage costs one question.
+        let small = Desk.new()
+        small.report(same)
+        small.wait(900)
+        assert small.asked() == ["quickly"]
+    }
+}
+
+/// A document that is so long that nothing is asked without a click.
+priv fn long() -> Desk needs { std.sys.Clock } {
+    let d = Desk.new()
+    d.page.size = 40000
+    d.report([quickly(), carefully()])
+    d
+}
+
+test "a click takes one passage of a long document through all its reviews" {
+    provide { std.sys.Clock.Test } {
+        let d = long()
+        d.wait(15000)
+        assert d.asked().is_empty() && d.card(0) == "manual"
+        d.click(0)
+        assert d.asked() == ["quickly"] && d.card(0) == "drafting"
+        for word in ["slowly", "quietly", "suddenly", "swiftly"] {
+            d.reply(rewrite(word))
+            d.wait(15000)
+            assert d.asked() == ["$word? english.adverb"] && d.card(0) == "reviewing"
+        }
+        d.reply(rewrite(""))
+        assert d.asked() == ["?"] && d.card(0) == "reviewing"
+        d.answer("")
+        assert d.card(0) == "We left." && d.card(1) == "manual" && d.asked().is_empty()
+        let small = Desk.new()
+        small.page.size = 39999
+        small.report([carefully()])
+        small.wait(900)
+        assert small.asked() == ["carefully"]
+    }
+}
+
+test "the next click gets its turn when a person dismisses what ChatGPT is asked" {
+    provide { std.sys.Clock.Test } {
+        let d = long()
+        d.click(0)
+        d.click(1)
+        assert d.asked() == ["quickly"] && d.card(1) == "queued"
+        let old = d.q.batch_id() ?? 0
+        d.report([carefully()])
+        let next = d.q.batch_id() ?? 0
+        d.wait(800)
+        d.report([carefully()])
+        d.q.answered(old, .Ok([]), mut d.asks)
+        assert d.asked() == ["carefully"] && d.q.batch_id() == .Some(next) && next != old
+        d.reply(nothing())
+        assert d.card(1) == "nothing" && d.asked().is_empty()
+    }
+}
+
+test "a failed request leaves the rest of a long document alone, and a click tries it again" {
+    provide { std.sys.Clock.Test } {
+        let d = long()
+        d.click(0)
+        d.fail_it()
+        assert d.card(0) == "failed" && d.card(1) == "manual" && d.asked().is_empty()
+        d.click(0)
+        assert d.asked() == ["quickly"] && d.card(0) == "drafting"
+        d.reply(nothing())
+        assert d.card(0) == "nothing" && d.card(1) == "manual"
+    }
+}
+
+test "a click ends with its passage, and nobody hears the answer" {
+    provide { std.sys.Clock.Test } {
+        let edits: Vec<(Vec<Mark>, str)> = [([adverb(0, "We ", "quickly", " ran.")], "manual"), ([], "none")]
+        for (left, card) in edits {
+            let d = long()
+            d.click(0)
+            let old = d.q.batch_id() ?? 0
+            d.report([quickly()])
+            assert d.q.batch_id() == .Some(old)
+            d.write(left.clone())
+            assert d.asked().is_empty()
+            d.q.answered(old, .Ok(rewrite("")), mut d.asks)
+            d.wait(15000)
+            assert d.card(0) == card && d.tries.is_empty() && d.asked().is_empty()
+        }
+    }
+}
+
+test "waits until nobody has typed for two seconds, whatever the checks report" {
+    provide { std.sys.Clock.Test } {
+        let d = Desk.new()
+        d.report([])
+        for word in ["l", "le", "lef", "left"] {
+            d.write([adverb(0, "We ", "quickly", " $word")])
+            d.wait(600)
+            d.report([adverb(0, "We ", "quickly", " $word"), adverb(1, "We ", "quickly", " $word")])
+            d.wait(700)
+        }
+        d.wait(699)
+        assert d.asked().is_empty() && d.card(0) == "waiting"
+        d.wait(1)
+        assert d.asked() == ["quickly"] && d.q.batch() is .Some(b) && b.questions[0].passage.after == " left"
+    }
+}
+
+/// Changes the passage that was just sent, and expects the next request after this time.
+fn Desk.ask_after(mut d: Desk, ms: u64) needs { std.sys.Clock, std.sys.Clock.TestControl } {
+    let version = d.page.version
+    d.write([adverb(0, "We ", "quickly", " run$version")])
+    assert d.asked().is_empty()
+    d.wait(ms - 1)
+    assert d.asked().is_empty()
+    d.wait(1)
+    assert d.asked() == ["quickly"]
+}
+
+test "asks less often while somebody keeps changing what was sent" {
+    provide { std.sys.Clock.Test } {
+        let d = Desk.new()
+        d.report([quickly()])
+        d.wait(899)
+        assert d.asked().is_empty()
+        d.wait(1)
+        assert d.asked() == ["quickly"]
+        for ms in [5000u64, 10000, 15000, 15000] { d.ask_after(ms) }
+        d.wait(30000)
+        d.ask_after(2000)
+        // That also counts when the answer came in time, but not for a click.
+        d.reply(nothing())
+        d.ask_after(5000)
+        d.fail_it()
+        assert d.card(0) == "failed"
+        d.click(0)
+        assert d.asked() == ["quickly"]
+    }
+}
+
+test "an answer can come while somebody types elsewhere, and its review waits" {
+    provide { std.sys.Clock.Test } {
+        let d = Desk.new()
+        d.report([quickly()])
+        d.wait(900)
+        d.write([quickly()])
+        assert d.asked() == ["quickly"]
+        d.reply(rewrite(""))
+        d.wait(4999)
+        assert d.asked().is_empty() && d.card(0) == "drafting"
+        d.wait(1)
+        assert d.asked() == ["?"] && d.card(0) == "reviewing"
+    }
+}
