@@ -1,8 +1,17 @@
 /** What the editor loads, and when, and that everything works before the rest of it is there. */
 import assert from 'node:assert/strict';
+import { globSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { chromium, type Browser, type Page } from 'playwright-core';
+import { dist } from '../build/folders.ts';
 import { visit } from './visit.ts';
+
+const assets = join(dist, 'page/static/assets');
+/** The scripts with the grader, which are all that know one of its words. */
+const graders = globSync('*.js', { cwd: assets }).filter((file) =>
+  readFileSync(join(assets, file), 'utf8').includes('notwithstanding')
+);
 
 const { origin } = await visit('page');
 let browser: Browser;
@@ -17,7 +26,7 @@ async function open(prepare?: (page: Page) => Promise<unknown>) {
   page.setDefaultTimeout(20_000);
   const asked: string[] = [];
   page.on('request', (request) => {
-    const script = /([\w.-]+)-[\w-]{8}\.js$/.exec(request.url());
+    const script = /\/assets\/(.+\.js)$/.exec(request.url());
     if (script) asked.push(script[1]!);
   });
   page.on('pageerror', (error) => assert.fail(error));
@@ -41,6 +50,7 @@ test('a browser that allows no workers grades in the page', async () => {
   await page.keyboard.type('The bridge was built by friends.');
   await page.waitForSelector('.ProseMirror [data-issue]:text("was built")');
   assert.ok(!asked.some((name) => name.includes('worker')), asked.join(', '));
+  assert.ok(asked.some((name) => graders.includes(name)));
 });
 
 test('a worker grades, and the page never loads the grader', async () => {
@@ -48,8 +58,7 @@ test('a worker grades, and the page never loads the grader', async () => {
   await page.click('.ProseMirror p');
   await page.keyboard.type('The bridge was built by friends.');
   await page.waitForSelector('.ProseMirror [data-issue]:text("was built")');
-  assert.deepEqual(
-    asked.filter((name) => /^(?:web|grad)/.test(name)),
-    ['grading.web.serve.worker']
-  );
+  const loaded = asked.filter((name) => graders.includes(name));
+  assert.equal(loaded.length, 1, loaded.join(', '));
+  assert.match(loaded[0]!, /^grading\.web\.serve\.worker-/);
 });

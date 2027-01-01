@@ -23,7 +23,8 @@ import { buildMacInstaller } from '../build/mac-installer.ts';
 import { signApp, signerFrom } from '../build/mac-release.ts';
 import type { Run } from '../build/run.ts';
 
-const isMac = process.platform === 'darwin';
+/** For what needs the tools of a Mac. */
+const onMac = { skip: process.platform !== 'darwin' };
 const env = {
   GT_PAGE_MAC_SIGN_IDENTITY: 'Developer ID Application: Example (AB01234567)',
   GT_PAGE_MAC_NOTARY_PROFILE: 'example',
@@ -40,50 +41,46 @@ function folder(t: TestContext) {
   return path;
 }
 
-test(
-  'a Mac knows the app by its old names',
-  { skip: !isMac },
-  (t: TestContext) => {
-    const path = join(folder(t), `${NAME}.app`);
-    const made = { ...about('release'), version: '1.2.3' };
-    const feed = updateConfig('darwin', {});
-    makeMacApp(path, { program: '/usr/bin/true', about: made, feed });
-    signForHere(path);
-    execFileSync('codesign', ['--verify', '--deep', '--strict', path]);
-    const contents = join(path, 'Contents');
-    const plist = join(contents, 'Info.plist');
-    const info = JSON.parse(
-      execFileSync('plutil', ['-convert', 'json', '-o', '-', plist], {
-        encoding: 'utf8',
-      })
-    );
-    for (const [key, value] of Object.entries({
-      CFBundleDisplayName: 'GT Page',
-      CFBundleExecutable: 'GT Page',
-      CFBundleIdentifier: 'com.generaltranslation.page',
-      CFBundleShortVersionString: '1.2.3',
-      CFBundleVersion: '1.2.3',
-      LSMinimumSystemVersion: '14.4',
-    }))
-      assert.equal(info[key], value, key);
-    assert.ok(existsSync(join(contents, 'MacOS', info.CFBundleExecutable)));
-    // The updater of the Electron app starts this one with a program at this place.
-    const opener = 'Frameworks/Squirrel.framework/Resources/ShipIt';
-    accessSync(join(contents, opener), constants.X_OK);
-    const icon = readFileSync(join(contents, 'Resources/GT.icns'));
-    assert.equal(icon.toString('ascii', 0, 4), 'icns');
-    assert.deepEqual(
-      JSON.parse(
-        readFileSync(join(contents, 'Resources/app-update.yml'), 'utf8')
-      ),
-      {
-        provider: 'generic',
-        url: 'https://gt.page/updates/',
-        updaterCacheDirName: 'gt-page-desktop-updater',
-      }
-    );
-  }
-);
+test('a Mac knows the app by its old names', onMac, (t: TestContext) => {
+  const path = join(folder(t), `${NAME}.app`);
+  const made = { ...about('release'), version: '1.2.3' };
+  const feed = updateConfig('darwin', {});
+  makeMacApp(path, { program: '/usr/bin/true', about: made, feed });
+  signForHere(path);
+  execFileSync('codesign', ['--verify', '--deep', '--strict', path]);
+  const contents = join(path, 'Contents');
+  const plist = join(contents, 'Info.plist');
+  const info = JSON.parse(
+    execFileSync('plutil', ['-convert', 'json', '-o', '-', plist], {
+      encoding: 'utf8',
+    })
+  );
+  for (const [key, value] of Object.entries({
+    CFBundleDisplayName: 'GT Page',
+    CFBundleExecutable: 'GT Page',
+    CFBundleIdentifier: 'com.generaltranslation.page',
+    CFBundleShortVersionString: '1.2.3',
+    CFBundleVersion: '1.2.3',
+    LSMinimumSystemVersion: '14.4',
+  }))
+    assert.equal(info[key], value, key);
+  assert.ok(existsSync(join(contents, 'MacOS', info.CFBundleExecutable)));
+  // The updater of the Electron app starts this one with a program at this place.
+  const opener = 'Frameworks/Squirrel.framework/Resources/ShipIt';
+  accessSync(join(contents, opener), constants.X_OK);
+  const icon = readFileSync(join(contents, 'Resources/GT.icns'));
+  assert.equal(icon.toString('ascii', 0, 4), 'icns');
+  assert.deepEqual(
+    JSON.parse(
+      readFileSync(join(contents, 'Resources/app-update.yml'), 'utf8')
+    ),
+    {
+      provider: 'generic',
+      url: 'https://gt.page/updates/',
+      updaterCacheDirName: 'gt-page-desktop-updater',
+    }
+  );
+});
 
 test('only a release takes the name that secrets belong to', () => {
   assert.equal(idOf('release'), ID);
@@ -141,7 +138,7 @@ test('a release is signed, seen by Apple, and checked as another Mac will', () =
   }
 });
 
-test('the disk image shows where to put the app', async (t) => {
+test('the disk image shows where to put the app', onMac, async (t) => {
   const output = folder(t);
   const files = await buildMacInstaller(app, '1.2.3', output, undefined, {
     run: () => assert.fail('nothing is signed'),
@@ -154,72 +151,80 @@ test('the disk image shows where to put the app', async (t) => {
   assert.deepEqual(readdirSync(output), [DMG]);
 });
 
-test('a release comes with the next version for those who have the app', async (t) => {
-  const output = folder(t);
-  const calls: string[][] = [];
-  const files = await buildMacInstaller(app, '1.2.3', output, signer, {
-    run: (program, args) => {
-      calls.push([program, ...args]);
-      if (program === 'ditto') writeFileSync(args.at(-1)!, 'update');
-    },
-    pack: async (options) => {
-      const universal = Platform.MAC.createTarget('dmg', Arch.universal);
-      assert.deepEqual(options.targets, universal);
-      pack(options);
-    },
-  });
-  // The list comes last, so that it never names a file that isn't there.
-  assert.deepEqual(
-    files,
-    [DMG, ZIP, LIST].map((name) => join(output, name))
-  );
-  assert.deepEqual(readdirSync(output).sort(), [DMG, ZIP, LIST].sort());
-  const image = calls[0]?.at(-1);
-  const zip = calls.at(-1)?.at(-1);
-  assert.ok(image && basename(image) === DMG && zip && basename(zip) === ZIP);
-  assert.deepEqual(
-    calls.map((call) => call.join(' ')),
-    [
-      `codesign --sign ${signer.identity} --timestamp ${image}`,
-      `xcrun notarytool submit ${image} --keychain-profile example --wait`,
-      `xcrun stapler staple ${image}`,
-      `xcrun stapler validate ${image}`,
-      `spctl --assess --type open --context context:primary-signature ${image}`,
-      `ditto -c -k --sequesterRsrc --keepParent ${app} ${zip}`,
-    ]
-  );
-  const { releaseDate, ...list } = JSON.parse(
-    readFileSync(join(output, LIST), 'utf8')
-  );
-  assert.ok(Date.parse(releaseDate));
-  const [{ sha512, ...file }] = list.files;
-  assert.deepEqual(
-    { ...list, files: [file] },
-    {
-      version: '1.2.3',
-      files: [{ url: ZIP, size: 6 }],
-      minimumSystemVersion: '23.4.0',
-    }
-  );
-  assert.equal(Buffer.from(sha512, 'base64').length, 64);
-});
-
-test('a refused disk image leaves the last release as it was', async (t) => {
-  const output = folder(t);
-  const last = join(output, DMG);
-  writeFileSync(last, 'old');
-  await assert.rejects(
-    buildMacInstaller(app, '1.2.3', output, signer, {
-      run: (program) => {
-        if (program === 'spctl') throw new Error('Refused');
+test(
+  'a release comes with the next version for those who have the app',
+  onMac,
+  async (t) => {
+    const output = folder(t);
+    const calls: string[][] = [];
+    const files = await buildMacInstaller(app, '1.2.3', output, signer, {
+      run: (program, args) => {
+        calls.push([program, ...args]);
+        if (program === 'ditto') writeFileSync(args.at(-1)!, 'update');
       },
-      pack: async (options) => pack(options),
-    }),
-    /Refused/
-  );
-  assert.deepEqual(readdirSync(output), [DMG]);
-  assert.equal(readFileSync(last, 'utf8'), 'old');
-});
+      pack: async (options) => {
+        const universal = Platform.MAC.createTarget('dmg', Arch.universal);
+        assert.deepEqual(options.targets, universal);
+        pack(options);
+      },
+    });
+    // The list comes last, so that it never names a file that isn't there.
+    assert.deepEqual(
+      files,
+      [DMG, ZIP, LIST].map((name) => join(output, name))
+    );
+    assert.deepEqual(readdirSync(output).sort(), [DMG, ZIP, LIST].sort());
+    const image = calls[0]?.at(-1);
+    const zip = calls.at(-1)?.at(-1);
+    assert.ok(image && basename(image) === DMG && zip && basename(zip) === ZIP);
+    assert.deepEqual(
+      calls.map((call) => call.join(' ')),
+      [
+        `codesign --sign ${signer.identity} --timestamp ${image}`,
+        `xcrun notarytool submit ${image} --keychain-profile example --wait`,
+        `xcrun stapler staple ${image}`,
+        `xcrun stapler validate ${image}`,
+        `spctl --assess --type open --context context:primary-signature ${image}`,
+        `ditto -c -k --sequesterRsrc --keepParent ${app} ${zip}`,
+      ]
+    );
+    const { releaseDate, ...list } = JSON.parse(
+      readFileSync(join(output, LIST), 'utf8')
+    );
+    assert.ok(Date.parse(releaseDate));
+    const [{ sha512, ...file }] = list.files;
+    assert.deepEqual(
+      { ...list, files: [file] },
+      {
+        version: '1.2.3',
+        files: [{ url: ZIP, size: 6 }],
+        minimumSystemVersion: '23.4.0',
+      }
+    );
+    assert.equal(Buffer.from(sha512, 'base64').length, 64);
+  }
+);
+
+test(
+  'a refused disk image leaves the last release as it was',
+  onMac,
+  async (t) => {
+    const output = folder(t);
+    const last = join(output, DMG);
+    writeFileSync(last, 'old');
+    await assert.rejects(
+      buildMacInstaller(app, '1.2.3', output, signer, {
+        run: (program) => {
+          if (program === 'spctl') throw new Error('Refused');
+        },
+        pack: async (options) => pack(options),
+      }),
+      /Refused/
+    );
+    assert.deepEqual(readdirSync(output), [DMG]);
+    assert.equal(readFileSync(last, 'utf8'), 'old');
+  }
+);
 
 /** Stands for electron-builder: looks at what it is told, and leaves a file. */
 function pack({ prepackaged, config, publish }: CliOptions) {

@@ -244,6 +244,17 @@ const TYPED = [
   '<Note>',
   '家👍 ',
 ];
+/** What an input method shows one after the other, and what it writes at the end. */
+const COMPOSED = [
+  ['か', 'かわ', '川'],
+  ['n', 'ni', '你'],
+  ['´', 'é'],
+];
+const SIZES = [
+  [1280, 800],
+  [1000, 600],
+  [640, 800],
+];
 const PASTED = [
   'plain words',
   'two\nlines\n\nand a third',
@@ -306,6 +317,19 @@ async function clickOne({ clickAt, page }, found, part, options) {
     return 'a divider where nobody is';
   await clickAt(box.x + box.width / 2, box.y + box.height / 2, options);
   return shown(name.replaceAll(/\s+/g, ' ').trim());
+}
+
+/** A point in the text that is marked, if there is any. Runs in the page. */
+function inMarked() {
+  const { isCollapsed, rangeCount } = getSelection();
+  if (isCollapsed || !rangeCount) return undefined;
+  const [{ x, y, width, height } = {}] = getSelection()
+    .getRangeAt(0)
+    .getClientRects();
+  const point = { x: x + width / 2, y: y + height / 2 };
+  return width > 4 && document.elementFromPoint(point.x, point.y)
+    ? point
+    : undefined;
 }
 
 /** What somebody does, as `{ name, act }`. What `act` gives is added to the name. */
@@ -435,6 +459,39 @@ function step(dice) {
       },
     ],
     [
+      2,
+      () => ({
+        name: `drag what is marked to ${where(spot)}`,
+        async act(person) {
+          const to = await at(person, spot);
+          const from = await person.page.evaluate(inMarked);
+          if (!from || !to) return 'nothing is marked';
+          await person.drag(from, to, { time });
+        },
+      }),
+    ],
+    [
+      1,
+      () => {
+        const texts = dice.one(COMPOSED);
+        return {
+          name: `write ${shown(texts.join(' → '))} with an input method`,
+          act: ({ compose }) => compose(...texts),
+        };
+      },
+    ],
+    [
+      1,
+      () => {
+        const size = dice.one(SIZES);
+        return {
+          name: `a window of ${size.join(' × ')}`,
+          act: ({ resize }) => resize(...size, { time }),
+        };
+      },
+    ],
+    [1, () => ({ name: 'load the page again', act: (p) => p.reload() })],
+    [
       1,
       () => ({
         name: 'undo everything',
@@ -491,11 +548,7 @@ export function randomScene(number) {
   const dice = new Dice(number);
   const isMdx = dice.isLucky(0.3);
   const scene = {
-    size: dice.weighted([
-      [8, [1280, 800]],
-      [1, [1000, 600]],
-      [1, [640, 800]],
-    ]),
+    size: dice.isLucky(0.8) ? SIZES[0] : dice.one(SIZES),
     theme: dice.isLucky(0.1) ? 'dark' : undefined,
     google: false,
   };

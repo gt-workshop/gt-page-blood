@@ -11,6 +11,7 @@ priv const BY_RULES: u8 = 4
 /// Marks the places in the text of a page where a line may end.
 fn Content.mark(mut c: Content) {
     let marks: Vec<u8> = Vec.filled(c.text.len() + 1, 0)
+    let writing: u64 = 0
     if has_others(c.text) { ends_in(c.text, { i => marks[i] = BY_RULES }) }
     let before: u32 = 0
     let last: u32 = 0
@@ -22,7 +23,10 @@ fn Content.mark(mut c: Content) {
             let now = chars.at(c.text, i)
             if may_end(before, last, now, every, marks[i] != 0) { marks[i] = MAY_END } else { marks[i] = 0 }
             if i == item.from { every = c.look(item.span).space is .Break }
-            if c.steps[i] == 0 && !is_unseen(now) && i > item.from { marks[i] += INSIDE }
+            // An accent doesn't belong to a letter of another script.
+            while writing < c.writings.len() && c.writings[writing].to < i { writing += 1 }
+            let is_first = i == item.from || writing < c.writings.len() && c.writings[writing].to == i
+            if c.steps[i] == 0 && !is_unseen(now) && !is_first { marks[i] += INSIDE }
             before = last
             last = now
             i += chars.width(now)
@@ -30,6 +34,35 @@ fn Content.mark(mut c: Content) {
     }
     marks[c.text.len()] = MAY_END
     c.marks = move marks
+}
+/// Marks the places after `at` as though the text began there. Chrome doesn't look at what comes before a line to find its
+/// end, and that matters when the line starts inside of a word. [[Content.forget_start]] puts the old marks back.
+fn Content.start_at(mut c: Content, at: u64) {
+    c.forget_start()
+    if at == 0 || at >= c.text.len() || c.marks[at] % 2 == 1 { return }
+    let first = chars.at(c.text, at)
+    // What comes before a letter or a digit changes nothing after it.
+    if first < 0x80 && (chars.is_letter(first) || chars.is_digit(first)) { return }
+    let to = chars.skip(c.text, at, { c => c != chars.END && !is_break_space(c) })
+    let rules: Vec<u8> = Vec.zeroed_u8(to - at + 1)
+    ends_in(c.text[at..to], { i => rules[i] = 1 })
+    c.marked_from = at
+    let (before, last) = (0u32, 0u32)
+    for i in at..to {
+        c.old_marks.push(c.marks[i])
+        if i > at && !chars.is_edge(c.text, i) { continue }
+        let now = chars.at(c.text, i)
+        if i > at && now != 0x3000 && last != 0x3000 {
+            let ends = may_end(before, last, now, false, rules[i - at] != 0)
+            c.marks[i] = (c.marks[i] & INSIDE) + (if ends { MAY_END } else { 0 })
+        }
+        before = last
+        last = now
+    }
+}
+fn Content.forget_start(mut c: Content) {
+    for i in 0..c.old_marks.len() { c.marks[c.marked_from + i] = c.old_marks[i] }
+    c.old_marks.clear()
 }
 priv fn has_others(text: str) -> bool {
     let i: u64 = 0
@@ -70,7 +103,7 @@ priv fn ends_elsewhere(last: u32, c: u32, every: bool, by_rules: bool) -> bool {
 
 /// Whether a character has no glyph, but is none of the accents and joiners that belong to the letter before them.
 fn is_unseen(c: u32) -> bool {
-    c < ' ' || c >= 0x7f && c < 0xa0 || c == 0xad || c >= 0x200b && c <= 0x200f && c != 0x200d || c >= 0x202a && c <= 0x202e
+    c < ' ' || c >= 0x7f && c < 0xa0 || c == 0xad || c == 0x70f || c == 0x115f || c == 0x1160 || c == 0x180e || c >= 0x200b && c <= 0x200f && c != 0x200d || c >= 0x202a && c <= 0x202e
         || c == 0x2028 || c == 0x2029 || c >= 0x2060 && c <= 0x206f || c == 0xfeff || c == 0xfffc
 }
 

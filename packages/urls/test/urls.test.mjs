@@ -140,10 +140,6 @@ function changed(text) {
     );
   return list.join('');
 }
-/** Whether a browser refuses a name that may mix writing directions, also in a `blob:` address. Natively we read it. */
-const isMixed = ({ parts, real }) =>
-  /(^none|null)$/.test(real) && /[\u0590-\u08ff]/.test(parts.slice(1).join(''));
-
 test('addresses have the parts that the browser gives them', () => {
   const questions = HOSTS.flatMap((host) =>
     [
@@ -155,10 +151,41 @@ test('addresses have the parts that the browser gives them', () => {
     ].map(parsed)
   );
   for (let i = 0; i < 30_000; i++) questions.push(parsed(changed(address())));
-  same(
-    questions.filter((question) => !isMixed(question)),
-    { inJavaScript: 5000 }
-  );
+  same(questions, { inJavaScript: 5000 });
+});
+
+test('a name has one direction in each part, and joiners where a script needs them', () => {
+  // Letters that join on both sides, on one and on none, digits, marks, signs that take a vowel away, and what has no
+  // direction, out of scripts that are written to the left and to the right.
+  const pieces =
+    'a 1 - _ é ß Ω я א ב ּ ا ب ر ز ة ء ـ ً َ ٱ ٠ ٩ ۰ ۵ ܐ ܒ ܪ ߊ ߫ 𐡀 𞤀 𞤣 𞥐 क ् ि ष ക ് া ক ্ ᠠ ᠨ ꡀ ꡲ ่ ก ၀ 日 ー ・ · ٪ ؟ 😀 👩 ️ ֿ ̈ ͏ ᮪ 𑁆 xn--1-zhc xn-- .'.split(
+      ' '
+    );
+  pieces.push('\u200c', '\u200d', '\u200c', '\u200d', '.');
+  const any = () => {
+    // Any character of the scripts with rules of their own, or of them all.
+    const [from, to] = pick([
+      [0x590, 0x8ff],
+      [0x900, 0x109f],
+      [0x1800, 0x18af],
+      [0xa840, 0xa87f],
+      [0x10800, 0x10fff],
+      [0x1e800, 0x1e95f],
+      [0x80, 0xd7ff],
+      [0xe000, 0x1ffff],
+    ]);
+    return String.fromCodePoint(from + random(to - from + 1));
+  };
+  const questions = [];
+  for (let i = 0; i < 60_000; i++) {
+    const name = Array.from({ length: random(6) + 1 }, () =>
+      random(4) ? pick(pieces) : any()
+    ).join('');
+    questions.push(parsed(`${pick(['https', 'ws', 'file', 'app'])}://${name}`));
+  }
+  const taken = questions.filter(({ real }) => real !== 'none').length;
+  assert.ok(taken > 10_000, `${taken} names that a browser takes`);
+  same(questions, { inJavaScript: 2000 });
 });
 
 test('links lead where they lead in a browser', () => {
@@ -181,10 +208,7 @@ test('links lead where they lead in a browser', () => {
         random(4) ? pick(bases) : changed(address())
       )
     );
-  same(
-    questions.filter((question) => !isMixed(question)),
-    { inJavaScript: 5000 }
-  );
+  same(questions, { inJavaScript: 5000 });
 });
 
 const utf8 = new TextDecoder('utf-8', { ignoreBOM: true });
