@@ -1,0 +1,330 @@
+/// A window as Linux is told about it: a program with a frame, and in that the bar with the menus and a page with things in it, as in
+/// Chrome, because screen readers know their way around those. A menu that is open is a second window of the program.
+namespace access.linux
+
+/// What is known about a window. It is put together for each question.
+pub struct Window {
+    pub live: view access.live.Register
+    pub title: view str
+    /// The language of the texts of the program.
+    pub language: view str
+    /// Whether it is known already what is in the window. That takes a moment after the first question.
+    pub is_loaded: bool = true
+    /// How many points of the system a point of the program has.
+    pub zoom: f64 = 1.0
+    /// How much of the window is above the page, in points of the program.
+    pub above: f64 = 0.0
+    /// Where everything can be pointed at, by the numbers of the nodes.
+    pub spots: view paint.Canvas
+    /// The menus above the page, if the window has them.
+    pub menus: view Option<access.live.Menus>
+    pub outside: Outside
+}
+/// What only the system knows about it.
+pub struct Outside {
+    /// The name of the program.
+    pub program: str = ""
+    pub is_in_front: bool = false
+    /// Where the window begins on the screen, in points of the system. Nobody knows that under Wayland.
+    pub left: f64 = 0.0
+    pub top: f64 = 0.0
+}
+
+/// Something that Linux asks about.
+@derive(Copy, Eq, Show)
+pub enum Item {
+    Program, Frame
+    /// All that is in the window.
+    Page
+    /// A thing by its number.
+    Thing(u32)
+    /// The list of a `select`, by the number of that. Readers are told what is in there also while it is closed.
+    List(u32)
+    /// The bar with the menus above the page, and one of the names in it.
+    Bar, Name(u32)
+    /// The menu that is open, in a window of its own, and one of its lines.
+    Popup, Menu, Line(u32)
+}
+/// Which menu is open, how many lines it has, and the one that somebody is about to choose.
+@derive(Copy, Eq)
+struct InMenu { menu: u32, size: u32, line: Option<u32> }
+fn Window.in_menu(w: Window) -> Option<InMenu> {
+    let .Some(bar) = w.menus else { return .None }
+    let .Some(open) = bar.open else { return .None }
+    .Some(InMenu { menu: open.of, size: open.lines.len().to_u32(), line: open.focus })
+}
+fn is_beside_page(of: Item) -> bool { of is .Bar | .Name(_) | .Popup | .Menu | .Line(_) }
+/// A name in the bar, or a line of the menu that is open.
+fn Window.menu_line(w: Window, of: Item) -> Option<view access.live.MenuLine> {
+    let .Some(bar) = w.menus else { return .None }
+    match of {
+        .Name(n) if n.to_u64() < bar.names.len() => .Some(bar.names[n.to_u64()])
+        .Line(n) => if bar.open is .Some(open) && n.to_u64() < open.lines.len() { .Some(open.lines[n.to_u64()]) } else { .None }
+        _ => .None
+    }
+}
+
+priv const PLACE: str = "/org/a11y/atspi/accessible/"
+/// Where the links of a text are. Readers keep only one thing for each place, so these aren't where the things are.
+priv const LINKS: str = "/org/a11y/atspi/link/"
+
+/// Where the program is found on the bus.
+const ROOT: str = "/org/a11y/atspi/accessible/root"
+/// Where something is found there. Nothing that comes later is ever at the same place, because readers would take it for this one.
+pub fn Window.path(w: Window, of: Item) -> str { "$PLACE${name_of_place(of, w.life_of(of))}" }
+/// Where it is found as a link in the text around it.
+fn Window.link_path(w: Window, of: Item) -> str { "$LINKS${name_of_place(of, w.life_of(of))}" }
+/// Where something was in an earlier life.
+fn path_in(of: Item, life: u32) -> str { "$PLACE${name_of_place(of, life)}" }
+priv fn name_of_place(of: Item, life: u32) -> str {
+    let name = match of {
+        .Program => "root"
+        .Frame => "1"
+        .Page => "2"
+        .Thing(at) => "${at.to_u64() * 2 + 3}"
+        .List(at) => "${at.to_u64() * 2 + 4}"
+        .Bar => "bar"
+        .Name(n) => "name$n"
+        .Popup => "popup"
+        .Menu => "menu"
+        .Line(n) => "line$n"
+    }
+    if life == 0 { name } else { "${name}_$life" }
+}
+/// What is in a menu has a life for each of them, because readers would take the lines of another one for these.
+priv fn Window.life_of(w: Window, of: Item) -> u32 {
+    match of {
+        .Thing(at) | .List(at) => w.live.life(at)
+        .Popup | .Menu | .Line(_) => if w.in_menu() is .Some(open) { open.menu } else { 0 }
+        _ => 0
+    }
+}
+fn is_link(path: str) -> bool { path.starts_with(LINKS) }
+/// What is found at a place, if it is still there.
+pub fn Window.item_at_path(w: Window, path: str) -> Option<Item> {
+    let (of, life) = item_of(path)?
+    if w.life_of(of) == life && w.has(of) { .Some(of) } else { .None }
+}
+/// What a place is for, and for which life of that.
+fn item_of(path: str) -> Option<(Item, u32)> {
+    let start = if is_link(path) { LINKS.len() } else if path.starts_with(PLACE) { PLACE.len() } else { return .None }
+    let name: view str = path[start..]
+    let end = name.find("_") ?? return .Some((item_numbered(name)?, 0))
+    let life = std.num.parse_u64(name[end + 1..]) ?? return .None
+    .Some((item_numbered(name[0..end])?, small(life)))
+}
+priv fn item_numbered(name: str) -> Option<Item> {
+    match name {
+        "root" => return .Some(.Program)
+        "bar" => return .Some(.Bar)
+        "popup" => return .Some(.Popup)
+        "menu" => return .Some(.Menu)
+        _ => ()
+    }
+    if name.starts_with("name") { return .Some(.Name(small(std.num.parse_u64(name["name".len()..]) ?? return .None))) }
+    if name.starts_with("line") { return .Some(.Line(small(std.num.parse_u64(name["line".len()..]) ?? return .None))) }
+    match std.num.parse_u64(name) ?? return .None {
+        0 => .None
+        1 => .Some(.Frame)
+        2 => .Some(.Page)
+        n => .Some(if n % 2 == 1 { .Thing(small((n - 3) / 2)) } else { .List(small((n - 3) / 2)) })
+    }
+}
+priv fn small(n: u64) -> u32 { std.num.min(n, view.NOWHERE.to_u64()).to_u32() }
+/// A thing, or the page for [[view.NOWHERE]].
+fn item_at(thing: u32) -> Item { if thing == view.NOWHERE { .Page } else { .Thing(thing) } }
+/// What readers know as the thing that holds what is in this one. The list of a `select` is always the same for them.
+fn Window.holder(w: Window, thing: u32) -> Item {
+    if thing == view.NOWHERE { return .Page }
+    if w.is_select(thing) { return .List(thing) }
+    if w.live.thing(thing).role is .SelectList && w.live.parent(thing) != view.NOWHERE { .List(w.live.parent(thing)) } else { .Thing(thing) }
+}
+
+/// Whether something is still there.
+pub fn Window.has(w: Window, item: Item) -> bool {
+    match item {
+        .Program | .Frame | .Page => true
+        .Thing(at) => w.live.has(at)
+        .List(at) => w.live.has(at) && w.is_select(at)
+        .Bar => w.menus is .Some(_)
+        .Popup | .Menu => w.in_menu() is .Some(_)
+        .Name(_) | .Line(_) => w.menu_line(item) is .Some(_)
+    }
+}
+
+/// What is right inside of something.
+pub fn Window.children(w: Window, of: Item) -> Vec<Item> {
+    match of {
+        .Program => if w.in_menu() is .Some(_) { [.Frame, .Popup] } else { [.Frame] }
+        .Frame => if w.menus is .Some(_) { [.Bar, .Page] } else { [.Page] }
+        .Page => w.things_in(view.NOWHERE)
+        .Bar => if w.menus is .Some(bar) { [Item.Name(n.to_u32()) for n in 0..bar.names.len()] } else { [] }
+        .Popup => [.Menu]
+        .Menu => if w.in_menu() is .Some(open) { [Item.Line(n) for n in 0..open.size] } else { [] }
+        .Name(_) | .Line(_) => []
+        .List(at) => w.things_in(w.open_list(at) ?? at)
+        .Thing(at) => if w.hides_children(at) { [] } else if w.is_select(at) { [.List(at)] } else { w.things_in(at) }
+    }
+}
+/// A picture that says nothing was left out on purpose.
+priv fn Window.things_in(w: Window, at: u32) -> Vec<Item> {
+    [Item.Thing(one) for one in w.live.children(at) if !w.is_silent(one)]
+}
+fn Window.is_silent(w: Window, at: u32) -> bool {
+    let t = w.live.thing(at)
+    t.role is .Image && t.named_by is .Empty
+}
+fn Window.is_select(w: Window, at: u32) -> bool { w.live.thing(at).role is .Select }
+/// The thing that a `select` shows its items in while it is open.
+fn Window.open_list(w: Window, at: u32) -> Option<u32> {
+    for one in w.live.children(at) { if w.live.thing(one).role is .SelectList { return .Some(one) } }
+    .None
+}
+
+/// What something is inside of. Nothing for the program, which is in something of the desktop.
+pub fn Window.around(w: Window, of: Item) -> Option<Item> {
+    match of {
+        .Program => .None
+        .Frame | .Popup => .Some(.Program)
+        .Page | .Bar => .Some(.Frame)
+        .Name(_) => .Some(.Bar)
+        .Menu => .Some(.Popup)
+        .Line(_) => .Some(.Menu)
+        .List(at) => .Some(.Thing(at))
+        .Thing(at) => .Some(w.holder(w.live.parent(at)))
+    }
+}
+/// Which one it is of those around it, from 0.
+pub fn Window.index(w: Window, of: Item) -> i32 {
+    let at = match of {
+        .Thing(at) => at
+        .Name(n) | .Line(n) => return n.to_i32()
+        .Page => return if w.menus is .Some(_) { 1 } else { 0 }
+        .Popup => return 1
+        _ => return 0
+    }
+    let others = w.live.children(w.live.parent(at))
+    let place = w.live.entry(at).place.to_u64()
+    let silent: i32 = 0
+    for one in others[0..std.num.min(place, others.len())] { if w.is_silent(one) { silent += 1 } }
+    place.to_i32() - silent
+}
+
+/// Whether nothing is told about what is inside, because its name or its value says it all.
+fn Window.hides_children(w: Window, at: u32) -> bool {
+    let t = w.live.thing(at)
+    match t.role {
+        .Text | .LineBreak | .Progress | .Slider | .SpinButton | .Separator => true
+        .TextField | .SearchField | .Combobox => t.tag is .Input | .Textarea
+        .Image => t.has_own_role
+        .Select => false
+        .Button => w.live.children(at).all({ one => w.only_decorates(one) })
+        _ => w.live.is_only_named(at)
+    }
+}
+priv fn Window.only_decorates(w: Window, at: u32) -> bool {
+    if w.is_text(.Thing(at)) { return true }
+    let t = w.live.thing(at)
+    if t.role.is_text_field() || t.state.can_press || t.state.can_focus || w.holds_number(at) { return false }
+    w.live.children(at).all({ one => w.only_decorates(one) })
+}
+/// The thing itself, or what it is in if nobody is told about the thing.
+fn Window.shown(w: Window, at: u32) -> u32 {
+    let (out, up) = (at, at)
+    while up != view.NOWHERE {
+        up = w.live.parent(up)
+        if up != view.NOWHERE && w.hides_children(up) { out = up }
+    }
+    out
+}
+
+/// Whether it is a text that stands between others, and not a thing of its own in what is around it.
+fn Window.is_text(w: Window, of: Item) -> bool {
+    let .Thing(at) = of else { return false }
+    match w.live.thing(at).role {
+        .Text | .LineBreak => true
+        .ListMarker => w.live.children(at).is_empty()
+        _ => false
+    }
+}
+/// Whether it is a field that holds only a text, and no things.
+fn Window.is_simple_field(w: Window, at: u32) -> bool {
+    let t = w.live.thing(at)
+    (t.role.is_text_field() || t.role is .SpinButton) && t.tag is .Input | .Textarea
+}
+
+/// What has the focus in the page: the chosen item of a list while the focus is in its field, and the page when nothing has it.
+pub fn Window.focus(w: Window) -> Item { w.known(w.live.focused()) }
+/// What the keys are for. The page keeps its focus while they are for a name in the bar with the menus.
+fn Window.in_keys(w: Window) -> Item { if w.menus is .Some(bar) && bar.focus is .Some(n) { .Name(n) } else { w.focus() } }
+
+/// What somebody points at, in points of the program from the corner of the page.
+fn Window.hit(w: Window, x: f64, y: f64) -> Item {
+    for of in [Item.Menu, .Bar] {
+        if !w.has(of) || !w.whole(of).holds(x, y) { continue }
+        for one in w.children(of) { if w.whole(one).holds(x, y) { return one } }
+        return of
+    }
+    if y < 0.0 { return .Frame }
+    let at = w.live.thing_at(w.spots.find(x, y) ?? return .Page)
+    w.known(if at == view.NOWHERE { at } else { w.live.innermost_at(at, x, y) })
+}
+/// What readers know of a thing: that one itself, or the closest one around it of which they are told.
+fn Window.known(w: Window, at: u32) -> Item {
+    if at != view.NOWHERE && w.live.thing(at).role is .SelectList { w.holder(at) } else { item_at(w.shown(at)) }
+}
+
+/// From where a place is counted.
+@derive(Copy, Eq, Show, std.arena.Ordinal)
+pub enum From { Screen, Frame, Around }
+fn from_number(n: u32) -> From { match n { 0 => .Screen, 2 => .Around, _ => .Frame } }
+
+/// Where something is, in whole points of the system. What is scrolled away is there too.
+fn Window.place(w: Window, of: Item, from: From) -> paint.Rect {
+    w.counted(w.in_points(w.whole(of)), of, from)
+}
+/// The same for a place on the screen, where `of` says what it belongs to.
+fn Window.counted(w: Window, at: paint.Rect, of: Item, from: From) -> paint.Rect {
+    let (x, y) = match from {
+        .Screen => return at
+        // A menu is a window of its own.
+        .Frame if of is .Popup | .Menu | .Line(_) => {
+            let window = w.in_points(w.whole(.Popup))
+            (window.x, window.y)
+        }
+        .Frame => (w.outside.left, w.outside.top)
+        .Around => {
+            let around = w.in_points(w.whole(w.around(of) ?? return at))
+            (around.x, around.y)
+        }
+    }
+    at.moved(-x, -y)
+}
+/// All of something, from the corner of the page. A list that is closed is nowhere, so Chrome says where the `select` is.
+fn Window.whole(w: Window, of: Item) -> paint.Rect {
+    match of {
+        .Program => NO_PLACE
+        .Frame => paint.rect(0.0, -w.above, w.live.window.w, w.live.window.h + w.above)
+        .Page => w.live.window
+        .Bar => if w.menus is .Some(bar) { bar.at } else { NO_PLACE }
+        .Popup | .Menu => if w.menus is .Some(bar) && bar.open is .Some(open) { open.at } else { NO_PLACE }
+        .Name(_) | .Line(_) => if w.menu_line(of) is .Some(line) { line.at } else { NO_PLACE }
+        .Thing(at) => w.live.whole(at)
+        .List(at) => w.live.whole(w.open_list(at) ?? at)
+    }
+}
+priv const NO_PLACE: paint.Rect = paint.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+/// Where the page begins on the screen.
+priv fn Window.corner(w: Window) -> (f64, f64) { (w.outside.left, w.outside.top + w.above * w.zoom) }
+/// All points of the screen that something touches.
+fn Window.in_points(w: Window, r: paint.Rect) -> paint.Rect {
+    let ((dx, dy), noise) = (w.corner(), access.live.NOISE)
+    let (left, top) = (std.f64.floor(r.x * w.zoom + dx + noise), std.f64.floor(r.y * w.zoom + dy + noise))
+    let (right, bottom) = (std.f64.ceil(r.right() * w.zoom + dx - noise), std.f64.ceil(r.bottom() * w.zoom + dy - noise))
+    paint.rect(left, top, std.num.max(right - left, 0.0), std.num.max(bottom - top, 0.0))
+}
+/// A place that somebody says, in points of the program from the corner of the page.
+fn Window.inside(w: Window, of: Item, from: From, x: f64, y: f64) -> (f64, f64) {
+    let (start, (left, top)) = (w.counted(paint.rect(0.0, 0.0, 0.0, 0.0), of, from), w.corner())
+    ((x - start.x - left) / w.zoom, (y - start.y - top) / w.zoom)
+}

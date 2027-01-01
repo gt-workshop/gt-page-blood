@@ -29,7 +29,7 @@ Keep credentials, blind corpora, generated files and reports out of Git.
 | `app`      | The app for computers: lint, types and tests of its packaging                                                                           | 90 s   |
 | `js`       | Tests of the packages in JavaScript, many of them beside the original                                                                   | 35 min |
 
-These are times of a Linux machine at GitHub with four cores, where our compiler was there already. Building it takes up to ten minutes there, which only the first run and one after a change to it do. On a Mac, `js` has another twelve minutes of tests, which compare the app's window with Chrome.
+These are times of a Linux machine at GitHub with four cores, where our compiler was there already. Building it takes four minutes there, which only the first run and one after a change to it do. On a Mac, `js` has another twelve minutes of tests, which compare the app's window with Chrome.
 
 Random tests try the same input each time, so a red one is about your change. [The guide to our packages](packages/AGENTS.md) says when to try something new, and how.
 

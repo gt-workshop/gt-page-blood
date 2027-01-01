@@ -1,15 +1,19 @@
 /// The line below text that an input method hasn't finished yet.
 namespace layout
 
-/// Which part of such a text it is for: all of it, or what somebody chooses something else for now.
-@derive(Copy)
+/// Which part of such a text it is for: all of it, what somebody chooses something else for now, or letters that no word has been
+/// made of yet, in Japanese or another language.
+@derive(Copy, Eq, Show)
 pub enum MarkedPart {
     All
     Chosen
+    Kana
+    Waiting
 }
 
 /// Paints it in the color of the letters, which take up these places. It is a pixel of the screen shorter on both sides, so that
 /// two of them don't touch. What is chosen has a line that is twice as thick, if there is so much room below the letters' feet.
+/// Letters that wait have dots, or a zigzag.
 pub fn underline_marked(
     mut c: paint.Canvas, places: Vec<paint.Rect>, families: Families, s: styles.Style, scale: f64, part: MarkedPart
 ) needs { lines.Measure } {
@@ -18,7 +22,45 @@ pub fn underline_marked(
     let pixels = if part is .Chosen && has_room { thick } else { thin }
     for r in places {
         let width = r.w * scale - 2.0
-        let top = std.f64.floor(r.bottom() * scale - pixels + 0.5)
-        if width > 0.0 { c.fill(paint.rect(r.x + 1.0 / scale, top / scale, width / scale, pixels / scale), s.ink.color) }
+        if width <= 0.0 { continue }
+        let at = paint.rect(r.x * scale + 1.0, r.bottom() * scale - pixels, width, pixels)
+        match part {
+            .Kana => paint_zigzag(mut c, at, s.ink.color, scale)
+            .Waiting => paint_dots(mut c, at, s.ink.color, scale)
+            .All | .Chosen => c.fill(in_points(paint.rect(at.x, std.f64.floor(at.y + 0.5), at.w, at.h), scale), s.ink.color)
+        }
     }
 }
+/// Dots as in Chromium (`DrawLineAsStroke` in its decoration_line_painter.cc): squares on whole pixels, as far from each other as
+/// they are large. A line that is too short for two of them stays one.
+priv fn paint_dots(mut c: paint.Canvas, line: paint.Rect, color: styles.Color, scale: f64) {
+    let (from, to, size) = (std.f64.trunc(line.x), std.f64.trunc(line.right()), line.h)
+    let top = std.f64.floor(line.y + size / 2.0) - std.f64.floor(size / 2.0)
+    if to - from <= 2.0 * size { return c.fill(in_points(paint.rect(from, top, to - from, size), scale), color) }
+    let x = from
+    while x < to {
+        c.fill(in_points(paint.rect(x, top, std.num.min(size, to - x), size), scale), color)
+        x += 2.0 * size
+    }
+}
+/// A zigzag as in Chromium (`RecordMarker` in its styleable_marker_painter.cc), which goes one row further down than any other line.
+/// Each second pixel is dark, in turns above and below, and those between them are half as dark in both rows.
+priv fn paint_zigzag(mut c: paint.Canvas, line: paint.Rect, color: styles.Color, scale: f64) {
+    let (size, top) = (line.h, std.f64.floor(line.y + 0.5))
+    let (dark, pale) = (styles.Color { a: color.a * 0.75, ..color }, styles.Color { a: color.a * 0.43, ..color })
+    let start = std.f64.round(line.x)
+    // The zigzag comes again every four pixels. A bit of the one before the first can be seen.
+    for i in 0..(line.w / size).to_u64() + 3 {
+        let x = start + (i.to_f64() - 1.0) * size
+        let (from, to) = (std.num.max(x, line.x), std.num.min(x + size, line.right()))
+        if to <= from { continue }
+        let (y, high, ink) = match i % 4 {
+            1 => (top, size, dark)
+            3 => (top + size, size, dark)
+            _ => (top, 2.0 * size, pale)
+        }
+        c.fill_exactly(in_points(paint.rect(from, y, to - from, high), scale), ink)
+    }
+}
+/// A place in pixels of the screen, in points.
+priv fn in_points(r: paint.Rect, scale: f64) -> paint.Rect { paint.rect(r.x / scale, r.y / scale, r.w / scale, r.h / scale) }

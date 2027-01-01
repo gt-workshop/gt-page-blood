@@ -1,0 +1,176 @@
+/// What things can do. Windows asks for each of these abilities by a number, and then for what belongs to it.
+namespace access.windows
+
+/// Whether something has an ability.
+pub fn Window.can(w: Window, of: Item, ability: i32) -> bool {
+    match of {
+        .Frame | .Pane => false
+        .Page => match ability { HAS_TEXT | HAS_WRITTEN_TEXT | HAS_VALUE | CAN_BE_SHOWN => true, _ => false }
+        .Thing(at) => w.thing_can(at, ability)
+    }
+}
+
+priv fn Window.thing_can(w: Window, at: u32, ability: i32) -> bool {
+    let t = w.live.thing(at)
+    match ability {
+        CAN_BE_SHOWN | IS_IN_TEXT => true
+        HAS_TEXT | HAS_WRITTEN_TEXT => t.role.is_text_field() || w.is_text(at)
+        HAS_NUMBER => w.holds_number(at)
+        HAS_VALUE => {
+            if w.live.is_cell(at) && w.is_in_grid(at) { return t.state.is_editable }
+            w.holds_number(at) || can_be_read_only(t.role) || t.role is .Link
+        }
+        CAN_EXPAND => can_expand(t)
+        CAN_TOGGLE => {
+            if t.role is .Radio | .MenuItemRadio || is_button(t.role) && can_expand(t) { return false }
+            !(t.state.checked is .Never) || stays_pressed(t.role)
+        }
+        CAN_INVOKE => {
+            if t.role is .Link { return true }
+            if t.role is .Tab | .ListBox || t.role.is_text_field() || stays_pressed(t.role) || can_expand(t) { return false }
+            is_clickable(t) && !(is_button(t.role) && !(t.state.checked is .Never))
+        }
+        CAN_BE_SELECTED => match t.role {
+            .ColumnHeader | .Row | .RowHeader => !(t.state.selected is .Never) && w.is_in_grid(at)
+            .Radio | .MenuItemRadio => t.state.checked is .Yes | .No
+            .Choice | .ListItem | .SelectOption | .TreeItem => !(t.state.selected is .Never)
+            .GridCell | .Tab => true
+            _ => false
+        }
+        HOLDS_SELECTION => t.role.holds_choices()
+        IS_GRID | IS_TABLE => w.live.is_table(at)
+        IS_IN_GRID | IS_IN_TABLE => w.live.is_cell(at) && w.live.table_around(at) is .Some(_)
+        IS_WINDOW => t.role is .Dialog | .AlertDialog
+        _ => false
+    }
+}
+
+/// Whether it stands for a number. A line between two parts only does where people can move it.
+fn Window.holds_number(w: Window, at: u32) -> bool {
+    let t = w.live.thing(at)
+    t.role.has_range() || t.role is .Separator && w.live.can_focus(at)
+}
+/// Whether something is a part of a table in which people choose.
+priv fn Window.is_in_grid(w: Window, at: u32) -> bool {
+    w.live.table_around(at) is .Some(table) && w.live.thing(table).role is .Grid
+}
+/// Whether more comes up when people press it.
+fn can_expand(t: access.Thing) -> bool {
+    !(t.state.popup is .Nothing) || !(t.state.expanded is .Never)
+        || t.role is .ComboboxGroup | .ComboboxButton | .Select | .Summary | .Combobox | .TreeItem
+}
+fn is_button(role: access.Role) -> bool { role is .Button | .Select | .PopUpButton | .ToggleButton }
+priv fn stays_pressed(role: access.Role) -> bool { role is .Checkbox | .MenuItemCheckbox | .Switch | .ToggleButton }
+
+/// What belongs to the abilities of something.
+fn Window.pattern_property(w: Window, at: u32, id: i32) -> Answer {
+    let t = w.live.thing(at)
+    let s = t.state
+    match id {
+        VALUE => .Words(w.value_of(at))
+        IS_READ_ONLY | IS_NUMBER_READ_ONLY => .Flag(w.is_fixed(at))
+        NUMBER => if t.range is .Some(r) { .Number(r.now) } else { .Nothing }
+        LEAST => if t.range is .Some(r) { .Number(r.least) } else { .Nothing }
+        MOST => if t.range is .Some(r) { .Number(r.most) } else { .Nothing }
+        SMALL_STEP => if t.range is .Some(r) && (r.step > 0.0 || t.role is .Separator) { .Number(r.step) } else { .Nothing }
+        LARGE_STEP => if t.range is .Some(r) && (r.step > 0.0 || t.role is .Separator) { .Number(r.step * 10.0) } else { .Nothing }
+        EXPANDED => .Whole(how_far_open(t))
+        TOGGLED => .Whole(match s.checked { .Yes => 1, .Mixed => 2, _ => 0 })
+        IS_MODAL => .Flag(s.is_modal)
+        IS_SELECTED => .Flag(is_selected(t))
+        SELECTED_IN => {
+            let can_be = !s.is_disabled && is_chosen_by_list(t.role)
+            if can_be && w.chosen_in(at) is .Some(list) { .Item(.Thing(list)) } else { .Nothing }
+        }
+        SELECTION => some_of(w.chosen(at))
+        ALLOWS_SEVERAL => .Flag(s.allows_several)
+        NEEDS_SELECTION => .Flag(s.is_required)
+        _ => w.table_property(at, id)
+    }
+}
+
+priv fn Window.table_property(w: Window, at: u32, id: i32) -> Answer {
+    let table = w.live.table_around(at) ?? return .Nothing
+    let g = w.live.grid(table)
+    match id {
+        TABLE_AROUND => return .Item(.Thing(table))
+        ROW_COUNT => return .Whole(g.rows.len().to_i32())
+        COLUMN_COUNT => return .Whole(g.columns.to_i32())
+        ROW_HEADINGS => return some_of(w.live.row_headings(g))
+        COLUMN_HEADINGS => return some_of(w.live.headings(g))
+        _ => ()
+    }
+    let here = g.find(at) ?? return .Nothing
+    match id {
+        ROW => .Whole(here.row.to_i32())
+        COLUMN => .Whole(here.column.to_i32())
+        ROW_SPAN => .Whole(here.rows.to_i32())
+        COLUMN_SPAN => .Whole(here.columns.to_i32())
+        ROW_HEADINGS_HERE => some_of(w.live.headings_for(at, .RowHeader))
+        COLUMN_HEADINGS_HERE => some_of(w.live.headings_of(g, here.column))
+        _ => .Nothing
+    }
+}
+/// The cell in a row and a column of a table.
+fn Window.cell_at(w: Window, table: u32, row: f64, column: f64) -> Answer {
+    if row < 0.0 || column < 0.0 { return .Refused(.Senseless) }
+    let g = w.live.grid(table)
+    if row >= g.rows.len().to_f64() || column >= g.columns.to_f64() { return .Refused(.Senseless) }
+    if g.cell_at(column.to_u32(), row.to_u32()) is .Some(cell) { .Item(.Thing(cell)) } else { .Refused(.Senseless) }
+}
+
+/// What something holds: where a link leads, what is written in a field, or a number as people say it.
+fn Window.value_of(w: Window, at: u32) -> str {
+    let t = w.live.thing(at)
+    if t.role is .Link { return t.address.clone() }
+    if t.role.is_text_field() && !(t.tag is .Input | .Textarea) { return access.texts.Texts { live: w.live }.text_by_lines(at) }
+    if w.holds_number(at) { return number_in_words(t) }
+    if t.role.is_text_field() || t.role.is_control() { t.value.clone() } else { "" }
+}
+
+/// Whether what is inside can be seen: 0 if not, 1 if so, and 3 if there is nothing inside. A button with a menu that never says
+/// so is open while it's pressed.
+fn how_far_open(t: access.Thing) -> i32 {
+    match t.state.expanded {
+        .Yes => 1
+        .No => 0
+        .Never => if !is_button(t.role) || !(t.state.popup is .Menu) { 3 } else if t.state.checked is .Yes { 1 } else { 0 }
+    }
+}
+
+fn is_selected(t: access.Thing) -> bool {
+    if t.role is .Radio | .MenuItemRadio { t.state.checked is .Yes } else { t.state.selected is .Yes }
+}
+/// Whether the list around it knows what is chosen. Of the buttons of which only one is on, each knows it by itself.
+priv fn is_chosen_by_list(role: access.Role) -> bool {
+    role is .GridCell | .ColumnHeader | .RowHeader | .Row | .Choice | .SelectOption | .Tab | .TreeItem
+}
+/// What somebody chooses from with this item.
+fn Window.chosen_in(w: Window, at: u32) -> Option<u32> {
+    let up = w.live.parent(at)
+    while up != view.NOWHERE && !w.live.thing(up).role.holds_choices() { up = w.live.parent(up) }
+    if up == view.NOWHERE { .None } else { .Some(up) }
+}
+/// The items that are chosen in something, or the first of them if there can only be one.
+fn Window.chosen(w: Window, in: u32) -> Vec<u32> {
+    let t = w.live.thing(in)
+    let out: Vec<u32> = []
+    if w.is_end(in) || !t.role.holds_choices() { return out }
+    w.add_chosen(in, mut out)
+    if !t.state.allows_several && out.len() > 1 { out.truncate(1) }
+    out
+}
+priv fn Window.add_chosen(w: Window, in: u32, mut out: Vec<u32>) {
+    if w.is_end(in) { return }
+    for at in w.live.children(in) {
+        let t = w.live.thing(at)
+        if !is_item(t.role) { w.add_chosen(at, mut out) } else if t.state.selected is .Yes { out.push(at) }
+    }
+}
+fn is_item(role: access.Role) -> bool {
+    match role {
+        .Article | .Summary | .ListItem | .MenuItem | .MenuItemRadio | .Tab | .MenuItemCheckbox | .TreeItem => true
+        .Choice | .SelectOption | .Radio | .Term => true
+        _ => false
+    }
+}

@@ -137,27 +137,28 @@ export function write(p, scale, more = []) {
 
 const rectsOf = (words) => words.map((word) => word.split(',').map(Number));
 
-/** Asks the program that `build` made to lay these out. */
-export function layOut(program, paragraphs, scale = 2) {
+/** The files of our fonts: the upright one for text, the slanted one, and the one for code. */
+export const FONTS = [
+  'KatagamiText-s.p.0pcx5ymlqbm5x',
+  'KatagamiText_Italic-s.p.2k9c1o9it6lv2',
+  'KatagamiMono-s.3ab16mv8-q1q8',
+].map((name) => join(root, 'apps/page/public/fonts', `${name}.woff2`));
+
+/** Asks the program that `build` made to lay these out, in so many milliseconds if it has to be that fast. */
+export function layOut(
+  program,
+  paragraphs,
+  { scale = 2, fonts = FONTS, timeout } = {}
+) {
   const dir = mkdtempSync(join(tmpdir(), 'lines-'));
   try {
     const file = join(dir, 'paragraphs.txt');
     writeFileSync(file, paragraphs.map((p) => write(p, scale)).join(''));
-    const fonts = [
-      'KatagamiText-s.p.0pcx5ymlqbm5x',
-      'KatagamiText_Italic-s.p.2k9c1o9it6lv2',
-      'KatagamiMono-s.3ab16mv8-q1q8',
-    ];
-    const said = execFileSync(
-      program,
-      [
-        file,
-        ...fonts.map((name) =>
-          join(root, 'apps/page/public/fonts', `${name}.woff2`)
-        ),
-      ],
-      { encoding: 'utf8', maxBuffer: 1 << 30 }
-    );
+    const said = execFileSync(program, [file, ...fonts], {
+      encoding: 'utf8',
+      maxBuffer: 1 << 30,
+      timeout,
+    });
     return said
       .split('end\n')
       .slice(0, -1)
@@ -212,12 +213,13 @@ function read(answer, p) {
   return out;
 }
 
-/** Builds one of our programs, and gives its path. */
+/** Builds one of our programs, with the SANITIZER that somebody asks for, and gives its path. */
 export function build(name, out) {
-  execFileSync(
-    process.env.BLOOD ?? 'blood',
-    ['build', name, '--dev', '-o', out],
-    { cwd: root, stdio: ['ignore', 'ignore', 'inherit'] }
-  );
+  const { BLOOD = 'blood', SANITIZER } = process.env;
+  const watch = SANITIZER ? [`--${SANITIZER}`] : [];
+  execFileSync(BLOOD, ['build', name, '--dev', ...watch, '-o', out], {
+    cwd: root,
+    stdio: ['ignore', 'ignore', 'inherit'],
+  });
   return out;
 }

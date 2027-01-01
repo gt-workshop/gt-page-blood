@@ -36,6 +36,9 @@ struct source {
   // Where the pointer is, and whether the window hasn't heard of that.
   int x, y;
   bool is_behind;
+  // What follows it, and the window with that, or 0.
+  struct picture picture;
+  uint32_t follower;
   uint64_t told_at, released_at, fallen_at;
 };
 
@@ -96,9 +99,11 @@ static bool go_on(struct source *s) {
     int x = s->x, y = s->y;
     uint16_t held;
     if (!gt_drops_pointer(&s->side, &x, &y, &held) || is_escape(&s->side)) return false;
-    if (x != s->x || y != s->y || now - s->told_at >= REPEATS) s->is_behind = true;
+    bool has_moved = x != s->x || y != s->y;
+    if (has_moved || now - s->told_at >= REPEATS) s->is_behind = true;
     s->x = x;
     s->y = y;
+    if (has_moved && s->follower) gt_drops_shift_x11(&s->side, &s->picture, s->follower, x, y);
     if (!(held & BUTTON)) s->released_at = now;
   }
   if (s->is_behind) follow(s, now);
@@ -108,6 +113,12 @@ static bool go_on(struct source *s) {
     say(s, DROPPED, 0, 0, 0, 0);
   }
   return !s->is_finished && (!s->released_at || now - s->released_at < PATIENCE);
+}
+static void forget(struct source *s) {
+  free(s->html);
+  free(s->text);
+  free((void *)s->picture.pixels);
+  free(s);
 }
 static void *drag(void *with) {
   struct source *s = with;
@@ -119,8 +130,9 @@ static void *drag(void *with) {
     gt_drops_write(&s->side, s->side.window, names[TYPE_LIST], A_NAME, s->types, (size_t)s->count);
     gt_drops_write(&s->side, s->side.window, names[ACTION_LIST], A_NAME, actions, 2);
     gt_drops_own = s->side.window;
-    s->x = s->y = -1;
-    bool is_on = gt_clip_put(BOARD, BOARD_SIZE, s->html, s->html_size, s->text, s->text_size);
+    uint16_t held;
+    bool is_on = gt_clip_put(BOARD, BOARD_SIZE, s->html, s->html_size, s->text, s->text_size) && gt_drops_pointer(&s->side, &s->x, &s->y, &held);
+    if (is_on && s->picture.pixels) s->follower = gt_drops_show_x11(&s->side, &s->picture, s->x, s->y);
     while (is_on && !xcb.connection_has_error(s->side.c) && go_on(s)) {
       struct pollfd server = { .fd = xcb.get_file_descriptor(s->side.c), .events = POLLIN };
       poll(&server, 1, LOOKS);
@@ -133,9 +145,7 @@ static void *drag(void *with) {
   }
   gt_drops_ended(s->drops);
   gt_drops_release_x11(s->drops);
-  free(s->html);
-  free(s->text);
-  free(s);
+  forget(s);
   return NULL;
 }
 static uint8_t *copy_of(const uint8_t *data, size_t size) {
@@ -143,16 +153,16 @@ static uint8_t *copy_of(const uint8_t *data, size_t size) {
   if (out && size) memcpy(out, data, size);
   return out;
 }
-bool gt_drops_drag_x11(struct drops *d, const uint8_t *html, size_t html_size, const uint8_t *text, size_t text_size) {
+bool gt_drops_drag_x11(struct drops *d, const uint8_t *html, size_t html_size, const uint8_t *text, size_t text_size, struct picture picture) {
   struct source *s = calloc(1, sizeof *s);
   if (!s) return false;
   *s = (struct source){ .drops = d, .html = copy_of(html, html_size), .text = copy_of(text, text_size), .html_size = html_size, .text_size = text_size };
   gt_drops_hold_x11(d);
   pthread_t thread;
+  s->picture = picture;
   if (s->html && s->text && pthread_create(&thread, NULL, drag, s) == 0) return pthread_detach(thread), true;
   gt_drops_release_x11(d);
-  free(s->html);
-  free(s->text);
-  free(s);
+  s->picture.pixels = NULL;
+  forget(s);
   return false;
 }

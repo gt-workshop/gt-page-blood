@@ -53,8 +53,10 @@ uint64_t gt_now(void) {
   return (uint64_t)now.tv_sec * 1000 + (uint64_t)now.tv_nsec / 1000000;
 }
 
+// What is selected in whatever program has this name on X11.
+static bool is_primary(const char *board) { return strcmp(board, "PRIMARY") == 0; }
 // A clipboard of its own, which only a test has, is always one of X11.
-static const struct way *way(const char *board) { return !*board && gt_is_on_wayland() ? &GT_WAYLAND : &GT_X11; }
+static const struct way *way(const char *board) { return (!*board || is_primary(board)) && gt_is_on_wayland() ? &GT_WAYLAND : &GT_X11; }
 static char *board_of(const uint8_t *name, size_t size) { return size ? strndup((const char *)name, size) : strdup(""); }
 
 // What somebody has copied or dropped, in the order in which it was asked for.
@@ -209,9 +211,9 @@ bool gt_clip_put(const uint8_t *name, size_t size, const uint8_t *html, size_t h
   return is_there;
 }
 // Lets somebody drag a text over Wayland. False when nobody holds the button any more.
-bool gt_clip_drag(const uint8_t *html, size_t html_size, const uint8_t *text, size_t text_size) {
+bool gt_clip_drag(const uint8_t *html, size_t html_size, const uint8_t *text, size_t text_size, const struct picture *picture) {
   struct copied *what = pack(html, html_size, text, text_size);
-  bool is_on = what && gt_wayland_drag(what);
+  bool is_on = what && gt_wayland_drag(what, picture);
   if (what && !is_on) gt_copied_free(what);
   return is_on;
 }

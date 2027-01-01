@@ -1,0 +1,289 @@
+/// Talks with the bus for accessibility: says that this program is there, answers questions about its window, and keeps track of
+/// who wants to hear what happens.
+namespace access.linux
+
+/// What a window remembers of those that it talks with. None of this does anything as long as [[Talk.begin]] wasn't called.
+pub struct Talk {
+    pub outside: Outside = .{}
+    /// What waits to be sent.
+    out: Vec<Vec<u8>> = []
+    serial: u32 = FIRST
+    /// The name that the bus has given to this program, what holds all programs there, and the number that this one got.
+    own: str = ""
+    desktop: Desktop = .{}
+    number: i32 = 0
+    /// The numbers of the two questions that this program asks itself: what holds it, and who listens to what.
+    joining: u32 = 0
+    asking: u32 = 0
+    listeners: Vec<Listener> = []
+    /// Everybody who has asked something, by the names that the bus has for them.
+    clients: Vec<str> = []
+    /// What they have asked before it was known what is in the window.
+    waiting: Vec<Message> = []
+    keys: Keys = .{}
+    told: Told = .{}
+}
+/// Who holds all programs, and where.
+struct Desktop { who: str = "", path: str = NOTHING }
+/// Somebody wants to hear of a kind of events, such as `["Object", "StateChanged", "Focused"]` or only the first of these.
+@derive(Eq)
+struct Listener { who: str, what: Vec<str> }
+
+/// The system's own library numbers its messages from 1 on. These are far away from that.
+priv const FIRST: u32 = 0x10000000
+
+const REGISTRY: str = "org.a11y.atspi.Registry"
+priv const BUS: str = "org.freedesktop.DBus"
+priv const CACHE: str = "org.a11y.atspi.Cache"
+
+/// The program is on the bus from now on, by this name. Without one the bus is gone, and with it everybody who listened.
+pub fn Talk.begin(mut k: Talk, own: str, program: str) {
+    k = Talk { own: own.clone(), outside: Outside { program: program.clone(), ..k.outside } }
+    if own.is_empty() { return }
+    for rule in [
+        "type='signal',sender='$REGISTRY',interface='$REGISTRY'"
+        "type='signal',sender='$REGISTRY',interface='$KEY_LISTENERS'"
+        "type='signal',sender='$BUS',interface='$BUS',member='NameOwnerChanged'"
+    ] {
+        let v = Values {}
+        v.words(rule)
+        let _ = k.send(Head { sort: .Call, to: BUS, path: "/org/freedesktop/DBus", face: BUS, member: "AddMatch", shape: "s" }, v)
+    }
+    k.join()
+}
+/// Says to whoever holds all programs that this one is there, and asks who listens.
+priv fn Talk.join(mut k: Talk) {
+    let v = Values {}
+    v.group()
+    v.words(k.own)
+    v.words(ROOT)
+    k.joining = k.send(Head { sort: .Call, to: REGISTRY, path: ROOT, face: "org.a11y.atspi.Socket", member: "Embed", shape: "(so)" }, v)
+    k.asking = k.send(
+        Head { sort: .Call, to: REGISTRY, path: "/org/a11y/atspi/registry", face: REGISTRY, member: "GetRegisteredEvents" }, .{}
+    )
+    k.keys = .{}
+    k.count_key_listeners()
+}
+
+/// Whether anybody is there who wants to know what is in the window.
+pub fn Talk.has_readers(k: Talk) -> bool { !k.clients.is_empty() || !k.listeners.is_empty() }
+
+/// Takes the messages that wait to be sent.
+pub fn Talk.take(mut k: Talk) -> Vec<Vec<u8>> { std.mem.take(mut k.out) }
+
+/// Sends something, and gives the number by which its answer comes.
+fn Talk.send(mut k: Talk, h: Head, v: Values) -> u32 {
+    let serial = k.serial
+    k.serial = if serial == 0xFFFFFFFF { FIRST } else { serial + 1 }
+    k.out.push(h.with(serial, v))
+    serial
+}
+
+/// Takes a message from the bus. Gives what the window should do for the one who sent it.
+pub fn Talk.hear(mut k: Talk, w: Window, move bytes: Vec<u8>) -> Vec<access.live.Wish> {
+    let m = message(move bytes) ?? return []
+    let wishes: Vec<access.live.Wish> = []
+    match m.sort {
+        // The registry says who this program is for it, and asks every half a minute whether it still answers. Nobody reads
+        // anything with that.
+        .Call if m.face == PEER || m.face == PROPERTIES && m.member == "Set" => wishes = k.answer(w, mut m)
+        .Call => {
+            if !k.clients.contains(m.sender) { k.clients.push(m.sender.clone()) }
+            // That comes right away now.
+            if w.is_loaded { wishes = k.answer(w, mut m) } else { k.waiting.push(move m) }
+        }
+        .Answer if m.answers == k.joining => { let (who, path) = m.reference(); k.desktop = Desktop { who: move who, path: move path } }
+        .Answer if m.answers == k.asking => k.take_listeners(mut m)
+        .Answer | .Failure if k.keys.have_asked(m) => k.take_about_keys(mut m)
+        .News if m.face == KEY_LISTENERS => {
+            if m.member == "KeystrokeListenerRegistered" { k.add_key_listener() } else { k.count_key_listeners() }
+        }
+        .News if m.face == REGISTRY => {
+            let who = m.words()
+            let what = m.words()
+            if m.member == "EventListenerRegistered" { k.add_listener(who, what) }
+            if m.member == "EventListenerDeregistered" {
+                let parts = parts_of_event(what)
+                k.listeners.retain({ one => one.who != who || one.what != parts })
+            }
+        }
+        .News if m.face == BUS && m.member == "NameOwnerChanged" => {
+            let who = m.words()
+            let _ = m.words()
+            let is_gone = m.words().is_empty()
+            if who == REGISTRY && !is_gone { k.join() }
+            if is_gone {
+                k.listeners.retain({ one => one.who != who })
+                k.clients.retain({ one => one != who })
+            }
+        }
+        _ => ()
+    }
+    k.greet(w)
+    wishes
+}
+fn Talk.answer(mut k: Talk, w: Window, mut m: Message) -> Vec<access.live.Wish> {
+    let r = w.answer(mut m)
+    if r.number is .Some(n) { k.number = n }
+    if !m.is_told {
+        let (sort, v) = (if r.failure.is_empty() { Sort.Answer } else { Sort.Failure }, Values {})
+        let shape = k.write_reply(w, r, mut v)
+        let _ = k.send(Head { sort, answers: m.serial, to: m.sender.clone(), failure: r.failure.clone(), shape }, v)
+    }
+    r.wishes
+}
+
+/// Writes all values of an answer, and gives their kinds.
+priv fn Talk.write_reply(k: Talk, w: Window, r: Reply, mut v: Values) -> str {
+    if r.names is .Some(names) {
+        v.list(8) { mut v =>
+            for i in 0..names.len() {
+                v.group()
+                v.words(names[i])
+                v.kind(r.values[i].kind())
+                k.write(w, r.values[i], mut v)
+            }
+        }
+        return "a{sv}"
+    }
+    let shape = ""
+    for value in r.values {
+        if r.is_property { v.kind(value.kind()) }
+        if r.is_property { shape.push("v") } else { shape.push(value.kind()) }
+        k.write(w, value, mut v)
+    }
+    shape
+}
+priv fn Talk.write(k: Talk, w: Window, value: Value, mut v: Values) {
+    match value {
+        .Words(text) => v.words(text)
+        .Whole(n) => v.whole(n)
+        .OwnNumber => v.whole(k.number)
+        .Count(n) => v.count(n)
+        .Small(n) => v.small(n)
+        .Number(n) => v.number(n)
+        .Flag(is_so) => v.flag(is_so)
+        .Item(item) => k.refer(if item is .Some(one) { w.path(one) } else { NOTHING }, mut v)
+        .Link(item) => k.refer(w.link_path(item), mut v)
+        .Desktop => {
+            v.group()
+            v.words(k.desktop.who)
+            v.words(k.desktop.path)
+        }
+        .Items(items) => k.refer_all(w, items, mut v)
+        .Texts(texts) => v.list(4) { mut v => for one in texts { v.words(one) } }
+        .Counts(all) => v.list(4) { mut v => for one in all { v.count(one) } }
+        .Wholes(all) => v.list(4) { mut v => for one in all { v.whole(one) } }
+        .Facts(facts) => v.list(8) { mut v => for (name, said) in facts.all { v.group(); v.words(name); v.words(said) } }
+        .Acts(acts) => v.list(8) { mut v => for (name, what, keys) in acts { v.group(); v.words(name); v.words(what); v.words(keys) } }
+        .Ties(ties) => v.list(8) { mut v => for (number, items) in ties { v.group(); v.count(number); k.refer_all(w, items, mut v) } }
+        .Place(r) => {
+            v.group()
+            for n in [r.x, r.y, r.w, r.h] { v.whole(n.to_i32()) }
+        }
+        .Spot(x, y) => { v.group(); v.whole(x); v.whole(y) }
+        .NoItems | .NoRanges => v.list(8) { mut _v => () }
+    }
+}
+/// Writes down that this program has something, and where.
+fn Talk.refer(k: Talk, path: str, mut v: Values) {
+    v.group()
+    v.words(k.own)
+    v.words(path)
+}
+priv fn Talk.refer_all(k: Talk, w: Window, items: [Item], mut v: Values) { v.list(8) { mut v => for one in items { k.refer(w.path(one), mut v) } } }
+/// What stands for nothing.
+priv const NOTHING: str = "/org/a11y/atspi/null"
+
+priv fn Talk.take_listeners(mut k: Talk, mut m: Message) {
+    k.listeners = []
+    // Some versions add what else each of them wants to know about the thing.
+    let is_long = m.shape == "a(ssas)"
+    let end = m.list(8)
+    while m.has_more(end) {
+        let (who, what) = m.reference()
+        if is_long {
+            let more = m.list(4)
+            while m.has_more(more) { let _ = m.words() }
+        }
+        k.add_listener(who, what)
+    }
+}
+priv fn Talk.add_listener(mut k: Talk, who: str, what: str) {
+    k.listeners.push(Listener { who: who.clone(), what: parts_of_event(what) })
+}
+
+/// The parts of the name of an event, such as `object:state-changed:focused`, each as it is written in a message.
+fn parts_of_event(name: str) -> Vec<str> { [in_capitals(one) for one in name.split(":") if !one.is_empty()] }
+/// Writes `state-changed` as `StateChanged`.
+priv fn in_capitals(name: str) -> str {
+    let out = ""
+    for part in name.split("-") {
+        if part.is_empty() { continue }
+        let first = chars.width(chars.at(part, 0))
+        out.push(part[0..first].upper())
+        out.push(part[first..])
+    }
+    out
+}
+
+/// Something that has happened, in the words of AT-SPI: a class such as `Object`, and two names that say more.
+struct Event {
+    of: Item
+    /// In which life it was, for something that is gone.
+    life: Option<u32> = .None
+    class: view str = "Object"
+    major: view str
+    minor: view str = ""
+    first: i32 = 0
+    second: i32 = 0
+}
+
+/// Whether somebody wants to hear of something. What others keep in mind about things everybody has to hear.
+fn Talk.is_heard(k: Talk, e: Event) -> bool {
+    if !k.has_readers() { return false }
+    if e.major is "ChildrenChanged" | "StateChanged" || e.minor is "accessible-name" | "accessible-description" { return true }
+    let parts = [e.class.to_owned(), e.major.to_owned(), in_capitals(e.minor)]
+    k.listeners.any({ one => begins_with(parts, one.what) })
+}
+priv fn begins_with(parts: [str], some: [str]) -> bool { some.len() <= parts.len() && parts[0..some.len()] == some }
+
+/// Tells everybody of it, if they want to hear. `kind` is that of the value that `add` writes.
+fn Talk.tell(mut k: Talk, w: Window, e: Event, kind: str, add: |mut Values|) {
+    if !k.is_heard(e) { return }
+    let v = Values {}
+    v.words(e.minor)
+    v.whole(e.first)
+    v.whole(e.second)
+    v.kind(kind)
+    add(mut v)
+    // Nobody here asks for more about the thing.
+    v.list(8) { mut _v => () }
+    let face = "org.a11y.atspi.Event.${e.class}"
+    let path = if e.life is .Some(life) { path_in(e.of, life) } else { w.path(e.of) }
+    let _ = k.send(Head { sort: .News, path: move path, face: move face, member: e.major.to_owned(), shape: "siiva{sv}" }, v)
+}
+fn Talk.tell_simply(mut k: Talk, w: Window, e: Event) { k.tell(w, e, "i") { mut v => v.whole(0) } }
+fn Talk.tell_words(mut k: Talk, w: Window, e: Event, text: str) { k.tell(w, e, "s") { mut v => v.words(text) } }
+fn Talk.tell_state(mut k: Talk, w: Window, of: Item, state: view str, is_so: bool) {
+    k.tell_simply(w, Event { of, major: "StateChanged", minor: state, first: if is_so { 1 } else { 0 } })
+}
+/// Tells that what is at a path has come into something else, or has left it.
+fn Talk.tell_child(mut k: Talk, w: Window, of: Item, how: view str, place: i32, path: str) {
+    let own = k.own.clone()
+    k.tell(w, Event { of, major: "ChildrenChanged", minor: how, first: place }, "(so)") { mut v => v.group(); v.words(own); v.words(path) }
+}
+
+/// Things are gone. Nobody may remember anything about them, because something else gets their numbers.
+pub fn Talk.forget(mut k: Talk, live: access.live.Register, gone: [u32]) { for at in gone { k.forget_one(at, live.life(at)) } }
+fn Talk.forget_one(mut k: Talk, at: u32, life: u32) {
+    if !k.has_readers() { return }
+    let _ = k.told.texts.remove(at)
+    if k.told.focus == .Some(.Thing(at)) { k.told.focus = .None }
+    k.forget_path(path_in(.Thing(at), life))
+}
+fn Talk.forget_path(mut k: Talk, path: str) {
+    let v = Values {}
+    k.refer(path, mut v)
+    let _ = k.send(Head { sort: .News, path: "/org/a11y/atspi/cache", face: CACHE, member: "RemoveAccessible", shape: "(so)" }, v)
+}

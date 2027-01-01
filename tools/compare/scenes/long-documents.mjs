@@ -15,6 +15,8 @@ const stored = () => {
 const TEXT = { x: 700, y: 500 };
 /** So much time goes by until all of the document was looked at. */
 const LONG = 4000;
+/** In the app the page glides over such a way for a second and a half. Here the original is there at once. */
+const WAY = { time: 2000 };
 
 export const scenes = [
   {
@@ -38,12 +40,12 @@ export const scenes = [
     stored,
     async play({ click, clickText, type, press, wait, capture }) {
       await wait(LONG);
-      await click('button', LAST);
+      await click('button', LAST, WAY);
       await capture('at the last part');
       await clickText('This is the end.', { side: 'end' });
       await type(' Or is it?');
       await capture('written there');
-      await click('button', 'A long story', { nth: 1 });
+      await click('button', 'A long story', { nth: 1, ...WAY });
       await capture('at the top');
       await press('Mod+z');
       await capture('undone, far below');

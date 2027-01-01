@@ -18,9 +18,14 @@ pub struct Load {
     /// What follows the pointer, painted where it is in the window, and the part of the window that has it.
     pub picture: paint.Canvas = paint.Canvas.new()
     pub at: paint.Rect = paint.rect(0.0, 0.0, 0.0, 0.0)
+    /// Where in the window the mouse has pressed on it, which [[Screen.drag]] knows. That place of the picture stays at the
+    /// pointer.
+    pub held_x: f64 = 0.0
+    pub held_y: f64 = 0.0
 }
 
-/// What the system says of something that is dragged over the window.
+/// What the system says of something that is dragged over the window. Its places are in the window, where the page begins below
+/// the bar with the menus if there is one.
 pub enum Drag {
     Over(Pointer)
     /// It has left the window.
@@ -73,8 +78,11 @@ fn Screen.carry(mut s: Screen, from: Source, move load: Load) {
     let at = Pointer { x: s.mouse.x, y: s.mouse.y, held: s.mouse.held }
     // The guest itself knows better what comes from it.
     let clip = if from is .Text { load.clip.clone() } else { host.Clip { text: load.clip.text.clone() } }
-    s.carried = Carried { is_on: true, from, load: .Some(move load), clip, at }
+    let held = Load { held_x: s.mouse.clicked_x, held_y: s.mouse.clicked_y, ..load }
+    s.carried = Carried { is_on: true, from, load: .Some(move held), clip, at }
 }
+/// Whether something from this window is dragged.
+fn Screen.drags_own(s: Screen) -> bool { s.carried.is_on && !(s.carried.from is .Elsewhere) }
 /// Whether the mouse has moved so far since it was pressed that it drags something, as in Chrome.
 fn Screen.has_moved_far(s: Screen) -> bool {
     let far = typing.here().habits().drag_from.to_f64()
@@ -112,19 +120,25 @@ pub fn Screen.take_load(mut s: Screen) -> Option<Load> {
 pub fn Screen.follow_system(mut s: Screen, move d: Drag) needs { lines.Measure } {
     match move d {
         .Over(at) => {
+            let here = s.in_page(move at)
+            if here.y < 0.0 { return s.carry_away() }
             if !s.carried.is_on { s.carried = Carried { is_on: true, is_systems: true } }
-            s.carry_to(move at)
+            s.carry_to(move here)
         }
         .Away => s.carry_away()
         .Drop { at, clip } => {
-            s.let_fall(move at, move clip)
+            s.let_fall(s.in_page(move at), move clip)
             if s.carried.from is .Elsewhere { s.carried = .{} }
         }
         .End => s.stop_carrying()
     }
 }
 /// The part of the window in which it can be dropped now, such as a field, for the answer to the system.
-pub fn Screen.drop_area(s: Screen) -> Option<paint.Rect> { s.carried.area }
+pub fn Screen.drop_area(s: Screen) -> Option<paint.Rect> {
+    let r = s.carried.area ?? return .None
+    .Some(r.moved(0.0, s.window.top))
+}
+priv fn Screen.in_page(s: Screen, move at: Pointer) -> Pointer { Pointer { y: at.y - s.window.top, ..at } }
 
 /// Takes in an event while something from the window is dragged. False for one that has nothing to do with that.
 fn Screen.take_while_carrying(mut s: Screen, e: ui.engine.HostEvent, held: view.Held) -> bool needs { lines.Measure } {
@@ -223,14 +237,9 @@ priv fn Screen.look_for_edge(mut s: Screen, below: u32) {
     s.carried.to_y = y + by_y
 }
 priv fn beyond(at: f64, start: f64, end: f64, belt: f64) -> f64 { if at < start + belt { -belt } else if at > end - belt { belt } else { 0.0 } }
-/// Whether somebody can scroll an element, and there is more in it than can be seen.
 priv fn Screen.has_more(s: Screen, element: u32) -> bool {
-    if s.field(element) is .Some(f) { return f.most_top() > 0.0 }
-    let i = s.layout.plan().box_of(s.elements.node(element))
-    if i == view.NOWHERE { return false }
-    let f = s.layout.plan().style(s.looks, i).frame
-    let most = s.layout.plan().most_scroll(s.looks, i)
-    f.overflow_x is .Auto && most.x > 0.0 || f.overflow_y is .Auto && most.y > 0.0
+    let (is_across, is_along) = s.ways_in(element)
+    is_across || is_along
 }
 /// When it scrolls on, if it does.
 fn Screen.next_edge(s: Screen) -> Option<f64> { if s.carried.scrolls == view.NOWHERE { .None } else { .Some(s.carried.next) } }

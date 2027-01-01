@@ -176,9 +176,11 @@ static NSImage *image_of(const uint8_t *rgba, size_t size, size_t across, NSSize
     return own;
 }
 // Lets the system move something from now on. False when it doesn't, because nobody holds the button any more or nobody can
-// see the window. `across` is how many pixels the picture is wide, which stands at this place of the view.
+// see the window. `across` is how many pixels the picture is wide, which stands at this place of the view. It begins there, so
+// it doesn't matter where it is held.
 bool gt_drops_start(uint64_t number, const uint8_t *html, size_t html_size, const uint8_t *text, size_t text_size, const uint8_t *picture,
-                    size_t picture_size, uint32_t across, double x, double y, double width, double height) {
+                    size_t picture_size, uint32_t across, double x, double y, double width, double height, double held_x, double held_y) {
+    (void)held_x, (void)held_y;
     @autoreleasepool {
         GTDrops *drops = drops_of(number);
         NSWindow *window = drops.view.window;

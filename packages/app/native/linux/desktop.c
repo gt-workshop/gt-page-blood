@@ -11,6 +11,9 @@
 #include <string.h>
 #include <time.h>
 
+// The title of our window has the color of the desktop too, where `ui` draws it, as on GNOME.
+void blood_linux_is_dark(bool is_dark);
+
 // What is used of xcb.h and xproto.h, as they have been since libxcb 1.0. Windows and names are numbers there.
 struct connection;
 struct cookie { unsigned number; };
@@ -165,6 +168,7 @@ void note_dark(bool is_wanted) {
   pthread_mutex_lock(&knows);
   is_dark = is_wanted;
   pthread_mutex_unlock(&knows);
+  blood_linux_is_dark(is_wanted);
 }
 void end_waiting(void) {
   pthread_mutex_lock(&knows);
@@ -207,6 +211,8 @@ bool gt_app_is_dark(void) {
 // An automatic run doesn't listen, and looks the same everywhere.
 void gt_app_begin(const uint8_t *id, size_t size, bool is_hidden) {
   (void)id, (void)size;
+  // It was for us, and not for the programs that we start. See `Start.token`.
+  unsetenv("XDG_ACTIVATION_TOKEN");
   if (is_hidden) return;
   take_signals();
   is_asked = true;

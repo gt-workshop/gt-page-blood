@@ -1,0 +1,205 @@
+/// What is written in something. On Linux each thing has a text of its own: the texts in it one after the other, and one sign for
+/// everything else in it. Places in there are counted in characters.
+namespace access.linux
+
+/// The text of something, with what each part of it stands for.
+struct Writing { of: Item, text: str = "", parts: Vec<Part> = [] }
+/// A thing inside of another one, with the bytes that it has in the text of that.
+@derive(Copy, Eq, Show)
+struct Part { item: Item, from: u64, to: u64, is_text: bool }
+
+fn Window.writing(w: Window, of: Item) -> Writing {
+    let out = Writing { of }
+    let inside = w.children(of)
+    // Nobody is told about the texts in most buttons, but they are still what is written there.
+    if of is .Thing(at) && inside.is_empty() {
+        for one in w.live.children(at) { w.add_texts(one, mut inside) }
+        if inside.is_empty() { out.text = w.own_text(at).to_owned() }
+    }
+    if of is .Name(_) | .Line(_) { out.text = w.name_of(of) }
+    for one in inside {
+        let (from, is_text) = (out.text.len(), w.is_text(one))
+        if one is .Thing(at) && is_text { out.text.push(w.own_text(at)) } else { out.text.push(access.live.object()) }
+        out.parts.push(Part { item: one, from, to: out.text.len(), is_text })
+    }
+    out
+}
+priv fn Window.add_texts(w: Window, at: u32, mut out: Vec<Item>) {
+    if w.is_text(.Thing(at)) { return out.push(.Thing(at)) }
+    for one in w.live.children(at) { w.add_texts(one, mut out) }
+}
+/// What something says that holds nothing else. The name of most is not written in them.
+priv fn Window.own_text(w: Window, at: u32) -> view str {
+    let t = w.live.thing(at)
+    if t.role is .LineBreak { return "\n" }
+    if w.is_text(.Thing(at)) { return t.name }
+    if (t.role.is_text_field() || w.is_simple_field(at)) && !t.value.is_empty() { return t.value }
+    if t.named_by is .Contents | .Placeholder | .Value { t.name } else { "" }
+}
+
+/// How many characters there are.
+fn Writing.size(t: Writing) -> i32 { chars.count(t.text).to_i32() }
+/// How many characters are before a byte, and the other way round.
+fn Writing.before(t: Writing, at: u64) -> i32 { chars.count(t.text[0..at]).to_i32() }
+fn Writing.byte(t: Writing, characters: i32) -> u64 {
+    let (at, left) = (0u64, characters)
+    while left > 0 && at < t.text.len() { at += chars.width(chars.at(t.text, at)); left -= 1 }
+    at
+}
+/// What is between two places. An end below zero is that of the text.
+fn Writing.between(t: Writing, from: i32, to: i32) -> str {
+    let start = t.byte(std.num.max(from, 0))
+    let end = if to < 0 { t.text.len() } else { t.byte(to) }
+    if start >= end { "" } else { t.text[start..end].clone() }
+}
+/// The part that has a byte, if there are any.
+fn Writing.part_at(t: Writing, at: u64) -> Option<Part> {
+    for one in t.parts { if at < one.to { return .Some(one) } }
+    if t.parts.is_empty() { .None } else { .Some(t.parts[t.parts.len() - 1]) }
+}
+
+/// The place in the whole window that a byte of this text stands for.
+fn Window.spot(w: Window, t: Writing, at: u64) -> Option<access.texts.Spot> {
+    let (item, offset) = if t.part_at(at) is .Some(p) { (p.item, if p.is_text { at - p.from } else { 0 }) } else { (t.of, at) }
+    match item {
+        .Thing(thing) => .Some(w.texts().settled(access.texts.Spot { thing, at: offset }))
+        .List(thing) => .Some(w.texts().start_of(thing))
+        _ => .None
+    }
+}
+fn Window.texts(w: Window) -> access.texts.Texts { access.texts.Texts { live: w.live } }
+
+/// Where a place of the window is in this text: at its start or its end for one that comes before or after it. A place inside of
+/// something else in there is at the sign for that.
+fn Window.find(w: Window, t: Writing, thing: u32, at: u64) -> u64 {
+    if item_at(thing) == t.of { return if t.parts.is_empty() || at == 0 { std.num.min(at, t.text.len()) } else { t.text.len() } }
+    let (below, up) = (thing, thing)
+    while up != view.NOWHERE {
+        below = up
+        up = w.live.parent(up)
+        if item_at(up) != t.of && w.holder(up) != t.of { continue }
+        for one in t.parts {
+            if one.item == .Thing(below) { return if one.is_text && below == thing { std.num.min(one.from + at, one.to) } else { one.from } }
+            // All of its list is one thing in a `select`.
+            if one.item == .List(up) { return one.from }
+        }
+        return 0
+    }
+    let .Thing(own) = t.of else { return 0 }
+    if w.texts().is_in(own, thing) { return if at == 0 { 0 } else { t.text.len() } }
+    if w.texts().comes_after(thing, own) { t.text.len() } else { 0 }
+}
+/// Whether something holds another thing, or is that one.
+fn Window.holds(w: Window, outer: Item, thing: u32) -> bool {
+    match outer {
+        .Program | .Frame | .Page => true
+        .Thing(at) | .List(at) => w.texts().is_in(thing, at)
+        _ => false
+    }
+}
+
+/// What people go through a text by, in the two ways in which AT-SPI numbers that.
+@derive(Copy, Eq, Show)
+pub enum Unit { Character, Word, WordEnd, Sentence, SentenceEnd, Line, LineEnd, Paragraph }
+fn unit_by_edge(n: u32) -> Option<Unit> {
+    .Some(match n { 0 => .Character, 1 => .Word, 2 => .WordEnd, 3 => .Sentence, 4 => .SentenceEnd, 5 => .Line, 6 => .LineEnd, _ => return .None })
+}
+fn unit_by_size(n: u32) -> Option<Unit> {
+    .Some(match n { 0 => .Character, 1 => .Word, 2 => .Sentence, 3 => .Line, 4 => .Paragraph, _ => return .None })
+}
+
+/// The bytes of the unit that a byte is in, as far as it is in this text. It goes on to where the next one begins.
+fn Window.around_byte(w: Window, t: Writing, at: u64, unit: Unit) -> (u64, u64) {
+    let none = (at, at + chars.width(chars.at(t.text, at)))
+    match unit {
+        .Character => none
+        .Sentence | .SentenceEnd => {
+            for s in segments.all(t.text, .Sentence) { if at < s.to { return (s.from, s.to) } }
+            none
+        }
+        .Paragraph => w.part_of_unit(t, at, { texts, spot => texts.around(spot, .Paragraph) })
+        .Line | .LineEnd => w.part_of_unit(t, at, { texts, spot => texts.line(spot) })
+        .Word | .WordEnd => {
+            // A sign for something else is a word of its own.
+            if t.part_at(at) is .Some(p) && !p.is_text { return none }
+            w.part_of_unit(t, at, { texts, spot => texts.widened(access.texts.Range { from: spot, to: spot }, .Word) })
+        }
+    }
+}
+priv fn Window.part_of_unit(
+    w: Window, t: Writing, at: u64, find: |access.texts.Texts, access.texts.Spot| -> access.texts.Range
+) -> (u64, u64) {
+    let spot = w.spot(t, at) ?? return (0, t.text.len())
+    let r = find(w.texts(), spot)
+    let (from, to) = (w.find(t, r.from.thing, r.from.at), w.find(t, r.to.thing, r.to.at))
+    // What begins in something else in here goes up to that, and what ends in it has all of it.
+    if t.part_at(at) is .Some(p) && !p.is_text && to <= p.from { to = p.to }
+    (std.num.min(from, at), std.num.max(to, at + chars.width(chars.at(t.text, at))))
+}
+
+/// What is selected in a text, from where it was begun to the end that moves, as bytes. None when that is elsewhere.
+fn Window.selected(w: Window, t: Writing) -> Option<(u64, u64)> {
+    let s = w.live.selection
+    if s.head.of == view.NOWHERE || t.of is .Program | .Frame || is_beside_page(t.of) { return .None }
+    let (from, to) = (w.find(t, s.anchor.of, s.anchor.at), w.find(t, s.head.of, s.head.at))
+    if from == to && !w.holds(t.of, s.head.of) { return .None }
+    // If the last thing in there has something selected in it, that counts too.
+    let last = std.num.max(from, to)
+    for p in t.parts {
+        if p.from != last || p.is_text { continue }
+        let inner = w.writing(p.item)
+        if !(w.selected(inner) is .Some(r) && r.0 != r.1) { break }
+        if from <= to { to = p.to } else { from = p.to }
+        break
+    }
+    .Some((from, to))
+}
+/// Where the cursor is, or the end of a selection that moves.
+fn Window.cursor(w: Window, t: Writing) -> i32 {
+    let head = w.live.selection.head
+    if t.of is .Frame || is_beside_page(t.of) { return 0 }
+    if head.of == view.NOWHERE || t.of is .Program || !w.holds(t.of, head.of) { return -1 }
+    t.before(w.find(t, head.of, head.at))
+}
+/// The first and the last character that are selected, or nothing.
+fn Window.selected_characters(w: Window, t: Writing) -> Option<(i32, i32)> {
+    let (a, b) = w.selected(t)?
+    if a == b { .None } else { .Some((t.before(std.num.min(a, b)), t.before(std.num.max(a, b)))) }
+}
+
+/// Where a part of a text is, in whole points of the screen. Empty for a part that isn't there.
+fn Window.place_of(w: Window, t: Writing, from: i32, to: i32) -> paint.Rect {
+    let nowhere = paint.rect(0.0, 0.0, 0.0, 0.0)
+    let size = t.size()
+    if from == to || from < 0 || from >= size || to < 0 || to > size { return nowhere }
+    let (start, end) = (t.byte(std.num.min(from, to)), t.byte(std.num.max(from, to)))
+    if t.parts.is_empty() { return w.in_points(if t.of is .Thing(at) { w.live.rect_of(at, start, end) ?? nowhere } else { nowhere }) }
+    let out = nowhere
+    for p in t.parts {
+        if p.to > start && p.from < end { out = access.live.united(out, w.place_in(p, std.num.max(start, p.from), std.num.min(end, p.to))) }
+    }
+    w.in_points(out)
+}
+/// Where some bytes are that belong to a part.
+priv fn Window.place_in(w: Window, p: Part, from: u64, to: u64) -> paint.Rect {
+    if p.is_text && p.item is .Thing(at) { w.live.rect_of(at, from - p.from, to - p.from) ?? w.whole(p.item) } else { w.whole(p.item) }
+}
+/// The character at a place on the screen, or -1.
+fn Window.character_at(w: Window, t: Writing, x: f64, y: f64) -> i32 {
+    if !w.in_points(w.whole(t.of)).holds(x, y) { return -1 }
+    let own: Vec<Part> = [Part { item: t.of, from: 0, to: t.text.len(), is_text: true }]
+    for p in if t.parts.is_empty() { own } else { t.parts.clone() } {
+        if w.letter_at(t, p, p.from, p.to, x, y) is .Some(at) { return t.before(at) }
+    }
+    -1
+}
+/// The letter at a place, from some bytes of a part. Readers ask that while the mouse moves, and a line can have thousands of
+/// letters, so this leaves out every half that isn't there.
+priv fn Window.letter_at(w: Window, t: Writing, p: Part, from: u64, to: u64, x: f64, y: f64) -> Option<u64> {
+    if from >= to || !w.in_points(w.place_in(p, from, to)).holds(x, y) { return .None }
+    let (middle, second) = (t.text.floor_char_boundary((from + to) / 2), from + chars.width(chars.at(t.text, from)))
+    if second >= to { return .Some(from) }
+    let half = std.num.max(middle, second)
+    if w.letter_at(t, p, from, half, x, y) is .Some(at) { return .Some(at) }
+    w.letter_at(t, p, half, to, x, y)
+}

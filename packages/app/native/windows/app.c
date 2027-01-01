@@ -1,5 +1,5 @@
-// The app around its window on Windows: the menu bar with its keys, the frame of the window, and questions. All of it belongs
-// to the main thread, apart from gt_app_wake.
+// The app around its window on Windows: the frame of the window, the menu of a text, and questions. The window shows the app's menus
+// by itself and hears their keys. All of this belongs to the main thread, apart from gt_app_wake.
 #define UNICODE
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -19,6 +19,8 @@ void blood_ui_wait(uint64_t ms);
 uint64_t blood_ui_set_visible(uint64_t window, uint64_t visible);
 // In settings.c: colors, devices and the size of text may be different now.
 void gt_app_look_again(void);
+// In again.c: an input method wants to make another word of a finished one.
+LRESULT gt_app_convert(uint64_t window, WPARAM what, LPARAM with);
 
 #define COUNT(array) (sizeof(array) / sizeof *(array))
 
@@ -44,13 +46,7 @@ bool gt_app_bring_driver(const uint8_t *folder, size_t size) { return (void)fold
 void gt_app_forget_driver(void) {}
 // Only the program that somebody has just started may say who comes to the front.
 void gt_app_let_front(void) { AllowSetForegroundWindow(ASFW_ANY); }
-
-// What somebody has chosen, by its line in the menus, until the program asks for it.
-
-static int64_t chosen[32];
-static size_t chosen_count;
-// A byte for each line: whether it can be chosen now.
-static uint8_t allowed[256];
+void gt_app_take_token(const uint8_t *token, size_t size) { (void)token, (void)size; }
 
 void gt_app_wake(void) { blood_win_wake_ui(); }
 // Our window shows by itself what there is to say about what is below the pointer. See `Screen.show_tips`.
@@ -66,9 +62,6 @@ bool gt_app_withdraw(uint64_t window) { return (void)window, true; }
 // Only a Mac hands what is selected to other programs, and has a dictionary and a voice for every app.
 void gt_app_serve(uint64_t window, bool has_text, bool takes_text) { (void)window, (void)has_text, (void)takes_text; }
 void gt_app_give(uint64_t window, const uint8_t *text, size_t size) { (void)window, (void)text, (void)size; }
-void gt_app_surround(uint64_t window, const uint8_t *text, size_t size, uint64_t from, uint64_t to) {
-    (void)window, (void)text, (void)size, (void)from, (void)to;
-}
 int64_t gt_app_returned(uint64_t window) { return (void)window, -1; }
 void gt_app_take(uint64_t window, uint8_t *out, size_t room) { (void)window, (void)out, (void)room; }
 bool gt_app_looked_up(uint64_t window, double *out, size_t room) { return (void)window, (void)out, (void)room, false; }
@@ -76,60 +69,14 @@ void gt_app_define(uint64_t window, const uint8_t *text, size_t size, double poi
     (void)window, (void)text, (void)size, (void)points, (void)x, (void)y;
 }
 void gt_app_speak(const uint8_t *text, size_t size) { (void)text, (void)size; }
-int64_t gt_app_next(void) {
-    if (!chosen_count) return -1;
-    int64_t line = chosen[0];
-    memmove(chosen, chosen + 1, --chosen_count * sizeof *chosen);
-    return line;
-}
-void gt_app_allow(const uint8_t *lines, size_t count) {
-    memset(allowed, 0, sizeof allowed);
-    memcpy(allowed, lines, count < sizeof allowed ? count : sizeof allowed);
-}
 
-// The menus. A line has the command FIRST + its number.
+// The window has the menus.
+void gt_app_menus(uint64_t window, const uint8_t *rows, size_t size, int64_t show, int64_t quit) {
+    (void)window, (void)rows, (void)size, (void)show, (void)quit;
+}
+void gt_app_allow(const uint8_t *lines, size_t count) { (void)lines, (void)count; }
+int64_t gt_app_next(void) { return -1; }
 
-enum { FIRST = 0x100 };
-// The keys of the menus.
-static HACCEL keys;
-static ACCEL listed[64];
-static int listed_count;
-// The window's own procedure, and the least size of the window in points.
-static WNDPROC original;
-static double least_width, least_height;
-
-// Another key does the same as a line.
-static void listen_to(WORD key, BYTE mods, int64_t line) {
-    if (listed_count < (int)COUNT(listed)) listed[listed_count++] = (ACCEL){.fVirt = mods | FVIRTKEY, .key = key, .cmd = (WORD)(FIRST + line)};
-}
-// The keys of a line, with the marks for Control, Shift and Alt. A Mac's Control key has none here.
-static void add_keys(const char *marks, unsigned key, int64_t line) {
-    BYTE mods = (marks[0] == '1' ? FCONTROL : 0) | (marks[1] == '1' ? FSHIFT : 0) | (marks[2] == '1' ? FALT : 0);
-    switch (key) {
-    case 0xF70E: listen_to(VK_F11, mods, line); break;
-    case '+':
-        listen_to(VK_OEM_PLUS, mods, line);
-        listen_to(VK_OEM_PLUS, mods | FSHIFT, line);
-        listen_to(VK_ADD, mods, line);
-        break;
-    case '-':
-        listen_to(VK_OEM_MINUS, mods, line);
-        listen_to(VK_SUBTRACT, mods, line);
-        break;
-    case '0':
-        listen_to('0', mods, line);
-        listen_to(VK_NUMPAD0, mods, line);
-        break;
-    default: listen_to((WORD)(key >= 'a' && key <= 'z' ? key - 'a' + 'A' : key), mods, line);
-    }
-}
-// What a line says, with its keys on the right.
-static void describe(char *out, size_t room, const char *label, const char *marks, unsigned key) {
-    char last[2] = {(char)(key >= 'a' && key <= 'z' ? key - 'a' + 'A' : key), 0};
-    if (!key) snprintf(out, room, "%s", label);
-    else snprintf(out, room, "%s\t%s%s%s%s", label, marks[0] == '1' ? "Ctrl+" : "", marks[2] == '1' ? "Alt+" : "",
-                  marks[1] == '1' ? "Shift+" : "", key == 0xF70E ? "F11" : last);
-}
 // Takes what comes before the next mark, and goes on behind it.
 static char *take(char **rest, char mark) {
     char *own = *rest, *end = strchr(own, mark);
@@ -137,88 +84,6 @@ static char *take(char **rest, char mark) {
     if (end) *end = 0;
     return own;
 }
-static HMENU menus_of(char *rows) {
-    HMENU bar = CreateMenu(), last = NULL;
-    for (int64_t line = 0; *rows; line++) {
-        char *row = take(&rows, '\n');
-        char *depth = take(&row, '\t'), *marks = take(&row, '\t'), *key = take(&row, '\t'), *own = take(&row, '\t'), text[256];
-        unsigned number = (unsigned)strtoul(key, NULL, 10);
-        describe(text, sizeof text, row, strlen(marks) == 4 ? marks : "0000", number);
-        wchar_t *label = wide(text, strlen(text));
-        if (!strcmp(depth, "0")) {
-            last = CreatePopupMenu();
-            AppendMenuW(bar, MF_POPUP, (UINT_PTR)last, label);
-        } else if (!*row) {
-            AppendMenuW(last, MF_SEPARATOR, 0, NULL);
-        } else {
-            AppendMenuW(last, MF_STRING, (UINT_PTR)(FIRST + line), label);
-            // Whatever has the focus hears the others by itself.
-            if (number && strcmp(own, "focus")) add_keys(marks, number, line);
-        }
-        free(label);
-    }
-    return bar;
-}
-
-// The menu bar goes away while the window fills the screen, as in the original. Its keys stay.
-static HMENU menus;
-static bool fills_screen(HWND window) { return window && !(GetWindowLongPtrW(window, GWL_STYLE) & WS_THICKFRAME); }
-static void show_menus(HWND window) {
-    HMENU wanted = fills_screen(window) ? NULL : menus;
-    if (GetMenu(window) != wanted) SetMenu(window, wanted);
-}
-
-static LRESULT CALLBACK hear(HWND window, UINT message, WPARAM one, LPARAM two) {
-    switch (message) {
-    case WM_STYLECHANGED: if ((int)one == GWL_STYLE) show_menus(window); break;
-    case WM_COMMAND:
-        if (two || LOWORD(one) < FIRST) break;
-        if (chosen_count < COUNT(chosen)) chosen[chosen_count++] = LOWORD(one) - FIRST;
-        gt_app_wake();
-        return 0;
-    case WM_INITMENUPOPUP:
-        for (int i = 0; i < GetMenuItemCount((HMENU)one); i++) {
-            UINT line = GetMenuItemID((HMENU)one, i) - FIRST;
-            if (line < sizeof allowed) EnableMenuItem((HMENU)one, (UINT)i, MF_BYPOSITION | (allowed[line] ? MF_ENABLED : MF_GRAYED));
-        }
-        break;
-    case WM_KEYDOWN:
-    case WM_SYSKEYDOWN: {
-        MSG pressed = {.hwnd = window, .message = message, .wParam = one, .lParam = two};
-        if (keys && TranslateAcceleratorW(window, keys, &pressed)) return 0;
-        break;
-    }
-    case WM_GETMINMAXINFO: {
-        LRESULT result = CallWindowProcW(original, window, message, one, two);
-        double scale = GetDpiForWindow(window) / 96.0;
-        ((MINMAXINFO *)two)->ptMinTrackSize = (POINT){(LONG)(least_width * scale), (LONG)(least_height * scale)};
-        return result;
-    }
-    // Windows doesn't tell everybody about a new size of text, but whoever chooses one comes back to this window.
-    case WM_ACTIVATE:
-    case WM_SYSCOLORCHANGE:
-    case WM_SETTINGCHANGE:
-    case WM_DEVICECHANGE: gt_app_look_again(); break;
-    }
-    return CallWindowProcW(original, window, message, one, two);
-}
-void gt_app_menus(uint64_t number, const uint8_t *rows, size_t size, int64_t show, int64_t quit) {
-    // The system has nothing of its own for these two.
-    (void)show, (void)quit;
-    HWND window = blood_win_hwnd_for_host(number);
-    char *text = calloc(size + 1, 1);
-    if (!window || !text) return free(text);
-    memcpy(text, rows, size);
-    if (keys) DestroyAcceleratorTable(keys);
-    listed_count = 0;
-    HMENU before = menus;
-    menus = menus_of(text);
-    show_menus(window);
-    if (before) DestroyMenu(before);
-    keys = CreateAcceleratorTableW(listed, listed_count);
-    free(text);
-}
-
 // Opens a menu with such rows at a place of the window, and waits until somebody has chosen one of them or gone elsewhere. Gives
 // its number, or -1.
 int64_t gt_app_open_menu(uint64_t number, const uint8_t *rows, size_t size, double x, double y) {
@@ -239,7 +104,6 @@ int64_t gt_app_open_menu(uint64_t number, const uint8_t *rows, size_t size, doub
     double scale = GetDpiForWindow(window) / 96.0;
     POINT at = {(LONG)(x * scale), (LONG)(y * scale)};
     ClientToScreen(window, &at);
-    // The window hears nothing of it, because it would take the lines for those of its menu bar.
     int line = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, at.x, at.y, window, NULL);
     DestroyMenu(menu);
     return line - 1;
@@ -247,11 +111,60 @@ int64_t gt_app_open_menu(uint64_t number, const uint8_t *rows, size_t size, doub
 
 // The window.
 
+// The window's own procedure, its number in `ui`, and its least size in points.
+static WNDPROC original;
+static uint64_t own_number;
+static double least_width, least_height;
+
+static bool fills_screen(HWND window) { return window && !(GetWindowLongPtrW(window, GWL_STYLE) & WS_THICKFRAME); }
+
+// Opens the window's own menu below its title, as Chromium does: what somebody most likely wants stands out, and nothing else
+// waits for keys once the menu has gone.
+static void open_own_menu(HWND window) {
+    HMENU menu = GetSystemMenu(window, FALSE);
+    bool is_large = IsZoomed(window);
+    UINT only_large = is_large ? MF_ENABLED : MF_GRAYED, only_small = is_large ? MF_GRAYED : MF_ENABLED;
+    EnableMenuItem(menu, SC_RESTORE, only_large);
+    EnableMenuItem(menu, SC_MOVE, only_small);
+    EnableMenuItem(menu, SC_SIZE, only_small);
+    EnableMenuItem(menu, SC_MAXIMIZE, only_small);
+    SetMenuDefaultItem(menu, is_large ? SC_RESTORE : SC_MAXIMIZE, FALSE);
+    POINT at = {0};
+    ClientToScreen(window, &at);
+    int chosen = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, at.x, at.y, window, NULL);
+    if (chosen) SendMessageW(window, WM_SYSCOMMAND, (WPARAM)chosen, 0);
+}
+
+static LRESULT CALLBACK hear(HWND window, UINT message, WPARAM one, LPARAM two) {
+    switch (message) {
+    // Alt and the space bar. The system would go on as if there were a menu bar after that, and the next letters would be lost.
+    case WM_SYSCOMMAND:
+        if ((one & 0xFFF0) != SC_KEYMENU || two != ' ' || fills_screen(window)) break;
+        open_own_menu(window);
+        return 0;
+    case WM_GETMINMAXINFO: {
+        LRESULT result = CallWindowProcW(original, window, message, one, two);
+        double scale = GetDpiForWindow(window) / 96.0;
+        ((MINMAXINFO *)two)->ptMinTrackSize = (POINT){(LONG)(least_width * scale), (LONG)(least_height * scale)};
+        return result;
+    }
+    case WM_IME_REQUEST:
+        if (one == IMR_RECONVERTSTRING || one == IMR_CONFIRMRECONVERTSTRING) return gt_app_convert(own_number, one, two);
+        break;
+    // Windows doesn't tell everybody about a new size of text, but whoever chooses one comes back to this window.
+    case WM_ACTIVATE:
+    case WM_SYSCOLORCHANGE:
+    case WM_SETTINGCHANGE:
+    case WM_DEVICECHANGE: gt_app_look_again(); break;
+    }
+    return CallWindowProcW(original, window, message, one, two);
+}
+
 void gt_app_wait(uint32_t ms) { blood_ui_wait(ms); }
-// What the borders, the title and the menus leave of a window, all in points.
+// What the borders and the title leave of a window, all in points.
 static RECT borders(void) {
     RECT around = {0};
-    AdjustWindowRectExForDpi(&around, WS_OVERLAPPEDWINDOW, TRUE, 0, 96);
+    AdjustWindowRectExForDpi(&around, WS_OVERLAPPEDWINDOW, FALSE, 0, 96);
     return around;
 }
 double gt_app_width_inside(double width) { RECT around = borders(); return width - (around.right - around.left); }
@@ -265,6 +178,7 @@ void gt_app_frame(uint64_t number, double width, double height, double lowest_wi
     WNDPROC now = (WNDPROC)GetWindowLongPtrW(window, GWLP_WNDPROC);
     if (now != hear) {
         original = now;
+        own_number = number;
         SetWindowLongPtrW(window, GWLP_WNDPROC, (LONG_PTR)hear);
     }
     MONITORINFO screen = {.cbSize = sizeof screen};
@@ -285,6 +199,7 @@ void gt_app_front(uint64_t number) {
 }
 // Nobody does while it is in the taskbar.
 bool gt_app_is_seen(uint64_t number) { return !IsIconic(blood_win_hwnd_for_host(number)); }
+// `ui` takes the frame away for that.
 bool gt_app_fills_screen(uint64_t number) { return fills_screen(blood_win_hwnd_for_host(number)); }
 // Whether the computer has a connection.
 bool gt_app_is_online(void) {
@@ -310,6 +225,7 @@ double gt_app_blink(void) {
 // Chromium has its own colors for what is selected here.
 uint32_t gt_app_selected(bool is_dark) { return (void)is_dark, 0; }
 uint32_t gt_app_selected_behind(bool is_dark) { return (void)is_dark, 0; }
+bool gt_app_wants_contrast(void) { return false; }
 void gt_app_minimize(uint64_t number) { ShowWindow(blood_win_hwnd_for_host(number), SW_MINIMIZE); }
 void gt_app_maximize(uint64_t number) {
     HWND window = blood_win_hwnd_for_host(number);
@@ -345,11 +261,12 @@ bool gt_app_ask(uint64_t number, const uint8_t *message, size_t message_size, co
     HWND window = blood_win_hwnd_for_host(number);
     if (!window) return true;
     wchar_t *texts[] = {wide(message, message_size), wide(detail, detail_size), wide(stay, stay_size), wide(go, go_size)};
-    TASKDIALOG_BUTTON buttons[] = {{FIRST, texts[2]}, {FIRST + 1, texts[3]}};
+    enum { STAY = 0x100, GO };
+    TASKDIALOG_BUTTON buttons[] = {{STAY, texts[2]}, {GO, texts[3]}};
     gt_app_front(number);
     int button = show_dialog(window, TD_WARNING_ICON, texts[0], texts[1], buttons, COUNT(buttons));
     for (size_t i = 0; i < COUNT(texts); i++) free(texts[i]);
-    return button == FIRST + 1;
+    return button == GO;
 }
 void gt_app_tell(const uint8_t *message, size_t message_size, const uint8_t *detail, size_t detail_size) {
     wchar_t *texts[] = {wide(message, message_size), wide(detail, detail_size)};

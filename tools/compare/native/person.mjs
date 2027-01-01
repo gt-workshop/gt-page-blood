@@ -9,23 +9,23 @@ const KEY = 50;
 const PATIENCE = 30_000;
 
 /** What the system tells a window, by the numbers of Blood's `ui`. */
-const MOVE = 3;
-const DOWN = 4;
-const UP = 5;
-const SCROLL = 6;
+export const MOVE = 3;
+export const DOWN = 4;
+export const UP = 5;
+export const SCROLL = 6;
 const PRESS = 7;
 const TEXT = 8;
-const LEAVE = 12;
-const RETURN = 13;
+export const LEAVE = 12;
+export const RETURN = 13;
 const MODIFIERS = 14;
 const RELEASE = 18;
 
 /** The keys that somebody can hold down. The first number is for the one that shortcuts have here, which scenes call Mod. */
 const [SHORTCUT, OTHER] =
   HERE === 'mac' ? ['Meta', 'Control'] : ['Control', 'Meta'];
-const HELD = { Mod: 1, [SHORTCUT]: 1, Shift: 2, Alt: 4, [OTHER]: 8 };
+export const HELD = { Mod: 1, [SHORTCUT]: 1, Shift: 2, Alt: 4, [OTHER]: 8 };
 /** Two fingers begin to scroll. In the browser each step of a scene does that anew. */
-const BEGINS = 2 << 16;
+export const BEGINS = 2 << 16;
 /** A key that comes again because it is held down. */
 const AGAIN = 16;
 const BUTTONS = { left: 0, right: 1, middle: 2 };
@@ -94,6 +94,22 @@ export function sixteenthsOf({ x, y }) {
 }
 
 export class NotPlayed extends Error {}
+
+/** What the system says about a key, or about several together such as Mod+b, while others may be `held` already. */
+export function pressed(combination, held = 0) {
+  const names = combination
+    .split(/\+(?=.)/)
+    .map((name) => (name === '' ? '+' : name));
+  const key = names.pop();
+  const mods = names.reduce((all, name) => all | (HELD[name] ?? 0), held);
+  if (KEYS[key] !== undefined) return [PRESS, mods, KEYS[key]];
+  if ([...key].length > 1)
+    throw new NotPlayed(`the key ${key} isn't known natively`);
+  if (mods & ~(HELD.Shift | AGAIN))
+    return [PRESS, mods, key.toLowerCase().codePointAt(0)];
+  const typed = mods & HELD.Shift ? key.toUpperCase() : key;
+  return [TEXT, mods, 0, typed.codePointAt(0)];
+}
 
 /**
  * `open` opens the window again, with what is stored by then, and at an address if it gets one. `keep` gets what a capture
@@ -258,22 +274,8 @@ export function person({ open, keep, world, size, media }) {
 
   /** Presses a key, or several together such as Mod+b. `more` is what else is to be said of it. */
   async function strike(combination, more = 0) {
-    const names = combination
-      .split(/\+(?=.)/)
-      .map((name) => (name === '' ? '+' : name));
-    const key = names.pop();
-    if (isCarried && key === 'Escape') return letGo();
-    const mods = names.reduce(
-      (all, name) => all | (HELD[name] ?? 0),
-      held | more
-    );
-    if (KEYS[key] !== undefined) return window.post(PRESS, mods, KEYS[key]);
-    if ([...key].length > 1)
-      throw new NotPlayed(`the key ${key} isn't known natively`);
-    if (mods & ~(HELD.Shift | AGAIN))
-      return window.post(PRESS, mods, key.toLowerCase().codePointAt(0));
-    const typed = mods & HELD.Shift ? key.toUpperCase() : key;
-    return window.post(TEXT, mods, 0, typed.codePointAt(0));
+    if (isCarried && combination.endsWith('Escape')) return letGo();
+    return window.post(...pressed(combination, held | more));
   }
   const release = (key) =>
     window.post(RELEASE, held, KEYS[key] ?? key.codePointAt(0));
@@ -321,12 +323,7 @@ export function person({ open, keep, world, size, media }) {
       await tellMouse(UP);
       await after(options);
     },
-    /** `byMouse` leaves it to the window, as where the system can't move it. That is so on Windows, for lack of a picture. */
-    async drag(
-      from,
-      to,
-      { over = [], drop = true, byMouse = HERE === 'windows', ...options } = {}
-    ) {
+    async drag(from, to, { over = [], drop = true, ...options } = {}) {
       let at = await place(from);
       await move(at);
       const takesText = await isMarked();
@@ -345,7 +342,7 @@ export function person({ open, keep, world, size, media }) {
               x: at.x + (end.x - at.x) * done,
               y: at.y + (end.y - at.y) * done,
             });
-            if (!byMouse && !isCarried)
+            if (!isCarried)
               isCarried = !!(await window.ask({ take: true })).dragged;
             await pass(KEY);
           }
