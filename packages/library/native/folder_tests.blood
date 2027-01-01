@@ -1,0 +1,156 @@
+namespace library.native
+
+priv const AT: str = "/app/documents"
+/// A document without a title, whose text is the same as its identifier unless it says something else.
+priv fn document(id: str, text: str, moment: f64) -> library.Document {
+    let paragraph = json.parse("{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":${json.encode(text)}}]}") ?? json.null()
+    library.Document { id: id.clone(), content: library.page_of([paragraph]), created_at: 1.0, updated_at: moment }
+}
+/// What the list says, in a few words.
+priv fn names() -> str needs { library.Store } fails { library.NotKept } { std.text.join([e.name.clone() for e in library.Store.list()?], ",") }
+/// The text of a document, or of each of its versions.
+priv fn text_of(id: str) -> str needs { library.Store } fails { library.NotKept } {
+    if library.Store.read(id)? is .Some(d) { library.plain_text(d.content) } else { "-" }
+}
+priv fn versions_of(id: str) -> str needs { library.Store } fails { library.NotKept } {
+    std.text.join([library.plain_text(d.content) for d in library.Store.versions(id)?], ",")
+}
+
+test "a folder follows the rules of every store" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live, std.sys.MemFs, Folder(AT) } { std.test.assert_eq("rule", library.try_store()?, "") }
+}
+
+test "a real folder does too, and only the person can read it" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Snapshot, std.sys.SystemFs } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move dir)
+        let folder = dir.join("GT Page/documents")?
+        provide { Folder(folder) } {
+            std.test.assert_eq("rule", library.try_store()?, "")
+            library.Store.save(document("a", "A", 1.0))?
+            let _ = library.Store.snapshot(document("a", "A", 1.0))?
+        }
+        for (path, mode) in [("", 0o700u32), ("versions", 0o700u32), ("a.json", 0o600u32), ("versions/a.jsonl", 0o600u32), ("list", 0o600u32)] {
+            assert std.sys.Fs.stat("$folder/$path")?.mode.to_u32() & 0o777 == mode
+        }
+    }
+}
+
+test "when the app starts again, nothing is missing and no document is opened for the list" {
+    provide { std.sys.Clock.Fixed, std.sys.MemFs } {
+        provide { Folder(AT) } {
+            library.Store.save(document("a", "First", 1.0))?
+            library.Store.save(library.Document { title: "Own", github_source: .Some("# Long"), ..document("b", "Second", 2.0) })?
+            library.Store.save(document("c", "Third", 3.0))?
+        }
+        // Nobody can read these two any more. The list still knows them, and the last one is always looked at.
+        for id in ["a", "b"] { std.sys.Fs.write("$AT/$id.json", [1])? }
+        provide { Folder(AT) } {
+            let all = library.Store.list()?
+            std.test.assert_eq("names", [e.name.clone() for e in all], ["Third", "Own", "First"])
+            assert all.all({ e => !e.is_whole && e.document.content.is_null() && e.document.github_source is .None })
+            assert (try library.Store.read("a")) is .Err(.Unreadable) && text_of("c")? == "Third"
+            // What isn't whole can't be saved by mistake.
+            assert (try library.Store.save(all[1].document)) is .Err(.Refused { .. })
+        }
+    }
+}
+
+test "without the list, it is made again from the files" {
+    provide { std.sys.Clock.Fixed, std.sys.MemFs } {
+        provide { Folder(AT) } { for (id, moment) in [("a", 1.0f64), ("b", 2.0f64), ("C d", 3.0f64)] { library.Store.save(document(id, id, moment))? } }
+        for text in ["", "nonsense", "a\tnonsense\n", "a\t{}\nb\t", "a\n\tb\n"] {
+            if text.is_empty() { std.sys.Fs.remove("$AT/list")? } else { std.sys.Fs.write("$AT/list", std.bytes.of_str(text))? }
+            provide { Folder(AT) } { std.test.assert_eq(text, names()?, "C d,b,a") }
+        }
+        // Files that someone else put there or took away count too. Other files don't.
+        std.sys.Fs.rename("$AT/b.json", "$AT/e.json")?
+        std.sys.Fs.write("$AT/note.txt", [1])?
+        std.sys.Fs.write("$AT/.a.json.blood-tmp-1-2", [1])?
+        provide { Folder(AT) } { std.test.assert_eq("other files", names()?, "C d,b,a") }
+        assert !std.sys.Fs.exists("$AT/.a.json.blood-tmp-1-2")? && std.sys.Fs.exists("$AT/note.txt")?
+    }
+}
+
+test "the list doesn't grow forever" {
+    provide { std.sys.Clock.Fixed, std.sys.MemFs } {
+        provide { Folder(AT) } {
+            library.Store.save(document("a", "a", 1.0))?
+            assert names()? == "a"
+            let long = library.Document { title: "b".repeat(20000), ..document("b", "b", 2.0) }
+            for _ in 0..60 { library.Store.save(long)? }
+            assert std.sys.Fs.stat("$AT/list")?.len < ROOM + 100000
+        }
+        provide { Folder(AT) } { assert library.Store.list()?.len() == 2 }
+    }
+}
+
+test "versions that don't count any more go together" {
+    provide { std.sys.Clock.Fixed, std.sys.MemFs, Folder(AT) } {
+        for i in 1..=130 {
+            assert library.Store.snapshot(document("a", "$i", 1.0))?
+            let most = std.num.min(i, library.MOST_VERSIONS)
+            let all = library.Store.versions("a")?
+            assert all.len() == most && library.plain_text(all[0].content) == "$i" && library.plain_text(all[most - 1].content) == "${i - most + 1}"
+            assert std.sys.Fs.read_text("$AT/versions/a.jsonl")?.lines().len() <= 2 * library.MOST_VERSIONS
+        }
+    }
+}
+
+test "a line that broke off was never a version" {
+    provide { std.sys.Clock.Fixed, std.sys.MemFs } {
+        let path = "$AT/versions/a.jsonl"
+        provide { Folder(AT) } { for text in ["1", "2"] { let _ = library.Store.snapshot(document("a", text, 1.0))? } }
+        let whole = std.sys.Fs.read(path)?
+        // The beginning of a line, one with a hole, and half a character.
+        let rests: Vec<Vec<u8>> = [std.bytes.of_str("{\"id\":\"a\",\"content\":{\"ty"), std.bytes.of_str("{\"id\":\"\0\0\0\"}\n"), [0xC3]]
+        for rest in rests {
+            let broken = whole.clone()
+            for c in rest { broken.push(c) }
+            std.sys.Fs.write(path, broken)?
+            provide { Folder(AT) } {
+                std.test.assert_eq("versions", versions_of("a")?, "2,1")
+                assert library.Store.snapshot(document("a", "3", 1.0))? && !library.Store.snapshot(document("a", "3", 1.0))?
+                std.test.assert_eq("versions", versions_of("a")?, "3,2,1")
+            }
+            std.sys.Fs.write(path, whole)?
+        }
+        // One from a newer GT Page is there, but can't be read here.
+        std.sys.Fs.write(path, std.bytes.of_str("{\"id\":\"a\",\"formatVersion\":99,\"content\":{\"type\":\"doc\",\"content\":[{\"type\":\"paragraph\"}]}}\n"))?
+        provide { Folder(AT) } { assert (try library.Store.versions("a")) is .Err(.Unreadable) }
+    }
+}
+
+test "a line that can't be written whole leaves nothing behind" {
+    provide { std.sim.SimDisk, std.sys.SimFs } {
+        let size = add_line("/list", "one")?
+        std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0, short_write_at: 2 })
+        assert (try add_line("/list", "another")) is .Err(_)
+        std.test.assert_eq("file", std.sys.Fs.read_text("/list")?, "one\n")
+        std.test.assert_eq("size", add_line("/list", "two")?, size + 4)
+    }
+}
+
+test "any identifier can be the name of a file" {
+    provide { std.sys.Clock.Fixed, std.sys.MemFs, Folder(AT) } {
+        let ids = ["a", "A", "0b9f3a52-1b1e-4d0c-9a51-0f0c6f5d7f11", "../../etc/hosts", ".hidden", "a/b", "a\\b", "é 😀", "con:", "%41", "a.json"]
+        for id in ids { library.Store.save(document(id, id, 1.0))? }
+        for id in ids { assert text_of(id)? == id }
+        assert library.Store.list()?.len() == ids.len()
+        assert file_name(ids[2])? == ids[2] && file_name("A.é")? == "%41%2E%C3%A9"
+        for id in ["", "é".repeat(100)] { assert (try library.Store.save(document(id, "", 1.0))) is .Err(.Refused { .. }) }
+    }
+}
+
+test "a folder that can't be used says so" {
+    provide { std.sys.Clock.Fixed, std.sys.MemFs } {
+        std.sys.Fs.write("/app", [1])?
+        provide { Folder(AT) } {
+            assert (try library.Store.list()) is .Err(.Refused { detail }) && !detail.is_empty()
+            // It is asked again each time.
+            std.sys.Fs.remove("/app")?
+            library.Store.save(document("a", "a", 1.0))?
+            assert names()? == "a"
+        }
+    }
+}

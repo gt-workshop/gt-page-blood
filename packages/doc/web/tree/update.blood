@@ -1,0 +1,90 @@
+/// Changing parts to show another version of their node.
+namespace doc.web
+
+/// Shows a node in the place of the one that a part stands for, and says whether that is possible. `start` is where what
+/// is in it starts.
+priv fn update_part(
+    v: View, t: Part, n: doc.Node
+    outer: Vec<doc.decorations.Decoration>, sets: Vec<doc.decorations.DecorationSet>, start: u64
+) -> bool {
+    if t.damage() & DAMAGED_ELEMENT != 0 { return false }
+    let .Some(old) = t.node() else { return false }
+    let p = pool()
+    if t.sort() is .Text { return update_text(v, t, old, n, outer) }
+    if t.drawing() is .Some(drawing) {
+        if drawing.update is .Some(update) && p.type_of(old) == p.type_of(n) {
+            if !update.call1(n) { return false }
+            update_inside(v, t, n, outer, sets, start)
+            return true
+        }
+        if drawing.inside is .None && !p.type_of(n).is_leaf() { return false }
+    }
+    if !p.same_markup(n, old) { return false }
+    update_inside(v, t, n, outer, sets, start)
+    true
+}
+priv fn update_inside(
+    v: View, t: Part, n: doc.Node
+    outer: Vec<doc.decorations.Decoration>, sets: Vec<doc.decorations.DecorationSet>, start: u64
+) {
+    update_outer(t, outer)
+    t.use { mut k =>
+        k.node = .Some(n)
+        k.sets = share(sets)
+    }
+    update_children(v, t, start)
+    t.use { mut k => k.damage = 0 }
+}
+priv fn update_text(
+    v: View, t: Part, old: doc.Node, n: doc.Node, outer: Vec<doc.decorations.Decoration>
+) -> bool {
+    let p = pool()
+    if t.damage() != 0 && !t.is_in_parent() || !p.same_markup(n, old) { return false }
+    update_outer(t, outer)
+    let text = t.own()
+    let may_differ = t.damage() & DAMAGED_TEXT != 0 || p.text(n) != p.text(old)
+    if may_differ && p.text(n) != text.data() {
+        text.set_data(p.text(n))
+        v.has_written(text)
+    }
+    t.use { mut k =>
+        k.node = .Some(n)
+        k.damage = 0
+    }
+    true
+}
+/// Whether its text is still in the element of its parent.
+priv fn Part.is_in_parent(t: Part) -> bool {
+    t.parent() is .Some(around) && around.inside() is .Some(inside) && inside.contains(t.own())
+}
+
+/// Changes which decorations are on a node.
+priv fn update_outer(t: Part, outer: Vec<doc.decorations.Decoration>) {
+    if t.use({ mut k => is_same_outer(k.outer, outer) }) { return }
+    let old = t.dom()
+    let dom = t.use { mut k => dress(k.own, k.dom, k.outer, outer) }
+    if !dom.same(old) {
+        lead_to(old, .None)
+        lead_to(dom, .Some(t))
+    }
+    t.use { mut k =>
+        k.dom = dom
+        k.outer = share(outer)
+    }
+}
+
+/// Draws what is in a node now: first the parts, then the elements inside of its own.
+priv fn update_children(v: View, t: Part, start: u64) {
+    let .Some(n) = t.node() else { return }
+    let .Some(inside) = t.inside() else { return }
+    let writing: Option<Writing> = if v.is_composing() { writing_in(v, t, n, start) } else { .None }
+    let u = new_updater(v, t, n, writing)
+    place_all(mut u, n, t.use { mut k => share(k.sets) }, start)
+    u.enter_marks(pool().no_marks(), .None)
+    if pool().type_of(n).is_textblock() { u.end_block() }
+    u.drop_rest()
+    if !u.has_changed && t.damage() & DAMAGED_CHILDREN == 0 { return }
+    if writing is .Some(w) && w.pos is .Some(pos) { protect(v, t, inside, w, pos) }
+    render(v, inside, t)
+    if browser().ios { show_markers(t.dom()) }
+}

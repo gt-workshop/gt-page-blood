@@ -1,0 +1,49 @@
+/// Reading what somebody has selected in the page as a selection of the document.
+namespace doc.web
+
+/// What a selection comes from, when that is known.
+@derive(Copy, Eq)
+priv enum Source { Key, Pointer }
+
+/// The selection of the document for one of the page, or nothing when that isn't in the view.
+pub fn View.selection_for(v: View, ends: Ends, source: Option<Source>) -> Option<doc.Selection> {
+    let p = pool()
+    let tree = v.tree()?
+    let focus = ends.focus?
+    let spot = Spot { node: focus, offset: ends.focus_offset }
+    let near = tree.nearest(focus)
+    let in_caret = near is .Some(t) && t.size() == 0
+    let head = tree.pos_at(spot, 1)?
+    let old = v.selection()
+    let anchor = head
+    if ends.is_empty() {
+        while near is .Some(t) && t.node() is .None { near = t.parent() }
+        if near is .Some(t) {
+            if selects_node(t, spot) { return p.select_node(v.doc(), t.before()) }
+            if browser().firefox && source == .Some(.Key) && head > old.to() && jumped_over(t, spot, old.to())
+                && p.find_selection(p.resolve(v.doc(), t.start()), .After) is .Some(found) { return .Some(found) }
+        }
+    } else { anchor = tree.pos_at(Spot { node: ends.anchor?, offset: ends.anchor_offset }, 1)? }
+    let side: doc.Side = if source == .Some(.Pointer) || old.head() < head && !in_caret { .After } else { .Before }
+    .Some(p.selection_between(p.resolve(v.doc(), anchor), p.resolve(v.doc(), head), side))
+}
+/// Whether the cursor is in something like a picture, which is selected as a whole then. Beside one in a line of text,
+/// it is just a cursor.
+priv fn selects_node(t: Part, spot: Spot) -> bool {
+    let .Some(n) = t.node() else { return false }
+    let kind = pool().type_of(n)
+    kind.is_atom() && kind.is_selectable() && t.parent() is .Some(_)
+        && !(kind.is_inline() && is_on_edge(spot, t.dom()))
+}
+/// Firefox jumps over elements that can scroll when somebody moves the cursor with a key.
+priv fn jumped_over(t: Part, spot: Spot, old_end: u64) -> bool {
+    if !spot.node.is_element() || spot.offset != spot.node.node_count() || t.start() <= old_end { return false }
+    let at = spot.node
+    loop {
+        if at.computed("overflow") != "visible" { return true }
+        if at.same(t.dom()) || at.next() is .Some(_) { return false }
+        let .Some(parent) = at.parent() else { return false }
+        if !parent.is_element() { return false }
+        at = parent
+    }
+}

@@ -1,0 +1,140 @@
+/// Keeps parts that still fit, and makes those that are missing. An updater goes through the children of a part from the
+/// first to the last, while something else tells it what has to come next.
+namespace doc.web
+
+pub struct Updater {
+    v: View
+    /// The part whose children come next: the one of the node, or of a mark in it.
+    top: Part
+    /// The index of the next child.
+    next: u64 = 0
+    /// The parts around `top`, each with the child to go on with.
+    levels: Vec<Level> = []
+    has_changed: bool = false
+    /// A text that somebody writes in with an input method, so that it has to stay in the page.
+    locked: Option<js.Node>
+    /// The parts at the end that stand for the same nodes as before, from the last one back, and the index of the first of
+    /// these nodes.
+    ending: Vec<Part>
+    first_same: u64
+    round: u32
+    /// Whether the node holds lines of text, and whether something like a picture needs a filler before it if it comes
+    /// next. Browsers show no cursor at the start of a line or between two pictures without one.
+    has_lines: bool
+    needs_filler: bool
+    /// A text that somebody writes in, when it is somewhere inside of a child.
+    written_below: Option<js.Node>
+}
+@derive(Copy)
+pub struct Level { part: Part, next: u64 }
+
+/// Starts with the first child. The end is looked at first, so that what comes before can't take the parts that belong
+/// there.
+priv fn new_updater(v: View, t: Part, n: doc.Node, writing: Option<Writing>) -> Updater {
+    let p = pool()
+    let nodes = p.content(n)
+    let round = v.next_round()
+    let ending: Vec<Part> = []
+    let left = nodes.count()
+    let levels: Vec<Level> = []
+    let at = t
+    let i = t.count()
+    while left > 0 {
+        if i == 0 {
+            if levels.try_pop() is .Some(around) {
+                at = around.part
+                i = around.next
+                continue
+            }
+            break
+        }
+        i -= 1
+        let child = at.child(i)
+        if child.sort() is .Mark {
+            levels.push(Level { part: at, next: i })
+            at = child
+            i = child.count()
+            continue
+        }
+        let .Some(shown) = child.node() else { continue }
+        if shown != p.at(nodes, left - 1) { break }
+        left -= 1
+        let found = left
+        child.use { mut k =>
+            k.round = round
+            k.found = found
+        }
+        ending.push(child)
+    }
+    let locked: Option<js.Node> = if writing is .Some(w) && w.pos is .Some(_) { .Some(w.text) } else { .None }
+    Updater {
+        v, top: t, locked, ending: move ending, first_same: left, round
+        has_lines: p.type_of(n).has_inline_content(), needs_filler: p.type_of(n).is_textblock()
+        written_below: if locked is .Some(_) { .None } else if writing is .Some(w) { .Some(w.text) } else { .None }
+    }
+}
+
+/// Forgets the children from the next one up to an index.
+pub fn Updater.drop_until(mut u: Updater, end: u64) {
+    if u.next == end { return }
+    for i in u.next..end { u.top.child(i).forget() }
+    u.top.cut(u.next, end)
+    u.has_changed = true
+}
+pub fn Updater.drop_rest(mut u: Updater) { u.drop_until(u.top.count()) }
+/// Puts a new part next.
+pub fn Updater.add(mut u: Updater, t: Part) {
+    u.top.insert(u.next, t)
+    u.next += 1
+    u.has_changed = true
+}
+pub fn Updater.is_locked(u: Updater, n: js.Node) -> bool {
+    u.locked is .Some(text) && (n.same(text) || n.is_element() && text.parent() is .Some(parent) && n.contains(parent))
+}
+/// Whether the node at an index, which a piece of a text doesn't have, is among those at the end that stayed the same.
+priv fn Updater.is_in_ending(u: Updater, i: Option<u64>) -> bool { i is .Some(at) && at >= u.first_same }
+
+/// Goes into the parts for these marks, and out of those for others.
+pub fn Updater.enter_marks(mut u: Updater, marks: doc.Marks, i: Option<u64>) {
+    let depth = u.levels.len()
+    let keep: u64 = 0
+    while keep < depth && keep < marks.count() {
+        let part = if keep + 1 == depth { u.top } else { u.levels[keep + 1].part }
+        if !is_for_mark(part, marks, keep) { break }
+        keep += 1
+    }
+    for _ in keep..depth {
+        u.drop_rest()
+        u.top.use { mut k => k.damage = 0 }
+        let .Some(around) = u.levels.try_pop() else { break }
+        u.top = around.part
+        u.next = around.next
+    }
+    for k in keep..marks.count() { u.enter_mark(marks, k, i) }
+}
+priv fn Updater.enter_mark(mut u: Updater, marks: doc.Marks, k: u64, i: Option<u64>) {
+    u.levels.push(Level { part: u.top, next: u.next + 1 })
+    let end = if u.is_in_ending(i) { u.top.count() } else { std.num.min(u.next + 3, u.top.count()) }
+    let found = u.next
+    while found < end {
+        let child = u.top.child(found)
+        if is_for_mark(child, marks, k) && !u.is_locked(child.dom()) { break }
+        found += 1
+    }
+    if found < end {
+        u.drop_until(found)
+        u.top = u.top.child(u.next)
+    } else {
+        let made = draw_mark(u.top, marks, k)
+        u.top.insert(u.next, made)
+        u.has_changed = true
+        u.top = made
+    }
+    u.next = 0
+}
+/// Whether a part is for the mark at an index of a set, and its element is as it was.
+priv fn is_for_mark(t: Part, marks: doc.Marks, i: u64) -> bool {
+    if !(t.sort() is .Mark) || t.damage() & DAMAGED_ELEMENT != 0 { return false }
+    let p = pool()
+    t.use { mut k => p.mark_at(k.marks, k.mark) == p.mark_at(marks, i) }
+}

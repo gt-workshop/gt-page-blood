@@ -1,0 +1,191 @@
+/// Small grammars on short texts.
+namespace highlight
+
+/// Says what came out if it isn't what it should be.
+fn assert_same<T: Eq + Show>(label: str, found: T, expected: T) -> () needs { std.test.Asserts } {
+    std.test.assert_eq("$label: $found instead of $expected", found, expected)
+}
+
+/// A grammar for a test, which takes the place of a real one.
+struct Small {
+    patterns: Vec<str>
+    /// The rules as numbers, as `scripts/pack.mjs` describes them. The functions below make them.
+    rules: Vec<Vec<u32>>
+    /// The groups whose places are needed, the same ones for each pattern.
+    groups: Vec<u32> = []
+    outside: Vec<str> = []
+    selectors: Vec<str> = []
+    entries: Vec<str> = []
+    /// The rules of the selectors, and then of the entries.
+    starts: Vec<u32> = []
+}
+
+// The names that every small grammar has, by their place in its list.
+const COMMENT: u32 = 1
+const CONSTANT: u32 = 2
+const TAG: u32 = 3
+const FUNCTION: u32 = 4
+const KEYWORD: u32 = 5
+const VARIABLE: u32 = 6
+const STRING: u32 = 7
+const BY_GROUP: u32 = 8
+
+/// A rule that includes others.
+fn all(includes: [u32]) -> Vec<u32> { with([GROUP, 0], includes) }
+/// A rule for what a pattern matches.
+fn one(name: u32, pattern: u32) -> Vec<u32> { [MATCH, name, pattern, 0] }
+/// A rule for what is between the matches of two patterns.
+fn span(name: u32, start: u32, end: u32, includes: [u32]) -> Vec<u32> {
+    with([SPAN, name, 0, start, 0, end, 0, 0], includes)
+}
+/// Numbers, and a list after them.
+fn with(numbers: [u32], list: [u32]) -> Vec<u32> {
+    let out = numbers.to_vec()
+    out.push(list.len().to_u32())
+    for number in list { out.push(number) }
+    out
+}
+
+fn Small.file(s: Small) -> str {
+    let numbers: Vec<u32> = []
+    for _ in s.patterns { for number in with([], s.groups) { numbers.push(number) } }
+    for number in with([], [rule.len().to_u32() for rule in s.rules]) { numbers.push(number) }
+    for rule in s.rules { for number in rule { numbers.push(number) } }
+    for number in s.starts { numbers.push(number) }
+    json.encode(File {
+        patterns: s.patterns.clone()
+        names: [
+            "", "comment", "constant", "entity.name.tag", "entity.name.function", "keyword", "variable", "string"
+            "$${1:/downcase}.x"
+        ]
+        outside: s.outside.clone(), selectors: s.selectors.clone(), entries: s.entries.clone()
+        numbers: std.text.join([written(number) for number in numbers], "")
+    })
+}
+/// A number below 1024 with five bits to a character, as in a file.
+priv fn written(number: u32) -> str {
+    let out = ""
+    if number > 31 { out.push_char(std.text.Char(']' + number / 32)) }
+    out.push_char(std.text.Char('0' + number % 32))
+    out
+}
+
+/// The colored parts of a text, each as `name(text)`.
+fn painted(ranges: [Range], text: str) -> str {
+    let names = ["", "", "", "", "", "comment", "constant", "tag", "", "function", "keyword", "variable", "", "string"]
+    std.text.join(["${names[range.color.to_u64()]}(${text[range.from..range.to]})" for range in ranges], " ")
+}
+/// The colored parts of a text in a small grammar.
+fn shown(grammar: Small, text: str) -> str {
+    let h = Highlighter.new()
+    h.add("json", grammar.file())
+    painted(h.colors([Block { lang: "json", text: text.clone() }])[0], text)
+}
+
+/// `let`, strings with escapes in them, comments and numbers.
+fn simple() -> Small {
+    Small {
+        patterns: [r"\blet\b", "\"", r"\\.", "#.*", r"\d+"]
+        rules: [
+            all([1, 2, 4, 5]), one(KEYWORD, 0), span(STRING, 1, 1, [3]), one(CONSTANT, 2), one(COMMENT, 3)
+            one(CONSTANT, 4)
+        ]
+    }
+}
+
+test "The first match is next, and of several the first rule" {
+    let text = r#"let x = "a\"b" # let 1"#
+    assert_same("a line", shown(simple(), text), r#"keyword(let) string("a) constant(\") string(b") comment(# let 1)"#)
+    let lines = "\"a 1\n\nlet\\n\" let\n2"
+    assert_same("more", shown(simple(), lines), "string(\"a 1) string(let) constant(\\n) string(\") keyword(let) constant(2)")
+}
+
+test "Offsets count as texts do here" {
+    let text = "// 🌲\r\nlet é = \"😀日\" # é\r\n1"
+    let expected = "keyword(let) string(\"😀日\") comment(# é) constant(1)"
+    assert_same("with wide characters", shown(simple(), text), expected)
+}
+
+test "An end can hold what its start matched" {
+    let heredoc = Small {
+        patterns: [r"<<(\w+)", r"^\1$$", r"%q(.)", r"\1", "let"], groups: [1]
+        rules: [all([1, 2, 3]), span(STRING, 0, 1, []), span(CONSTANT, 2, 3, []), one(KEYWORD, 4)]
+    }
+    let text = "<<END let\nENDS\nEND\nlet"
+    assert_same("a word", shown(heredoc, text), "string(<<END let) string(ENDS) string(END) keyword(let)")
+    assert_same("a sign", shown(heredoc, "%q*let.* let %q.a.b"), "constant(%q*let.*) keyword(let) constant(%q.a.)")
+    let newline = Small { patterns: [r"%(\n)", r"\1"], groups: [1], rules: [all([1]), span(STRING, 0, 1, [])] }
+    assert_same("a newline", shown(newline, "%\r\nab\r\nc %"), "string(%) string(ab) string(%)")
+}
+
+test "An end can come last, and a rule can go on while lines match" {
+    let last = Small {
+        patterns: [r"\(", r"\)", r"\)\)"]
+        rules: [all([1]), [SPAN, STRING, 0, 0, 0, 1, 0, 1, 1, 2], one(KEYWORD, 2)]
+    }
+    assert_same("last", shown(last, "(a)) b) c"), "string((a) keyword())) string( b))")
+    let quote = Small {
+        patterns: [r"(^|\G)>", "let"]
+        rules: [all([1, 2]), [WHILE, TAG, 0, 0, 0, 0, 0, 1, 2], one(KEYWORD, 1)]
+    }
+    assert_same("while", shown(quote, "> a let\n> b\nlet c"), "tag(> a ) keyword(let) tag(> b) keyword(let)")
+}
+
+test "Where a search started, and the first line" {
+    let anchors = Small {
+        patterns: [r"\(", r"\)", r"\G\w+", r"\A#!.*"]
+        rules: [all([1, 3]), span(0, 0, 1, [2]), one(KEYWORD, 2), one(COMMENT, 3)]
+    }
+    assert_same(r"\G", shown(anchors, "ab (ab cd) (x"), "keyword(ab) keyword(x)")
+    assert_same(r"\A", shown(anchors, "#!a\n#!b"), "comment(#!a)")
+}
+
+test "Groups have names, and rules for what is in them" {
+    let groups = Small {
+        patterns: [r"(\w+)\s*=\s*(\w+)", r"\d+", "((a)b)c", r"(\w+):"], groups: [1, 2]
+        rules: [
+            all([1, 4, 5]), [MATCH, 0, 0, 2, 1, VARIABLE, 0, 2, STRING, 2], all([3]), one(CONSTANT, 1)
+            [MATCH, 0, 2, 2, 1, STRING, 0, 2, KEYWORD, 0], one(BY_GROUP, 3)
+        ]
+    }
+    assert_same("a rule", shown(groups, "ab = c12d 3"), "variable(ab) string(c) constant(12) string(d)")
+    assert_same("nested", shown(groups, "abc"), "keyword(a) string(b)")
+    assert_same("as a name", shown(groups, "String: Keyword: x:"), "string(String:) keyword(Keyword:)")
+}
+
+/// Numbers in strings and elsewhere, which have a rule of their own, and another one that comes in with a selector.
+priv fn digits(selector: str) -> str {
+    let grammar = Small { selectors: [selector.clone()], starts: [6], ..simple() }
+    grammar.rules[2] = span(STRING, 1, 1, [3, 5])
+    grammar.rules.push(all([7]))
+    grammar.rules.push(one(TAG, 5))
+    grammar.patterns.push(r"[\d/]+")
+    shown(grammar, "\"1/\" 1/")
+}
+
+test "Rules come into others where a selector fits" {
+    assert_same("before", digits("L:string"), "string(\") tag(1/) string(\") constant(1)")
+    assert_same("after", digits("string"), "string(\") constant(1) tag(/) string(\") constant(1)")
+    assert_same("elsewhere", digits("L:source.json -string"), "string(\") constant(1) string(/\") tag(1/)")
+}
+
+test "What takes nothing ends" {
+    // A match without text ends the line, and the span that it is in.
+    let empty = Small {
+        patterns: [r"\(", r"\)", "b", "x*"]
+        rules: [all([1, 2]), span(STRING, 0, 1, [2, 3]), one(CONSTANT, 2), one(KEYWORD, 3)]
+    }
+    assert_same("a match", shown(empty, "b (b.) b\nb"), "constant(b) string(() constant(b) constant(b)")
+    // A rule that ends where it started has the rest of the line, and goes on.
+    let started = Small {
+        patterns: ["(?=a)", "b", "x"]
+        rules: [all([1, 2]), span(STRING, 0, 0, []), one(CONSTANT, 1)]
+    }
+    assert_same("a span", shown(started, "ba b\nb"), "constant(b) string(a b) string(b)")
+    // One that starts in itself at the same place has only the rest of the line.
+    started.rules[1] = span(STRING, 0, 2, [0])
+    assert_same("a span in itself", shown(started, "ba b\nb"), "constant(b) string(a b) constant(b)")
+    let broken = Small { patterns: ["b", "a"], rules: [all([1, 2]), [BROKEN, 0, 0], one(KEYWORD, 1)] }
+    assert_same("a flaw", shown(broken, "a\nb"), "")
+    assert_same("a flaw that isn't met", shown(broken, "a\na"), "keyword(a) keyword(a)")
+}

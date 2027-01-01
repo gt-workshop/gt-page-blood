@@ -1,0 +1,110 @@
+/// Finds the elements of a tree that selectors are about.
+namespace doc.html
+
+/// The `html` around the `body` of the tree, and the `head` before it. They aren't in the tree, but selectors can ask for
+/// them.
+priv const HTML: u64 = 0xffffffffffff
+priv const HEAD: u64 = 0xfffffffffffe
+priv fn name_at(t: Tree, n: u64) -> str { if n == HTML { "html" } else if n == HEAD { "head" } else { t.name(n).to_owned() } }
+
+/// Whether one of the selectors is about an element.
+priv fn fits_any(selectors: [Selector], t: Tree, n: u64) -> bool { selectors.any({ s => s.fit(t, n, 0) is .Yes }) }
+
+/// How a selector fits. When it doesn't, this also says where trying again can't help.
+@derive(Copy, Eq, Show)
+enum Fit { Yes, No, NotBeside, NotAround }
+
+/// How the steps from an index on fit an element and what is around and before it.
+fn Selector.fit(s: Selector, t: Tree, n: u64, i: u64) -> Fit {
+    if !s.steps[i].conditions.all({ one => one.fits(t, n) }) { return .No }
+    if i + 1 == s.steps.len() { return .Yes }
+    let at = n
+    match s.steps[i].next {
+        .Around => loop {
+            at = t.around(at) ?? { break .NotAround }
+            let fit = s.fit(t, at, i + 1)
+            if fit is .Yes | .NotAround { break fit }
+        }
+        .Parent => s.fit(t, t.around(n) ?? { return .NotAround }, i + 1)
+        .Earlier => loop {
+            at = t.before(at) ?? { break .NotBeside }
+            let fit = s.fit(t, at, i + 1)
+            if !(fit is .No) { break fit }
+        }
+        .Previous => s.fit(t, t.before(n) ?? { return .NotBeside }, i + 1)
+    }
+}
+/// The element around another one.
+priv fn Tree.around(t: Tree, n: u64) -> Option<u64> {
+    if n == HTML { .None } else if n == ROOT || n == HEAD { .Some(HTML) } else { t.parent(n) }
+}
+/// The element before another one in the same element, and the one after it.
+priv fn Tree.before(t: Tree, n: u64) -> Option<u64> {
+    if n == HTML || n == HEAD { return .None }
+    if n == ROOT { return .Some(HEAD) }
+    let at = t.previous(n)?
+    while !t.is_element(at) { at = t.previous(at)? }
+    .Some(at)
+}
+priv fn Tree.after(t: Tree, n: u64) -> Option<u64> {
+    if n == HTML { return .None }
+    if n == HEAD { return .Some(ROOT) }
+    let at = t.next(n)?
+    while !t.is_element(at) { at = t.next(at)? }
+    .Some(at)
+}
+
+fn Condition.fits(c: Condition, t: Tree, n: u64) -> bool {
+    match c {
+        .Any => true
+        .Name(name) => name_at(t, n) == name
+        .Root => n == HTML
+        .Not(selectors) => !fits_any(selectors, t, n)
+        .Is(selectors) => fits_any(selectors, t, n)
+        .Never | .Part => false
+        .Nth(nth) => nth.fits(t, n)
+        _ => n != HTML && n != HEAD && c.fits_inside(t, n)
+    }
+}
+/// The conditions that what is around a tree never fits.
+priv fn Condition.fits_inside(c: Condition, t: Tree, n: u64) -> bool {
+    match c {
+        .Class(class) => has_class(t, n, class)
+        .Id(id) => t.attribute(n, "id") is .Some(value) && value == id
+        .Attribute(a) => t.attribute(n, a.name) is .Some(value) && a.fits(value)
+        .Link => (t.name(n) is "a" | "area") && t.has(n, "href")
+        .Empty => {
+            let at = t.first(n)
+            while at is .Some(i) {
+                if t.is_element(i) || t.sort(i) is .Text { return false }
+                at = t.next(i)
+            }
+            true
+        }
+        _ => false
+    }
+}
+fn Given.fits(a: Given, given: str) -> bool {
+    let (value, wanted) = if a.any_case { (std.text.ascii_lower_str(given), std.text.ascii_lower_str(a.value)) } else {
+        (given.clone(), a.value.clone())
+    }
+    match a.way {
+        "" => true
+        "=" => value == wanted
+        "~=" => has_word(value, wanted)
+        "|=" => value == wanted || value.starts_with("$wanted-")
+        "^=" => !wanted.is_empty() && value.starts_with(wanted)
+        "$=" => !wanted.is_empty() && value.ends_with(wanted)
+        _ => !wanted.is_empty() && value.contains(wanted)
+    }
+}
+fn Nth.fits(nth: Nth, t: Tree, n: u64) -> bool {
+    let number: i64 = 1
+    let at = if nth.from_end { t.after(n) } else { t.before(n) }
+    while at is .Some(i) {
+        if !nth.same_name || name_at(t, i) == name_at(t, n) { number += 1 }
+        at = if nth.from_end { t.after(i) } else { t.before(i) }
+    }
+    let more = number - nth.offset
+    if nth.step == 0 { more == 0 } else { more % nth.step == 0 && more / nth.step >= 0 }
+}
