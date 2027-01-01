@@ -21,13 +21,19 @@ export async function compare(program, chrome, paragraphs, scale = 2) {
   return paragraphs.map((p, i) => differenceOf(p, ours[i], theirs[i], scale));
 }
 
+/** Burmese and Khmer, where letters stand below each other, and vowels beside them. */
+const STACKED = /[\p{Script=Khmer}\p{Script=Myanmar}]/u;
+const WORDS = new Intl.Segmenter('my', { granularity: 'word' });
+
 /**
- * Whether a column is narrower than two letters that stand below each other. Ours then ends a line between them, and Chrome
- * only behind the second, without its vowel.
+ * Whether a word of theirs is wider than its column, so that it has to be broken. Chrome also does that before a vowel,
+ * which then stands on a circle instead of its letter. Ours ends the line at another place.
  */
 function isTorn(p, { lines }) {
   const text = textOf(p);
-  return lines.some(({ from }) => /[\u1039\u17d2]/.test(text[from - 1]));
+  if (!STACKED.test(text)) return false;
+  const starts = new Set(Array.from(WORDS.segment(text), (it) => it.index));
+  return lines.some(({ from }) => !starts.has(from));
 }
 
 /** What differs first, if anything does: what it is, and how it is in both. */
@@ -109,11 +115,9 @@ function differentCut(ours, chrome, { near, sameRect }) {
 const hasSize = ([, , width, height]) => width > 0 || height > 0;
 
 /**
- * Where vowels stand beside their letter or letters below each other, a click puts Chrome's cursor into the middle of a
- * syllable, and the keys need two steps for what looks like one letter. Ours doesn't copy that.
+ * In Burmese and Khmer, a click puts Chrome's cursor into the middle of a syllable, and the keys need two steps for what
+ * looks like one letter. Ours doesn't copy that.
  */
-const STACKED = /[\p{Script=Khmer}\p{Script=Myanmar}]/u;
-
 function differentAnswer(p, ours, chrome, { sameRects }) {
   const isStacked = STACKED.test(textOf(p));
   for (const [k, question] of (p.questions ?? []).entries()) {
