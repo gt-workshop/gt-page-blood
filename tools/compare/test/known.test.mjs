@@ -4,20 +4,32 @@ import { test } from 'node:test';
 import { known } from '../known.mjs';
 
 const picture = '  picture       9 pixels differ, from 1, 2 to 3, 4';
+/** Whether it's known that a scene of chance says this after these steps. `more` is what else it has. */
+const isKnownAfter = (did, said, { parts, ...scene } = {}) =>
+  Boolean(
+    known(scene, [
+      { parts, said, recipe: did.map((one) => `a step      ${one}`) },
+    ])
+  );
 
 test('what chance finds again and again is known, and nothing else', () => {
   const bar = (sign, top) =>
     `    ${sign} section.linkbar … style="left: 365.14px; top: ${top}px;"`;
   const scroll = (sign, top) =>
     `    ${sign} div.scroll-page (scrolled)="0, ${top}"`;
-  const isKnown = (steps, ...said) =>
-    Boolean(known({ steps: steps.map((name) => ({ name })) }, [{ said }]));
+  const isKnown = (did, ...said) => isKnownAfter(did, said);
 
   const jumped = [picture, '  page  in div.app', scroll('-', 0)];
+  const passive = 'anything: "Passive voice“were repaired”Cons';
   assert.ok(isKnown(['a note', 'anything'], ...jumped, scroll('+', 153)));
-  assert.ok(!isKnown(['anything'], ...jumped, scroll('+', 153)));
+  assert.ok(isKnown([passive, 'type "a"'], ...jumped, scroll('+', 153)));
+  assert.ok(!isKnown(['anything: "Close"'], ...jumped, scroll('+', 153)));
   assert.ok(!isKnown(['a note'], ...jumped, '    + p "Another text"'));
   assert.ok(!isKnown(['a note'], picture));
+
+  const drag = 'drag what is marked to 76 % of the blocks, 60 % of its text';
+  assert.ok(isKnown([drag], ...jumped, scroll('+', 153)));
+  assert.ok(!isKnown([drag, 'type "a"'], ...jumped, scroll('+', 153)));
 
   assert.ok(isKnown(['type "a"'], picture, bar('-', 412.3), bar('+', 413.07)));
   assert.ok(!isKnown(['type "a"'], bar('-', 412.3), bar('+', 413.4)));
@@ -73,4 +85,32 @@ test('an error of the original with Android’s keyboard is known, and one of ou
   assert.ok(!isKnown('  messages', error('-'), '  - uncaught: another one'));
   // A version that stopped has no lines with a sign.
   assert.ok(!isKnown('The new version stopped: no button'));
+});
+
+test('the cursor that Chrome leaves behind is known, as long as nobody has clicked', () => {
+  const redo = 'the toolbar: "Redo (⇧⌘Z)"';
+  const click = 'click at 20 % of the blocks, 10 % of its text';
+  const isKnown = (did, said, parts = ['picture']) =>
+    isKnownAfter(did, said, { parts });
+  assert.ok(isKnown(['type "a"', 'press Mod+z 3 times', redo], [picture]));
+  assert.ok(!isKnown([click, redo], [picture]));
+  assert.ok(!isKnown([redo, 'type "a"'], [picture]));
+  assert.ok(!isKnown([redo], [picture.replace('9', '900')]));
+  assert.ok(!isKnown([redo], [picture, '    + p "a"'], ['picture', 'page']));
+});
+
+test('the wrong letters of a link behind a component are known', () => {
+  const blocks = [{ content: [{ type: 'mdx_span' }] }];
+  const link = (sign, text) =>
+    `    ${sign} a href="https://ada.example" "${text}"`;
+  const said = [
+    picture,
+    link('-', 'y https://ada.examp'),
+    link('+', 'https:…'),
+  ];
+  const typed = ['type "https://ada.example "'];
+  assert.ok(isKnownAfter(typed, said, { blocks }));
+  assert.ok(!isKnownAfter(typed, said, { blocks: [{ type: 'paragraph' }] }));
+  assert.ok(!isKnownAfter(['type "a"'], said, { blocks }));
+  assert.ok(!isKnownAfter(typed, [picture, said[2]], { blocks }));
 });
