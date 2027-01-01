@@ -361,6 +361,28 @@ export const scenes = [
     }
   ),
   scene(
+    'a document that’s only to be read',
+    async (person) => {
+      const { capture, wait } = person;
+      await choose(person, ({ click: pick }) =>
+        pick('button', 'Rivers', files)
+      );
+      await wait(3000);
+      await capture('flags, but no fixes');
+    },
+    {
+      google: {
+        files: [
+          file('river', 'Rivers', [line(`We really left. ${FLAG}`)], {
+            can: { edit: false },
+          }),
+        ],
+      },
+      chatgpt: { kept: {}, fixes: { really: '' } },
+      pangram: { kept: {}, finds: { [FLAG]: 0.9 } },
+    }
+  ),
+  scene(
     'a document that can’t be copied',
     async (person) => {
       const { capture, click, wait } = person;

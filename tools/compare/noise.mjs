@@ -74,7 +74,10 @@ export const noise = {
   hashes: '(/assets/[\\w.-]+?)-[\\w-]{8}(\\.\\w+)',
 
   /** Files that lie at another address in the new version, which gives all its files a hash. */
-  moved: { '/assets/gt-logo.svg': '/gt-logo.svg' },
+  moved: {
+    '/assets/gt-logo.svg': '/gt-logo.svg',
+    '/assets/celsus.png': '/celsus.png',
+  },
 
   /** Stores that don't count while they are empty, because the new version makes them when it needs them. */
   emptyStores: ['gt-page-rules rules'],

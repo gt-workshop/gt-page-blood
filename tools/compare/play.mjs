@@ -6,6 +6,7 @@ import { OpenAI } from './app/openai.mjs';
 import { Pangram } from './app/pangram.mjs';
 import { capture } from './capture.mjs';
 import { configure, Google, unset } from './google.mjs';
+import { addInstallers } from './installers.mjs';
 import { isFrom, Outside } from './outside.mjs';
 import { bridge } from './page/app.mjs';
 import { read } from './page/read.mjs';
@@ -33,6 +34,10 @@ const SYSTEMS = {
   linux: {
     platform: 'Linux x86_64',
     userAgent: `Mozilla/5.0 (X11; Linux x86_64) ${CHROME} Safari/537.36`,
+  },
+  ubuntu: {
+    platform: 'Linux x86_64',
+    userAgent: `Mozilla/5.0 (X11; Ubuntu; Linux x86_64) ${CHROME} Safari/537.36`,
   },
   iphone: {
     platform: 'iPhone',
@@ -184,6 +189,7 @@ export async function play(
       if (account) account.host = host;
     for (const address of scene.holds ?? []) outside.hold(address);
     await outside.open(context, host);
+    if (scene.installers) await addInstallers(context, origin);
     if (host) {
       await context.addInitScript(bridge, scene.app);
       // A page that goes away takes its sessions along, as in apps/desktop/src/main.ts.

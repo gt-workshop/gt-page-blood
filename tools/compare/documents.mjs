@@ -148,6 +148,24 @@ export function library(...documents) {
   }));
 }
 
+/** A rule that somebody had written for their texts. `source` is its program. */
+export const customRule = (id, name, source, more = {}) => ({
+  id,
+  name,
+  description: 'Say which one it is.',
+  color: '#0a7d4f',
+  source,
+  ...more,
+});
+/** The program of a rule that finds what matches a pattern, which is a regular expression as a text. */
+export const matching = (pattern) =>
+  `function detect(text: string) {
+  return [...text.matchAll(${pattern})].map((match) => ({
+    start: match.index,
+    end: match.index + match[0].length,
+  }));
+}`;
+
 /** A document with a title and a few blocks. A text on its own is a paragraph. */
 export const notes = (...blocks) => ({
   title: 'Notes',
