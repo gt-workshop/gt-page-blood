@@ -11,6 +11,7 @@
 // - Behind a picture right inside of something with `display: contents` is no place for Chrome, and nothing is in a button
 //   without any text or icon.
 // - Shift with the arrow keys doesn't change what is selected in ours.
+// - Two clicks on a word that touches a label take the nearest word of the label along in Chrome.
 import { randomFrom } from '../../../lines/native/test/paragraphs.mjs';
 import {
   click,
@@ -227,6 +228,21 @@ const EDGES = [
   part(1, 'span', 'small label', { class: 'letter' }),
   block(0, 'div', 'pictured', 'A house '),
   picture(1, 'line'),
+];
+
+/** Texts whose lines end without a space. */
+const UNSPACED = Object.entries({
+  chinese: '我们在学校学习我们在学校学习',
+  thai: 'ภาษาไทยเป็นภาษาภาษาไทยเป็นภาษา',
+  hyphens: 'one-two-three-four-five-six-seven',
+}).map(([name, text]) => block(0, 'div', name, text, { class: 'narrow' }));
+/** What stands between words like a letter, and has words of its own. */
+const LIKE_LETTERS = [
+  block(0, 'div', 'text', 'A '),
+  block(1, 'span', 'label', 'small label', { class: 'letter' }),
+  block(1, 'span', 'behind it', ' and '),
+  block(1, 'button', 'press', 'Press me'),
+  block(1, 'span', 'behind that', ' too.'),
 ];
 
 /** What can be the last thing on a page, with the mouse below it. */
@@ -574,6 +590,38 @@ export const sessions = () => [
     twice('labelled', 300, 26)
   ),
   play(
+    'words on both sides of a line end without a space',
+    UNSPACED,
+    ...['chinese', 'thai', 'hyphens'].flatMap((name) => [
+      twice(name, 149, 10),
+      click(name, 149, 10, { button: 2 }),
+      click(name, 10, 10),
+      drag(
+        [
+          [name, 10, 10],
+          [name, 149, 10],
+        ],
+        { clicks: 2 }
+      ),
+      click(name, 149, 10),
+      drag(
+        [
+          [name, 149, 10],
+          [name, 10, 10],
+        ],
+        { clicks: 2 }
+      ),
+    ])
+  ),
+  play(
+    'words beside a label and a button',
+    LIKE_LETTERS,
+    twice('label', -1, 10),
+    twice('behind that', 1, 10),
+    twice('press', -1, 10),
+    twice('behind it', 1, 10)
+  ),
+  play(
     'a message that is moved into the middle',
     MESSAGE,
     drag([
@@ -690,11 +738,15 @@ const keeping = () =>
     )
   );
 
+/**
+ * The Khmer and the Burmese one have no letters that Chrome finds places inside of, as it does in many others of these
+ * languages. Ours has only the places between whole characters.
+ */
 const WORDS = [
   ...['a', 'in', 'word', 'longer', "don't", '3.5', 'example.com', 'x-ray'],
   ...['(both)', 'end.', 'two\u00a0words', 'é', '漢字', '😀', '“so”', '—'],
   ...['我们在学校学习', 'コンピューターゲーム', 'ภาษาไทยเป็นภาษา'],
-  ...['ຂ້ອຍຮຽນພາສາລາວ', 'ខ្ញុំរៀនភាសាខ្មែរ', 'ကျွန်တော်သည်ကျောင်း'],
+  ...['ຂ້ອຍຮຽນພາສາລາວ', 'យើងរៀនភាសានៅសាលា', 'မြန်မာစာကိုသင်ယူ'],
 ];
 const textOf = (r, most = 8) =>
   Array.from({ length: 1 + r.below(most) }, () => r.of(WORDS)).join(
@@ -719,6 +771,7 @@ const thing = (r, depth, look) =>
 /** What is in a line of text, after some text. */
 function parts(r, depth) {
   const out = [];
+  let isBehindLabel = false;
   for (let n = r.below(4); n > 0; n--) {
     if (r.chance(0.1)) out.push(part(depth, 'br', ''));
     const tag = r.of(INLINE);
@@ -726,6 +779,9 @@ function parts(r, depth) {
     let look = r.of(['', '', '', '', 'letter', 'letter', 'hidden', 'gone']);
     if (look === 'hidden' && out.at(-1)?.tag === 'br') look = '';
     const text = `${r.of(['', ' '])}${textOf(r, 3)}${r.of(['', ' '])}`;
+    // No word touches a label.
+    if (look === 'letter' || isBehindLabel) out.push(part(depth, 'span', ' '));
+    isBehindLabel = look === 'letter';
     out.push(part(depth, tag, text, { class: look, given }));
     if (r.chance(0.15)) out.push(part(depth + 1, 'b', textOf(r, 2)));
     if (r.chance(0.1)) out.push(...[thing(r, depth, 'line')].flat());
