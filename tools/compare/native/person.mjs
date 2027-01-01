@@ -321,8 +321,12 @@ export function person({ open, keep, world, size, media }) {
       await tellMouse(UP);
       await after(options);
     },
-    /** `byMouse` leaves it to the window, as where the system can't move it. */
-    async drag(from, to, { over = [], drop = true, byMouse, ...options } = {}) {
+    /** `byMouse` leaves it to the window, as where the system can't move it. That is so on Windows, for lack of a picture. */
+    async drag(
+      from,
+      to,
+      { over = [], drop = true, byMouse = HERE === 'windows', ...options } = {}
+    ) {
       let at = await place(from);
       await move(at);
       const takesText = await isMarked();
