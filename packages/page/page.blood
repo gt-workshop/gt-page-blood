@@ -13,6 +13,7 @@ pub struct State {
     pub chatgpt: Option<chatgpt.State> = .None
     pub pangram: Option<pangram.State> = .None
     pub ui: page.ui.State = .{}
+    pub dialogs: Dialogs
     /// The time in milliseconds since 1970. Each platform sets it before something happens.
     pub now: u64 = 0
     /// What the keys are like.
@@ -38,6 +39,7 @@ pub enum Msg {
     Editor(page.editor.Msg)
     Link(library.LinkMsg)
     Installer(page.installer.Msg)
+    Dialogs(DialogsMsg)
     Chatgpt(chatgpt.Msg)
     Pangram(pangram.Msg)
     /// Says what went wrong.
@@ -57,6 +59,9 @@ pub enum Job {
     Document(page.editor.Ask)
     /// The work of an account that only the app has. Its shell does it with [[page.connections.perform]].
     Account(page.connections.Job)
+    /// Loads [[dialog_parts]], puts them into the state with [[State.add_dialogs]] and answers with [[DialogsMsg.Loaded]] or
+    /// [[DialogsMsg.Unloaded]]. Only what runs the program can do that.
+    LoadDialogs
     /// Starts over, as if someone had just opened GT Page.
     Reload
 }
@@ -68,13 +73,13 @@ pub fn perform(move job: Job) -> Msg needs { highlight.Painter, library.Store, l
         .Files(own) => page.files.perform(move own)
         .Link(own) => page.links.perform(move own)
         .Color(blocks) => .Editor(.Code(.Found(highlight.Painter.colors(move blocks))))
-        .Document(_) | .Account(_) => .Nothing
+        .Document(_) | .Account(_) | .LoadDialogs => .Nothing
         .Reload => { host.Window.reload(); .Nothing }
     }
 }
 
 /// The state at the start, in a window of this width. Nothing happens until it hears [[Msg.Start]].
-pub fn start(window: f64, is_safe: bool) -> State needs { host.Settings } { State { frame: page.frame.State.read(window), is_safe } }
+pub fn start(window: f64, is_safe: bool) -> State needs { host.Settings } { State { frame: page.frame.State.read(window), dialogs: Dialogs.new(), is_safe } }
 
 pub fn on(mut s: State, move msg: Msg, mut c: view.Commands<Msg, Job>) {
     // While someone types, all but the document waits until they see that.
@@ -84,6 +89,7 @@ pub fn on(mut s: State, move msg: Msg, mut c: view.Commands<Msg, Job>) {
         .Nothing => ()
         .Start => {
             c.run(.Files(.Load))
+            load_soon(mut c)
             if is_app() { page.connections.chatgpt.on(mut s, .Start, mut c) }
         }
         .Ui(own) => page.ui.on(mut s.ui, move own, mut c)
@@ -92,6 +98,7 @@ pub fn on(mut s: State, move msg: Msg, mut c: view.Commands<Msg, Job>) {
         .Editor(own) => page.editor.on(mut s, move own, mut c)
         .Link(own) => page.links.on(mut s, move own, mut c)
         .Installer(own) => page.installer.on(mut s.installer, own)
+        .Dialogs(own) => on_dialogs(mut s, own, mut c)
         .Chatgpt(own) => if is_app() { page.connections.chatgpt.on(mut s, move own, mut c) }
         .Pangram(own) => if is_app() { page.connections.pangram.on(mut s, move own, mut c) }
         .Warn(problem) => s.problem = problem
@@ -99,6 +106,7 @@ pub fn on(mut s: State, move msg: Msg, mut c: view.Commands<Msg, Job>) {
     }
     if !is_edit { page.links.follow(mut s, mut c) }
     page.files.follow(mut s)
+    follow_dialogs(mut s, mut c)
     if !s.is_opening() { page.editor.follow(mut s, mut c) }
 }
 
@@ -107,8 +115,7 @@ pub fn State.is_opening(s: State) -> bool { !s.files.is_ready || s.links.now.is_
 
 /// Whether a dialog is in front of everything else.
 pub fn State.has_dialog(s: State) -> bool {
-    if s.files.dialog is .Some(_) || s.frame.settings.is_open || s.installer.guide is .Some(_) { return true }
-    s.links.now.prompt() is .Some(_) || page.connections.has_dialog(s) || s.editor.mdx.has_dialog()
+    wants_dialog(s) || s.links.now.prompt() is .Some(_) || page.connections.has_dialog(s) || s.editor.mdx.has_dialog()
 }
 
 /// Whether this is the app. A website can't keep an account of ChatGPT, GitHub or Pangram safe, so it has less.
