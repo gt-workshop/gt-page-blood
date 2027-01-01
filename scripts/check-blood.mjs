@@ -77,6 +77,27 @@ function isBinding(advice) {
   return BINDING.test(text.slice(Number(line) - 1).join('\n'));
 }
 
+/** Blood gives a test that takes a seed those from 0 to 7. This plays only these tests, with the ones that somebody asks for. */
+function tryOtherSeeds() {
+  const places = folders.length ? folders : ['packages/'];
+  const tests = globSync(
+    places.map((path) => `${path}**/*.blood`),
+    { cwd }
+  ).flatMap((path) => {
+    const text = readFileSync(`${cwd}${path}`, 'utf8');
+    const [, namespace] = /^namespace (\S+)/m.exec(text) ?? [];
+    return Array.from(
+      text.matchAll(/^test "(.*)" \(seed: /gm),
+      ([, name]) => `${namespace}.${name}`
+    );
+  });
+  if (!tests.length) return;
+  const seeds = isGiven
+    ? ['--seed', `${seedOr(0)}`]
+    : ['--seeds', `${seedOr(0)}:8`];
+  pass('test', blood('test', ...seeds, ...tests));
+}
+
 const STEPS = ['check', 'lint', 'test', 'js'];
 const { positionals, values } = parseArgs({
   allowPositionals: true,
@@ -118,6 +139,7 @@ const steps = {
     }
   },
   test() {
+    if (env.SEED || env.SEEDS) return tryOtherSeeds();
     const tested = names.filter((_, i) =>
       globSync(`${folders[i]}**/*.blood`, { cwd }).some((path) =>
         /^test "/m.test(readFileSync(`${cwd}${path}`, 'utf8'))
@@ -125,11 +147,8 @@ const steps = {
     );
     if (names.length && !tested.length) return;
     const which = tested.map((name) => `${name}.*`);
-    // A test that takes a seed gets those from 0 to 7, unless somebody asks for others.
-    const first = seedOr(0);
-    const seeds = isGiven ? ['--seed', `${first}`] : ['--seeds', `${first}:8`];
     // Without this, Blood refuses to run more than 500 tests at once.
-    pass('test', blood('test', '--all-reaching', ...seeds, ...which));
+    pass('test', blood('test', '--all-reaching', ...which));
   },
   // What our compiler makes of the packages, against JavaScript's own answers.
   js() {
