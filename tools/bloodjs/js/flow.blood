@@ -300,6 +300,51 @@ priv fn place_at(c: Low, m: Member, span: Option<u32>) -> u64 { if span is .Some
 
 priv fn on_stop(error: u32, move code: Js) -> Js { js_node(.If, [js_rt("leaving", [js_var(error)]), code, js_node(.Seq, [])]) }
 
+/// Where every arm of a switch over the variants of an enum puts the number of its variant, and what all of them go on
+/// with. A derived `Eq` compares those numbers and does nothing else with them, so whatever tells variants apart will do.
+priv fn numbers_variants(c: Low, m: Member, g: blood.cfg.Cfg, on: blood.cfg.TempId, arms: Vec<blood.cfg.Arm>) -> Option<(blood.cfg.PlaceId, blood.cfg.BlockId)> {
+    if !m.derived || arms.len() < 2 || !(m.sig.node is .Impl { target, .. } && (row_label(m, m.row(target)) ?? "") == "std.Eq") { return .None }
+    if is_untagged(c.w.untagged, m, g, g.temp_ty(on)) || is_named(m, g, g.temp_ty(on), "std.Option") || variants_of(m, g, g.temp_ty(on)).len() == 0 { return .None }
+    let out: Option<(blood.cfg.PlaceId, blood.cfg.BlockId)> = .None
+    for a in arms {
+        let block = g.blocks.rows[landing(g, a.to)]
+        let blood.cfg.Term.Goto { to: next } = block.term else { return .None }
+        let number: Option<blood.cfg.TempId> = .None
+        let place: Option<blood.cfg.PlaceId> = .None
+        for id in block.ops {
+            match g.ops.rows[blood.Ordinal.index(id)] {
+                .Pure { dst, scalar: .Lit { bits }, .. } if bits == a.tag && number is .None => number = .Some(dst)
+                .Fill { dst, src } if number is .Some(n) && src == n && place is .None => place = .Some(dst)
+                .ScopeEnd => ()
+                _ => return .None
+            }
+        }
+        let .Some(to) = place else { return .None }
+        if out is .Some((p, n)) && !(p == to && landing(g, n) == landing(g, next)) { return .None }
+        out = .Some((to, next))
+    }
+    out
+}
+priv fn variants_of(m: Member, g: blood.cfg.Cfg, t: blood.TyId) -> Vec<blood.SigVariant> {
+    let blood.TyNode.Named { slot, .. } = ty_node(g, t) else { return [] }
+    let .Some(row) = blood.row_at(m.env, slot) else { return [] }
+    if m.env.sig_view(row.to_u64()).node is .Enum { variants, .. } { variants.clone() } else { [] }
+}
+/// What tells the variant of a value: its tag, or the value itself when the variant holds nothing.
+priv fn variant_of(c: Low, m: Member, g: Body, on: blood.cfg.TempId) -> Js {
+    let x = temp_of(g, on)
+    let variants = variants_of(m, g.cfg, g.cfg.temp_ty(on))
+    if variants.all({ v => v.fields.len() == 0 }) { return x }
+    let tag = Js { op: .Get, text: "$$", fixed: true, kids: [x.clone()] }
+    if variants.all({ v => v.fields.len() > 0 }) || has_number_tag(c, m, g.cfg, g.cfg.temp_ty(on), variants) { tag } else { js_named(.Bin, "??", [tag, x]) }
+}
+
+/// Whether what ends a block catches a `std.NotFound` and nothing else: what finds nothing can say so without throwing.
+priv fn asks_first(m: Member, g: blood.cfg.Cfg, term: blood.cfg.Term) -> bool fails { Refused } {
+    let .Fallible { failures, .. } = term else { return false }
+    failures.len() == 1 && !failures[0].def.forwarded && !passes_failure(g, failures[0]) && row_name(m, failures[0].def)? == "std.NotFound"
+}
+
 /// One block's operations and the way it ends.
 priv fn straight(mut c: Low, m: Member, g: Body, b: u64) -> Js fails { Refused } {
     let block = g.cfg.blocks.rows[b]
@@ -316,7 +361,9 @@ priv fn straight(mut c: Low, m: Member, g: Body, b: u64) -> Js fails { Refused }
         c.signal = if masked { .None } else { signal }
         c.stops = stops && !masked
         // A cleanup that waited may have outlived the task.
+        c.asks = k + 1 == block.ops.len() && asks_first(m, g.cfg, block.term)?
         if ended is .Some { if c.signal is .Some(s) { out.push(js_node(.Do, [js_rt("live", [js_var(s)])])) } } else { lower_op(mut c, m, g, id, mut out)? }
+        c.asks = false
         let at = place_at(c, m, g.cfg.op_span(id))
         for i in from..out.len() { put_place(mut out[i], at) }
         if out.len() == from { continue }
@@ -345,6 +392,11 @@ priv fn straight(mut c: Low, m: Member, g: Body, b: u64) -> Js fails { Refused }
             out.push(js_node(.If, [temp_of(g, cond), a, z]))
         }
         .Switch { on, arms, default } => {
+            if default is .None && numbers_variants(c, m, g.cfg, on, arms) is .Some((to, next)) {
+                out.push(write_place(c, m, g, to, variant_of(c, m, g, on))?)
+                out.push(jump(mut c, m, g, b, next)?)
+                return js_node(.Seq, out)
+            }
             let ty = g.cfg.temp_ty(on)
             let left = arms.len() + (if default is .Some { 1u64 } else { 0 })
             let rest = match default { .Some(d) => Option.Some(jump(mut c, m, g, b, d)?), .None => Option<Js>.None }
@@ -358,6 +410,11 @@ priv fn straight(mut c: Low, m: Member, g: Body, b: u64) -> Js fails { Refused }
                 })
             }
             if left > 0 && rest is .Some(r) { out.push(r) }
+        }
+        .Fallible { ok, failures, .. } if c.asked is .Some => {
+            let failed = c.asked.take() ?? fail lost()
+            let none = js_node(.Seq, [js_set(temp_var(g, failures[0].error), js_node(.Obj, [])), jump(mut c, m, g, b, failures[0].to)?])
+            out.push(js_node(.If, [failed, none, jump(mut c, m, g, b, ok)?]))
         }
         .Fallible { ok, failures, .. } => {
             let caught: Vec<Js> = []

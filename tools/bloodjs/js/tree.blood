@@ -93,6 +93,8 @@ pub enum Op {
     Put
 }
 
+/// The `id` of a `Bin` that compares whole numbers, of which one is always less, equal or more.
+pub const WHOLE: u32 = 1
 /// The `id` of a `Raw` that calls a hook.
 pub const HOOKED: u32 = 1
 /// The `id` of a `Raw` that computes from numbers and text alone, and of one that also reads lists or objects.
@@ -155,6 +157,7 @@ pub fn js_not(move x: Js) -> Js {
         x.text = match x.text { t if t == "===" => "!==", t if t == "!==" => "===", t if t == "==" => "!=", _ => "==" }
         return x
     }
+    if x.op is .Bin && x.id == WHOLE { x.text = match x.text { t if t == "<" => ">=", t if t == "<=" => ">", t if t == ">" => "<=", _ => "<" }; return x }
     if x.op is .Raw && x.text == "(#0 === \"\")" { x.text = "(#0 !== \"\")"; return x }
     if x.op is .Raw && x.text == "(#0.length === 0)" { x.text = "(#0.length > 0)"; return x }
     if x.op is .Raw && x.text == "(#0.size === 0)" { x.text = "(#0.size > 0)"; return x }
@@ -171,8 +174,8 @@ pub fn Js.is_logic(x: Js) -> bool { x.op is .Bin && (x.text == "&&" || x.text ==
 priv fn nots(x: Js, opposite: bool) -> u32 {
     if x.is_logic() { return nots(x.kids[0], opposite) + nots(x.kids[1], opposite) }
     if x.op is .Un && x.text == "!" { return if opposite { 0 } else { 1 } }
-    let equal = x.op is .Bin && (x.text == "===" || x.text == "!==" || x.text == "==" || x.text == "!=")
-    if opposite && !equal { 1 } else { 0 }
+    let flips = x.op is .Bin && (x.id == WHOLE || x.text == "===" || x.text == "!==" || x.text == "==" || x.text == "!=")
+    if opposite && !flips { 1 } else { 0 }
 }
 
 pub fn Js.is_lit(n: Js, text: str) -> bool { n.op is .Lit && n.text == text }
@@ -239,22 +242,36 @@ pub struct Uses {
     writes: Vec<u32>
     /// Written more than once, by a function nested in the one that has it: a call can change it.
     shared: Vec<bool>
+    /// Written in the body of a `try`, and named outside of it too: after a failure someone may read what it was before.
+    tried: Vec<bool>
     /// The function each variable is first named in, and whether another one names it too.
     priv home: Vec<u32>
     priv spread: Vec<bool>
     priv nested: Vec<bool>
     priv functions: u32
+    /// The `try` whose body first names each variable, whether another place names it too, and whether one writes it.
+    priv body: Vec<u32>
+    priv apart: Vec<bool>
+    priv guarded: Vec<bool>
+    priv tries: u32
+    priv around: u32
 }
 
 pub fn js_uses(n: Js, vars: u64) -> Uses {
-    let u = Uses { reads: Vec.filled(vars, 0), writes: Vec.filled(vars, 0), shared: [], home: Vec.filled(vars, 0), spread: Vec.filled(vars, false), nested: Vec.filled(vars, false), functions: 1 }
+    let u = Uses {
+        reads: Vec.filled(vars, 0), writes: Vec.filled(vars, 0), shared: [], tried: []
+        home: Vec.filled(vars, 0), spread: Vec.filled(vars, false), nested: Vec.filled(vars, false), functions: 1
+        body: Vec.filled(vars, 0), apart: Vec.filled(vars, false), guarded: Vec.filled(vars, false), tries: 1, around: 1
+    }
     uses_into(n, 1, mut u)
     u.shared = [u.spread[i] && u.nested[i] && u.writes[i] > 1 for i in 0..vars]
+    u.tried = [u.guarded[i] && u.apart[i] for i in 0..vars]
     u
 }
 priv fn named_in(id: u32, within: u32, mut u: Uses) {
     let i = id.to_u64()
     if u.home[i] == 0 { u.home[i] = within } else if u.home[i] != within { u.spread[i] = true }
+    if u.body[i] == 0 { u.body[i] = u.around } else if u.body[i] != u.around { u.apart[i] = true }
 }
 priv fn uses_into(n: Js, within: u32, mut u: Uses) {
     let i = n.id.to_u64()
@@ -267,14 +284,35 @@ priv fn uses_into(n: Js, within: u32, mut u: Uses) {
     }
     match n.op {
         .Var => u.reads[i] += 1
-        .Set => { u.writes[i] += 1; if within > 1 { u.nested[i] = true } }
+        .Set => { u.writes[i] += 1; if within > 1 { u.nested[i] = true }; if u.around > 1 { u.guarded[i] = true } }
         .Catch => u.writes[i] += 1
+        .Try => {
+            let around = u.around
+            u.tries += 1
+            u.around = u.tries
+            uses_into(n.kids[0], within, mut u)
+            u.around = around
+            uses_into(n.kids[1], within, mut u)
+            return
+        }
         // These name the variables they make.
         .Params => { for k in n.kids { named_in(k.id, within, mut u); u.writes[k.id.to_u64()] += 1 }; return }
         .For | .ForOf | .Unpack => { names_into(n.kids[0], mut u); for k in 1..n.kids.len() { uses_into(n.kids[k], within, mut u) }; return }
+        // What stands for an operand runs as often as the template names it.
+        .Raw => { for k in 0..n.kids.len() { for _ in 0..std.num.max(times_named(n.text, k), 1) { uses_into(n.kids[k], within, mut u) } }; return }
         _ => ()
     }
     for k in n.kids { uses_into(k, within, mut u) }
+}
+/// How often a template names its operand `k`.
+priv fn times_named(code: str, k: u64) -> u64 {
+    let (n, i): (u64, u64) = (0, 0)
+    while i + 1 < code.len() {
+        let b = code.byte(i)
+        if b == '#' && code.byte(i + 1) == '0' + k.to_u8() { n += 1 }
+        i = if b == '"' || b == '\'' || b == '`' { past_quote(code, i) } else { i + 1 }
+    }
+    n
 }
 
 priv fn names_into(n: Js, mut u: Uses) {
@@ -303,7 +341,7 @@ priv fn effects_into(n: Js, u: Uses, mut e: Effects) {
                 .Looks => if !n.fixed { e.looks = true }
                 .Copies => { e.looks = true; e.asks = true }
                 .Takes => { e.looks = true; e.asks = true; e.marks = true }
-                .Marks => { if !n.fixed { e.looks = true }; e.marks = true }
+                .Marks => if !(n.kids.len() > 1 && n.kids[1].op is .Lit | .Text) { if !n.fixed { e.looks = true }; e.marks = true }
                 .Acts => e.acts = true
             }
         }

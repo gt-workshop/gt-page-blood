@@ -111,7 +111,7 @@ pub fn sum(xs: [u64], twice: bool) -> u64 {
 }
 pub fn first(xs: [u64], over: u64) -> u64 { let i: u64 = 0; while i < xs.len() { if xs[i] > over { break }; i += 1 }; i }`);
   assert.doesNotMatch(text, /at\d+:|while \(true\)/);
-  assert.match(text, /while \(i < xs\.length && !\(xs\[i\] > over\)\)/);
+  assert.match(text, /while \(i < xs\.length && xs\[i\] <= over\)/);
   for (const { sum, first } of [checked, fast]) {
     assert.deepEqual(
       [sum([1, 2, 9, 3], true), sum([1, 2, 9, 3], false)],

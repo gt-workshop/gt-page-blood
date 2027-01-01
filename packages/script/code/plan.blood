@@ -20,6 +20,8 @@ pub struct Plan {
     pub evals: Map<u64, u32> = Map.new()
     /// What later programs see of its top
     pub shared: Shared
+    /// How many variables functions take along, each counted by itself, and how many every `eval` sees
+    pub taken: u64 = 0
     /// The current scope and function
     scope: u32 = 0
     function: u32 = 0
@@ -144,6 +146,10 @@ priv struct Use {
 @derive(Copy, Eq)
 priv enum Does { Read, Write, Declare }
 
+/// A program in which functions take along more than this would only be read after the time of any rule. A few lines can
+/// write one: thousands of functions with an `eval` in a scope with thousands of variables.
+priv const MOST_TAKEN: u64 = 1_000_000
+
 /// Stands for no node, and for a place after any text.
 priv const NO_NODE: u64 = 0xffff_ffff_ffff
 /// From when on functions that are declared have a value: right after the start, when they are all made.
@@ -177,6 +183,8 @@ pub fn plan(
     see_everything(mut p)
     p
 }
+/// Whether the plan was given up, so that it can't be used.
+fn Plan.is_too_large(p: Plan) -> bool { p.taken > MOST_TAKEN }
 /// Takes a variable around the code of an `eval`, unless one further inside has the same name.
 priv fn take_outer(mut p: Plan, v: Visible) -> () {
     if p.scopes[0].names.find(v.key) != NONE { return }
@@ -313,9 +321,11 @@ priv fn resolve(mut p: Plan, use: Use, found: u32) -> () {
     let function = p.scopes[use.scope.to_u64()].function
     let owner = p.variables[v].function
     if use.node != NO_NODE { p.meaning[use.node] = found + 1 }
+    if use.does == .Write { p.variables[v].is_changed = true }
+    // The rest is known when the function takes it along already.
+    if function != owner && p.functions[function.to_u64()].captures.find(found) != NONE { return }
     // `var arguments` and `function arguments() {}` change what the function has already.
-    let is_second = use.does == .Declare && p.variables[v].binding == .Arguments
-    if use.does == .Write || is_second { p.variables[v].is_changed = true }
+    if use.does == .Declare && p.variables[v].binding == .Arguments { p.variables[v].is_changed = true }
     // A function inside uses it where that function is made.
     let at = if function == owner { use.at } else { p.functions[part_of(p, owner, function)].at }
     if use.does != .Declare && at < p.variables[v].from {
@@ -351,14 +361,17 @@ priv fn share(mut p: Plan, variable: u32, function: u32) -> () {
     let owner = p.variables[variable.to_u64()].function
     let at = function
     while at != owner {
-        if p.functions[at.to_u64()].captures.find(variable) != NONE { return }
+        if p.functions[at.to_u64()].captures.find(variable) != NONE || p.is_too_large() { return }
         p.functions[at.to_u64()].captures.add(variable)
+        p.taken += 1
         at = p.functions[at.to_u64()].parent
     }
 }
 /// Lets every `eval` see all variables around it, and change them.
 priv fn see_everything(mut p: Plan) -> () {
-    for place in [scope for (_, scope) in p.evals.entries()] {
+    let places: std.Set<u32> = std.Set.new()
+    for (_, scope) in p.evals.entries() { let _ = places.insert(scope) }
+    for place in places.items() {
         let function = p.scopes[place.to_u64()].function
         let scope = place
         loop {
@@ -370,8 +383,10 @@ priv fn see_everything(mut p: Plan) -> () {
                 if p.variables[v.to_u64()].function != function { share(mut p, v, function) }
                 if !is_fixed(p, v) { p.variables[v.to_u64()].is_shared = true }
             }
+            p.taken += p.scopes[scope.to_u64()].variables.len()
             if scope == 0 { break }
             scope = p.scopes[scope.to_u64()].parent
         }
+        if p.is_too_large() { return }
     }
 }

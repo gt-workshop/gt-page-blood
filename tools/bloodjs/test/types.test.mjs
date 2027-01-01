@@ -71,7 +71,7 @@ test('options are set one by one, and lists in them are only read', () => {
 test('functions say what they take, give and throw', () => {
   says('find(text: string, options: Options, signal?: AbortSignal): Finding;');
   says(
-    'pairs(m: $.BloodMap<string, number>, xs: readonly number[]): [string, boolean][];'
+    'pairs(m: Map<string, number>, xs: readonly number[]): [string, boolean][];'
   );
   // Only a list can be one that is only read, and not a function that gives one.
   says('wordsIn(text: string, all: (a: string) => Range[]): number;');

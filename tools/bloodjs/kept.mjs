@@ -4,7 +4,7 @@
 // what somebody else is building waits for that.
 //
 //   node tools/bloodjs/kept.mjs COMPILER build page.web.main --emit js --fast -o DIR
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   constants,
@@ -37,8 +37,8 @@ const STUCK_MS = 20 * 60 * 1000;
 const OUT = '\0';
 
 /**
- * Builds in the workspace `cwd`, as `compiler` with `args` would. Gives what the compiler says, or fails as it does after
- * it has said what is wrong.
+ * Builds in the workspace `cwd`, as `compiler` with `args` would. Gives what the compiler says, or fails as it does, with
+ * all that it has said.
  */
 export function build(compiler, args, { cwd = process.cwd() } = {}) {
   const at = args.indexOf('-o') + 1;
@@ -132,14 +132,39 @@ export function isAlive(pid) {
 
 /** Ours is in a folder that is named after its sources, with the library of Blood that it was built with. */
 const isOurs = (compiler) => compiler.includes('/');
-const run = (compiler, args, cwd) =>
-  execFileSync(compiler, args, {
+/**
+ * Where ours finds the library and keeps what it has checked. The store of Blood holds 10 GB for the whole computer, and large
+ * native builds soon push the checks of ours out of it, after which a build takes a minute instead of a second. The packages
+ * stay where Blood has fetched them to.
+ */
+function places(compiler) {
+  const env = process.env;
+  const caches = env.XDG_CACHE_HOME || join(homedir(), '.cache');
+  return {
+    BLOOD_STD_STORE: join(dirname(compiler), 'std'),
+    ...(!env.BLOOD_CACHE_DIR && {
+      BLOOD_CACHE_DIR: join(homedir(), '.cache/gt-page/checked'),
+      BLOOD_PKG_CACHE: env.BLOOD_PKG_CACHE || join(caches, 'blood/v1/pkgs'),
+    }),
+  };
+}
+function run(compiler, args, cwd) {
+  const { error, status, signal, stdout, stderr } = spawnSync(compiler, args, {
     ...{ cwd, encoding: 'utf8', maxBuffer: 1 << 28 },
     env: isOurs(compiler)
-      ? { ...process.env, BLOOD_STD_STORE: join(dirname(compiler), 'std') }
+      ? { ...process.env, ...places(compiler) }
       : process.env,
-    stdio: ['ignore', 'pipe', 'inherit'],
+    stdio: ['ignore', 'pipe', 'pipe'],
   });
+  if (error) throw error;
+  if (status !== 0) {
+    const what = `${args.join(' ')} ended with ${signal ?? status}`;
+    const said = { status, stdout, stderr };
+    throw Object.assign(new Error(`${what}\n${stdout}${stderr}`), said);
+  }
+  process.stderr.write(stderr);
+  return stdout;
+}
 
 /** Lets go of what nobody asks for any more. */
 function forget() {
@@ -233,7 +258,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     process.stdout.write(build(compiler, args));
   } catch (problem) {
     if (typeof problem.status !== 'number') throw problem;
-    process.stdout.write(problem.stdout ?? '');
-    process.exit(problem.status);
+    process.stdout.write(problem.stdout);
+    process.stderr.write(problem.stderr);
+    process.exitCode = problem.status;
   }
 }
