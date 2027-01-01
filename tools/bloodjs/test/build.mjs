@@ -39,6 +39,8 @@ export async function build(source, uses = []) {
     cpSync(join(packages, folder(dep)), join(cwd, folder(dep)), {
       recursive: true,
     });
+  // Blood's own packages, such as `crypto`, have to be locked.
+  cpSync(join(packages, '../package.lock'), join(cwd, 'package.lock'));
   const members = ['demo', ...deps].map((name) => `"${folder(name)}"`);
   writeFileSync(
     join(cwd, 'workspace.blood'),
