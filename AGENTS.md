@@ -33,7 +33,7 @@ Random tests try the same input each time, so a red one is about your change. [T
 
 While you work on one package, `pnpm alone json` does all of that for this package by itself. `pnpm lint:fix packages/json` puts right what the linter and the formatter can.
 
-The same parts run [in GitHub's workflows](.github/workflows/check.yml), side by side in about ten minutes. For a branch that has been pushed, `gh workflow run check.yml --ref BRANCH` starts them. `pnpm compare:app` and `pnpm bench:app` are separate, because they need a built original.
+The same parts run [in GitHub's workflows](.github/workflows/check.yml), side by side in about ten minutes. For a branch that has been pushed, `gh workflow run check.yml --ref BRANCH` starts them. `pnpm compare:app` and `pnpm bench:app` are separate, because they need a built original. GitHub builds that too and plays all scenes in a few minutes: `gh workflow run compare.yml --ref BRANCH` in a browser, and `compare-native.yml` in the app's own window.
 
 ## Blood
 
