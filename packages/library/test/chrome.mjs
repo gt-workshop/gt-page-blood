@@ -4,11 +4,12 @@ import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { after } from 'node:test';
+import { CHROME, playwright } from '../../../tools/bloodjs/test/chrome.mts';
 import { root } from './program.mjs';
 
-const require = createRequire(join(root, 'apps/desktop/package.json'));
-export const { chromium } = require('playwright-core');
-const esbuild = require('esbuild');
+const esbuild = createRequire(join(root, 'apps/desktop/package.json'))(
+  'esbuild'
+);
 
 const types = { js: 'text/javascript', svg: 'image/svg+xml' };
 
@@ -65,7 +66,7 @@ export async function visit(context, address) {
 /** A browser with such a site. It opens the page for a person who was never here, or in another tab of the same person. */
 export async function chrome(original, ours, more) {
   const address = `${await site(original, ours, more)}/`;
-  const browser = await chromium.launch({ channel: 'chrome' });
+  const browser = await playwright.chromium.launch({ executablePath: CHROME });
   after(() => browser.close());
   const tab = (context) => visit(context, address);
   return {
