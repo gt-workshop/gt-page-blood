@@ -132,6 +132,15 @@ const WITH_GAPS = node(
   'doc',
   LONG.content.flatMap((block) => [block, node('paragraph')])
 );
+/** The same with an empty table, and a text after it that starts with a space. */
+const WITH_TABLE = node('doc', [
+  ...LONG.content,
+  node('google_table', [
+    node('google_row', [node('google_cell', [node('paragraph')])]),
+  ]),
+  text('paragraph', ' after'),
+  ...LONG.content,
+]);
 /** What somebody writes at once or in several steps. */
 const WAYS = {
   insert: [(page) => page.keyboard.insertText('two words')],
@@ -175,6 +184,23 @@ async function writeFarAway(browser, both) {
         await both.do(...deed, 500);
       for (const write of WAYS[way]) await both.do(way, write, 300);
     }
+}
+/**
+ * Takes back the only letter of a table. Chrome tidies the texts of all blocks up to there then, and takes out those of
+ * blocks that it hasn't laid out.
+ */
+async function emptyTable(browser, both) {
+  const ways = [
+    [(page) => page.keyboard.type('x'), (page) => page.keyboard.press('Backspace')],
+  ];
+  if (OTHERS[browser.name]?.includes('compose'))
+    ways.push([(page) => writeOn(page, '水'), (page) => writeOn(page, '')]);
+  for (const [write, takeBack] of ways) {
+    await both.show({ json: WITH_TABLE, long: true });
+    await both.do('a click into the table', (page) => page.click('td'), 500);
+    await both.do('a letter', write, 300);
+    await both.do('taking it back', takeBack, 300);
+  }
 }
 /**
  * Holds a letter right after scrolling. Until something else happens, no block above it may be left out: on a Mac, somebody
@@ -280,6 +306,8 @@ describe('a person at random', () => {
       compare(name, 1, typeAmongMarks));
     test(`${name}, writing where it's far away`, () =>
       compare(name, 1, writeFarAway));
+    test(`${name}, taking back the only letter of a table`, () =>
+      compare(name, 1, emptyTable));
     if (name === 'chrome')
       test(`${name}, holding a letter`, () =>
         compare(name, 1, holdAfterScrolling));
