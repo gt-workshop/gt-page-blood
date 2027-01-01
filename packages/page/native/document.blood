@@ -14,11 +14,12 @@ struct Paper {
 /// What the window asks about the place of the document.
 fn Paper.answer(
     mut p: Paper, move ask: view.native.Ask<page.Job>, mut desk: view.native.Desk<page.State, page.Msg, page.Job>, mut screen: view.native.Screen
-) -> view.native.Answer<page.Job> needs { lines.Measure, std.sys.Clock, std.sys.Fs } {
+) -> view.native.Answer<page.Job> needs { host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Fs } {
     match move ask {
         .Awake => desk.state.now = texts.now().to_u64()
         .Changed => p.follow(desk.state, mut screen)
-        .Drawing => if p.view is .Some(v) { page.editor.measure(mut desk.state) { pos => v.usual_size(screen, pos) } }
+        // The view doesn't know how large its text is before it was laid out.
+        .Drawing => if !p.is_new && p.view is .Some(v) { page.editor.measure(mut desk.state) { pos => v.usual_size(screen, pos) } }
         .Height { place, width } => return .Height(p.fit(desk.state, mut screen, place, width))
         .Paint(place) => {
             p.paint(desk.state, mut screen, place)
@@ -27,6 +28,7 @@ fn Paper.answer(
                 screen.wake(0.0)
             }
         }
+        .Find { place, from, to } => if p.view is .Some(v) && v.find(place, from, to) is .Some(at) { return .Found(at) }
         .Hear { input, .. } => return if p.hear(mut desk, mut screen, move input) { .Taken } else { .Done }
         .Work(.Document(own)) => p.work(mut desk, mut screen, move own)
         .Work(job) => return .Back(move job)
@@ -90,11 +92,15 @@ priv fn Paper.paint(
 /// Does what somebody wants, and says whether there is nothing else to do.
 priv fn Paper.hear(
     mut p: Paper, mut desk: view.native.Desk<page.State, page.Msg, page.Job>, mut screen: view.native.Screen, move input: view.native.Input
-) -> bool needs { lines.Measure, std.sys.Fs } {
+) -> bool needs { host.Clipboard, lines.Measure, std.sys.Fs } {
     let now = screen.now
     match move input {
         .Key(k) => p.press(mut desk, mut screen, k)
         .Typed(text) => p.write(mut desk, mut screen, text)
+        .Edit(action) => {
+            edit(mut desk, action)
+            true
+        }
         .Down(at) => {
             let _ = p.use_view(mut desk, mut screen) { mut v, mut pool, mut screen =>
                 if at.button == 2 || at.held.ctrl { v.push_menu(mut pool, mut screen, pointer_of(at, now)) }
@@ -204,7 +210,7 @@ priv fn Paper.use_view(
 /// Does what only the view of the document can do.
 priv fn Paper.work(
     mut p: Paper, mut desk: view.native.Desk<page.State, page.Msg, page.Job>, mut screen: view.native.Screen, move ask: page.editor.Ask
-) needs { lines.Measure } {
+) needs { host.Clipboard, lines.Measure } {
     match move ask {
         .Focus | .Invite => screen.focus_on(page.editor.DOCUMENT, false)
         .Resize(change) => {
@@ -212,6 +218,8 @@ priv fn Paper.work(
             let found = page.editor.resize(mut desk.state, change) { pos => v.usual_size(screen, pos) }
             if move found is .Some(msg) { desk.send(move msg) }
         }
-        .ReadPicture(_) | .Reveal(_) | .ShowPassage { .. } | .ShowComment(_) | .Unselect | .Mdx(_) | .Clipboard(_) => ()
+        .Clipboard(own) => use_clipboard(mut desk, move own)
+        .Mdx(own) => do_for_components(mut desk, own)
+        .ReadPicture(_) | .Reveal(_) | .ShowPassage { .. } | .ShowComment(_) | .Unselect => ()
     }
 }

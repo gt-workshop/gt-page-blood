@@ -17,7 +17,8 @@ import {
   randomNode,
   randomPosition,
 } from './random.mjs';
-import { Editors, randomEdit, randomSelection } from './state.mjs';
+import { randomSelection } from './selections.mjs';
+import { Editors, randomEdit } from './state.mjs';
 import { crashes, readStep, writeStep } from './transform.mjs';
 
 const { nodes } = schema;

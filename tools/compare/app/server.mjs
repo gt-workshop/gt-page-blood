@@ -60,15 +60,16 @@ export async function serveApp() {
   return { ...opened, computer: (around) => new Host({ program, ...around }) };
 }
 
-/**
- * The new version as it is in this repository now, which apps/web/app shows in a browser, and the pages that the app
- * serves for a sign-in.
- */
-export async function serveOurs() {
+/** The new version as it is in this repository now: its app for a browser, and the pages that it serves for a sign-in. */
+export const buildOurs = () =>
   execFileSync(process.execPath, [join(web, 'build.ts'), 'app', 'signin'], {
     env: { ...process.env, ...google },
     stdio: 'inherit',
   });
+
+/** That version, which apps/web/app shows in a browser. If it `isBuilt`, it's taken as it is there. */
+export async function serveOurs(isBuilt) {
+  if (!isBuilt) buildOurs();
   const built = new Built(join(dist, 'app'));
   const opened = await open(serve(() => built));
   return { ...opened, computer: (around) => new Ours(around) };

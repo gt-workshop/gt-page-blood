@@ -3,12 +3,12 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { APP, folderFor, resourcesIn, start } from './door.ts';
+import { APP, homeFor, resourcesIn, start } from './door.ts';
 
 type Line = { depth: number; label: string; isAllowed: boolean };
 
 test('the app starts, has its menus and ends', async (t) => {
-  const folder = folderFor(t);
+  const folder = homeFor(t);
   const app = start(t, folder);
   const about = join(resourcesIn(APP), 'about.json');
   const { version } = JSON.parse(readFileSync(about, 'utf8'));
@@ -36,7 +36,7 @@ test('the app starts, has its menus and ends', async (t) => {
 });
 
 test('a second start leaves the work to the first', async (t) => {
-  const folder = folderFor(t);
+  const folder = homeFor(t);
   const first = start(t, folder);
   await first.tell('version');
   assert.equal(await start(t, folder).ended, 0);
@@ -47,7 +47,7 @@ test('a second start leaves the work to the first', async (t) => {
 });
 
 test('an app that was killed doesn’t stand in the way of the next', async (t) => {
-  const folder = folderFor(t);
+  const folder = homeFor(t);
   const first = start(t, folder);
   await first.tell('version');
   first.program.kill('SIGKILL');
