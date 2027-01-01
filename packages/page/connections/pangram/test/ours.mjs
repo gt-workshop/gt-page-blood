@@ -70,6 +70,10 @@ fn shown(mut v: view.View<page.Msg>, s: page.State) {
     page.connections.setups(mut v, s)
     page.connections.dialogs(mut v, s)
 }
+/// The grade in the bar, and its popup with all that was found.
+pub fn grade_html(s: page.State) -> str { view.draw<page.Msg>({ mut v => page.editor.writing.bar(mut v, s) }).to_html() }
+/// Opens the list of Pangram's passages there, or closes it.
+pub fn expand() -> page.Msg { .Editor(.Writing(.Expand(page.editor.writing.PANGRAM))) }
 pub fn marks(s: page.State) -> Vec<Mark> {
     if s.editor.open is .Some(o) { marks_in(s.editor.writing.checks, o.pool, o.now.doc) } else { [] }
 }
@@ -183,6 +187,8 @@ export class OurComputer extends Ours {
   }
   edit = ({ steps }) => this.tell(fast.edit(this.state, JSON.stringify(steps)));
 
-  html = () => plain(fast.html(this.state));
+  expand = () => this.tell(fast.expand());
+
+  html = () => plain(fast.html(this.state) + fast.gradeHtml(this.state));
   marks = () => fast.marks(this.state);
 }

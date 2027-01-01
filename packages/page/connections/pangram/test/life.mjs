@@ -68,6 +68,7 @@ export class Life {
       };
     const more = ['wait', 'type', 'open'];
     if (theirs.canReload) more.push('reload');
+    if (theirs.list) more.push('expand', 'expand');
     if (canDismiss)
       more.push(...often(this.#html.includes(PASSAGE) ? 5 : 1, DISMISS));
     if (controls.includes(CANCEL)) {
@@ -135,6 +136,8 @@ export class Life {
       );
       this.#both((computer) => void computer.visit(visit));
     },
+    /** Opens the list of what Pangram has found, or closes it. */
+    expand: () => this.#both((computer) => computer.expand()),
     lock: () =>
       Object.assign(this.keychain, {
         noReading: maybe(4),

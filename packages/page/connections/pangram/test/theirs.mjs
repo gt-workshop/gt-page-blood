@@ -13,6 +13,7 @@ import { Screen, element } from '../../../test/react.mjs';
 const page = await original(
   `
 import { useEffect, useSyncExternalStore } from 'react';
+import { Writing } from '../editor/Writing';
 import { WritingNotes } from '../editor/WritingNotes';
 import { createGradingPlugin, pendingPassages, updateExternalCheck } from '../grading';
 import { pangram as texts } from '../library/messages.en-US';
@@ -33,6 +34,11 @@ export function Workspace({ paper }) {
     {graded && <Notes view={view} {...graded} check={own} progress={progress} />}
     <ConnectionSetups pangram={controls} />
   </>;
+}
+/** The grade in the bar, and its popup with all that was found. */
+export function Grade({ paper, settings }) {
+  const { key, view, graded } = useSyncExternalStore(paper.listen, paper.read);
+  return view ? <Writing key={key} report={graded?.report} settings={settings} onSettings={() => {}} select={() => {}} /> : null;
 }
 function Notes({ view, report, doc, check, progress }) {
   const now = view.state.doc;
@@ -126,9 +132,13 @@ export class TheirComputer extends TheirMain {
     this.isSigningIn = this.#isUnaware = false;
     this.#asks = new Set();
     this.screen?.close();
+    this.grade?.close();
     this.paper?.close();
     const paper = (this.paper = new Paper());
     this.screen = new Screen(() => element(page.Workspace, { paper }));
+    this.grade = new Screen(() =>
+      element(page.Grade, { paper, settings: SETTINGS })
+    );
     this.screen.html();
   }
   /** Whether its window can be loaded again without losing what it does with the account. */
@@ -174,11 +184,21 @@ export class TheirComputer extends TheirMain {
   }
   press = (name) =>
     name === 'Escape' ? this.screen.dismiss() : this.screen.press(name);
+  /** What opens the list of Pangram's passages in the popup of the grade, if there are any. */
+  get list() {
+    const names = this.grade.controls();
+    return names.find((name) => name.startsWith('Likely AI-generated'));
+  }
+  expand = () => this.grade.press(this.list);
   open = (document) => this.paper.open(document);
   edit = (tr) => this.paper.read().view.dispatch(tr);
 
   /** It cuts a long quote anywhere, even in the middle of a character. Ours never does. */
-  html = () => plain(this.screen.html()).replace(/[\ud800-\udbff](?=”)/g, '');
+  html = () =>
+    plain(this.screen.html() + this.grade.html()).replace(
+      /[\ud800-\udbff](?=”)/g,
+      ''
+    );
   /** What is marked in the document. */
   marks() {
     const { view } = this.paper.read();
