@@ -3,6 +3,7 @@
 //   pnpm measure:app                  everything, which takes some minutes
 //   pnpm measure:app typing opening   the parts whose name has one of these words
 //   pnpm measure:app --list           only says which parts there are
+//   pnpm measure:app --on phone       as on a phone: a slow processor and a slow line
 //
 // See README.md for the other options and for what the numbers mean.
 import {
@@ -23,9 +24,10 @@ import {
 } from 'node:os';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
-import { get } from './get.mjs';
+import { DEVICES } from './devices.mjs';
+import { isThere } from './get.mjs';
 import { makeCertificate, openFront } from './speed/front.mjs';
-import { PARTS } from './speed/parts.mjs';
+import { MOBILE, PARTS, PARTS_ON_A_DEVICE } from './speed/parts.mjs';
 
 const { chromium } = createRequire(
   new URL('../../apps/web/package.json', import.meta.url)
@@ -44,33 +46,45 @@ const { values: options, positionals: words } = parseArgs({
     runs: { type: 'string', default: '3' },
     save: { type: 'boolean' },
     list: { type: 'boolean' },
+    on: { type: 'string' },
+    slower: { type: 'string', default: String(MOBILE.slower) },
   },
 });
 const runs = Number(options.runs);
+if (options.on && (!DEVICES[options.on] || options.save)) {
+  console.error(
+    options.save
+      ? 'Only numbers of a computer are kept in original.json.'
+      : `There are only ${Object.keys(DEVICES).join(', ')}, and no ${options.on}.`
+  );
+  process.exit(1);
+}
+const device = options.on && {
+  ...DEVICES[options.on],
+  ...MOBILE,
+  slower: Number(options.slower),
+};
+const all = device ? PARTS_ON_A_DEVICE : PARTS;
 const plain = (text) => text.toLowerCase().replaceAll('-', ' ');
-const parts = PARTS.filter(
+const parts = all.filter(
   ({ name }) =>
     !words.length || words.some((word) => plain(name).includes(plain(word)))
 );
 if (options.list || !parts.length) {
   if (!parts.length) console.log('Nothing that is measured is called so.');
-  console.log(PARTS.map(({ name }) => name).join('\n'));
+  console.log(all.map(({ name }) => name).join('\n'));
   process.exit(options.list ? 0 : 1);
 }
 
-const answers = (url) =>
-  get(url).then(
-    ({ ok }) => ok,
-    () => false
-  );
-const saved = existsSync(SAVED) && JSON.parse(readFileSync(SAVED, 'utf8'));
+const saved =
+  !device && existsSync(SAVED) && JSON.parse(readFileSync(SAVED, 'utf8'));
 const certificate = makeCertificate();
 const sides = [];
 for (const [name, url] of [
   ['original', options.original],
   ['new', options.same ? options.original : options.new],
 ])
-  if (await answers(url))
+  if (await isThere(url))
     sides.push({
       name,
       front: await openFront(url, certificate),
@@ -113,7 +127,7 @@ async function take(part, { front, numbers }) {
   );
   try {
     const found = await Promise.race([
-      part.measure({ browser, front, openProfile }),
+      part.measure({ browser, front, openProfile, device }),
       late.promise,
     ]);
     for (const [name, value] of Object.entries(found))
@@ -175,6 +189,10 @@ function show(part) {
   }
 }
 
+if (device)
+  console.log(
+    `As on a ${options.on} of ${device.size.join(' × ')}: the processor takes ${device.slower} times as long, and visits come through a line with ${device.line.speed} megabits per second and ${device.line.delay} ms there and back.`
+  );
 // The fronts pack each file once, at the first visit, and that one doesn't count.
 for (const { front } of sides)
   await take(PARTS[0], { front, numbers: new Map() });

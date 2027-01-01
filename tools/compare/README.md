@@ -23,6 +23,7 @@ The original has to answer at http://localhost:9464 (`pnpm original:build:web &&
 | `--unchecked`                 | Turns all writing checks off, as long as those aren't written yet        |
 | `--fresh`                     | Plays everything in the original again, also what was kept               |
 | `--random 50`                 | Plays that many scenes that chance makes up, see below                   |
+| `--on phone`                  | Plays with a finger on a phone or a tablet, see below                    |
 
 For each moment that differs you get a few lines, the paths of both pictures and a picture of the difference, in which every pixel that isn't the same is red. If a scene can't go on, because a button isn't there for example, you get a picture of that moment. The command fails if anything differs that isn't meant to.
 
@@ -36,11 +37,12 @@ The original doesn't change, so what it shows is kept in `~/.cache/gt-page/compa
 git push origin HEAD
 gh workflow run compare.yml --ref BRANCH                              # all scenes
 gh workflow run compare.yml --ref BRANCH -f scenes="toolbar top-bar"  # those that have one of these words
+gh workflow run compare.yml --ref BRANCH -f device="small phone"      # all of them with a finger, see below
 gh workflow run compare.yml --ref BRANCH -f measure=9                 # only measures how fast both versions are
 gh run list --workflow compare.yml                                    # the numbers of the runs
 ```
 
-Ten machines play a tenth of the scenes each, and with all scenes also some that chance makes up. That takes about six minutes instead of an hour, and nothing of your computer. So play here what you work on, and everything there. It also runs every night for `main`. All of us share twenty machines, so a run may have to wait for its turn.
+Ten machines play a tenth of the scenes each, and with all scenes also some that chance makes up, a few of them with a finger. That takes about six minutes instead of an hour, and nothing of your computer. So play here what you work on, and everything there. It also runs every night for `main`, and then all scenes play with a finger as well, each night on another device. All of us share twenty machines, so a run may have to wait for its turn.
 
 The page of the run has a table of all that differs, and a link to the same with its pictures, which your browser shows right away. The run fails if anything differs that isn't meant to. `gh run watch RUN` waits for it, `gh run view RUN --log-failed` shows the table in a terminal, and `gh run download RUN --pattern 'results-*'` gets the pictures as files.
 
@@ -70,13 +72,33 @@ random › 4711 › press Enter
 
 Chance finds some things again and again that nobody has to mend, such as a text that jumps in the original. They stand in [known.mjs](known.mjs), with the reason, and count as “on purpose”.
 
+## With a finger, on phones and tablets
+
+```sh
+pnpm compare:app toolbar --on phone               # scenes that a person plays with a finger there
+pnpm compare:app --on "small phone" --on tablet   # all that make sense on a device, on two of them
+pnpm compare:app --random 20 --on "wide tablet"   # what chance does there
+```
+
+[devices.mjs](devices.mjs) has the devices: an iPhone, a small phone with Android, and an iPad upright and on its side. Each scene that isn't about a computer or a window of some size plays there as it is. [finger.mjs](finger.mjs) does with a finger what the scene does with a mouse:
+
+- A click is a tap, and the second button a long press. Nothing is hovered over. A selection begins with a long press on a word, and the handles at its ends do the rest. The wheel is a swipe, and `resize` turns the device.
+- If something is in the library, among the notes or in the document's menu and that's closed, the person opens it first, and closes it to get at what is behind it.
+- As long as somebody can write, a keyboard lies over the lower part of the page ([page/keyboard.mjs](page/keyboard.mjs)). The one of Android composes each word until it ends, and its keys don't say which ones they are ([android.mjs](android.mjs)).
+- The browser shows for a moment what has been touched, so a picture waits for the end of that. `pointed` in a capture is what the finger touched last, which can look as if a mouse were over it.
+
+Chance also swipes, pinches, marks text with the handles, writes on both keyboards and turns the device ([random-finger.mjs](random-finger.mjs)). What a device can't do, such as opening a menu with the second button, ends a scene in both versions at the same step. Such scenes count as the same, and `--full` lists them.
+
+[known.mjs](known.mjs) has the reasons for what differs on a device and stays. A phone without a tool around it has more that nobody can play here: real suggestions above the keyboard, dictation, the handles themselves, and an address bar that comes and goes.
+
 ## In the engines of Safari and Firefox
 
 All scenes play in Chrome, because only there a tool can stop the clock. In the other two engines, somebody does things by chance in both versions side by side, while time goes by as it does for people:
 
 ```sh
-pnpm compare:engines                      # a minute in each
+pnpm compare:engines                      # a minute in each, and with a finger on an iPhone and an iPad
 pnpm compare:engines firefox --minutes 5  # five minutes in one
+pnpm compare:engines iphone ipad          # only with a finger, in Safari's engine
 pnpm compare:engines webkit 4711          # that walk again
 ```
 
@@ -84,7 +106,9 @@ Each walk has a library that chance makes up, and twenty things that somebody do
 
 What is known to differ in one of these engines has its reason in [engines/known.mjs](engines/known.mjs). A walk ends there, and doesn't count.
 
-Every night, two of GitHub's machines walk for five minutes each, always somewhere else, and the report has what they found. `gh workflow run compare.yml --ref BRANCH -f engines=5` does only that for a branch.
+On an iPhone and an iPad, where every browser has Safari's engine, people tap, write, mark text, scroll and turn the device. [engines/devices.mjs](engines/devices.mjs) has what such a device tells a page, and what somebody does there.
+
+Every night, two of GitHub's machines walk for five minutes at each of these places, always somewhere else, and the report has what they found. `gh workflow run compare.yml --ref BRANCH -f engines=5` does only that for a branch.
 
 Those machines run Linux, which moves the edges of letters onto pixels. How far depends on what else a font has, and the new version first loads only parts of its fonts. So [engines/fonts.mjs](engines/fonts.mjs) brings it the whole ones there.
 
@@ -193,6 +217,7 @@ Each run keeps what it found in `results.json`, and [native/together.mjs](native
 pnpm measure:app                                  # everything, about two minutes for each run
 pnpm measure:app typing                           # the parts whose name has that word
 pnpm measure:app --new http://localhost:9471      # a build of your own
+pnpm measure:app --on phone                       # as on a phone
 pnpm measure:app --list                           # which parts there are
 ```
 
@@ -204,6 +229,8 @@ Measures both versions in the same browser, one after the other, and says what e
 - **A visit** ends when the first letter that somebody types is there. A later one is the third with the same profile, so that the browser has kept what it compiled, and has a tab of its own. **A key** ends with the frame that shows its letter.
 - **The servers make no difference.** A small one in between serves both the way the website's host does: HTTP/2, brotli, and files that the browser keeps. Bytes are what then goes through the line.
 - **Memory** is what only the process of the page has, after it has been cleaned up.
+
+`--on phone` measures visits and typing as on a phone: the page's own work takes four times as long as on your computer, or as often as `--slower 6` says, and visits come through the line of a busy mobile network. These are the numbers with which Google's Lighthouse stands for a phone. Work in the background, such as the writing checks, isn't slowed down. `gh workflow run compare.yml --ref BRANCH -f measure=9 -f device=phone` measures it on one of GitHub's machines.
 
 `--save` keeps what the original needed in [original.json](original.json). Those numbers stand in for it when it isn't running. They belong to the machine on which they were taken, which the file names.
 

@@ -5,6 +5,7 @@ const uuid = new RegExp(noise.uuids, 'g');
 const hashes = new RegExp(noise.hashes, 'g');
 const secrets = new RegExp(noise.secrets, 'g');
 const noAttributes = new RegExp(noise.noAttributes, 'g');
+const copiedIds = new RegExp(noise.copiedIds, 'g');
 const silent = noise.messages.map((text) => new RegExp(text));
 const repeated = noise.repeated.map((text) => new RegExp(text));
 /** Without the lines that have been there before, if that says nothing. */
@@ -72,7 +73,7 @@ export async function capture({
     frames,
     accessibility: tree(nodes, leftOut, last),
     focus: [seen.focus],
-    // What a finger has touched looks as if a mouse were over it, until the next touch.
+    // What a finger has touched looks as if a mouse were over it, until the next touch. That explains a picture.
     pointed: hasFinger ? [seen.pointed] : [],
     selection: seen.selection,
     title: [seen.title],
@@ -83,7 +84,7 @@ export async function capture({
       .filter((text) => !silent.some((p) => p.test(text)))
       .toSorted((a, b) => (kind(a) < kind(b) ? -1 : kind(a) > kind(b) ? 1 : 0)),
     clipboard: copies.flatMap(([type, text]) =>
-      block(type, text.replace(noAttributes, 'null'))
+      block(type, type === 'text/html' ? cleaned(text) : text)
     ),
     files: files.flatMap(([file, text]) => block(file, text)),
   };
@@ -129,6 +130,10 @@ function inOrder(asked) {
   }
   return ordered.flat();
 }
+
+/** Copied HTML, without what means nothing in it. */
+const cleaned = (html) =>
+  html.replace(noAttributes, 'null').replace(copiedIds, '');
 
 /** Messages come in on several ways, so only the order of those of one kind is certain. */
 const kind = (message) => message.split(':', 1)[0];

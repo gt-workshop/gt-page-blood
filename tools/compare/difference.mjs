@@ -137,6 +137,8 @@ export function compare(original, other) {
     const one = original.parts[name];
     const two = other.parts[name];
     if (isLeftOut(one) || isLeftOut(two)) continue;
+    // Nobody sees what a finger points at unless it looks different.
+    if (name === 'pointed' && !picture) continue;
     const found = describe(...(PAIRED[name]?.(one, two) ?? [one, two]));
     if (!found.length) continue;
     parts.push(name);
