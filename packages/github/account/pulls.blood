@@ -1,0 +1,107 @@
+/// Pull requests: reading an open one, and making one from a writing branch.
+namespace github
+
+/// An open pull request.
+@derive(Eq, Show)
+pub struct OpenPull {
+    /// The repository with its changes, which can be a fork.
+    pub repo: str
+    /// The branch there.
+    pub branch: str
+    pub title: str
+    /// The Markdown files that it changes and doesn't remove.
+    pub files: Vec<str>
+}
+
+/// The most files that GitHub lists for a pull request.
+priv const PULL_FILES: u64 = 3000
+
+/// Reads the pull request with this number.
+pub fn open_pull(repo: str, number: u32) -> OpenPull needs { host.Net, host.Secrets, Session } fails { Failure } {
+    let me = account()?
+    if !is_repo(repo) || number == 0 { fail .Invalid }
+    let address = "/repos/$repo/pulls/$number"
+    let info = record(me.get(address)?)?
+    let head = info.get("head") ?? fail .Missing
+    if text_at(info, "state") != "open" { fail .Missing }
+    let head = record(head)?
+    let fork = record(head.get("repo") ?? fail .Missing)?
+    let out = OpenPull { repo: text_at(fork, "full_name"), branch: text_at(head, "ref"), title: text_at(info, "title"), files: [] }
+    if !is_repo(out.repo) || !is_branch(out.branch) || !has_text(info, "title") { fail .Unavailable }
+    // A part of the files must not look like all of them.
+    let count = number_at(info, "changed_files")
+    if count > PULL_FILES.to_f64() { fail .Large }
+    let seen: Set<str> = Set.new()
+    for page in 1..=PULL_FILES / PAGE {
+        let found = records(me.get("$address/files?per_page=$PAGE&page=$page")?)?
+        for v in found {
+            let path = text_at(v, "filename")
+            if text_at(v, "status") != "removed" && is_path(path) && is_markdown(path) { let _ = seen.insert(path) }
+        }
+        if found.len() < PAGE || count == (page * PAGE).to_f64() { break }
+    }
+    OpenPull { files: seen.items(), ..out }
+}
+
+/// A pull request to make.
+@derive(Eq, Show)
+pub struct NewPull {
+    /// Whose branch it is.
+    pub login: str
+    pub repo: str
+    /// The writing branch with the changes.
+    pub branch: str
+    /// The repository's usual branch, where they should go.
+    pub base: str
+    pub title: str
+    pub body: str
+    /// Whether it says that it isn't ready yet.
+    pub draft: bool
+}
+/// A pull request that exists.
+@derive(Eq, Show)
+pub struct Pull { pub number: u32, pub title: str, pub url: str }
+
+/// Opens a pull request, unless there is one for the branch already. It is never asked for twice, even if no answer comes:
+/// then the list of open ones says whether it was made.
+pub fn create_pull(p: NewPull) -> Pull needs { host.Net, host.Secrets, Session } fails { Failure } {
+    let me = account()?
+    if !is_repo(p.repo) || !is_branch(p.branch) { fail .Invalid }
+    if p.login != me.login || !is_writing_branch(p.login, p.branch) || !is_branch(p.base) || p.branch == p.base { fail .Invalid }
+    if !is_title(p.title) || !is_text(p.body) || is_longer(p.body, BODY_UNITS) { fail .Invalid }
+    // The repository may have moved or have another usual branch since the person chose it.
+    let info = record(me.get("/repos/${p.repo}")?)?
+    if text_at(info, "full_name") != p.repo || text_at(info, "default_branch") != p.base { fail .Conflict }
+    if me.find_pull(p)? is .Some(found) { return found }
+    let body = json.object()
+    body.put("head", json.text(p.branch))
+    body.put("base", json.text(p.base))
+    body.put("title", json.text(trimmed(p.title)))
+    body.put("body", json.text(p.body))
+    body.put("draft", json.boolean(p.draft))
+    let made = try me.send(.Post, "/repos/${p.repo}/pulls", body.done())
+    if made is .Err(.Invalid | .Conflict | .Unavailable) && me.find_pull(p)? is .Some(found) { return found }
+    pull_in(made?, p)?
+}
+
+fn Account.find_pull(a: Account, p: NewPull) -> Option<Pull> needs { host.Net, host.Secrets, Session } fails { Failure } {
+    let owner = p.repo[0..p.repo.find("/") ?? 0].clone()
+    let query = urls.query([("state", "open"), ("head", "$owner:${p.branch}"), ("base", p.base.clone())])
+    let found = a.get("/repos/${p.repo}/pulls?$query")?
+    if !found.is_list() { fail .Unavailable }
+    let found = found.items()
+    if found.is_empty() { .None } else { .Some(pull_in(found[0], p)?) }
+}
+
+/// A pull request in an answer, which has to be open and between the right branches.
+priv fn pull_in(v: json.Value, p: NewPull) -> Pull fails { Failure } {
+    let pull = record(v)?
+    let number = count_at(pull, "number") ?? fail .Unavailable
+    let title = text_at(pull, "title")
+    if !has_text(pull, "title") || !is_text(title) || text_at(pull, "state") != "open" { fail .Unavailable }
+    if !is_side(record_at(pull, "head")?, p.repo, p.branch)? || !is_side(record_at(pull, "base")?, p.repo, p.base)? { fail .Unavailable }
+    Pull { number, title, url: "https://github.com/${p.repo}/pull/$number" }
+}
+priv fn is_side(v: json.Value, repo: str, branch: str) -> bool fails { Failure } {
+    text_at(v, "ref") == branch && text_at(record_at(v, "repo")?, "full_name") == repo
+}

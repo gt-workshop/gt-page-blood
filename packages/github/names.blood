@@ -1,0 +1,119 @@
+/// Which names, paths and texts GitHub takes. Whatever comes from a server, a link or a person is checked here before it
+/// becomes a part of a request.
+namespace github
+
+/// The most units of UTF-16 in a path.
+priv const PATH_UNITS: u64 = 4096
+/// The most bytes of a file, because GitHub gives the text of no longer one.
+pub const FILE_BYTES: u64 = 1048576
+/// The most files of one push.
+pub const PUSH_FILES: u64 = 50
+/// The most bytes of one push.
+pub const PUSH_BYTES: u64 = 4194304
+/// The most units of UTF-16 in a commit's message.
+pub const MESSAGE_UNITS: u64 = 1000
+/// The most in the title of a pull request.
+pub const TITLE_UNITS: u64 = 256
+/// The most in its description.
+pub const BODY_UNITS: u64 = 65536
+
+/// The owner and the name of a repository, such as `facebook/react`.
+pub fn is_repo(name: str) -> bool {
+    let slash = chars.skip(name, 0, { c => is_word(c) || c == '-' })
+    if slash == 0 || chars.at(name, slash) != '/' || name.len() > 256 { return false }
+    let from = slash + 1
+    let end = chars.skip(name, from, { c => is_word(c) || c == '-' || c == '.' })
+    end == name.len() && !is_step(name, from, end)
+}
+
+/// The path of a file or a folder in a repository.
+pub fn is_path(path: str) -> bool {
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < path.len() {
+        let c = chars.at(path, i)
+        if c == '/' {
+            if is_step(path, from, i) || is_git(path, from, i) { return false }
+            from = i + 1
+        } else if c == '\\' || is_control(c) || is_half(c) {
+            return false
+        }
+        i += chars.width(c)
+    }
+    !is_step(path, from, i) && !is_git(path, from, i) && !is_longer(path, PATH_UNITS)
+}
+
+/// The name of a branch, by Git's rules.
+pub fn is_branch(name: str) -> bool {
+    if !is_path(name) || name.starts_with("-") || name.starts_with(".") || name.ends_with(".") { return false }
+    if name.contains("..") || name.contains("@{") || name.contains("/.") { return false }
+    if name.ends_with(".lock") || name.contains(".lock/") { return false }
+    !chars.any(name, 0, name.len(), { c => c == '[' || c == ' ' || c == '~' || c == '^' || c == ':' || c == '?' || c == '*' })
+}
+
+/// A branch that GT Page made for an account: `alex/gt-page/b95c3e01a62f`.
+pub fn is_writing_branch(login: str, branch: str) -> bool {
+    let prefix = writing_prefix(login)
+    if !branch.starts_with(prefix) || branch.len() == prefix.len() { return false }
+    chars.skip(branch, prefix.len(), { c => c >= 'a' && c <= 'z' || is_figure(c) || c == '-' }) == branch.len()
+}
+priv fn writing_prefix(login: str) -> str { "$login/gt-page/" }
+
+/// The name that Git gives to a version: 40 or 64 digits.
+pub fn is_hash(text: str) -> bool {
+    (text.len() == 40 || text.len() == 64) && chars.skip(text, 0, { c => is_figure(c) || c >= 'a' && c <= 'f' }) == text.len()
+}
+
+/// Whether a file or a message can say it.
+/// js: (#0.isWellFormed() && !#0.includes("\0"))
+pub fn is_text(text: str) -> bool { !text.contains("\0") }
+
+pub fn is_message(text: str) -> bool { is_text(text) && !is_blank(text) && !is_longer(text, MESSAGE_UNITS) }
+
+/// The title of a pull request, which is one line.
+pub fn is_title(text: str) -> bool {
+    !is_blank(text) && !is_longer(text, TITLE_UNITS) && !chars.any(text, 0, text.len(), { c => is_control(c) || is_half(c) || c == 0x2028 || c == 0x2029 })
+}
+
+/// A file that GT Page opens: `.md`, `.mdx` or `.markdown`.
+pub fn is_markdown(name: str) -> bool { ends_as(name, ".md") || ends_as(name, ".mdx") || ends_as(name, ".markdown") }
+/// Whether `name` ends with `end`, in capitals or not.
+priv fn ends_as(name: str, end: str) -> bool {
+    if name.len() < end.len() { return false }
+    let from = name.len() - end.len()
+    for i in 0..end.len() { if std.text.ascii_lower(name.byte(from + i)) != end.byte(i) { break false } } else { true }
+}
+
+// The characters.
+
+priv fn is_figure(c: u32) -> bool { c >= '0' && c <= '9' }
+/// A letter from A to Z, a digit or `_`.
+priv fn is_word(c: u32) -> bool { is_figure(c) || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_' }
+priv fn is_control(c: u32) -> bool { c < 32 || c >= 127 && c < 160 }
+/// Half of a pair of UTF-16, which only JavaScript can have on its own.
+priv fn is_half(c: u32) -> bool { c >= 0xd800 && c < 0xe000 }
+
+/// Whether a part of a path is empty, `.` or `..`, which leads somewhere else.
+priv fn is_step(path: str, from: u64, to: u64) -> bool {
+    to == from || path.byte(from) == '.' && (to == from + 1 || to == from + 2 && path.byte(from + 1) == '.')
+}
+/// Whether a part of a path is Git's own folder.
+priv fn is_git(path: str, from: u64, to: u64) -> bool { to == from + 4 && path.byte(from) == '.' && ends_as(path[from..to], ".git") }
+
+priv fn is_blank(text: str) -> bool { chars.skip(text, 0, { c => chars.is_space(c) }) == text.len() }
+/// Whether `text` has more than `most` units of UTF-16.
+priv fn is_longer(text: str, most: u64) -> bool { text.len() > most && chars.units(text) > most }
+
+/// The text without the white space around it.
+/// js: #0.trim()
+priv fn trimmed(text: str) -> str {
+    let from = chars.skip(text, 0, { c => chars.is_space(c) })
+    if from == text.len() { return "" }
+    text[from..chars.skip_back(text, text.len(), { c => chars.is_space(c) })].clone()
+}
+
+/// How long `text` is as a file.
+pub fn bytes_of(text: str) -> u64 {
+    let bytes: [u8] = text
+    bytes.len()
+}
