@@ -102,10 +102,10 @@ function around(areas, scale) {
   const first = (i) => Math.min(...sides.map((one) => one[i]));
   const last = (i) => Math.max(...sides.map((one) => one[i]));
   return {
-    x: (first(0) - AROUND) * scale,
-    y: (first(1) - AROUND) * scale,
-    width: (last(2) - first(0) + 2 * AROUND) * scale,
-    height: (last(3) - first(1) + 2 * AROUND) * scale,
+    x: Math.round((first(0) - AROUND) * scale),
+    y: Math.round((first(1) - AROUND) * scale),
+    width: Math.round((last(2) - first(0) + 2 * AROUND) * scale),
+    height: Math.round((last(3) - first(1) + 2 * AROUND) * scale),
   };
 }
 

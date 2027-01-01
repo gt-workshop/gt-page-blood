@@ -21,14 +21,22 @@ export class NativeWindow {
 
   /**
    * `home` is the folder with what belongs to the person, see ./home.mjs, and `world` the address of a ./world.mjs. `scale`
-   * is how many pixels the window has to a point: one or two.
+   * is how many pixels the window has to a point.
    */
-  constructor({ program, resources, home, size, world = '', scale, isSafe }) {
+  constructor({
+    program,
+    resources,
+    home,
+    size,
+    world = '',
+    scale = 2,
+    isSafe,
+  }) {
     this.child = spawn(
       program,
       [
         ...[resources, home, ...size.map(String), ...VERSIONS, world],
-        ...(scale === 1 ? ['--coarse'] : []),
+        `--scale=${scale}`,
         ...(isSafe ? ['--safe'] : []),
       ],
       { env: { ...process.env, TZ: 'America/New_York' } }

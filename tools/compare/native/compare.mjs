@@ -57,10 +57,13 @@ const { values: options, positionals: words } = parseArgs({
     scale: { type: 'string', default: '2' },
   },
 });
-/** How many pixels both versions draw for each point. */
+/**
+ * How many pixels both versions draw for each point. A Mac's own display has two and others have one. Windows can show
+ * everything larger, such as 1.25 times, and so can people who zoom, with 2.4 after two steps on a Mac.
+ */
 const scale = Number(options.scale);
-if (scale !== 1 && scale !== 2) {
-  console.error('A window has one or two pixels to a point here.');
+if (!(scale >= 0.5 && scale <= 4)) {
+  console.error('A point can have half a pixel up to four here.');
   process.exit(1);
 }
 /** Only makes what plays need, for other machines. */

@@ -23,8 +23,8 @@ function goRound(page) {
 }
 
 /**
- * A browser that draws so many pixels for each point: two, as a Mac's own display has them, or one, as most others do.
- * When it only pretends to, which is what Playwright makes of a scale, letters have other edges.
+ * A browser that draws so many pixels for each point, such as two, as a Mac's own display has them. When it only pretends
+ * to, which is what Playwright makes of a scale, letters have other edges.
  */
 export async function openBrowser(scale = 2) {
   const browser = await chromium.launch({
