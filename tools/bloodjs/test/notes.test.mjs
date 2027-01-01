@@ -5,9 +5,10 @@ import { globSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { seedOr } from './seeds.mts';
 import { packageOf, twins } from './twins.mjs';
 
-const seed = Number(process.env.SEED ?? Date.now() % 1e6);
+const seed = seedOr(1);
 const packages = fileURLToPath(new URL('../../../packages', import.meta.url));
 
 /** They have tests of their own that ask native code, with what each function is for. */
@@ -107,6 +108,15 @@ function call({ name, takes, gives }) {
 }`;
 }
 
+/** Rows of characters that Node's Unicode doesn't have yet. The one in Blood is newer, and has some of them. */
+const UNKNOWN = [];
+for (let c = 0xa0; c < 0x1f650; c++) {
+  if (/\P{Cn}/u.test(String.fromCodePoint(c))) continue;
+  const row = UNKNOWN.at(-1);
+  if (row?.[1] === c) row[1]++;
+  else UNKNOWN.push([c, c + 1]);
+}
+
 const play = twins(
   `namespace demo
 
@@ -136,6 +146,7 @@ priv const BLOCKS: Vec<(u32, u32)> = [
     (0xa0, 0x250), (0x300, 0x530), (0x590, 0x700), (0x900, 0xa00), (0x10a0, 0x1200), (0x1e00, 0x2070), (0x20d0, 0x2200), (0x3000, 0x3100), (0x4e00, 0x4f00)
     (0xac00, 0xad00), (0xfb00, 0xfb50), (0xff00, 0xfff0), (0x10400, 0x10450), (0x1d400, 0x1d500), (0x1f300, 0x1f650)
 ]
+priv const UNKNOWN: Vec<(u32, u32)> = [${UNKNOWN.map(([from, to]) => `(${from}, ${to})`).join(', ')}]
 priv const ODD: Vec<f64> = [std.f64.NAN, std.f64.INFINITY, -std.f64.INFINITY, -0.0, 0.125, -0.005, 1.005, 1e21, 999999999999999900000.0, 1e-7, 0.000001, 5e-324, 1.7976931348623157e308]
 
 priv fn a_text(mut r: std.rand.Rng, most: u32) -> str {
@@ -150,7 +161,7 @@ priv fn a_text(mut r: std.rand.Rng, most: u32) -> str {
             let (from, to) = BLOCKS[r.below(BLOCKS.len())]
             from + r.below((to - from).to_u64()).to_u32()
         }
-        if c <= most { out.push_scalar(c) }
+        if c <= most && !UNKNOWN.any({ row => c >= row.0 && c < row.1 }) { out.push_scalar(c) }
     }
     out
 }
@@ -225,7 +236,7 @@ priv fn all_of(kind: |u32| -> bool) -> str {
   { open: functions.map(({ name }) => name) }
 );
 
-test(`functions with another body in JavaScript do the same natively, SEED=${seed}`, async (t) => {
+test('functions with another body in JavaScript do the same natively', async (t) => {
   t.diagnostic(functions.map(({ name }) => name).join(', '));
   assert.ok(functions.length > 30);
   await play({ seed, steps: 300 });

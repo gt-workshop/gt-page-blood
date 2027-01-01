@@ -9,9 +9,6 @@ struct Paper {
     generation: u32 = 0
     /// Whether the program still has to hear how large the text of a new view is.
     is_new: bool = false
-    /// How much room there was for it when the window was last drawn, and how large the text at the cursor was.
-    room: f64 = 0.0
-    size: Option<f64> = .None
     components: Components = .{}
     notes: Notes = .{}
     passage: Passage = .{}
@@ -29,7 +26,7 @@ fn Paper.answer(
     match move ask {
         .Awake => desk.state.now = texts.now().to_u64()
         .Changed => p.follow(mut desk.state, mut screen)
-        .Drawing => p.prepare(mut desk.state, screen)
+        .Drawing => p.prepare(mut desk.state, mut screen)
         .Height { place, width } => return .Height(p.fit(mut desk, mut screen, place, width))
         .Paint(place) => {
             p.paint(mut desk, mut screen, place)
@@ -39,7 +36,7 @@ fn Paper.answer(
             }
         }
         .Painted => {
-            p.follow_sizes(mut desk, screen)
+            p.follow_sizes(mut desk, mut screen)
             p.look_at_notes(mut desk, screen)
             p.paint_held(mut screen)
         }
@@ -99,11 +96,14 @@ priv fn frames(is_linked: bool) -> Vec<doc.native.paper.Frame> {
 }
 
 /// Puts into the state what only the view knows, before the program draws.
-priv fn Paper.prepare(mut p: Paper, mut s: page.State, screen: view.native.Screen) {
+priv fn Paper.prepare(mut p: Paper, mut s: page.State, mut screen: view.native.Screen) needs { lines.Measure } {
     p.components.note_rows(mut s)
     let .Some(v) = p.view.take() else { return }
     // It doesn't know how large its text is before that was laid out.
-    if !p.is_new { page.editor.measure(mut s) { pos => v.usual_size(screen, pos) } }
+    if !p.is_new && s.editor.open is .Some(o) {
+        let _ = v.measure_selected(o.pool, mut screen)
+        page.editor.measure(mut s) { pos => v.usual_size(screen, pos) }
+    }
     p.notes.follow(mut s, v)
     p.view = .Some(move v)
 }
@@ -130,15 +130,23 @@ priv fn Paper.paint(
     p.view = .Some(move v)
 }
 
-/// Lets the toolbar say how large the text is now that there is more or less room for it, or that the one at the cursor looks
-/// different, such as when a component has got its classes.
-priv fn Paper.follow_sizes(mut p: Paper, mut desk: view.native.Desk<page.State, page.Msg, page.Job>, screen: view.native.Screen) {
+/// Lets the toolbar say how large the text is now that there is more or less room for it, or that it looks different, such as
+/// when a component has got its classes.
+priv fn Paper.follow_sizes(
+    mut p: Paper, mut desk: view.native.Desk<page.State, page.Msg, page.Job>, mut screen: view.native.Screen
+) needs { lines.Measure } {
+    if !p.measure_selected(desk.state, mut screen) { return }
     let .Some(v) = p.view else { return }
-    let .Some(o) = desk.state.editor.open else { return }
-    let (room, size) = (desk.state.frame.room(), v.usual_size(screen, o.now.selection.head()))
-    if std.mem.replace(mut p.room, room) == room && std.mem.replace(mut p.size, size) == size { return }
     let is_other = page.editor.measure_again(mut desk.state) { pos => v.usual_size(screen, pos) }
     if is_other { desk.draw_again() }
+}
+/// Lets the view find out how large everything is that is selected. Says whether anything of that is new.
+priv fn Paper.measure_selected(mut p: Paper, s: page.State, mut screen: view.native.Screen) -> bool needs { lines.Measure } {
+    let .Some(o) = s.editor.open else { return false }
+    let .Some(v) = p.view.take() else { return false }
+    let is_new = v.measure_selected(o.pool, mut screen)
+    p.view = .Some(move v)
+    is_new
 }
 
 /// Lets the view go on with what moves by itself.
@@ -209,6 +217,7 @@ priv fn Paper.hear(
             desk.state.editor.has_focus = has_focus
             if p.view.take() is .Some(v) {
                 v.set_focus(has_focus, now)
+                if screen.take_entry() is .Some(entry) && desk.state.editor.open is .Some(o) { v.enter(o.pool, mut screen, entry) }
                 p.view = .Some(move v)
             }
             screen.repaint()
@@ -283,6 +292,7 @@ priv fn Paper.press(
         return true
     }
     if p.type_for_menu(mut desk, mut screen, press) { return true }
+    let _ = p.measure_selected(desk.state, mut screen)
     if move p.press_in_program(mut desk.state, screen, press, k.is_repeat) is .Some(msg) {
         desk.send(move msg)
         return true
@@ -346,6 +356,7 @@ priv fn Paper.work(
     match move ask {
         .Focus | .Invite => screen.focus_on(page.editor.DOCUMENT, false)
         .Resize(change) => {
+            let _ = p.measure_selected(desk.state, mut screen)
             let .Some(v) = p.view else { return }
             let found = page.editor.resize(mut desk.state, change) { pos => v.usual_size(screen, pos) }
             if move found is .Some(msg) { desk.send(move msg) }

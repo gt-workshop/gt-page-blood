@@ -16,6 +16,7 @@ import {
   writePage,
 } from '../report.mjs';
 import {
+  FEW,
   groupTable,
   numbersOf,
   purposes,
@@ -43,6 +44,8 @@ const found = moments.filter(({ isSame, why }) => !isSame && !why);
 
 const headline = `${total.same} of ${total.moments} moments look the same in the native window`;
 const numbers = [
+  total.slight &&
+    `${total.slight} more hardly differ (nothing is elsewhere, and fewer than ${FEW} pixels are different)`,
   total.meant && `${total.meant} differ on purpose`,
   `${total.count} boxes and texts, of which ${total.moved} are elsewhere`,
   `${runs.reduce((all, run) => all + run.scenes, 0)} scenes`,

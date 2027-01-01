@@ -1,0 +1,287 @@
+// Random pages with everything that can have the focus, and somebody who goes through them with the keys and the mouse while
+// the program changes what it shows.
+import { randomFrom } from '../../../lines/native/test/paragraphs.mjs';
+import { ask, click, key, mouse, named, session, show } from './pages.mjs';
+
+const CSS = `
+  #page { height: 500px; overflow: auto }
+  a { display: block }
+  div, a, summary, label { min-height: 12px }
+  fieldset { margin: 0; padding: 0; border: 0; min-width: 0 }
+  details, summary { display: block }
+  details:not([open]) > :not(summary) { display: none }
+  input, textarea { box-sizing: border-box }
+  dialog { position: fixed; inset: 0; width: 320px; height: fit-content; max-width: none; max-height: 400px; box-sizing: border-box;
+    margin: auto; margin-top: var(--dialog-top, auto); padding: 0; border: 1px solid #888; background: #fff; overflow: auto }
+  dialog:not(:open) { display: none }
+  [popover] { position: fixed; inset: auto; margin: 0; padding: 0; border: 0; background: #fff }
+  [popover]:not(:popover-open) { display: none }
+  [hidden] { display: none }
+  .unseen { visibility: hidden }
+  .low { height: 60px; overflow: auto }
+  .fills { height: 200px }
+  :focus-visible { outline: 2px solid #00f }
+`;
+const HEARS = ['Focus', 'Blur', 'Click', 'KeyDown', 'Input', 'Change'];
+
+/** What can keep people from an element, or lead them there. */
+const MARKS = [
+  [6, ['tabindex', '-1']],
+  [5, ['tabindex', '0']],
+  [2, ['tabindex', '1']],
+  [2, ['tabindex', '2']],
+  [5, ['hidden', '']],
+  [5, ['inert', '']],
+  [5, ['class', 'unseen']],
+  [3, ['class', 'prevents']],
+];
+const OFF = ['disabled', ''];
+
+/** An element with its name, what is in it, and what it was given. */
+function element(r, page, depth) {
+  const node = (tag, given = [], more = {}) => ({
+    name: `${tag}${++page.count}`,
+    ...{ tag, given, inside: [], hears: r.chance(0.5) ? HEARS : [] },
+    marks: r.chance(0.3) ? [r.mostly(MARKS)] : [],
+    ...more,
+  });
+  const some = (most) =>
+    Array.from({ length: 1 + r.below(most) }, () =>
+      element(r, page, depth + 1)
+    );
+  const off = () => (r.chance(0.15) ? [OFF] : []);
+  const kinds = [
+    [10, () => node('button', off(), { text: 'Button' })],
+    [
+      5,
+      () =>
+        node('a', r.chance(0.8) ? [['href', '#nowhere']] : [], {
+          text: 'Link',
+        }),
+    ],
+    [8, () => node('input', [['value', 'some words'], ...off()])],
+    [2, () => node('textarea', [['value', 'one\ntwo\nthree'], ...off()])],
+    [3, () => node('input', [['type', 'checkbox'], ...off()], { hears: [] })],
+    [
+      3,
+      () => {
+        const group = `group${++page.count}`;
+        const chosen = r.below(3);
+        return node('div', [], {
+          inside: [0, 1, 2].map((i) =>
+            node(
+              'input',
+              [
+                ['type', 'radio'],
+                ['name', group],
+                ['checked', String(i === chosen)],
+              ],
+              { hears: [], marks: [] }
+            )
+          ),
+        });
+      },
+    ],
+    [3, () => node('div', [['tabindex', r.of(['0', '-1'])]], { text: 'Text' })],
+    [2, () => node('div', [], { text: 'Only words' })],
+    [2, () => node('div', [], { class: 'fills' })],
+  ];
+  if (depth < 4)
+    kinds.push(
+      [5, () => node('div', [], { inside: some(4) })],
+      [3, () => node('div', [], { class: 'low', inside: some(4) })],
+      [
+        2,
+        () => node('fieldset', r.chance(0.4) ? [OFF] : [], { inside: some(3) }),
+      ],
+      [
+        2,
+        () =>
+          node('label', [], {
+            marks: [],
+            inside: [
+              node('span', [], { text: 'Label', marks: [] }),
+              node('input', [['value', 'labelled'], ...off()]),
+            ],
+          }),
+      ],
+      [
+        2,
+        () =>
+          node('details', r.chance(0.4) ? [['open', '']] : [], {
+            marks: [],
+            hears: [],
+            inside: [node('summary', [], { text: 'More' }), ...some(2)],
+          }),
+      ]
+    );
+  return r.mostly(kinds)();
+}
+
+const linesOf = (one, depth) => {
+  const classes = [
+    one.class,
+    ...one.marks.filter(([name]) => name === 'class').map(([, name]) => name),
+  ];
+  return [
+    named(depth, one.tag, one.name, {
+      text: one.text ?? '',
+      class: classes.filter(Boolean).join(' '),
+      given: [
+        ...one.given,
+        ...one.marks.filter(
+          ([name]) =>
+            name !== 'class' && !one.given.some(([other]) => other === name)
+        ),
+      ],
+      hears: one.hears,
+    }),
+    ...one.inside.flatMap((child) => linesOf(child, depth + 1)),
+  ];
+};
+const DIALOG = {
+  $: 'Dialog',
+  _0: {
+    ...{ loading: false, asking: false, dirty: false, busy: false },
+    ...{ disabled: false, destructive: false, invalid: '', reports: false },
+  },
+};
+/** The page, and what stands in front of it. */
+function draw(page) {
+  const front = (tag, name, behavior, given, inside) => [
+    named(0, tag, name, { behavior, given, hears: ['Dismiss'] }),
+    ...inside.flatMap((one) => linesOf(one, 1)),
+  ];
+  return show(
+    named(0, 'div', 'page'),
+    page.all.flatMap((one) => linesOf(one, 1)),
+    page.isAsking ? front('dialog', 'dialog', DIALOG, [], page.dialog) : [],
+    page.menuAt
+      ? front(
+          'div',
+          'menu',
+          { $: 'Floating', _0: page.menuAt },
+          [
+            ['popover', 'manual'],
+            ['tabindex', '-1'],
+          ],
+          page.menu
+        )
+      : []
+  );
+}
+
+const everything = (all) =>
+  all.flatMap((one) => [one, ...everything(one.inside)]);
+/** Every list of elements in which something can come or go. Radio buttons stay together. */
+const lists = (all) => [
+  all,
+  ...all
+    .filter(
+      ({ tag, inside }) =>
+        /^(div|fieldset)$/.test(tag) &&
+        !inside.some(({ given }) => given[0]?.[1] === 'radio')
+    )
+    .flatMap(({ inside }) => (inside.length > 0 ? lists(inside) : [])),
+];
+
+/** The program shows something else. */
+function change(r, page) {
+  const shown = [page.all, page.isAsking ? page.dialog : page.menu];
+  const list = r.of(lists(r.of(shown)));
+  r.mostly([
+    [3, () => list.splice(r.below(list.length + 1), 0, element(r, page, 3))],
+    [4, () => list.length > 1 && list.splice(r.below(list.length), 1)],
+    [
+      6,
+      () => {
+        const one = r.of(everything(shown.flat()));
+        if (one.tag === 'label' || one.given[0]?.[1] === 'radio') return;
+        one.marks = one.marks.length > 0 ? [] : [r.mostly(MARKS)];
+      },
+    ],
+    [2, () => (page.isAsking = !page.isAsking && !page.menuAt)],
+    [
+      2,
+      () =>
+        (page.menuAt =
+          page.menuAt || page.isAsking
+            ? undefined
+            : {
+                x: r.below(500),
+                y: r.below(450),
+                keyboard: r.chance(0.5),
+              }),
+    ],
+  ])();
+  return draw(page);
+}
+
+const KEYS = [
+  [30, 'Tab'],
+  [18, 'Shift+Tab'],
+  [7, 'Enter'],
+  [7, ' '],
+  [3, 'Escape'],
+  [3, 'x'],
+  [2, 'Backspace'],
+  ...['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight'].map((k) => [2, k]),
+  ...['Home', 'End', 'PageDown', 'PageUp', 'Meta+a'].map((k) => [1, k]),
+];
+
+/** A page, and `length` things that happen to it. */
+export function walk(seed, length = 40) {
+  const r = randomFrom(seed);
+  const page = { count: 0, all: [], dialog: [], menu: [] };
+  const fill = (list, least, most) => {
+    while (list.length < least + r.below(most)) list.push(element(r, page, 1));
+  };
+  fill(page.all, 4, 8);
+  fill(page.dialog, 1, 4);
+  fill(page.menu, 1, 4);
+  const names = () =>
+    everything(
+      [
+        page.all,
+        page.isAsking ? page.dialog : [],
+        page.menuAt ? page.menu : [],
+      ].flat()
+    ).map(({ name }) => name);
+  const steps = [draw(page)];
+  const act = () =>
+    r.mostly([
+      [60, () => key(r.mostly(KEYS))],
+      [16, () => click(r.of(names()), r.of([2, 5, 40]), r.of([2, 6, 10]))],
+      [3, () => mouse('move', r.of(names()), 5, 5)],
+      [
+        8,
+        () => {
+          const want = r.of([
+            'Focus',
+            'Focus',
+            'FocusStill',
+            'Select',
+            'Press',
+          ]);
+          // Only the text of a field can be selected.
+          const fields = names().filter((name) =>
+            /^(input|textarea)/.test(name)
+          );
+          return want === 'Select' && fields.length > 0
+            ? ask(want, r.of(fields))
+            : ask(want === 'Select' ? 'Focus' : want, r.of(names()));
+        },
+      ],
+      [
+        2,
+        () =>
+          ask('Step', {
+            name: r.of(['page', ...names()]),
+            to: r.of(['First', 'Last', 'Next', 'Previous']),
+          }),
+      ],
+      [12, () => change(r, page)],
+    ])();
+  while (steps.length < length) steps.push(...[act()].flat());
+  return session(steps, { css: CSS, name: `seed ${seed}` });
+}
