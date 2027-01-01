@@ -32,6 +32,38 @@ function joinedRect(a, b) {
   ];
 }
 
+/**
+ * The controls of components stand in the document in Chrome, and behind it in the tree of a native window. So they are
+ * taken out of both, and compared from top to bottom as far as they can be seen.
+ */
+function takeControls(tree) {
+  const found = [];
+  let sight;
+  (function visit(node) {
+    for (const child of node.children) {
+      const classes = child.text.split(' ');
+      if (child.tag && classes.includes('scroll-page')) sight = child.rect;
+      if (child.tag && classes.includes('jsx-controls')) found.push(child);
+      else if (child.tag === INSIDE && child.rect) found.push(child);
+      else visit(child);
+    }
+  })(tree);
+  const isSeen = ([x, y, w, h]) =>
+    sight &&
+    x < sight[0] + sight[2] &&
+    x + w > sight[0] &&
+    y < sight[1] + sight[3] &&
+    y + h > sight[1];
+  const controls = found
+    .filter(({ rect }) => rect && isSeen(rect))
+    .toSorted((a, b) => a.rect[1] - b.rect[1] || a.rect[0] - b.rect[0])
+    .map((node) => ({ ...node, tag: 'controls', text: '' }));
+  tree.children.push({ tag: 'components', text: '', children: controls });
+  return tree;
+}
+/** What the tree of a window calls an element whose children are seen somewhere else. */
+const INSIDE = 'inside';
+
 /** What is in the document belongs to its own view, and only one of the two sides knows what is in an icon. */
 const isClosed = ({ tag, text }) =>
   tag === 'svg' || /(^| )writing-surface( |$)/.test(text);
@@ -102,7 +134,10 @@ const isOneOf = ({ tag, text }, classes) =>
  * left out with all that is in them.
  */
 export function comparePlaces(original, native, without = []) {
-  const found = { count: 0, moved: 0, said: [], tree: grow(original) };
+  const found = {
+    ...{ count: 0, moved: 0, said: [] },
+    tree: takeControls(grow(original)),
+  };
   const counting = (node) =>
     seen(node).filter((child) => !isOneOf(child, without));
   function visit(a, b) {
@@ -137,7 +172,7 @@ export function comparePlaces(original, native, without = []) {
         );
     }
   }
-  visit(found.tree, grow(native));
+  visit(found.tree, takeControls(grow(native)));
   return found;
 }
 
