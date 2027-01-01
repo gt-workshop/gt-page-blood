@@ -148,6 +148,15 @@ const ODD = [
       const isAlone = isEmpty(block.firstChild) && block.childCount === 1;
       return isEmpty(at.parent) || (isAlone && /Page|^Control\+v$/.test(key));
     }),
+  // What is selected up to the end of a text with such a component there ends right behind its controls if Chrome has put the
+  // end there. So the lines above and below are entered a little further to the left.
+  (key, { $from, $to, empty }) =>
+    !empty &&
+    goesByLines(key) &&
+    [$from, $to].some((at) => isEmpty(at.nodeBefore) && !at.nodeAfter),
+  // Where nothing of a document can be seen, which the app never lets happen, Chrome writes into a new paragraph before it.
+  (key, { $from }, doc, texts) =>
+    key.length === 1 && !texts.length && blockOf($from).isTextblock,
   // Chrome loses what somebody types in front of a component that starts a line, and a space over all of a component's text.
   // A space over what comes right behind one gets a component of its own.
   (key, selected) => {
