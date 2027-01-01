@@ -165,6 +165,13 @@ async function ask(frame, question, value) {
 }
 
 export class Time {
+  /** What time it is in the page. */
+  now = START;
+  /** What the app does outside of its page, in scenes that play the app. Its clock is the one of the page. */
+  host;
+  /** Ends with the step of time that the page is taking. */
+  step;
+
   constructor(page, traffic) {
     this.page = page;
     this.traffic = traffic;
@@ -185,12 +192,15 @@ export class Time {
       if (performance.now() - started > PATIENCE)
         throw new Error('The page never comes to rest');
       await traffic.quiet();
+      await this.host?.calm();
+      if (traffic.busy) continue;
       const happened = String(
         await this.#everywhere(
           (again) => window.__still.calm(again),
           before !== undefined
         )
       );
+      await this.host?.calm();
       if (traffic.busy) continue;
       // What a worker got runs a moment later, and nothing tells when.
       const since = performance.now() - traffic.ended;
@@ -213,13 +223,22 @@ export class Time {
   async pass(ms) {
     await this.calm();
     const [now] = await this.#everywhere(() => window.__still.time());
+    const end = now + ms;
     for (;;) {
-      const more = await this.#everywhere(
-        (until) => window.__still.pass(until),
-        now + ms
-      );
+      const until = Math.min(end, this.host?.next ?? end);
+      this.step = this.#everywhere(
+        (until) => [window.__still.pass(until), window.__still.time()],
+        until
+      ).then((steps) => {
+        this.now = steps[0]?.[1] ?? until;
+        return steps.some((step) => step?.[0]);
+      });
+      const isMore = await this.step;
       await this.calm();
-      if (!more.some(Boolean)) return;
+      if (isMore) continue;
+      // The page has nothing more to do until then, so the app around it has its turn.
+      if (this.host?.run(until)) await this.calm();
+      else if (until === end) return;
     }
   }
 }

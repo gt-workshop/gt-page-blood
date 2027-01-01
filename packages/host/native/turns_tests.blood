@@ -1,0 +1,108 @@
+namespace host.native
+
+test "redirects are followed by the rules of fetch" {
+    provide { Machine, System, Near(near()) } {
+        let server = Stub.open()?
+        defer server.close()
+        let other = Stub.open()?
+        defer other.close()
+        scope {
+            let asked = fork { server.answer([pointer(302, "../next?x=1#there"), page("a"), pointer(303, "/c"), page("b"), pointer(307, other.url("/d"))]) }
+            let passed = fork { other.answer([page("c")]) }
+            errdefer { asked.cancel(); passed.cancel() }
+            let form = host.Request { method: .Post, body: "{}", ..server.request("/form") }.header("Content-Type", "application/json").header("Authorization", "Bearer x").header("Accept", "text/plain")
+            assert host.Net.send(server.request("/a/b"))?.body == "a"
+            assert host.Net.send(form.clone())?.body == "b"
+            assert host.Net.send(form)?.body == "c"
+            let requests = asked.join_ok()
+            assert requests[0].starts_with("GET /a/b ") && requests[1].starts_with("GET /next?x=1 ")
+            assert lines_of(requests[3]) == ["Accept-Encoding: gzip, deflate", "Accept: text/plain", "Authorization: Bearer x", "GET /c HTTP/1.1", "accept-language: *", "sec-fetch-mode: cors", "user-agent: node"]
+            // Another server gets the body, but not who asks.
+            let elsewhere = passed.join_ok()
+            assert elsewhere[0].starts_with("POST /d ") && elsewhere[0].ends_with("\r\n\r\n{}") && !elsewhere[0].contains("Authorization")
+        }
+    }
+}
+
+test "redirects have an end" {
+    provide { Machine, System, Near(near()) } {
+        let server = Stub.open()?
+        defer server.close()
+        let twenty = [pointer(308, "/") for _ in 0..20]
+        let enough = twenty.clone()
+        enough.push(page("there"))
+        let many = twenty.clone()
+        many.push(pointer(308, "/"))
+        scope {
+            let asked = fork { server.answer(enough).len() + server.answer(many).len() }
+            errdefer asked.cancel()
+            assert host.Net.send(server.request("/"))?.body == "there"
+            assert (try host.Net.send(server.request("/"))) is .Err(.Unreachable { .. })
+            assert asked.join_ok() == 42
+        }
+    }
+}
+
+test "a redirect can be refused, and can't lead to just anything" {
+    provide { Machine, System, Near(near()) } {
+        let server = Stub.open()?
+        defer server.close()
+        let places = ["/next", "file:///etc/hosts", "gtpage://app", "http://name:secret@127.0.0.1:${server.port}/", "http://[oops/"]
+        let answers = [pointer(302, place) for place in places]
+        answers.push(raw("HTTP/1.1 302 Nowhere\r\nContent-Length: 4\r\n\r\ntext"))
+        answers.push(raw("HTTP/1.1 304 Not Modified\r\nLocation: /\r\n\r\n"))
+        scope {
+            let asked = fork { server.answer(answers) }
+            errdefer asked.cancel()
+            assert (try host.Net.send(host.Request { redirects: .Refuse, ..server.request("/") })) is .Err(.Unreachable { .. })
+            for _ in 1..5 { assert (try host.Net.send(server.request("/"))) is .Err(.Unreachable { .. }) }
+            // An answer that names no place is one like any other.
+            assert host.Net.send(server.request("/"))? == host.Response { status: 302, headers: [("content-length", "4")], body: "text" }
+            assert host.Net.send(host.Request { redirects: .Refuse, ..server.request("/") })?.status == 304
+            assert asked.join_ok().len() == 7
+        }
+    }
+}
+
+test "a request that fetch wouldn't send isn't sent" {
+    provide { Machine, System, Near(near()) } {
+        let server = Stub.open()?
+        defer server.close()
+        let odd: Vec<host.Request> = [
+            host.Request.get("file:///etc/hosts"), host.Request.get("ftp://127.0.0.1/"), host.Request.get("notes.md"), host.Request.get("")
+            host.Request.get("http://name:secret@127.0.0.1:${server.port}/"), server.request("/").header("X", "a\r\nY: b")
+            server.request("/").header("X", "a\nb"), server.request("/").header("a b", "c"), server.request("/").header("", "c")
+            server.request("/").header("X", "é"), host.Request { body: "x", ..server.request("/") }
+        ]
+        for request in odd { assert (try host.Net.send(request.clone())) is .Err(.Unreachable { .. }) }
+        scope {
+            let asked = fork { server.answer([page("")]) }
+            errdefer asked.cancel()
+            let _ = host.Net.send(server.request("/first"))?
+            assert asked.join_ok()[0].starts_with("GET /first ")
+        }
+    }
+}
+
+test "an address that somebody else chose leads only to the open web" {
+    provide { Machine, System } {
+        let server = Stub.open()?
+        defer server.close()
+        let files = [host.Request { public_only: true, ..host.Request.get("http://$name:${server.port}/a.md") }.header("Accept", "text/markdown") for name in ["127.0.0.1", "localhost"]]
+        provide { Near(near()) } {
+            for file in files { assert (try host.Net.send(file.clone())) is .Err(.Unreachable { detail }) && detail == "This server isn't on the open web" }
+        }
+        provide { Near(Habits { open: "127.0.0.1", ..near() }) } {
+            scope {
+                // Each request has a connection of its own.
+                let asked = fork { [server.answer([page("a")]), server.answer([pointer(302, "http://localhost:${server.port}/b")]), server.answer([page("b")])] }
+                errdefer asked.cancel()
+                for (file, body) in [(files[0].clone(), "a"), (files[1].clone(), "b")] { assert host.Net.send(file.clone())?.body == body }
+                let connections = asked.join_ok()
+                for requests in connections { assert requests.len() == 1 && lines_of(requests[0]).len() == 3 }
+                assert lines_of(connections[0][0]) == ["Accept: text/markdown", "Connection: close", "GET /a.md HTTP/1.1"]
+                assert connections[1][0].contains("Host: localhost:") && connections[2][0].starts_with("GET /b ")
+            }
+        }
+    }
+}

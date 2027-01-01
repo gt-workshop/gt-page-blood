@@ -1,0 +1,115 @@
+namespace doc.markdown
+
+/// What the first block of an MDX file is, for a document at an address.
+priv fn docs_sample(source: str, address: Option<str>) -> Option<DocsBlock> {
+    let p = doc.Pool.new()
+    docs_block(p, block_sample(mut p, source), address)
+}
+/// Where a card with an address leads, or nothing.
+priv fn link_sample(href: str) -> Option<str> {
+    if docs_sample("<Card title=\"About\" href=$href />", .None) is .Some(.Card { link, .. }) { link.clone() } else { .None }
+}
+
+test "groups and what is in them" {
+    let source = lines_of([
+        "<Cards>", "  <Card title=\"CLI\" href=\"/docs/cli/quickstart\">Translate **files**.</Card>"
+        "  <Card title=\"Core\" description=\"The translation library\" />", "</Cards>", ""
+        "<Accordions className=\"faq-accordions\">", "  <Accordion title=\"What is a locale?\">"
+        "    <Callout type=\"warn\">Language and region.</Callout>", "  </Accordion>", "</Accordions>", "", "<Files>"
+        "  <Folder name=\"src\" defaultOpen>", "    <File name=\"i18n.ts\" />", "  </Folder>", "</Files>"
+    ])
+    let expected: Vec<DocsBlock> = [
+        .Cards, .Card { title: "CLI", description: .None, link: .Some("/docs/cli/quickstart") }
+        .Card { title: "Core", description: .Some("The translation library"), link: .None }
+        .Accordions, .Accordion { title: "What is a locale?", is_open: false }, .Callout { tone: .Warning, title: .None }
+        .Files, .Folder { name: "src", is_open: true }, .File { name: "i18n.ts" }
+    ]
+    let p = doc.Pool.new()
+    let root = mdx_sample(mut p, source)
+    let again = mdx_sample(mut p, write(p, root, .Mdx))
+    for tree in [root, again] {
+        let found: Vec<DocsBlock> = []
+        p.descendants(tree) { n, _, _, _ =>
+            if docs_block(p, n, .None) is .Some(block) { found.push(block) }
+            true
+        }
+        assert(found == expected)
+    }
+}
+test "another label changes only that" {
+    let p = doc.Pool.new()
+    let source = "<Accordion title={\"Old\"} icon={<Book />} data-id={custom()}>Use **this**.</Accordion>"
+    let n = block_sample(mut p, source)
+    let name = "One <T> & \"two\""
+    let .Some(element) = edit_item(p, n, .Label, name) else { assert(false); return }
+    let content = p.content(n)
+    let renamed = p.node_with(.MdxComponent(element.clone()), content)
+    let text = write(p, renamed, .Mdx)
+    assert(text == source.replace("{\"Old\"}", "\"One &lt;T&gt; &amp; &quot;two&quot;\""))
+    assert(docs_sample(text, .None) == .Some(.Accordion { title: name.clone(), is_open: false }))
+    assert(edit_item(p, n, .Label, "  ") is .None && edit_item(p, n, .Label, "a\nb") is .None)
+    assert(edit_item(p, n, .Description, "New") is .None)
+    let file = block_sample(mut p, "<File name=\"old.ts\" />")
+    assert((edit_item(p, file, .Label, "new.ts") ?? element).open == "<File name=\"new.ts\" />")
+    assert(edit_item(p, block_sample(mut p, "<File name={path} />"), .Label, "x") is .None)
+    let card = block_sample(mut p, "<Card title=\"Build\" description=\"Old\" href=\"/docs/cli\" />")
+    let open = (edit_item(p, card, .Description, "New & improved") ?? element).open
+    assert(open == "<Card title=\"Build\" description=\"New &amp; improved\" href=\"/docs/cli\" />")
+}
+test "components of one site are only elements" {
+    let source = lines_of([
+        "<div className=\"intro-stack-cards\">"
+        "  <IntroFeature icon=\"libraries\" title=\"Libraries\">Something **new**.</IntroFeature>", "</div>"
+    ])
+    let p = doc.Pool.new()
+    for root in [mdx_sample(mut p, source), read(mut p, source), pasted_sample(mut p, source)] {
+        let wrapper = p.child(root, 0)
+        assert(tag_of(p, wrapper).name == "div" && tag_of(p, p.child(wrapper, 0)).name == "IntroFeature")
+        assert(docs_block(p, wrapper, .None) is .None && docs_block(p, p.child(wrapper, 0), .None) is .None)
+    }
+}
+test "other attributes don't change what a card is" {
+    let p = doc.Pool.new()
+    let plain = "<Card title=\"Build\" href=\"/guide\" />"
+    for icon in ["\"libraries\"", "{<Logo />}", "{custom()}"] {
+        let source = plain.replace("title=", "icon=$icon title=")
+        assert(docs_sample(source, .None) == docs_sample(plain, .None))
+        let n = block_sample(mut p, source)
+        assert(write(p, n, .Mdx) == source)
+        assert((edit_item(p, n, .Label, "New") ?? tag_of(p, n)).open == source.replace("Build", "New"))
+    }
+}
+test "groups with something else in them are only elements" {
+    let others = [
+        "<Cards>\n\n<Product data={item} />\n\n</Cards>", "<Files>\n\n<Entry path=\"/note\" />\n\n</Files>"
+        "<Accordions>\n\n<Section title=\"Help\" />\n\n</Accordions>"
+        "<Cards>\n\n<Card title=\"One\" />\n\nA caption.\n\n</Cards>", "<Cards />"
+    ]
+    for source in others { assert(docs_sample(source, .None) is .None) }
+    assert(docs_sample("<Cards><Card title=\"One\" /></Cards>", .None) is .Some(.Cards))
+}
+test "components without what they show are only elements" {
+    let others = [
+        "<AllLogoCards />", "<Callout />", "<Card />", "<IntroFeature icon=\"libraries\" />"
+        "<Accordion title={label}>Body</Accordion>", "<div className=\"other\">Body</div>", "<File {...file} />"
+        "<Video src={getVideo()} />", "<Card title=\" \" />"
+    ]
+    for source in others { assert(docs_sample(source, .None) is .None) }
+}
+test "relative addresses start from the document" {
+    let base: Option<str> = .Some("https://example.org/guides/setup.mdx")
+    assert(link_sample("\"/docs/cli/quickstart\"") == .Some("/docs/cli/quickstart"))
+    let video = docs_sample("<Video src=\"./intro.mp4\" />", base)
+    assert(video == .Some(.Video { src: "https://example.org/guides/intro.mp4" }))
+    assert(docs_sample("<Video src=\"/relative\" />", .None) is .None)
+}
+test "addresses that aren't safe lead nowhere" {
+    let src = "https://media.example.org/demo.mp4"
+    assert(docs_sample("<Video src=\"$src\" />", .None) == .Some(.Video { src: src.clone() }))
+    let others = ["javascript:alert(1)", "//attacker.invalid/x", "https://user:pass@example.org/", "data:text/html,Hello"]
+    for bad in others {
+        assert(link_sample("\"$bad\"") is .None)
+        assert(docs_sample("<Video src=\"$bad\" />", .None) is .None)
+    }
+    assert(link_sample("{getHref()}") is .None)
+}

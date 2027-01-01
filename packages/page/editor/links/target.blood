@@ -1,0 +1,65 @@
+/// Where links are in a document, and which text can become one.
+namespace page.editor.links
+
+/// A link, or text that can become one.
+@derive(Eq, Show)
+pub struct Target {
+    pub from: u64
+    pub to: u64
+    /// Where the link leads. Text that isn't a link has nothing here.
+    pub href: str = ""
+}
+
+/// The link that the text after a position is in. All of it is one link, even where its looks change.
+pub fn link_at(p: doc.Pool, at: doc.ResolvedPos) -> Option<Target> {
+    let line = at.parent()
+    let first = at.index(at.depth)
+    let link = link_of(p, p.maybe_child(line, first)?)?
+    let end = first + 1
+    while first > 0 && p.has_mark(p.marks(p.child(line, first - 1)), link) { first -= 1 }
+    while end < p.count(line) && p.has_mark(p.marks(p.child(line, end)), link) { end += 1 }
+    let href = if link is .Link { href, .. } { href.clone() } else { "" }
+    .Some(Target { from: at.pos_at_index(p, first, at.depth), to: at.pos_at_index(p, end, at.depth), href })
+}
+/// The mark that makes a node a link.
+priv fn link_of(p: doc.Pool, n: doc.Node) -> Option<doc.Mark> {
+    if p.find_mark(p.marks(n), .Link) is .Some(.Link { href, title }) { .Some(.Link { href: href.clone(), title: title.clone() }) } else { .None }
+}
+
+/// The link that the selection, or the cursor, is in as a whole.
+pub fn selected_link(p: doc.Pool, root: doc.Node, selection: doc.Selection) -> Option<Target> {
+    let link = link_at(p, p.resolve(root, selection.from()))?
+    if link.to >= selection.to() { .Some(link) } else { .None }
+}
+
+/// The selected text, if all of it can be a link. When everything is selected, it is the text from the first line to the
+/// last one.
+pub fn link_selection(p: doc.Pool, now: doc.State) -> Option<doc.Selection> {
+    let (from, to) = (p.resolve(now.doc, now.selection.from()), p.resolve(now.doc, now.selection.to()))
+    let text = if now.selection is .All { .. } { p.selection_between(from, to) } else { now.selection }
+    if text is .Text { .. } && allows_links(p, now.doc, text.from(), text.to()) { .Some(text) } else { .None }
+}
+/// Whether there can be links in all the lines from one position to another.
+priv fn allows_links(p: doc.Pool, root: doc.Node, from: u64, to: u64) -> bool {
+    let start = p.resolve(root, from)
+    let allows = p.type_of(start.parent()).allows_marks()
+    if to <= start.end(start.depth) { return allows }
+    p.nodes_between(root, from, to) { n, _, _, _ =>
+        let is_line = p.type_of(n).is_textblock()
+        if is_line && !p.type_of(n).allows_marks() { allows = false }
+        allows && !is_line
+    }
+    allows
+}
+
+/// What the commands for links are about: the whole link when the selection is in one, or else the selected text.
+pub fn link_target(p: doc.Pool, now: doc.State) -> Option<Target> {
+    let text = link_selection(p, now)?
+    .Some(selected_link(p, now.doc, text) ?? Target { from: text.from(), to: text.to() })
+}
+/// The text of a target. Nothing when a field with a single line can't show it, because it has line breaks or something
+/// from Google Docs in it.
+pub fn link_text(p: doc.Pool, now: doc.State, target: Target) -> Option<str> {
+    let text = p.text_between(now.doc, target.from, target.to, .{})
+    if text.len() == target.to - target.from { .Some(text) } else { .None }
+}

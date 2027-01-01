@@ -1,0 +1,116 @@
+/// Reading the text that is graded out of a document.
+namespace grading
+
+/// How much data is read, so that a large dump in a document doesn't take long: so many blocks, and so many units of
+/// UTF-16 in one of them and in all together.
+priv const MOST_BLOCKS: u64 = 256
+priv const LARGEST_BLOCK: u64 = 256 * 1024
+priv const MOST_DATA: u64 = 512 * 1024
+
+/// Blocks of data that have to be read before the text of a document is known.
+pub struct Unread { pub nodes: Vec<doc.Node> = [], pub blocks: Vec<Block> = [] }
+
+/// Where the prose is in the blocks of data that a document had when it was read last. Nodes never change, so this stays
+/// true while something else in the document does.
+pub struct Known { priv blocks: Vec<KnownBlock> = [] }
+struct KnownBlock { node: doc.Node, prose: Vec<grader.core.TextRange> }
+pub fn Known.new() -> Known { Known {} }
+
+/// Takes in where the prose is in blocks that had to be read. A block without an answer has none.
+pub fn Known.learn(mut known: Known, unread: Unread, move prose: Vec<Vec<grader.core.TextRange>>) {
+    let i: u64 = 0
+    for found in move prose {
+        if i < unread.nodes.len() { known.blocks.push(KnownBlock { node: unread.nodes[i], prose: found }) }
+        i += 1
+    }
+    for k in i..unread.nodes.len() { known.blocks.push(KnownBlock { node: unread.nodes[k], prose: [] }) }
+}
+/// Forgets the blocks that `document` doesn't have any more.
+priv fn Known.keep(mut known: Known, nodes: Vec<doc.Node>) { known.blocks.retain { block => nodes.any { n => n == block.node } } }
+
+/// Reads a document. It fails with the blocks of data that aren't known yet.
+pub fn read(p: doc.Pool, document: doc.Node, mut known: Known) -> Snapshot fails { Unread } {
+    let r = Reader {}
+    p.descendants(document) { n, pos, parent, _ =>
+        if p.type_of(n).is_text() {
+            r.read_text(p, n, pos, parent)
+            true
+        } else {
+            match content_of(p, n) {
+                .Prose => true
+                .Code => false
+                .Data(format) => {
+                    r.read_data(p, n, pos, format, known)
+                    false
+                }
+            }
+        }
+    }
+    if !r.unread.nodes.is_empty() { fail move r.unread }
+    known.keep(r.data)
+    r.text.made
+}
+
+priv struct Reader {
+    text: Writer = .{}
+    /// The blocks of data, and those of them that aren't known.
+    data: Vec<doc.Node> = []
+    unread: Unread = .{}
+    /// How many more units of data are read.
+    left: u64 = MOST_DATA
+}
+
+priv fn Reader.read_text(mut r: Reader, p: doc.Pool, n: doc.Node, pos: u64, parent: doc.Node) {
+    let text = p.text(n)
+    if is_html(p, n, parent) { return r.text.add_html(text, pos) }
+    if is_comment(p, n, parent) { return r.text.skip(pos, pos + text.len()) }
+    r.text.add(text, pos)
+    if is_code(p, n) { r.text.hide(text.len()) }
+}
+
+/// Reads the prose in a block of data.
+priv fn Reader.read_data(mut r: Reader, p: doc.Pool, n: doc.Node, pos: u64, format: Format, known: Known) {
+    let source = p.text_content(n)
+    let size = chars.units(source)
+    if size == 0 || r.data.len() >= MOST_BLOCKS || size > LARGEST_BLOCK || size > r.left { return }
+    r.data.push(n)
+    r.left -= size
+    let i = known.blocks.find_index({ block => block.node == n }) ?? {
+        r.unread.nodes.push(n)
+        r.unread.blocks.push(Block { format, source })
+        return
+    }
+    for range in known.blocks[i].prose { r.text.add(source[range.start..range.end], pos + 1 + range.start) }
+}
+
+// What a piece of text is. HTML keeps its source, either as text with a mark or as a whole block.
+
+fn is_html(p: doc.Pool, n: doc.Node, parent: doc.Node) -> bool {
+    p.kind(parent) is .MdxBlock { html: true } || p.find_mark(p.marks(n), .MdxInline) is .Some(.MdxInline { html: true })
+}
+/// An expression such as `{props.name}` is code too. The mark of a task has the same mark, but doesn't stand for a word.
+fn is_code(p: doc.Pool, n: doc.Node) -> bool {
+    let marks = p.marks(n)
+    for i in 0..marks.count() {
+        match p.mark_at(marks, i).r#type() {
+            .Code => break true
+            .MdxInline => if chars.at(p.text(n), 0) == '{' { break true }
+            _ => ()
+        }
+    } else {
+        false
+    }
+}
+/// A comment in MDX is an expression with nothing else in it, such as `{/* later */}`.
+fn is_comment(p: doc.Pool, n: doc.Node, parent: doc.Node) -> bool {
+    if chars.at(p.text(n), 0) != '{' { return false }
+    (p.type_of(parent) is .MdxBlock || p.find_mark(p.marks(n), .MdxInline) is .Some) && is_lone_comment(p.text(n))
+}
+priv fn is_lone_comment(text: str) -> bool {
+    let start = chars.skip(text, 1, chars.is_space)
+    if !chars.has_at(text, start, "/*") { return false }
+    let end = find_or_end(text, "*/", start + 2)
+    if end == text.len() { return false }
+    let close = chars.skip(text, end + 2, chars.is_space)
+    chars.at(text, close) == '}' && close + 1 == text.len()
+}

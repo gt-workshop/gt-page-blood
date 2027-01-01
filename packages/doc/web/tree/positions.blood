@@ -1,0 +1,211 @@
+/// Where the parts are in the document, and which position a place in the page stands for.
+namespace doc.web
+
+/// The position where a child starts.
+pub fn Part.start_of(t: Part, child: Part) -> u64 {
+    let pos = t.start()
+    for i in 0..t.count() {
+        let at = t.child(i)
+        if at.is(child) { break }
+        pos += at.size()
+    }
+    pos
+}
+pub fn Part.before(t: Part) -> u64 { if t.parent() is .Some(around) { around.start_of(t) } else { 0 } }
+/// Where what is in it starts.
+pub fn Part.start(t: Part) -> u64 { if t.parent() is .Some(around) { around.start_of(t) + t.border() } else { 0 } }
+/// Where what is in it ends.
+pub fn Part.end(t: Part) -> u64 { t.start() + t.size() - 2 * t.border() }
+
+// From the page to the document.
+
+/// The part that a node of the page belongs to, if it is this one or inside of it.
+pub fn Part.drawn(t: Part, n: js.Node) -> Option<Part> {
+    let found = part_of(n)?
+    let at = found
+    loop {
+        if at.is(t) { return .Some(found) }
+        at = at.parent()?
+    }
+}
+/// The innermost part around a node of the page.
+pub fn Part.nearest(t: Part, n: js.Node) -> Option<Part> { t.find_around(n, false) }
+/// The innermost part around a node of the page that stands for a node of the document.
+pub fn Part.nearest_node(t: Part, n: js.Node) -> Option<Part> { t.find_around(n, true) }
+priv fn Part.find_around(t: Part, n: js.Node, only_nodes: bool) -> Option<Part> {
+    let is_first = true
+    let at = n
+    loop {
+        if t.drawn(at) is .Some(found) && (!only_nodes || found.node() is .Some(_)) {
+            // Beside the element of a node is only what decorations put there.
+            if !is_first || !found.is_beside(n) { return .Some(found) }
+            is_first = false
+        }
+        at = at.parent()?
+    }
+}
+priv fn Part.is_beside(t: Part, n: js.Node) -> bool {
+    if t.node() is .None { return false }
+    let own = t.own()
+    if own.is_element() { !holds(own, n) } else { !own.same(n) }
+}
+
+/// The position for a place in the page, or nothing when it is outside. Where the page doesn't tell which of two
+/// positions it is, a `side` below 0 gives the one right after what comes before the place.
+pub fn Part.pos_at(t: Part, at: Spot, side: i32) -> Option<u64> {
+    let n = at.node
+    loop {
+        if t.drawn(n) is .Some(found) { return .Some(found.pos_inside(at, side)) }
+        n = n.parent()?
+    }
+}
+priv fn Part.pos_inside(t: Part, at: Spot, side: i32) -> u64 {
+    let sort = t.sort()
+    if sort is .Composed {
+        let is_text = at.node.same(t.own())
+        return t.start() + if is_text { at.offset } else if at.offset > 0 { t.size() } else { 0 }
+    }
+    if sort is .Text && at.node.same(t.own()) { return t.start() + std.num.min(at.offset, t.size()) }
+    if t.inside() is .Some(inside) && holds(inside, at.node) { return t.pos_beside(inside, at, side) }
+    if t.is_at_end(at, side) { t.end() } else { t.start() }
+}
+/// The position for a place in the element that has the children, by looking for a child beside it.
+priv fn Part.pos_beside(t: Part, inside: js.Node, at: Spot, side: i32) -> u64 {
+    if side < 0 {
+        let before: Option<js.Node> = if !at.node.same(inside) { child_around(inside, at.node).before() }
+            else if at.offset > 0 { inside.at(at.offset - 1) } else { .None }
+        while before is .Some(n) {
+            if t.child_of(n) is .Some(child) { return t.start_of(child) + child.size() }
+            before = n.before()
+        }
+        return t.start()
+    }
+    let after: Option<js.Node> = if at.node.same(inside) { inside.at(at.offset) } else { child_around(inside, at.node).next() }
+    while after is .Some(n) {
+        if t.child_of(n) is .Some(child) { return t.start_of(child) }
+        after = n.next()
+    }
+    t.end()
+}
+/// The child that a node of the page belongs to.
+priv fn Part.child_of(t: Part, n: js.Node) -> Option<Part> {
+    let child = part_of(n)?
+    if child.parent() is .Some(around) && around.is(t) { .Some(child) } else { .None }
+}
+/// The node in an element that a node is in, or is.
+priv fn child_around(inside: js.Node, n: js.Node) -> js.Node {
+    let at = n
+    while at.parent() is .Some(parent) && !parent.same(inside) { at = parent }
+    at
+}
+
+/// Whether a place that is in no child belongs to the end of the part, and not to its start.
+priv fn Part.is_at_end(t: Part, at: Spot, side: i32) -> bool {
+    let dom = t.dom()
+    if t.inside() is .Some(inside) {
+        if at.node.same(dom) { return at.offset > inside.index() }
+        if !inside.same(dom) && dom.contains(inside) {
+            return if at.node.contains(inside) { at.offset > child_around(at.node, inside).index() }
+                else { !at.node.is_ahead_of(inside) }
+        }
+    }
+    if dom.first() is .Some(_) {
+        if at.offset == 0 && is_first_in(dom, at.node) { return false }
+        if at.offset == at.node.node_count() && is_last_in(dom, at.node) { return true }
+    }
+    side > 0
+}
+/// Whether nothing is before a node in an element around it.
+priv fn is_first_in(around: js.Node, n: js.Node) -> bool {
+    let at = n
+    while !at.same(around) {
+        if at.before() is .Some(_) { return false }
+        let .Some(parent) = at.parent() else { return false }
+        at = parent
+    }
+    true
+}
+/// Whether nothing is after a node in an element around it.
+priv fn is_last_in(around: js.Node, n: js.Node) -> bool {
+    let at = n
+    while !at.same(around) {
+        if at.next() is .Some(_) { return false }
+        let .Some(parent) = at.parent() else { return false }
+        at = parent
+    }
+    true
+}
+
+// From the document to the page. Positions count from the start of what is in the part.
+
+/// The part of the node after a position, if there is one.
+pub fn Part.node_at(t: Part, pos: u64) -> Option<Part> {
+    let offset: u64 = 0
+    for i in 0..t.count() {
+        let child = t.child(i)
+        let end = offset + child.size()
+        if offset == pos && end != offset { return .Some(child.innermost()) }
+        if pos < end { return child.node_at(pos - offset - child.border()) }
+        offset = end
+    }
+    .None
+}
+/// The first node inside of marks.
+priv fn Part.innermost(t: Part) -> Part {
+    let at = t
+    while at.border() == 0 && at.count() > 0 {
+        let first = for i in 0..at.count() { if at.child(i).size() > 0 { break at.child(i) } } else { return at }
+        at = first
+    }
+    at
+}
+
+/// Where a position is in the page. With a `side` below 0 that is as close as possible to what comes before it, above
+/// 0 to what comes after it, and with 0 in the outermost element.
+pub fn Part.spot_at(t: Part, pos: u64, side: i32) -> Spot {
+    if t.sort() is .Text | .Composed { return Spot { node: t.own(), offset: pos } }
+    let .Some(inside) = t.inside() else { return Spot { node: t.dom(), offset: 0, depth: .Some(pos + 1) } }
+    let i: u64 = 0
+    let start: u64 = 0
+    while i < t.count() {
+        let child = t.child(i)
+        let end = start + child.size()
+        if end > pos {
+            if start < pos { return child.spot_at(pos - start - child.border(), side) }
+            break
+        }
+        start = end
+        i += 1
+    }
+    // A caret or a filler in front of the position stays after it.
+    while i > 0 && t.child(i - 1).sort() is .Caret | .Filler { i -= 1 }
+    if side <= 0 { t.spot_after(inside, i, side) } else { t.spot_before(inside, i, side) }
+}
+/// The place after the last child before an index that is where it belongs.
+priv fn Part.spot_after(t: Part, inside: js.Node, i: u64, side: i32) -> Spot {
+    for back in 0..i {
+        let child = t.child(i - back - 1)
+        if !is_child_of(child.dom(), inside) { continue }
+        let goes_in = side < 0 && back == 0 && child.border() == 0 && !child.is_solid()
+        return if goes_in { child.spot_at(child.size(), side) }
+            else { Spot { node: inside, offset: child.dom().index() + 1 } }
+    }
+    Spot { node: inside, offset: 0 }
+}
+/// The place before the first child from an index on that is where it belongs.
+priv fn Part.spot_before(t: Part, inside: js.Node, i: u64, side: i32) -> Spot {
+    for k in i..t.count() {
+        let child = t.child(k)
+        if !is_child_of(child.dom(), inside) { continue }
+        let goes_in = k == i && child.border() == 0 && !child.is_solid()
+        return if goes_in { child.spot_at(0, side) } else { Spot { node: inside, offset: child.dom().index() } }
+    }
+    Spot { node: inside, offset: inside.node_count() }
+}
+priv fn is_child_of(n: js.Node, around: js.Node) -> bool { js.expr("(#0.parentNode === #1)", pure: true) }
+
+/// The element of the node after a position in the document.
+pub fn Part.element_at(t: Part, pos: u64) -> Option<js.Node> {
+    let at = t.spot_at(pos, 0)
+    if at.node.is_element() { at.node.at(at.offset) } else { .None }
+}

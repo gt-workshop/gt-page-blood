@@ -1,0 +1,239 @@
+/// Looking for news, from the original's examples.
+namespace google
+
+test "news from Google show in the open tab" {
+    let g = play(["Hello"])
+    assert g.s.select("other")
+    g.refresh(false)
+    assert g.asked() == "access and revision"
+    g.change(["Edited in Google"])
+    g.refresh(false)
+    assert g.asked() == "access and revision, read one"
+    assert g.shows() == "r2 p(Second)"
+    assert g.s.select("intro")
+    assert g.shows() == "r2 p(Edited in Google)"
+}
+
+test "nothing more is read after the document was closed" {
+    let g = play(["Hello"])
+    g.change(["Changed"])
+    g.start_refresh(false)
+    assert g.s.close(false)
+    g.settle()
+    assert g.asked() == "access and revision"
+    assert g.shows() == "nothing"
+}
+
+test "what is typed while the document is read ends up in the new text" {
+    let g = play(["Hello"])
+    g.change(["From another author"])
+    g.start_refresh(false)
+    g.step()
+    g.edit("p(Hello!)")
+    let updates = g.s.updates
+    g.settle()
+    assert g.shows() == "r2 p(From another author!) draft"
+    assert g.saved() == "p(From another author)"
+    assert g.s.updates == updates + 1
+    g.s.discard()
+    assert g.shows() == "r2 p(From another author)"
+}
+
+test "what others change in other paragraphs shows beside a draft, and isn't sent back" {
+    let g = play(["Hello", "My paragraph"])
+    g.edit("p(Hello) p(My paragraph!)")
+    g.change(["The longer first line 🐦", "My paragraph"])
+    g.poll()
+    assert g.shows() == "r2 p(The longer first line 🐦) p(My paragraph!) draft"
+    g.edit("p(The longer first line 🐦) p(My paragraph!!)")
+    g.save()
+    g.step()
+    assert g.asked() == "revision, read one, write r2 Merging: +38 !!"
+}
+
+test "only what the person wrote is sent after others wrote in the same paragraph" {
+    let g = play(["We write here."])
+    g.edit("p(We write here together.)")
+    g.change(["🐈 We write here."])
+    g.poll()
+    assert g.shows() == "r2 p(🐈 We write here together.) draft"
+    g.save()
+    g.step()
+    assert g.asked() == "revision, read one, write r2 Merging: +17  together"
+}
+
+test "Google puts two new versions of the same words together, for the revision of the first" {
+    let g = play(["Hello"])
+    g.edit("p(Kept locally)")
+    g.change(["Second change"])
+    g.refresh(false)
+    assert g.shows() == "r1 p(Kept locally) draft"
+    g.save()
+    g.step()
+    assert g.asked().starts_with("access and revision, read one, write r1 Merging: ")
+}
+
+test "another structure is a conflict, and the document isn't read again and again then" {
+    let g = play(["Hello"])
+    g.edit("p(Hello) p(Another line)")
+    g.change(["Changed"])
+    g.refresh(false)
+    assert g.asked() == "access and revision, read one"
+    assert g.shows() == "r1 p(Hello) p(Another line) draft conflict"
+    g.refresh(false)
+    assert g.asked() == "access"
+    assert g.due() < 0.0
+    g.s.discard()
+    g.refresh(true)
+    assert g.shows() == "r2 p(Changed)"
+}
+
+test "the same text from both needs no save" {
+    let g = play(["Hello"])
+    g.edit("p(Hello!)")
+    g.change(["Hello!"])
+    g.refresh(false)
+    assert g.shows() == "r2 p(Hello!)"
+    g.flush()
+    assert g.news() == "flushed 9 true"
+    assert g.asked() == "access and revision, read one"
+}
+
+test "a draft can be edited until that isn't allowed any more" {
+    let g = play(["Hello"])
+    g.edit("p(Mine)")
+    g.access.version = "2"
+    g.refresh(false)
+    assert g.can_edit()
+    g.access.can_edit = false
+    g.refresh(false)
+    assert g.shows() == "r1 p(Mine) draft"
+    assert !g.can_edit()
+    g.save()
+    assert g.is_idle()
+}
+
+test "a failure leaves the draft alone, and the person can ask again at once" {
+    let g = play(["Hello"])
+    g.edit("p(Mine)")
+    g.start_refresh(false)
+    g.fail_with(.Unavailable)
+    assert g.shows() == "r1 p(Mine) draft, offline Unavailable"
+    g.refresh(false)
+    assert g.asked() == "access and revision fails"
+    g.refresh(true)
+    assert g.shows() == "r1 p(Mine) draft"
+}
+
+test "each failure makes the next attempt wait longer, and a limit makes it wait a minute" {
+    let g = play(["Hello"])
+    let waits: Vec<(Trouble, f64)> = [
+        (.Unavailable, 6000.0), (.Expired, 12000.0), (.Unavailable, 24000.0), (.Unavailable, 48000.0), (.Unavailable, 60000.0), (.Limit, 60000.0),
+    ]
+    for (why, wait) in waits {
+        g.start_refresh(false)
+        g.fail_with(why)
+        g.now += wait - 1.0
+        g.start_refresh(false)
+        assert g.is_idle()
+        g.now += 1.0
+    }
+    g.refresh(false)
+    assert g.shows() == "r1 p(Hello)"
+}
+
+test "a document that the person may not see any more is gone, unless there is something to rescue" {
+    let g = play(["Hello"])
+    g.start_refresh(false)
+    g.fail_with(.Denied)
+    assert g.shows() == "nothing, Denied"
+    g.open("one", .None)
+    g.edit("p(Mine)")
+    g.start_refresh(false)
+    g.fail_with(.Missing)
+    assert g.shows() == "r1 p(Mine) draft, offline Missing"
+    assert !g.can_edit() && !(g.s.file is .Some(f) && f.access.can_copy)
+    g.save()
+    assert g.is_idle()
+}
+
+test "Google Drive is asked every three seconds, and full reads are apart" {
+    let g = play(["Hello"])
+    g.change(["First"])
+    g.poll()
+    assert g.news() == "polled 7"
+    assert g.asked() == "revision, read one"
+    g.now += 350.0
+    g.poll()
+    assert g.news() == "polled 7"
+    assert g.asked() == ""
+    g.now += 150.0
+    g.poll()
+    assert g.asked() == "revision"
+    g.access.can_comment = false
+    g.now += 2500.0
+    g.poll()
+    assert g.asked() == "access and revision, read one"
+    assert g.s.file is .Some(f) && !f.access.can_comment
+}
+
+test "people who may only look at a document follow the version of the file" {
+    let g = play(["Hello"])
+    g.at = 0
+    g.access.can_edit = false
+    g.open("one", .None)
+    g.poll()
+    g.access.version = "3"
+    g.lines = ["New preview"]
+    assert g.asked() == "access, read one, access"
+    g.poll()
+    assert g.asked() == "access, read one"
+    assert g.shows() == "- p(New preview)"
+}
+
+test "a short document is read at once while it changes, and then only its revision" {
+    let g = play(["Hello"])
+    g.is_short = true
+    g.open("one", .None)
+    g.poll()
+    g.change(["From Google"])
+    g.now += 350.0
+    g.poll()
+    assert g.asked() == "access, read one, whole, whole"
+    assert g.shows() == "r2 p(From Google)"
+    g.now += 3050.0
+    g.poll()
+    assert g.asked() == "access and revision"
+}
+
+test "a long document isn't read as a whole again and again" {
+    let g = play(["a".repeat(40000)])
+    g.is_short = true
+    g.open("one", .None)
+    g.poll()
+    assert g.asked() == "access, read one, revision"
+}
+
+test "two windows with changes all the time stay below what Google allows" {
+    let g = play(["Hello"])
+    let turns: u32 = 0
+    while g.now < 560000.0 {
+        turns += 1
+        if turns % 3 == 0 { g.change(["Turn $turns"]) }
+        g.poll()
+        let wait = g.s.next_poll() - g.now
+        assert turns > 2 || wait <= 350.0
+        g.now += std.num.max(wait, 350.0)
+    }
+    assert turns > 90
+    assert g.log.len() * 2 < 300
+}
+
+test "what stays the same is the same node, so that nothing has to be drawn again" {
+    let g = play(["One", "Two", "Three"])
+    let old = if g.s.file is .Some(f) { g.p.nodes(g.p.content(f.content())) } else { [] }
+    g.change(["One", "Two!", "Three"])
+    g.refresh(false)
+    let new = if g.s.file is .Some(f) { g.p.nodes(g.p.content(f.content())) } else { [] }
+    assert new[0] == old[0] && new[1] != old[1] && new[2] == old[2]
+}

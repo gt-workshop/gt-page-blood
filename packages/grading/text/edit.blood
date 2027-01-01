@@ -1,0 +1,80 @@
+/// Following the edits of a document without reading all of it again.
+namespace grading
+
+/// The text of a document, and the document that it was read from.
+pub struct Reading { pub document: doc.Node, pub snapshot: Snapshot }
+
+/// Changes the text for the next version of the document, and gives the edit that does the same to the text, or nothing
+/// when the whole document has to be read again. Typing changes the text of one block, which is the case that this is
+/// for. Other changes, code, HTML and blocks of data aren't.
+pub fn Reading.follow(mut r: Reading, p: doc.Pool, document: doc.Node) -> Option<grader.core.Edit> {
+    let .Some(start) = p.find_diff_start(p.content(r.document), p.content(document)) else {
+        r.document = document
+        return .Some(.{ from: 0, to: 0, insert: "" })
+    }
+    let (before, after) = (p.resolve(r.document, start), p.resolve(document, start))
+    let (old, new) = (before.parent(), after.parent())
+    let at = before.start(before.depth)
+    if !p.same_markup(old, new) || after.start(after.depth) != at || !is_plain(p, old) || !is_plain(p, new) { return .None }
+    // Where paragraphs repeat, the last difference can be in an earlier one than the first.
+    let end = p.find_diff_end(p.content(r.document), p.content(document))?
+    if end.a < at || end.a > before.end(before.depth) || end.b < at || end.b > after.end(after.depth) { return .None }
+    let run = run_at(r.snapshot.runs, at)?
+    let edit = text_edit(p.text(p.child(old, 0)), p.text(p.child(new, 0)))
+    edit.from += r.snapshot.runs[run].start
+    edit.to += r.snapshot.runs[run].start
+    r.snapshot.change(edit, run)
+    r.document = document
+    .Some(edit)
+}
+
+/// Whether a node is a block with nothing in it but text that is read as it stands.
+priv fn is_plain(p: doc.Pool, n: doc.Node) -> bool {
+    if !p.type_of(n).is_textblock() || p.count(n) != 1 || content_of(p, n) != .Prose { return false }
+    let child = p.child(n, 0)
+    p.type_of(child).is_text() && !is_code(p, child) && !is_html(p, child, n) && !is_comment(p, child, n)
+}
+
+/// The index of the run that starts at a position in the document.
+priv fn run_at(runs: Vec<Run>, pos: u64) -> Option<u64> {
+    let (low, high): (u64, u64) = (0, runs.len())
+    while low < high {
+        let middle = (low + high) / 2
+        if runs[middle].pos < pos { low = middle + 1 } else { high = middle }
+    }
+    if low < runs.len() && runs[low].pos == pos { .Some(low) } else { .None }
+}
+
+/// Edits the text inside a run without code.
+priv fn Snapshot.change(mut s: Snapshot, edit: grader.core.Edit, run: u64) {
+    s.text = "${s.text[0..edit.from]}${edit.insert}${s.text[edit.to..s.text.len()]}"
+    let (added, removed) = (edit.insert.len(), edit.to - edit.from)
+    if added == removed { return }
+    for i in 0..s.opaque.len() {
+        let range = s.opaque[i]
+        if range.start >= edit.to { s.opaque[i] = .{ start: range.start - removed + added, end: range.end - removed + added } }
+    }
+    for i in run + 1..s.runs.len() {
+        let next = s.runs[i]
+        s.runs[i] = Run { start: next.start - removed + added, pos: next.pos - removed + added }
+    }
+}
+
+/// The smallest edit that makes one text of another, with whole characters.
+pub fn text_edit(before: str, after: str) -> grader.core.Edit {
+    if before == after { return .{ from: 0, to: 0, insert: "" } }
+    let from: u64 = 0
+    let most = std.num.min(before.len(), after.len())
+    while from < most && before.byte(from) == after.byte(from) { from += 1 }
+    while !chars.is_edge(before, from) || !chars.is_edge(after, from) { from -= 1 }
+    let (to, end) = (before.len(), after.len())
+    while to > from && end > from && before.byte(to - 1) == after.byte(end - 1) {
+        to -= 1
+        end -= 1
+    }
+    while !chars.is_edge(before, to) || !chars.is_edge(after, end) {
+        to += 1
+        end += 1
+    }
+    .{ from, to, insert: after[from..end].clone() }
+}

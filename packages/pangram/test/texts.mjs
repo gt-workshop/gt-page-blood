@@ -39,6 +39,13 @@ const WORDS = [
   'Ω',
   '\u212b',
   '𝒳𝒴',
+  // Long enough that nobody looks for characters in it, alone and after a letter that joins the next one.
+  'a whole row of plain words',
+  '\u06002027 is another such row',
+  // Joins the space before it.
+  '\u0301x',
+  '\u200d',
+  '\u0007',
 ];
 const SPACES = [
   ' ',

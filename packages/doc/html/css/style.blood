@@ -1,0 +1,227 @@
+/// The style of an element, as far as a document can keep it: bold, italic and underlined text, its size and its spaces.
+namespace doc.html
+
+/// What a style can set here. Some names of CSS, such as `font`, set several of them.
+@derive(Copy, Eq, Show)
+priv enum Property {
+    FontStyle
+    FontWeight
+    FontSize
+    DecorationLine
+    DecorationStyle
+    DecorationColor
+    DecorationThickness
+    /// Which spaces and line breaks count.
+    Spaces
+    /// Whether long lines are broken.
+    Wrap
+}
+
+/// What the style of an element says, in the words in which a browser gives it back, such as `bold` and `12.5pt`.
+pub struct Style { priv set: Vec<Setting> = [] }
+priv struct Setting { property: Property, value: str, is_important: bool }
+
+pub fn Style.new() -> Style { Style {} }
+/// Whether it says nothing that matters here.
+pub fn Style.is_empty(s: Style) -> bool { s.set.is_empty() }
+
+/// Adds the declarations of a text such as `color: red; font-weight: bold`. They take the place of earlier ones, and
+/// those that a browser doesn't understand are left out.
+pub fn Style.add(mut s: Style, css: str) {
+    let i: u64 = 0
+    while i < css.len() {
+        let token = token_at(css, i)
+        if token.kind is .Space | .Semicolon { i = token.to; continue }
+        if token.kind is .At { i = at_rule_end(css, token.to); continue }
+        let end = declaration_end(css, i)
+        if token.kind is .Word { s.declare(css, token, end) }
+        i = end
+    }
+}
+/// Adds what another style says, as if its declarations came after those of this one.
+fn Style.add_style(mut s: Style, more: Style) { for one in more.set { s.put(one.clone()) } }
+/// The style as CSS that says the same.
+fn Style.write(s: Style) -> str {
+    let out = ""
+    for one in s.set {
+        // What nobody can read back only has to stay in its place.
+        let value = if one.value == WHOLE || one.value == "other" { "var(--other)" } else { one.value.clone() }
+        out.push("${name_of(one.property)}: $value${if one.is_important { " !important;" } else { ";" }}")
+    }
+    out
+}
+priv fn name_of(property: Property) -> str {
+    match property {
+        .FontStyle => "font-style"
+        .FontWeight => "font-weight"
+        .FontSize => "font-size"
+        .DecorationLine => "text-decoration-line"
+        .DecorationStyle => "text-decoration-style"
+        .DecorationColor => "text-decoration-color"
+        .DecorationThickness => "text-decoration-thickness"
+        .Spaces => "white-space-collapse"
+        .Wrap => "text-wrap-mode"
+    }
+}
+/// Reads one declaration, which starts with its name and ends at `to`.
+priv fn Style.declare(mut s: Style, css: str, name: Token, to: u64) {
+    let colon = token_at(css, skip_space(css, name.to))
+    if !(colon.kind is .Colon) { return }
+    let named = word_text(css, name.from, name.to)
+    let properties = properties_of(named)
+    if properties.is_empty() { return }
+    let parts = parts_of(css, colon.to, to) ?? { return }
+    let is_important = take_important(css, mut parts)
+    if parts.is_empty() { return }
+    let value = Value { css: css.clone(), parts }
+    let meant = value.meaning(named) ?? { return }
+    let is_whole = properties.len() > 1 && named != "all" && meant.len() == 1 && !WIDE.contains(" ${meant[0]} ")
+    for k in 0..properties.len() {
+        let value = if is_whole { WHOLE } else { meant[if meant.len() == 1 { 0 } else { k }].clone() }
+        s.put(Setting { property: properties[k], value, is_important })
+    }
+}
+/// What a value such as `font: caption` or `font: var(--x)` sets each property to. A browser can't split it, and forgets
+/// all of it when one of the properties gets another value.
+priv const WHOLE: str = "whole"
+
+/// Sets something, unless it is set to something more important.
+priv fn Style.put(mut s: Style, move setting: Setting) {
+    for i in 0..s.set.len() {
+        if s.set[i].property != setting.property { continue }
+        if s.set[i].is_important && !setting.is_important { return }
+        let is_split = s.set[i].value == WHOLE && setting.value != WHOLE
+        s.set[i] = move setting
+        if is_split { s.set.retain({ one => one.value != WHOLE }) }
+        return
+    }
+    s.set.push(move setting)
+}
+
+/// Where a declaration ends: at its `;`, or with the text.
+priv fn declaration_end(css: str, from: u64) -> u64 {
+    // Most have nothing in which a `;` could be hidden.
+    for i in from..css.len() {
+        let c = css.byte(i)
+        if c == ';' { return i }
+        if c is '"' | '\'' | '(' | '[' | '{' | '\\' | '/' { return tokens_end(css, from) }
+    }
+    css.len()
+}
+priv fn tokens_end(css: str, from: u64) -> u64 {
+    let i = from
+    loop {
+        let token = token_at(css, i)
+        if token.kind is .Semicolon | .End { break i }
+        i = if token.kind is .Open | .Function { block_at(css, token).end } else { token.to }
+    }
+}
+/// Where a rule such as `@media print { .. }` ends, whose name ends at `from`.
+priv fn at_rule_end(css: str, from: u64) -> u64 {
+    let i = from
+    loop {
+        let token = token_at(css, i)
+        if token.kind is .Semicolon | .End { break token.to }
+        if !(token.kind is .Open | .Function) { i = token.to; continue }
+        i = block_at(css, token).end
+        if css.byte(token.from) == '{' { break i }
+    }
+}
+/// Where the bracket ends that closes one, and whether all that is between them is whole.
+@derive(Copy)
+priv struct Block { end: u64, is_whole: bool }
+priv fn block_at(css: str, open: Token) -> Block {
+    let wanted: Vec<u8> = [closer(css, open)]
+    let (i, is_whole) = (open.to, true)
+    while !wanted.is_empty() {
+        let token = token_at(css, i)
+        match token.kind {
+            .End => break
+            .Open | .Function => wanted.push(closer(css, token))
+            .Close => if css.byte(token.from) == wanted[wanted.len() - 1] { let _ = wanted.try_pop() } else { is_whole = false }
+            .Broken => is_whole = false
+            _ => ()
+        }
+        i = token.to
+    }
+    Block { end: i, is_whole }
+}
+priv fn closer(css: str, open: Token) -> u8 {
+    match css.byte(open.to - 1) {
+        '(' => ')'
+        '[' => ']'
+        _ => '}'
+    }
+}
+
+/// What a value is made of, without spaces. A function or a bracket is one part with everything in it. `.None` when
+/// something in it is broken.
+priv fn parts_of(css: str, from: u64, to: u64) -> Option<Vec<Token>> {
+    let out: Vec<Token> = []
+    let i = from
+    while i < to {
+        let token = token_at(css, i)
+        if token.kind is .Open | .Function {
+            let block = block_at(css, token)
+            if !block.is_whole { return .None }
+            token.to = block.end
+        }
+        match token.kind {
+            .Space => ()
+            .Broken | .Close => return .None
+            _ => out.push(token)
+        }
+        i = token.to
+    }
+    .Some(out)
+}
+/// Whether a value ends with `!important`, which is taken from it.
+priv fn take_important(css: str, mut parts: Vec<Token>) -> bool {
+    let n = parts.len()
+    if n < 2 || css.byte(parts[n - 2].from) != '!' || !is_word(css, parts[n - 1], "important") { return false }
+    parts.truncate(n - 2)
+    true
+}
+priv fn is_word(css: str, part: Token, word: str) -> bool {
+    part.kind is .Word && word_text(css, part.from, part.to) == word
+}
+
+// What it says.
+
+/// What a style sets something to, and nothing when it doesn't.
+fn Style.value(s: Style, property: Property) -> str {
+    for i in 0..s.set.len() { if s.set[i].property == property { return s.set[i].value.clone() } }
+    ""
+}
+/// `italic`, `normal` or anything else that it says, and nothing when it says nothing. The same goes for the next two.
+pub fn Style.font_style(s: Style) -> str { s.value(.FontStyle) }
+/// Such as `bold` or `700`.
+pub fn Style.font_weight(s: Style) -> str { s.value(.FontWeight) }
+/// Such as `12.5pt` or `16px`.
+pub fn Style.font_size(s: Style) -> str { s.value(.FontSize) }
+/// Whether spaces and line breaks are kept in the element, at least some of them.
+pub fn Style.keeps_spaces(s: Style) -> bool {
+    let (spaces, wrap) = (s.value(.Spaces), s.value(.Wrap))
+    if spaces == wrap { return spaces.contains("pre") }
+    spaces.starts_with("preserve") && (wrap is "wrap" | "nowrap" | "initial") && s.are_together([.Spaces, .Wrap])
+}
+/// Whether text is underlined with a plain line, and with nothing else.
+pub fn Style.is_underlined(s: Style) -> bool {
+    s.value(.DecorationLine) == "underline" && s.is_plain(.DecorationStyle, "solid")
+        && s.is_plain(.DecorationColor, "currentcolor") && s.is_plain(.DecorationThickness, "auto")
+        && s.are_together([.DecorationLine, .DecorationStyle, .DecorationColor, .DecorationThickness])
+}
+priv fn Style.is_plain(s: Style, property: Property, normal: str) -> bool {
+    let value = s.value(property)
+    value == normal || value == "initial"
+}
+/// Whether all of these are set, and all with `!important` or all without. Only then a browser gives one value for them.
+priv fn Style.are_together(s: Style, properties: [Property]) -> bool {
+    let (count, important): (u64, u64) = (0, 0)
+    for i in 0..s.set.len() {
+        if !properties.any({ one => one == s.set[i].property }) { continue }
+        count += 1
+        if s.set[i].is_important { important += 1 }
+    }
+    count == properties.len() && (important == 0 || important == count)
+}
