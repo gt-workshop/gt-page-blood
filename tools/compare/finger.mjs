@@ -6,8 +6,10 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const LONG = 700;
 /** The time between the taps of a double tap, by the same clock. */
 const TWICE = 60;
-/** How fast a finger swipes, in pixels per second. */
-const SWIPE = 4000;
+/** How far a finger has to go before the browser takes it for a swipe, in pixels. That part doesn't scroll. */
+const SLOP = 15;
+/** After this long without a move, the browser knows that the finger has stopped, by its own clock in milliseconds. */
+const REST = 60;
 
 /** Marks the text between two points, as the handles at its ends do: the page only hears of what is marked then. */
 function mark([from, to]) {
@@ -57,7 +59,7 @@ export function finger({
   /** Where the finger is, as long as it's down. */
   let down;
 
-  const send = (type, ...points) =>
+  const send = (type, points) =>
     devtools.send('Input.dispatchTouchEvent', {
       type,
       touchPoints: points.map(({ x, y }, id) => ({ x, y, id })),
@@ -115,10 +117,25 @@ export function finger({
     await asFinger(async () => {
       for (let i = 0; i < times; i++) {
         if (i) await sleep(TWICE);
-        await send('touchStart', at);
-        await send('touchEnd');
+        await send('touchStart', [at]);
+        await send('touchEnd', []);
       }
     });
+  }
+
+  /**
+   * Moves the page below a finger. Between two quick moves the browser would guess where the finger is when it draws the next
+   * frame, and it lets the page glide on if the finger hasn't stopped. So this is one move, and after a rest another one of
+   * a quarter of a pixel.
+   */
+  async function swipe({ x, y }, by) {
+    const way = Math.sign(by);
+    const end = y - by - way * SLOP;
+    await send('touchStart', [{ x, y }]);
+    await send('touchMove', [{ x, y: end + way * 0.25 }]);
+    await sleep(REST);
+    await send('touchMove', [{ x, y: end }]);
+    await send('touchEnd', []);
   }
 
   async function moveTo(end) {
@@ -128,7 +145,7 @@ export function finger({
         x: from.x + (end.x - from.x) * part,
         y: from.y + (end.y - from.y) * part,
       };
-      await send('touchMove', down);
+      await send('touchMove', [down]);
       await time.pass(pace);
     }
   }
@@ -167,7 +184,7 @@ export function finger({
 
     async drag(from, to, { over = [], drop = true, ...options } = {}) {
       down = await page.evaluate(grip, await reach(from));
-      await send('touchStart', down);
+      await send('touchStart', [down]);
       for (const target of [...over, to]) await moveTo(await place(target));
       if (drop) await steps.drop({ time: 0 });
       await after(options);
@@ -178,24 +195,17 @@ export function finger({
     },
     async drop(options) {
       down = undefined;
-      await send('touchEnd');
+      await send('touchEnd', []);
       await after(options);
     },
 
     /** Swipes as often as it takes. */
     async scroll(target, by, options = {}) {
-      const { x, y } = await reach(target);
+      const at = await reach(target);
       const { height } = page.viewportSize();
-      const most = Math.min(y, height - y, height / 3);
+      const most = Math.round(height / 3);
       for (let left = Math.abs(by); left > 0; left -= most)
-        await devtools.send('Input.synthesizeScrollGesture', {
-          x,
-          y,
-          yDistance: -Math.sign(by) * Math.min(left, most),
-          gestureSourceType: 'touch',
-          speed: SWIPE,
-          preventFling: true,
-        });
+        await asFinger(() => swipe(at, Math.sign(by) * Math.min(left, most)));
       await after(options);
     },
 

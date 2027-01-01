@@ -121,7 +121,11 @@ export async function play(
     const outside = new Outside({ page, traffic, ...world });
     const { endless } = scene;
     await context.addInitScript(still, { start, seed: 1, without, endless });
-    if (device) await context.addInitScript(keyboard);
+    if (device) {
+      await context.addInitScript(keyboard);
+      // What a scene looks for by itself may not be there on a small screen.
+      context.setDefaultTimeout(5000);
+    }
     await devtools.send('Emulation.setUserAgentOverride', system);
     await devtools.send('Animation.enable');
     // ./page/still.mjs moves animations on when time passes.
