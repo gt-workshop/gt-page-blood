@@ -15,8 +15,8 @@ const SCALE = 2;
 const FAINT = 24;
 /**
  * So many pixels can be different in one document, and so many in each of them on average. A letter that stands right between
- * two of the places that letters can have brings 20 to 80, one of Burmese beside the selected part of its syllable up to 140,
- * and the round corners of a callout 14. In 520 documents the most were 174 in one, and 4 on average.
+ * two of the places that letters can have brings 20 to 80, and the round corners of a callout 14. In 760 documents the most
+ * were 182 in one, and 3 on average.
  */
 const MOST = 400;
 const USUAL = 30;
