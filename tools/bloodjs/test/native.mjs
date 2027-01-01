@@ -11,6 +11,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after } from 'node:test';
+import { build } from '../kept.mjs';
 import { copyPackages, workspaceOf } from './packages.mjs';
 
 // Stands between two texts, and is never in one, because it isn't a character.
@@ -43,10 +44,7 @@ export function native(source, uses = []) {
     'demo/main.blood': main,
   }))
     writeFileSync(join(cwd, name), text);
-  execFileSync('blood', ['build', 'demo.main', '-o', 'demo.out'], {
-    cwd,
-    stdio: ['ignore', 'ignore', 'inherit'],
-  });
+  build('blood', ['build', 'demo.main', '-o', 'demo.out'], { cwd });
   return (questions) => {
     // From a file, because on a busy Mac Node can wait forever after writing a lot to a pipe.
     const file = join(cwd, 'questions.txt');
