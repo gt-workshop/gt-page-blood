@@ -22,6 +22,17 @@ const pathOfBrowser = () =>
     .registry.registry.findExecutable(BROWSER)
     .executablePath();
 
+/**
+ * Runs in the page before its own code. Where a desktop of Linux has several pixels for each point, Chrome puts letters on
+ * parts of a pixel, and a line of them often one pixel higher. Without a desktop it doesn't know of these pixels, and only
+ * does so for a text that asks for it.
+ */
+function seeDesktop() {
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync('* { text-rendering: geometricPrecision }');
+  document.adoptedStyleSheets = [sheet];
+}
+
 /** Runs in the page: whether nothing in it has the focus. */
 const hasNoFocus = () => document.activeElement === document.body;
 /** After the last stop Chrome goes on in its own toolbar. The window of an app begins again, as after another Tab. */
@@ -69,6 +80,7 @@ export async function openBrowser(scale = 2, hasBars = false) {
   const newContext = browser.newContext.bind(browser);
   browser.newContext = async (options) => {
     const context = await newContext(options);
+    if (HERE === 'linux' && scale > 1) await context.addInitScript(seeDesktop);
     const newPage = context.newPage.bind(context);
     context.newPage = async () => {
       const page = await newPage();
