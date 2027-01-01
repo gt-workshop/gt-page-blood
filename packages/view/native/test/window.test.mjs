@@ -10,6 +10,7 @@ import { compare, report } from './compared.mjs';
 import { sessions as controls } from './controls.mjs';
 import { randomCopy } from './copying.mjs';
 import { sessions as fields } from './fields.mjs';
+import { sessions as fingers } from './fingers.mjs';
 import { sessions as forms } from './forms.mjs';
 import { sessions as scrolls } from './scrolls.mjs';
 import { randomSession, sessions as selecting } from './selecting.mjs';
@@ -43,6 +44,7 @@ play('what stays in sight in a list that changes', () =>
   seedsOr(1, 40).map((seed) => stay(seed))
 );
 play('sliders', sliders);
+play('fingers on a touch screen', fingers);
 play('sizes that change', sizes);
 play('bars that stay beside what is scrolled', bars);
 play('the text of a page', selecting);
