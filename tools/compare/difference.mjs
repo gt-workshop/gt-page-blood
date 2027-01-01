@@ -119,9 +119,9 @@ function inPicture({ count, clear, most, box, sizes }) {
 
 /**
  * So few pixels can have another shade that nobody sees, because of the order in which a browser puts its layers together,
- * such as at the corners of the ring around the focus.
+ * such as at the corners of the ring around the focus, or in the shadow of a row that a finger holds.
  */
-const FEW = 30;
+const FEW = 100;
 /** Once two fingers have made a page larger, its round edges and shadows can have another shade by this much of 255. */
 const BLURRED = 63;
 function isSeen({ count, most, sizes }, wasLarger) {

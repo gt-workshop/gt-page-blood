@@ -10,6 +10,7 @@ import { withBars } from '../../../../tools/compare/native/bars.mjs';
 import { press } from '../../../typing/test/keys.mjs';
 import { FONTS } from '../../../lines/native/test/chrome.mjs';
 import { root } from './ours.mjs';
+import { AS_ELSEWHERE, listen, touch } from './touching.mjs';
 
 const PAGE = `<!doctype html><meta charset=utf-8><style>
   @font-face { font-family: 'Katagami Text'; src: url(/fonts/${FONTS.text}); font-weight: 100 900 }
@@ -38,9 +39,9 @@ function buildPage() {
 
 /**
  * Opens Chrome as it is on a screen with two pixels to a CSS pixel, where scrolling isn't animated. It has no bars unless
- * they should stay.
+ * they should stay, and a touch screen only with `fingers`.
  */
-export async function openChrome({ bars = false } = {}) {
+export async function openChrome({ bars = false, fingers = false } = {}) {
   const dir = buildPage();
   const browser = await playwright.chromium.launch({
     // Playwright hides the bars by itself, and would take out the same argument of ours too.
@@ -51,6 +52,7 @@ export async function openChrome({ bars = false } = {}) {
       '--force-device-scale-factor=2',
       '--window-size=1200,1000',
       '--disable-smooth-scrolling',
+      ...(fingers ? AS_ELSEWHERE : []),
     ],
   });
   const context = await browser.newContext({
@@ -88,6 +90,7 @@ async function openPage(context) {
     /** Plays until `goesOn` says no to what the page shows after a step. */
     play: async (session, goesOn = () => true) => {
       await resize(devtools, session);
+      await listen(devtools, session.fingers);
       await page.goto('http://localhost/');
       await page.waitForFunction(() => window.tell);
       await page.evaluate(begin, session.css);
@@ -133,6 +136,8 @@ const point = (devtools, type, at, more) =>
     ...more,
   });
 const BUTTONS = ['left', 'middle', 'right'];
+/** The window of the system counts in sixteenths of a point. */
+const told = (n) => Math.trunc(n * 16) / 16;
 
 /** Does a step. */
 async function act(page, devtools, step, mouse) {
@@ -171,11 +176,11 @@ async function act(page, devtools, step, mouse) {
         placeOf,
         step.at
       );
-      // The window of the system counts in sixteenths of a point. Nobody can press beside it.
+      // Nobody can press beside the window.
       const within = (n, size) =>
         step.what === 'move' ? n : Math.min(Math.max(n, 0), size - 1);
-      const x = within(Math.trunc((left + step.x) * 16) / 16, width);
-      const y = within(Math.trunc((top + step.y) * 16) / 16, height);
+      const x = within(told(left + step.x), width);
+      const y = within(told(top + step.y), height);
       const isThere = mouse.isHere && mouse.x === x && mouse.y === y;
       Object.assign(mouse, { x, y, isHere: true });
       const button = BUTTONS[step.button];
@@ -209,6 +214,11 @@ async function act(page, devtools, step, mouse) {
         deltaX: step.x,
         deltaY: step.y,
       });
+    case 'touch': {
+      const { left, top } = await page.evaluate(placeOf, step.at);
+      mouse.isHere = false;
+      return touch(devtools, step, told(left + step.x), told(top + step.y));
+    }
     case 'resize':
       return resize(devtools, step);
     case 'edit':

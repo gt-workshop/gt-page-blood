@@ -6,6 +6,8 @@ pub struct Mouse {
     pub x: f64 = 0.0
     pub y: f64 = 0.0
     pub is_here: bool = false
+    /// Whether a finger has put it there, which taps or holds.
+    is_finger: bool = false
     pub held: view.Held = .{}
     /// The innermost element below it, or the one that has caught it.
     pub over: u32 = view.NOWHERE
@@ -42,6 +44,7 @@ fn Screen.move_mouse(mut s: Screen, x: f64, y: f64, held: view.Held) {
     s.mouse.x = x
     s.mouse.y = y
     s.mouse.is_here = true
+    s.mouse.is_finger = false
     s.mouse.held = held
     if s.holds_bar() { return s.pull_bar() }
     let _ = s.look_below()
@@ -57,19 +60,25 @@ fn Screen.take_mouse_away(mut s: Screen) {
 fn Screen.press_mouse(mut s: Screen, button: u8) {
     let m = s.mouse.clone()
     let is_near = std.f64.abs(m.x - m.clicked_x) < CLICK_ROOM && std.f64.abs(m.y - m.clicked_y) < CLICK_ROOM
-    let goes_on = is_near && s.now - m.clicked_at < CLICK_TIME
-    s.mouse.clicks = if goes_on { m.clicks + 1 } else { 1 }
+    let goes_on = is_near && !m.is_finger && s.now - m.clicked_at < CLICK_TIME
+    s.stop_sliding()
+    s.mouse.is_finger = false
+    s.hold_button(button, if goes_on { m.clicks + 1 } else { 1 })
+    s.tell_mouse(.PointerDown, button)
+    s.press_bar(button)
+}
+/// A button goes down where the mouse is, as the last one of so many clicks.
+fn Screen.hold_button(mut s: Screen, button: u8, clicks: u32) {
+    s.mouse.clicks = clicks
     s.mouse.clicked_at = s.now
-    s.mouse.clicked_x = m.x
-    s.mouse.clicked_y = m.y
+    s.mouse.clicked_x = s.mouse.x
+    s.mouse.clicked_y = s.mouse.y
     s.mouse.button = .Some(button)
-    s.mouse.pressed = m.over
-    s.mouse.can_click = .Some(m.over)
+    s.mouse.pressed = s.mouse.over
+    s.mouse.can_click = .Some(s.mouse.over)
     s.mouse.waited = .None
     s.mouse.is_drag_refused = false
     s.spoil(.Looks)
-    s.tell_mouse(.PointerDown, button)
-    s.press_bar(button)
 }
 
 fn Screen.release_mouse(mut s: Screen, button: u8) {
@@ -137,6 +146,8 @@ priv fn Screen.take_below(mut s: Screen) -> bool {
         entered.push(at)
         at = s.around(at)
     }
+    // Of a finger, the page hears that by itself.
+    if s.mouse.is_finger { entered.clear() }
     while entered.try_pop() is .Some(one) { s.tell(Happened { at: one, kind: .PointerEnter, event: .Pointer(s.pointer(.PointerEnter, 0)) }) }
     let guest = s.guest_around(before)
     if guest != view.NOWHERE && s.mouse.button is .None && s.guest_around(found) != guest { s.ask(guest, .Leave) }
@@ -180,19 +191,23 @@ fn Screen.tell_mouse(mut s: Screen, kind: view.Event.Kind, button: u8) {
         _ => .None
     }
     let hears = if input is .Some(_) { guest } else { view.NOWHERE }
-    s.tell(Happened { at, kind, event: move event, guest: hears, input: move input })
+    // The page has heard of the finger itself that it has left.
+    let is_stopped = s.mouse.is_finger && kind is .PointerUp
+    if is_stopped && hears != view.NOWHERE && input is .Some(up) { s.ask(hears, up.clone()) }
+    s.tell(Happened { at, kind, event: move event, guest: hears, input: move input, is_stopped })
 }
 /// The mouse as a guest hears of it.
 fn Screen.told(s: Screen, button: u8, move within: str) -> Pointer {
     let m = s.mouse
-    Pointer { x: m.x, y: m.y, button, held: m.held, clicks: m.clicks, is_pressed: m.button is .Some(_), within: move within }
+    Pointer { x: m.x, y: m.y, button, held: m.held, clicks: s.clicks_on(m.over), is_pressed: m.button is .Some(_), within: move within }
 }
 /// The mouse as an event tells of it. Only the newer ones of browsers know parts of points.
-priv fn Screen.pointer(s: Screen, kind: view.Event.Kind, button: u8) -> view.Pointer {
+fn Screen.pointer(s: Screen, kind: view.Event.Kind, button: u8) -> view.Pointer {
     let m = s.mouse
     let is_whole = kind is .Click | .DoubleClick | .ContextMenu | .MouseDown | .MouseMove
     let (x, y) = if is_whole { (m.x.floor(), m.y.floor()) } else { (m.x, m.y) }
-    view.Pointer { x, y, button, held: m.held, id: MOUSE }
+    let by = if m.is_finger && kind is .Click | .ContextMenu { s.touch.first } else { view.Pointer { id: MOUSE } }
+    view.Pointer { x, y, button, held: m.held, id: by.id, touch: by.touch }
 }
 
 /// The guest that an element is in, or that it is.

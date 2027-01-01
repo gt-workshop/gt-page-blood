@@ -53,7 +53,7 @@ static size_t chosen_count;
 static uint8_t allowed[256];
 
 void gt_app_wake(void) { blood_win_wake_ui(); }
-// The app says nothing about what is below the pointer yet.
+// Our window shows by itself what there is to say about what is below the pointer. See `Screen.show_tips`.
 void gt_app_hint(uint64_t window, const uint8_t *text, size_t size) { (void)window, (void)text, (void)size; }
 
 // Only a Mac puts something in the place of a word, and has a bubble for that.

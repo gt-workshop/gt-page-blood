@@ -48,6 +48,7 @@ const CSS = `
   .line { display: inline-block }
   .block { display: block }
   .some { user-select: text }
+  .message { position: fixed; left: 50%; bottom: 20px; padding: 10px 16px; transform: translateX(-50%) }
   img { width: 10px; height: 10px }
   select { appearance: base-select }
   select::picker-icon { display: none }
@@ -281,6 +282,12 @@ const DIALOG = [
   block(1, 'h3', 'title', 'The title of it'),
   block(1, 'div', 'words', 'Some words in it'),
   named(1, 'input', 'name', { given: [['value', 'In a field']] }),
+];
+
+/** A page with a message in the middle of its lower edge. */
+const MESSAGE = [
+  block(0, 'h3', 'first', 'The first words'),
+  block(0, 'div', 'message', 'Copied as MDX', { class: 'message' }),
 ];
 
 const LIST = [
@@ -565,6 +572,23 @@ export const sessions = () => [
     twice('press', 300, 24),
     twice('labelled', 300, 2),
     twice('labelled', 300, 26)
+  ),
+  play(
+    'a message that is moved into the middle',
+    MESSAGE,
+    drag([
+      ['message', 18, 20],
+      ['message', 90, 20],
+    ]),
+    twice('message', 70, 20),
+    click('message', 70, 20),
+    drag([
+      ['message', 60, 20],
+      ['first', 40, 10],
+      ['message', 2, 2],
+      ['', 300, 590],
+    ]),
+    edit('Copy')
   ),
   play(
     'in a dialog and beside it',

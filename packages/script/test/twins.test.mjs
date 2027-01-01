@@ -2,8 +2,11 @@
 // numbers, regular expressions, lists and maps are JavaScript's own where there is JavaScript.
 import { test } from 'node:test';
 import { twins } from '../../../tools/bloodjs/test/twins.mjs';
+import { RiskyBuffers } from './buffers.mjs';
 import { CASES } from './cases.mjs';
+import { Dates } from './dates.mjs';
 import { Losses } from './losses.mjs';
+import { Patterns } from './patterns.mjs';
 import { program } from './player.mjs';
 import { Programs } from './programs.mjs';
 import { Chance, seed } from './random.mjs';
@@ -130,10 +133,9 @@ const withStack = (text) =>
 function* compared(count) {
   for (const { programs } of CASES) yield* programs;
   const chance = new Chance();
-  for (let i = 0; i < count; i++) {
-    yield new Stories(chance).program();
-    yield new Losses(chance).program();
-  }
+  for (let i = 0; i < count; i++)
+    for (const Kind of [Stories, Losses, Patterns, Dates, RiskyBuffers])
+      yield new Kind(chance).program();
 }
 
 test('random programs and calls do the same', async () => {
