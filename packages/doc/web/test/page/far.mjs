@@ -216,6 +216,27 @@ function comparePlaces(what, views, isScrolled = false) {
       [theirs.scrolled, theirs.height]
     );
 }
+/** How high each block of the original is. */
+const heights = ([, { view }]) =>
+  new Map(
+    [...view.dom.children].map((block) => [
+      block,
+      block.getBoundingClientRect().height,
+    ])
+  );
+/**
+ * Whether a block that ours has left out has another height than before in the original, where it is the same element. Only
+ * other decorations can do that.
+ */
+function haveOthersGrown(views, before) {
+  const [ours, theirs] = views.map(({ view }) => [...view.dom.children]);
+  const now = heights(views);
+  return theirs.some(
+    (block, at) =>
+      ours[at]?.classList.contains('far') &&
+      Math.abs(now.get(block) - (before.get(block) ?? now.get(block))) > 0.1
+  );
+}
 /** Throws if two lists of numbers differ by more than half a pixel. Browsers round them, each in a way of its own. */
 function sameNumbers(what, ours, theirs) {
   const isOff = (value, i) => Math.abs(value - theirs[i]) > 0.5;
@@ -276,6 +297,7 @@ export async function far(c, root, story) {
   await soon(views, () => compareAll('At the start', views));
   for (let i = 0; i < 8; i++) {
     const name = c.pick(OFTEN);
+    const before = heights(views);
     const done = DEEDS[name](c, views);
     const { doc } = views[1].view.view.state;
     const drawn = [...views[0].view.dom.children];
@@ -286,6 +308,8 @@ export async function far(c, root, story) {
       now(views, () => comparePlaces(`Right after ${name}`, views));
     }
     const isMoving = name === 'widen' || name === 'enlarge';
+    const isJumping =
+      name === 'edit' && anchor === 'none' && haveOthersGrown(views, before);
     const asked = c.is(0.5) ? randomPlaces(c, doc) : [];
     now(views, () => compareAnswers(`After ${name}`, asked, views));
     const many = Array.from({ length: 12 }, () => randomPosition(c, doc))
@@ -299,6 +323,10 @@ export async function far(c, root, story) {
       await soon(views, () => comparePlaces(`After ${name}`, views, true));
       const top = c.below(boxes[1].scrollHeight);
       for (const box of boxes) box.scrollTop = top;
+    } else if (isJumping) {
+      // So it is here, where a browser lets the text jump when decorations above make a line longer.
+      await soon(views, () => comparePlaces(`After ${name}`, views, true));
+      boxes[0].scrollTop = boxes[1].scrollTop;
     }
     await soon(views, () => {
       compareAll(`After ${name}`, views);
