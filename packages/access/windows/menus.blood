@@ -1,0 +1,136 @@
+/// The app's menus in a bar above the page, and the one that is open. Chromium draws them itself as well, and says of them what it
+/// says of its own parts of a window, which are beside the page.
+namespace access.windows
+
+/// The menu that is open: the name in the bar that it belongs to, how many lines it has, and the one that somebody is about to
+/// choose. The menu of a field belongs to none that is there.
+@derive(Copy, Eq)
+struct InMenu { of: u32, size: u32, line: Option<u32> }
+fn Window.in_menu(w: Window) -> Option<InMenu> {
+    let .Some(bar) = w.menus else { return .None }
+    let .Some(menu) = bar.open else { return .None }
+    .Some(InMenu { of: menu.of, size: menu.lines.len().to_u32(), line: menu.focus })
+}
+/// A name in the bar, or a line of the menu that is open.
+fn Window.menu_line(w: Window, of: Item) -> Option<view access.live.MenuLine> {
+    let .Some(bar) = w.menus else { return .None }
+    match of {
+        .Name(n) if n.to_u64() < bar.names.len() => .Some(bar.names[n.to_u64()])
+        .Line(n) => if bar.open is .Some(menu) && n.to_u64() < menu.lines.len() { .Some(menu.lines[n.to_u64()]) } else { .None }
+        _ => .None
+    }
+}
+fn is_of_menus(of: Item) -> bool { of is .Bar | .Name(_) | .Menu | .Line(_) }
+
+/// What is right inside of the window, of the bar or of a menu.
+priv fn Window.parts_of(w: Window, of: Item) -> Vec<Item> {
+    match of {
+        .Pane => [one for one in [Item.Bar, .Page, .Menu] if w.has(one)]
+        .Bar => if w.menus is .Some(bar) { [Item.Name(n.to_u32()) for n in 0..bar.names.len()] } else { [] }
+        .Menu => if w.in_menu() is .Some(menu) { [Item.Line(n) for n in 0..menu.size] } else { [] }
+        _ => []
+    }
+}
+/// The ways between the page, the bar and the menu that is open, and inside of these two.
+fn Window.go_beside_page(w: Window, from: Item, way: Way) -> Option<Item> {
+    let around: Item = match from { .Name(_) => .Bar, .Line(_) => .Menu, _ => .Pane }
+    if way is .Up { return .Some(around) }
+    let all = w.parts_of(if way is .First | .Last { from } else { around })
+    let place = all.find_index({ one => one == from }) ?? 0
+    match way {
+        .Next if place + 1 < all.len() => .Some(all[place + 1])
+        .Previous if place > 0 => .Some(all[place - 1])
+        .First if !all.is_empty() => .Some(all[0])
+        .Last if !all.is_empty() => .Some(all[all.len() - 1])
+        _ => .None
+    }
+}
+
+/// What the keys are for while they aren't for the page, which keeps its own focus meanwhile.
+fn Window.focus_in_menus(w: Window) -> Option<Item> {
+    if w.in_menu() is .Some(menu) { return .Some(if menu.line is .Some(n) { .Line(n) } else { .Menu }) }
+    let .Some(bar) = w.menus else { return .None }
+    if bar.focus is .Some(n) { .Some(.Name(n)) } else { .None }
+}
+
+/// Where something of this is, in points from the corner of the page.
+fn Window.place_in_menus(w: Window, of: Item) -> paint.Rect {
+    if w.menu_line(of) is .Some(line) { return line.at }
+    let .Some(bar) = w.menus else { return paint.rect(0.0, 0.0, 0.0, 0.0) }
+    if of is .Menu && bar.open is .Some(menu) { menu.at } else { bar.at }
+}
+/// What of this is at a place. A menu that is open lies above the page.
+fn Window.hit_in_menus(w: Window, x: f64, y: f64) -> Option<Item> {
+    for of in [Item.Menu, .Bar] {
+        if !w.has(of) || !w.place_in_menus(of).holds(x, y) { continue }
+        return .Some(w.parts_of(of).find({ one => w.place_in_menus(one).holds(x, y) }) ?? of)
+    }
+    .None
+}
+
+/// A line that says nothing is one between two groups.
+priv fn Window.is_gap(w: Window, of: Item) -> bool { of is .Line(_) && w.menu_line(of) is .Some(line) && line.name.is_empty() }
+/// Whether the menu of a name in the bar is open.
+priv fn Window.is_open(w: Window, of: Item) -> bool { of is .Name(n) && w.in_menu() is .Some(menu) && menu.of == n }
+
+fn Window.menu_property(w: Window, of: Item, id: i32) -> Answer {
+    let (kind, class) = w.kind_in_menus(of)
+    match id {
+        CONTROL_TYPE => .Whole(kind.control)
+        ARIA_ROLE => .Words(kind.role.to_owned())
+        CLASS_NAME => .Words(class.to_owned())
+        NAME => .Words(if w.menu_line(of) is .Some(line) { line.name.clone() } else { "" })
+        HAS_FOCUS => .Flag(w.focus() == of)
+        CAN_HAVE_FOCUS => .Flag(!(of is .Menu) && !w.is_gap(of))
+        EXPANDED => .Whole(if of is .Menu { NEVER_OPEN } else if w.is_open(of) { 1 } else { 0 })
+        CLICKABLE_POINT => w.middle_of(of)
+        PLACE_IN_SET | SIZE_OF_SET => if of is .Line(n) && !w.is_gap(of) { w.place_in_menu(n, id == SIZE_OF_SET) } else { .Nothing }
+        _ => w.part_property(id)
+    }
+}
+/// What a menu itself says, as only its name in the bar opens it.
+priv const NEVER_OPEN: i32 = 3
+/// What each of these is for the system, and the name that its class has in Chromium.
+priv fn Window.kind_in_menus(w: Window, of: Item) -> (Kind, view str) {
+    match of {
+        .Bar => (kind(MENU_BAR, "menubar"), "MenuBar")
+        .Name(_) => (kind(BUTTON, "button"), "SubmenuButton")
+        .Menu => (kind(MENU, "menu"), "SubmenuView")
+        _ => if w.is_gap(of) { (kind(SEPARATOR, "separator"), "MenuSeparator") } else { (kind(MENU_ITEM, "menuitem"), "MenuItemView") }
+    }
+}
+/// How many lines that can be chosen a menu has, or the how manieth this is, from 1.
+priv fn Window.place_in_menu(w: Window, line: u32, is_size: bool) -> Answer {
+    let n: i32 = 0
+    for one in w.parts_of(.Menu) { if !w.is_gap(one) && (is_size || one is .Line(at) && at <= line) { n += 1 } }
+    .Whole(n)
+}
+
+fn Window.menu_can(w: Window, of: Item, ability: i32) -> bool {
+    match ability {
+        CAN_BE_SHOWN => true
+        CAN_EXPAND => of is .Name(_) | .Menu
+        CAN_INVOKE => of is .Line(_) && !w.is_gap(of)
+        HOLDS_SELECTION => of is .Bar | .Menu
+        _ => false
+    }
+}
+/// A name opens its menu and closes it again, and a line does what it says.
+fn Window.act_in_menus(w: Window, on: Item, act: Act) -> Result<Option<access.live.Wish>, Refusal> {
+    match on {
+        .Name(n) if act is .Expand | .Collapse => if w.is_open(on) == (act is .Expand) { .Err(.Wrong) } else { .Ok(.Some(.PressName(n))) }
+        .Name(n) if act is .Invoke => .Ok(.Some(.PressName(n)))
+        .Line(n) if act is .Invoke && !w.is_gap(on) => .Ok(.Some(.PressLine(n)))
+        _ => .Ok(.None)
+    }
+}
+
+/// What the system should hear when another menu is open than before, or none. Where the keys are is told with the focus.
+fn Window.told_of_menus(w: Window, was: Option<InMenu>) -> Vec<Post> {
+    let names: Vec<Item> = []
+    for menu in [was, w.in_menu()] { if menu is .Some(one) { names.push(.Name(one.of)) } }
+    if names.is_empty() || names.len() == 2 && names[0] == names[1] { return [] }
+    let out = [Post { item: .Pane, event: PARTS_CHANGED }]
+    for item in names { if w.has(item) { out.push(Post { item, event: EXPANDED }) } }
+    out
+}

@@ -1,0 +1,356 @@
+/// What Windows is told about small windows, as Chrome tells it about the same pages.
+namespace access.windows
+
+fn shown(now: access.Now, body: |mut view.View<u32>| -> ()) -> access.live.Register {
+    let t = view.draw<u32>(body)
+    let r = access.live.Register {}
+    let _ = r.show(t, access.read(t, [access.plain_look(n.tag) for n in t.nodes], now), now.focus)
+    r
+}
+fn window(live: access.live.Register, spots: paint.Canvas) -> Window { Window { live, title: "Trial", language: "en", spots } }
+
+/// Everything in a window, a line for each part: its number and role, its name, and what it can do.
+fn Window.outline(w: Window, of: Item = .Page, depth: u64 = 0) -> str {
+    let out = " ".repeat(depth * 2)
+    if w.property(of, CONTROL_TYPE) is .Whole(n) { out.push("$n") }
+    if w.property(of, ARIA_ROLE) is .Words(role) && !role.is_empty() { out.push(" $role") }
+    if w.property(of, NAME) is .Words(name) { out.push(" “$name”") }
+    let abilities = [
+        (CAN_INVOKE, "invoke"), (CAN_TOGGLE, "toggle"), (CAN_EXPAND, "expand"), (HAS_VALUE, "value"), (HAS_NUMBER, "number")
+        (HAS_TEXT, "text"), (HOLDS_SELECTION, "chooses"), (CAN_BE_SELECTED, "choice"), (IS_GRID, "grid"), (IS_IN_GRID, "cell")
+    ]
+    for (ability, word) in abilities { if w.can(of, ability) { out.push(" $word") } }
+    out.push("\n")
+    let next = w.go(of, .First)
+    while next is .Some(child) {
+        out.push(w.outline(child, depth + 1))
+        next = w.go(child, .Next)
+    }
+    out
+}
+/// The first part that is called like this.
+fn Window.named(w: Window, name: str) -> Item {
+    for at in 0..w.live.entries.len().to_u32() { if w.live.has(at) && w.name_of(at) == name && !w.is_text(at) { return .Thing(at) } }
+    .Page
+}
+
+test "buttons, links and boxes" {
+    let live = shown(.{}) { mut v =>
+        v.button("") { mut v => v.text("Save") }
+        v.button("") { mut v => v.label("Bold"); v.bool(.AriaPressed, true); v.title("⌘B") }
+        v.a("") { mut v => v.href("https://example.com/"); v.text("Rivers") }
+        v.input("") { mut v => v.kind(.Checkbox); v.label("Dark"); v.role(.Switch); v.checked(false) }
+        v.button("") { mut v => v.attr(.AriaHaspopup, "menu"); v.text("File") }
+    }
+    let spots = paint.Canvas.new()
+    let w = window(live, spots)
+    assert w.outline() == "50030 document “Trial” value text
+  50000 button “Save” invoke
+  50000 “Bold” toggle
+  50005 link “Rivers” invoke value
+    50020 description “Rivers” text
+  50000 switch “Dark” toggle value
+  50000 button “File” expand
+"
+    let bold = w.named("Bold")
+    assert w.property(bold, TOGGLED) == .Whole(1) && w.property(bold, KIND_IN_WORDS) == .Words("toggle button")
+    assert w.property(bold, FULL_DESCRIPTION) == .Words("⌘B") && w.property(bold, HELP_TEXT) == .Words("⌘B")
+    assert w.property(w.named("Rivers"), VALUE) == .Words("https://example.com/")
+    assert w.property(w.named("File"), EXPANDED) == .Whole(0) && w.property(w.named("File"), ARIA_PROPERTIES) is .Words(all)
+        && all.contains("haspopup=menu")
+}
+
+test "a field with a list, and what is chosen in it" {
+    let live = shown(.{ focus: 0 }) { mut v =>
+        v.input("") { mut v => v.role(.Combobox); v.label("Page"); v.attr(.AriaControls, "found"); v.attr(.AriaActivedescendant, "b"); v.value("Riv") }
+        v.div("") { mut v =>
+            v.id("found")
+            v.role(.Listbox)
+            v.label("Pages")
+            for (name, is_chosen) in [("Lakes", false), ("Rivers", true)] { v.div("") { mut v =>
+                v.role(.Option)
+                v.id(if is_chosen { "b" } else { "a" })
+                v.bool(.AriaSelected, is_chosen)
+                v.text(name)
+            } }
+        }
+    }
+    let spots = paint.Canvas.new()
+    let w = window(live, spots)
+    let (field, list, rivers) = (w.named("Page"), w.named("Pages"), w.named("Rivers"))
+    // The items say all that is in them, so their texts aren't told about a second time.
+    assert w.focus() == rivers && w.property(rivers, HAS_FOCUS) == .Flag(true) && w.property(rivers, IS_SELECTED) == .Flag(true)
+    assert w.property(field, VALUE) == .Words("Riv") && w.property(field, CONTROLLER_FOR) == .Items([list])
+    assert w.property(list, SELECTION) == .Items([rivers]) && w.property(rivers, SELECTED_IN) == .Item(list)
+    assert w.can(rivers, CAN_BE_SELECTED) && w.act(rivers, .Select, 0.0, "") is .Ok(.None) && w.act(w.named("Lakes"), .Select, 0.0, "") is .Ok(.Some(.Press(_)))
+    assert w.act(field, .Write, 0.0, "Lak") is .Ok(.Some(.Write { text, .. })) && text == "Lak"
+}
+
+test "a table and its cells" {
+    let live = shown(.{}) { mut v => v.el(.Table, "") { mut v =>
+        v.el(.Thead, "") { mut v => v.el(.Tr, "") { mut v => for name in ["River", "Length"] { v.say(.Th, "", name) } } }
+        v.el(.Tbody, "") { mut v => v.el(.Tr, "") { mut v => for name in ["Rhine", "1,230 km"] { v.say(.Td, "", name) } } }
+    } }
+    let spots = paint.Canvas.new()
+    let w = window(live, spots)
+    let (table, cell, heading) = (w.go(.Page, .First) ?? .Page, w.named("1,230 km"), w.named("Length"))
+    assert w.property(table, CONTROL_TYPE) == .Whole(TABLE) && w.property(table, ROW_COUNT) == .Whole(2) && w.property(table, COLUMN_COUNT) == .Whole(2)
+    assert w.property(cell, ROW) == .Whole(1) && w.property(cell, COLUMN) == .Whole(1) && w.property(cell, TABLE_AROUND) == .Item(table)
+    assert w.property(cell, COLUMN_HEADINGS_HERE) == .Items([heading])
+    assert w.ask(Question { ask: .Cell, item: w.number(table), numbers: [1.0, 1.0] }).answer == .Item(cell)
+    assert w.ask(Question { ask: .Cell, item: w.number(table), numbers: [2.0, 0.0] }).answer == .Refused(.Senseless)
+}
+
+test "what is behind a button with a name is told about nowhere" {
+    let live = shown(.{}) { mut v => v.button("") { mut v => v.label("Save"); v.span("") { mut v => v.text("S") } } }
+    let spots = paint.Canvas.new()
+    let w = window(live, spots)
+    assert w.outline().contains("50000 button “Save” invoke")
+    for at in 0..live.entries.len().to_u32() { if live.has(at) && w.is_text(at) { assert !w.is_control(at) } }
+}
+
+test "what NVDA has to hear in another way than Chrome says it" {
+    let live = shown(.{}) { mut v =>
+        v.button("") { mut v => v.label("Bold"); v.bool(.AriaPressed, true); v.title("Bold"); v.text("B") }
+        v.a("") { mut v => v.href("https://example.com/"); v.attr(.AriaCurrent, "page"); v.text("Rivers") }
+    }
+    let spots = paint.Canvas.new()
+    let w = window(live, spots)
+    let (bold, rivers) = (w.named("Bold"), w.named("Rivers"))
+    assert w.property(bold, ARIA_PROPERTIES) is .Words(said) && said.contains("label=Bold;")
+    assert w.property(rivers, ARIA_PROPERTIES) is .Words(others) && others.contains("current=page;") && !others.contains("label=")
+    // What a button is called isn't told once more as what it does.
+    assert w.property(bold, ARIA_ROLE) == .Words("") && w.property(bold, FULL_DESCRIPTION) == .Words("")
+}
+
+test "a page with something above it is lower in the window, in pixels" {
+    let live = shown(.{}) { mut v => v.button("") { mut v => v.label("Bold") } }
+    live.window = paint.rect(0.0, 0.0, 400.0, 300.0)
+    let spots = paint.Canvas.new()
+    spots.spot(paint.rect(10.0, 5.0, 30.0, 20.0), 0)
+    let w = Window { live, title: "Trial", language: "en", spots, scale: 2.0, above: 20.0 }
+    assert w.place(.Page) == paint.rect(0.0, 40.0, 800.0, 600.0) && w.place(.Pane) == paint.rect(0.0, 0.0, 800.0, 640.0)
+    assert w.hit(30.0, 60.0) == w.named("Bold") && w.hit(30.0, 30.0) == .Page
+}
+
+/// A bar with two menus above the page, where the second one is open or the keys are for a name.
+fn menus_with(name: Option<u32>, open: Option<Option<u32>>) -> access.live.Menus {
+    let lines = [access.live.MenuLine { name: if i == 1 { "" } else { "Line $i" }, at: paint.rect(40.0, i.to_f64() * 20.0, 90.0, 20.0) } for i in 0..3]
+    access.live.Menus {
+        at: paint.rect(0.0, -20.0, 400.0, 20.0)
+        names: [access.live.MenuLine { name: "Menu $i", at: paint.rect(i.to_f64() * 40.0, -20.0, 40.0, 20.0) } for i in 0..2]
+        focus: name
+        open: if open is .Some(focus) { .Some(access.live.OpenMenu { of: 1, at: paint.rect(40.0, 0.0, 90.0, 60.0), lines, focus }) } else { .None }
+    }
+}
+
+test "the menus above the page, and one that is open" {
+    let live = shown(.{ focus: 0 }) { mut v => v.input("") { _ => () } }
+    live.window = paint.rect(0.0, 0.0, 400.0, 300.0)
+    let (spots, bar) = (paint.Canvas.new(), menus_with(.None, .Some(.Some(2))))
+    let w = Window { live, title: "Trial", language: "en", spots, above: 20.0, menus: .Some(bar) }
+    assert [w.outline(of) for of in [Item.Bar, .Menu]] == [
+        "50010 menubar “” chooses\n  50000 button “Menu 0” expand\n  50000 button “Menu 1” expand\n"
+        "50009 menu “” expand chooses\n  50011 menuitem “Line 0” invoke\n  50038 separator “”\n  50011 menuitem “Line 2” invoke\n"
+    ]
+    assert w.go(.Page, .Previous) == .Some(.Bar) && w.go(.Page, .Next) == .Some(.Menu) && w.go(.Line(1), .Up) == .Some(.Menu)
+    assert w.focus() == .Line(2) && w.property(.Line(2), PLACE_IN_SET) == .Whole(2) && w.property(.Line(2), SIZE_OF_SET) == .Whole(2)
+    assert w.property(.Thing(0), HAS_FOCUS) == .Flag(false) && w.property(.Name(1), EXPANDED) == .Whole(1)
+    assert w.hit(50.0, 10.0) == .Name(1) && w.hit(50.0, 70.0) == .Line(2) && w.hit(5.0, 70.0) == .Page
+    assert w.act(.Line(0), .Invoke, 0.0, "") is .Ok(.Some(.PressLine(0))) && w.act(.Line(1), .Invoke, 0.0, "") is .Ok(.None)
+    assert w.act(.Name(0), .Expand, 0.0, "") is .Ok(.Some(.PressName(0))) && w.act(.Name(1), .Expand, 0.0, "") is .Err(.Wrong)
+}
+
+test "what somebody does with the menus above the page" {
+    let (live, heard, spots) = (shown(.{ focus: 0 }) { mut v => v.input("") { _ => () } }, Heard {}, paint.Canvas.new())
+    let told: Vec<Vec<(Item, i32)>> = []
+    let bars: Vec<access.live.Menus> = [
+        menus_with(.None, .None), menus_with(.Some(1), .None), menus_with(.None, .Some(.Some(0))), menus_with(.None, .Some(.Some(2)))
+        menus_with(.None, .None)
+    ]
+    // The menu of a field belongs to no name, and comes up over the whole screen too, where there are none.
+    let alone = menus_with(.None, .Some(.Some(0)))
+    alone.names = []
+    bars.push(move alone)
+    for bar in bars {
+        let news = live.take_news()
+        let w = Window { live, title: "Trial", language: "en", spots, menus: .Some(bar) }
+        told.push([(p.item, p.event) for p in heard.posts(w, news, true)])
+    }
+    assert told[1] == [(.Name(1), FOCUS_CHANGED)] && told[3] == [(.Line(2), FOCUS_CHANGED)]
+    assert told[2] == [(.Line(0), FOCUS_CHANGED), (.Pane, PARTS_CHANGED), (.Name(1), EXPANDED)]
+    assert told[4] == [(.Thing(0), FOCUS_CHANGED), (.Pane, PARTS_CHANGED), (.Name(1), EXPANDED)]
+    assert told[5] == [(.Line(0), FOCUS_CHANGED), (.Pane, PARTS_CHANGED)]
+}
+
+/// A question about a part of a text, and its answer as words.
+fn Window.read_after(w: Window, r: access.texts.Range, ask: Ask, move more: Vec<f64>) -> (str, i64) {
+    let numbers = w.numbers_of(r)
+    numbers.append_move(more)
+    let .Range { at, moved } = w.ask(Question { ask, numbers }).answer else { return ("no part", 0) }
+    let numbers = w.numbers_of(at)
+    numbers.push(-1.0)
+    if w.ask(Question { ask: .Read, numbers }).answer is .Words(text) { (text, moved) } else { ("no words", moved) }
+}
+
+test "parts of texts go on by words and paragraphs" {
+    let live = shown(.{}) { mut v =>
+        v.say(.H1, "", "Two rivers")
+        v.p("") { mut v => v.text("The "); v.el(.Strong, "") { mut v => v.text("Rhine") }; v.text(" is long.") }
+    }
+    let spots = paint.Canvas.new()
+    let w = window(live, spots)
+    let .Range { at: all, .. } = w.ask(Question { ask: .All, item: w.number(.Page) }).answer else { assert false; return }
+    let start = access.texts.Range { from: all.from, to: all.from }
+    let moves = [w.read_after(start, .Widen, [2.0]), w.read_after(start, .Widen, [4.0]), w.read_after(start, .MoveEnd, [1.0, 2.0, 2.0])]
+    assert std.text.join(["$text, $moved" for (text, moved) in moves], "\n") == "Two , 0\nTwo rivers\n, 0\nTwo rivers\n, 2"
+    let (_, moved) = w.read_after(start, .Move, [2.0, 99.0])
+    assert moved == 7
+    // What looks the same all along has an answer, and the rest is mixed.
+    assert w.look(all, IS_HIDDEN) == .Flag(false) && w.look(all, STYLE) == .Mixed && w.look(all, IS_SUBSCRIPT) == .Flag(false)
+}
+
+test "what is selected where nobody can write is only kept for who reads" {
+    let live = shown(.{}) { mut v => v.say(.P, "", "Rivers"); v.say(.P, "", "Lakes") }
+    let spots = paint.Canvas.new()
+    let w = window(live, spots)
+    let .Range { at: all, .. } = w.ask(Question { ask: .All, item: w.number(.Page) }).answer else { assert false; return }
+    let Reply { answer, wish, reading } = w.ask(Question { ask: .Select, numbers: w.numbers_of(all) })
+    assert answer is .Items(who) && who.contains(.Page) && wish is .None && reading == .Some(all)
+    let heard = Heard { reading }
+    let now = Window { live, title: "Trial", language: "en", spots: w.spots, reading: heard.reading }
+    assert now.selected() is .Some(r) && now.texts(.Name).read(r, .None).contains("Lakes")
+}
+
+test "a part of a text that is gone is another one than all others" {
+    let live = shown(.{}) { mut v => v.say(.P, "", "Rivers") }
+    let spots = paint.Canvas.new()
+    let w = window(live, spots)
+    let .Range { at: all, .. } = w.ask(Question { ask: .All, item: w.number(.Page) }).answer else { assert false; return }
+    let gone = access.texts.Spot { thing: 99 }
+    let others = w.numbers_of(access.texts.Range { from: gone, to: gone })
+    assert w.ask(w.with_numbers(.Compare, all, w.numbers_of(all))).answer == .Flag(true)
+    assert w.ask(w.with_numbers(.Compare, all, others)).answer == .Flag(false)
+}
+
+test "what is told when something changes" {
+    let (live, heard) = (access.live.Register {}, Heard {})
+    let told: Vec<Vec<i32>> = []
+    for (is_on, name) in [(false, "Rivers"), (true, "Rivers"), (true, "Lakes")] {
+        let t = view.draw<u32>({ mut v =>
+            v.button("") { mut v => v.label("Bold"); v.bool(.AriaPressed, is_on) }
+            v.say(.P, "", name)
+        })
+        let _ = live.show(t, access.read(t, [access.plain_look(n.tag) for n in t.nodes], .{}), 0)
+        let news = live.take_news()
+        let spots = paint.Canvas.new()
+        told.push([p.event for p in heard.posts(window(live, spots), news, true)])
+    }
+    assert told[0] == [PARTS_CHANGED, FOCUS_CHANGED, HAS_LOADED]
+    assert told[1] == [TOGGLED, ARIA_PROPERTIES] && told[2] == [TEXT_CHANGED]
+}
+
+test "an answer in bytes, as the system's side reads it" {
+    let (live, spots) = (shown(.{}) { _ => () }, paint.Canvas.new())
+    let w = window(live, spots)
+    assert w.write(.Flag(true)) == [1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 240, 63]
+    assert w.write(.Words("Rhine")) == [4, 0, 0, 0, 0, 82, 104, 105, 110, 101]
+    assert w.write(.Refused(.Senseless)) == [13, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 64]
+}
+
+test "a number stands for one thing only, and for none once that is gone" {
+    let live = access.live.Register {}
+    let spots = paint.Canvas.new()
+    let (known, part): (Vec<u64>, Vec<f64>) = ([], [])
+    for key in ["first", "second", "third"] {
+        let t = view.draw<u32>({ mut v =>
+            v.say(.P, "", "Rivers")
+            v.input("") { mut v => v.key(key); v.label(key); v.value("Rhine") }
+        })
+        let _ = live.show(t, access.read(t, [access.plain_look(n.tag) for n in t.nodes], .{}), view.NOWHERE)
+        let w = window(live, spots)
+        for item in [Item.Frame, .Pane, .Page, w.named("Rivers"), w.named(key)] { assert w.item(w.number(item)) == .Some(item) }
+        // Nobody writes into the field that has come in the place of the one that they have kept, or reads that one as theirs.
+        for old in known { assert w.ask(Question { ask: .Act, item: old, numbers: [Act.Write.index().to_f64()], words: "x" }).answer == .Refused(.Gone) }
+        assert part.is_empty() || w.ask(Question { ask: .Read, numbers: part.clone() }).answer == .Refused(.Gone)
+        let of = w.number(w.named(key))
+        assert w.ask(Question { ask: .Act, item: of, numbers: [Act.Write.index().to_f64()], words: "x" }).wish is .Some(.Write { .. })
+        known.push(of)
+        let .Range { at, .. } = w.ask(Question { ask: .All, item: of }).answer else { assert false; return }
+        part = w.numbers_of(at)
+    }
+}
+
+test "a line of one menu isn't a line of another one" {
+    let (live, spots) = (shown(.{}) { _ => () }, paint.Canvas.new())
+    let (first, second) = (menus_with(.None, .Some(.None)), menus_with(.None, .Some(.None)))
+    if first.open.take() is .Some(menu) { first.open = .Some(access.live.OpenMenu { of: 0, ..menu }) }
+    let was = Window { live, title: "Trial", language: "en", spots, menus: .Some(first) }
+    let now = Window { live, title: "Trial", language: "en", spots, menus: .Some(second) }
+    for item in [Item.Bar, .Name(0), .Name(1)] { assert was.item(was.number(item)) == .Some(item) && now.item(was.number(item)) == .Some(item) }
+    for item in [Item.Menu, .Line(0), .Line(2)] { assert was.item(was.number(item)) == .Some(item) && now.item(was.number(item)) is .None }
+}
+
+/// A bit of everything, and some of it empty.
+fn many_things() -> access.live.Register {
+    shown(.{ focus: 1 }) { mut v =>
+        v.say(.H1, "", "Two rivers")
+        v.input("") { mut v => v.value("Rhine") }
+        v.p("") { _ => () }
+        v.el(.Ul, "") { mut v => for name in ["Main", "Neckar", ""] { v.say(.Li, "", name) } }
+        v.button("") { mut v => v.label("Bold") }
+        v.button("") { _ => () }
+        v.el(.Select, "") { mut v => for name in ["Small", "Large"] { v.say(.Option, "", name) } }
+        v.el(.Table, "") { mut v => v.el(.Tr, "") { mut v => for name in ["", "1,230 km"] { v.say(.Td, "", name) } } }
+        v.el(.Img, "") { mut v => v.attr(.Alt, "A boat") }
+        v.div("") { mut v => v.button("") { _ => () }; v.text("The end"); v.el(.Br, "") { _ => () } }
+    }
+}
+
+test "somebody goes through everything by each step there is" {
+    for live in [many_things(), shown(.{}) { _ => () }, shown(.{}) { mut v => v.button("") { _ => () } }] {
+        let spots = paint.Canvas.new()
+        for item in 2..live.entries.len() + 3 { for unit in 0..7 { assert window(live, spots).goes_through(item, unit.to_f64()) == "" } }
+    }
+}
+/// What goes wrong while somebody reads something step by step. Nothing should.
+fn Window.goes_through(w: Window, item: u64, unit: f64) -> str {
+    let .Range { at: all, .. } = w.ask(Question { ask: .All, item }).answer else { return "" }
+    let here = access.texts.Range { from: all.from, to: all.from }
+    for i in 0..100 {
+        let next = w.ask(if i == 0 { w.with_numbers(.Widen, here, [unit]) } else { w.with_numbers(.Move, here, [unit, 1.0]) })
+        let .Range { at, moved } = next.answer else { return "no part after $i steps" }
+        if i > 0 && moved == 0 { return "" }
+        here = at
+        for ask in [Ask.Read, .Rects, .Around, .Inside, .Selected, .Select, .Reveal] {
+            if w.ask(w.with_numbers(ask, here, [-1.0])).answer is .Refused(_) { return "$ask was refused after $i steps" }
+        }
+        for id in BACK..=STYLE { let _ = w.ask(w.with_numbers(.Look, here, [id.to_f64()])) }
+    }
+    ""
+}
+fn Window.with_numbers(w: Window, ask: Ask, r: access.texts.Range, move more: Vec<f64>) -> Question {
+    let numbers = w.numbers_of(r)
+    numbers.append_move(more)
+    Question { ask, numbers }
+}
+
+test "nothing that somebody asks ends the app" (seed: u64) {
+    let live = many_things()
+    let (dice, asks, odd) = (std.rand.seeded(seed), asks(), odd())
+    let spots = paint.Canvas.new()
+    let w = window(live, spots)
+    for _ in 0..200 {
+        let ask = asks[dice.below(asks.len())]
+        let numbers = [odd[dice.below(odd.len())] for _ in 0..dice.below(16)]
+        assert !w.write(w.ask(Question { ask, item: dice.below(16), numbers, words: "Rhine" }).answer).is_empty()
+    }
+}
+priv fn asks() -> Vec<Ask> { [
+    .Has, .Property, .Can, .Go, .Place, .Focus, .Hit, .Cell, .Container, .Act, .Selected, .InSight, .All, .Child, .Near, .Widen, .Move
+    .MoveEnd, .MoveTo, .Compare, .CompareEnds, .Read, .Rects, .Look, .FindLook, .Search, .Around, .Inside, .Select, .Reveal, .Life
+] }
+priv fn odd() -> Vec<f64> { [
+    0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 8.0, 12.0, -1.0, -3.0, 0.5, 1.0e9, -2147483648.0, 2147483647.0, 4294967295.0, -1.0e300, 1.0e300, 30005.0, 40008.0
+    40031.0, std.f64.NAN, std.f64.INFINITY, -std.f64.INFINITY
+] }

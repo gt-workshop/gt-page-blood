@@ -2,12 +2,13 @@
 namespace page.files
 
 /// Whether the first screen or whatever someone writes needs this.
-pub fn Job.is_first(job: Job) -> bool { job is .LoadActive | .Load | .Read { .. } | .Make { .. } | .Save { .. } }
+pub fn Job.is_first(job: Job) -> bool { job is .LoadActive | .Load | .LoadBlank | .Read { .. } | .Make { .. } | .Save { .. } }
 /// Does such a piece of work and says what came of it.
 pub fn perform_first(move job: Job) -> page.Msg needs { library.Store, host.Settings, std.sys.Clock, std.sys.Random } {
     match move job {
         .LoadActive => load_active()
-        .Load => .Files(load_library(false))
+        .Load => .Files(load_library(.Last))
+        .LoadBlank => .Files(load_library(.Blank))
         .Read { id, again } => try { read_whole(id, move again)? } catch { n => .Warn(n.problem().text()) }
         .Make { title, content, format, access, path } => {
             let document = if content is .Some(own) { library.new_document(title, own.clone()) } else { library.blank_document() }
@@ -20,10 +21,20 @@ pub fn perform_first(move job: Job) -> page.Msg needs { library.Store, host.Sett
         _ => .Nothing
     }
 }
-/// Reads all that was saved. Who `has_page` sees a blank page already, and it stays one: if another tab has made the documents
-/// since and somebody has written there, another blank one opens.
-pub fn load_library(has_page: bool) -> Msg needs { library.Store, host.Settings, std.sys.Clock, std.sys.Random } {
-    try { .Loaded(load_all(has_page)?) } catch { n => .Unloaded(n.problem().text()) }
+/// Which document opens with the others.
+@derive(Copy)
+pub enum First {
+    /// The one that was open last.
+    Last
+    /// The same for somebody who sees a blank page already, and it stays one: if another tab has made the documents since and somebody
+    /// has written there, another blank one opens.
+    Page
+    /// Any blank one, or a new one.
+    Blank
+}
+/// Reads all that was saved.
+pub fn load_library(first: First) -> Msg needs { library.Store, host.Settings, std.sys.Clock, std.sys.Random } {
+    try { .Loaded(load_all(first)?) } catch { n => .Unloaded(n.problem().text()) }
 }
 /// The same for any piece of work.
 pub fn perform(move job: Job) -> page.Msg needs { library.Store, library.files.Pictures, view.Files, host.Clipboard, host.Settings, host.Window, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
@@ -33,7 +44,7 @@ pub fn perform(move job: Job) -> page.Msg needs { library.Store, library.files.P
         .Versions(own) => .Files(.Dialog(try { work_on_versions(own)? } catch { n => .Fail(n.problem().text()) }))
         .Exchange(own) => exchange(move own)
         // For [[perform_first]].
-        .LoadActive | .Load | .Read { .. } | .Make { .. } | .Save { .. } => .Nothing
+        .LoadActive | .Load | .LoadBlank | .Read { .. } | .Make { .. } | .Save { .. } => .Nothing
     }
 }
 
@@ -46,7 +57,7 @@ priv fn load_active() -> page.Msg needs { library.Store, host.Settings } {
 priv fn last_active() -> str needs { host.Settings } { if page.recall(page.ACTIVE) is .Some(saved) && saved.as_str() is .Some(id) { id.clone() } else { "" } }
 
 /// The first time, there are some documents to begin with.
-priv fn load_all(has_page: bool) -> Loaded needs { library.Store, host.Settings, std.sys.Clock, std.sys.Random } fails { library.NotKept } {
+priv fn load_all(first: First) -> Loaded needs { library.Store, host.Settings, std.sys.Clock, std.sys.Random } fails { library.NotKept } {
     let entries = library.Store.list()?
     if entries.is_empty() {
         let starters = library.starter_documents()
@@ -61,7 +72,8 @@ priv fn load_all(has_page: bool) -> Loaded needs { library.Store, host.Settings,
     let folders = if page.recall(page.FOLDERS) is .Some(saved) { library.read_folders(saved, ids) } else { [] }
     let last = last_active()
     let at = ids.find_index { id => id == last } ?? 0
-    if has_page && !entries[at].is_blank {
+    if first is .Blank { at = entries.find_index { e => e.is_blank } ?? at }
+    if !(first is .Last) && !entries[at].is_blank {
         let document = library.blank_document()
         library.Store.save(document)?
         entries.insert(0, library.Entry.of(move document)) ?? ()

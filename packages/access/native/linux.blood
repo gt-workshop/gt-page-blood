@@ -14,12 +14,14 @@ pub fn joined(box: u64, name: [u8], program: [u8]) needs { System } {
     for one in out { System.say(one) }
 }
 
-/// Somebody says something. The window begins at this pixel of the screen. Says whether anybody wants to know what is in it.
+/// Somebody says something. The window begins at this pixel of the screen. Says what is known then, as `linux/access.c` has it: whether
+/// anybody wants to know what is in it (1), whether anybody wants to have its keys first (2), whether they have left (4) or kept (8)
+/// the last one, and whether the window has to do something for them (16).
 @c_fn("gt_access_heard")
-pub fn heard(box: u64, message: [u8], left: i32, top: i32) -> bool needs { System } {
-    if !(std.os.target() is .Linux) { return false }
+pub fn heard(box: u64, message: [u8], left: i32, top: i32) -> u32 needs { System } {
+    if !(std.os.target() is .Linux) { return 0 }
     let out: Vec<Vec<u8>> = []
-    let is_asked = std.hot.try_with_box_mut<Told, bool>(box, { mut told =>
+    let known = std.hot.try_with_box_mut<Told, u32>(box, { mut told =>
         let w = told.window
         // A point of the system is a pixel, apart from what the desktop makes larger.
         let pixels = if w.zoom > 0.0 { w.scale / w.zoom } else { 1.0 }
@@ -30,12 +32,25 @@ pub fn heard(box: u64, message: [u8], left: i32, top: i32) -> bool needs { Syste
         let wishes = talk.hear(shown, message.to_vec())
         told.wishes.append_move(wishes)
         out = talk.take()
-        let has_readers = talk.has_readers()
+        let known = (if talk.has_readers() { 1 } else { 0 }) + if talk.hears_keys() { 2 } else { 0 }
+        if talk.take_answer() is .Some(is_kept) { known += if is_kept { 8 } else { 4 } }
+        if !told.wishes.is_empty() { known += 16 }
         told.talk = talk
-        has_readers
-    }) ?? false
+        known
+    }) ?? 0
     for one in out { System.say(one) }
-    is_asked
+    known
+}
+
+/// A key goes down or up. Asks those who want to have it first whether they keep it, and [[heard]] says what they answer.
+@c_fn("gt_access_pressed")
+pub fn pressed(box: u64, symbol: u32, code: u32, held: u32, time: u32, is_up: bool) needs { System } {
+    if !(std.os.target() is .Linux) { return }
+    let out = std.hot.try_with_box_mut<Told, Vec<Vec<u8>>>(box, { mut told =>
+        told.talk.offer(.{ is_up, symbol, code, held, time })
+        told.talk.take()
+    }) ?? []
+    for one in out { System.say(one) }
 }
 
 /// The window in the way in which Linux is told about it.
@@ -43,7 +58,7 @@ priv fn Told.on_linux(t: Told, move outside: access.linux.Outside) -> access.lin
     let w: view access.mac.Window = t.window
     access.linux.Window {
         live: w.register, title: w.title, language: w.language, is_loaded: w.is_loaded, zoom: w.zoom, above: t.above, spots: w.spots,
-        outside: move outside
+        menus: t.menus, outside: move outside
     }
 }
 

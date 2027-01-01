@@ -6,6 +6,8 @@ priv struct Gap {
     place: Place
     /// How many marks are behind it.
     at: u64
+    /// Whether its letters have gray edges, see [[paint.Canvas.gray_places]].
+    is_gray: bool
 }
 
 /// Takes in what the program has drawn.
@@ -165,7 +167,8 @@ fn Screen.paint(mut s: Screen) -> Vec<Gap> needs { lines.Measure } {
             let n = own.tree.nodes[hole.node.to_u64()]
             if !n.foreign { return own.paint(mut c, hole) }
             let place = Place { name: n.name.clone(), at: hole.at, seen: hole.at.shared(hole.seen), above: margin_above(p.plan, hole.node) }
-            gaps.push(Gap { place, at: c.marks.len() })
+            let is_gray = c.is_gray_at(place.seen)
+            gaps.push(Gap { place, at: c.marks.len(), is_gray })
         }
     }
     s.stale = .Nothing
@@ -184,10 +187,11 @@ fn Screen.paint_with(mut s: Screen, how: |layout.Painter, Own, mut paint.Canvas|
     let elements: view Elements = s.elements
     let own = Own {
         tree, looks, scene, elements, families: s.layout.families(), controls: s.controls, focused: elements.node(s.focus.at), painted
-        crosses: s.crosses(), target: s.carried.target
+        crosses: s.crosses(), target: s.carried.target, parts: s.parts
     }
     let parts = s.chosen.clone()
-    how(layout.Painter { plan: s.layout.plan(), looks, scene, tree, window, open, fading, bars, selection, parts }, own, mut s.canvas)
+    let has_stripes = std.os.target() is .Windows
+    how(layout.Painter { plan: s.layout.plan(), looks, scene, tree, window, open, fading, bars, selection, parts, has_stripes }, own, mut s.canvas)
 }
 /// What only the window knows when it is painted: what fields hold.
 struct Own {
@@ -202,6 +206,8 @@ struct Own {
     painted: Painted
     crosses: Vec<Cross>
     target: Option<Target>
+    /// What an input method says of the text that it puts together in a field.
+    parts: view Vec<Part>
 }
 fn Own.paint(o: Own, mut c: paint.Canvas, hole: layout.Hole) needs { lines.Measure } {
     let element = o.elements.of(hole.node)
@@ -236,15 +242,24 @@ fn Screen.present(mut s: Screen) -> bool needs { std.sys.Fs, ui.WindowHost } {
     s.window.show(s.canvas, s.moves(), s.now)
     if s.window.tells_when_free { s.given_at = .Some(s.now) }
     if std.mem.replace(mut s.ends_composing, false) { let _ = s.window.ui.set_ime_cursor(ui.ImeCursor.inactive()) }
-    let _ = s.window.ui.set_ime_cursor(s.ime_cursor())
+    s.tell_place()
     s.show_title()
     true
 }
-/// Where an input method shows its suggestions. Without that the system sends letters as plain keys.
-priv fn Screen.ime_cursor(s: Screen) -> ui.ImeCursor {
-    let r = s.writes_at ?? return ui.ImeCursor.inactive()
-    if s.has_menu_keys() { return ui.ImeCursor.inactive() }
-    ui.ImeCursor.at(ui.Rect { x: r.x.to_f32(), y: (r.y + s.window.top).to_f32(), w: r.w.to_f32(), h: r.h.to_f32() }, 0, 0)
+/// Tells where an input method shows its suggestions. Without that the system sends letters as plain keys.
+priv fn Screen.tell_place(mut s: Screen) needs { ui.WindowHost } {
+    let places: Vec<ui.ImeCursor> = []
+    if s.writes_at is .Some(at) && !s.has_menu_keys() {
+        places.push(s.ime_cursor(at))
+        for letter in s.letters_at { places.push(s.ime_cursor(letter)) }
+    }
+    // Only `words-mac.patch` in `tools/ui` reads more than the first of them.
+    let _ = if places.len() > 1 { ui.WindowHost.set_ime_cursor(s.window.ui.host_handle(), places) == 1 } else {
+        s.window.ui.set_ime_cursor(places.get_cloned(0) ?? ui.ImeCursor.inactive())
+    }
+}
+priv fn Screen.ime_cursor(s: Screen, at: paint.Rect) -> ui.ImeCursor {
+    ui.ImeCursor.at(ui.Rect { x: at.x.to_f32(), y: (at.y + s.window.top).to_f32(), w: at.w.to_f32(), h: at.h.to_f32() }, 0, 0)
 }
 /// The name of the window is the title that the page has been given.
 priv fn Screen.show_title(mut s: Screen) needs { ui.WindowHost } {

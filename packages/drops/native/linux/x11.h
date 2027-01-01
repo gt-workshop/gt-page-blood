@@ -4,6 +4,7 @@
 // is first needed, so that a program can be built without its headers, and runs where it is missing.
 #pragma once
 #include "../shared/news.h"
+#include "../shared/picture.h"
 
 // What is used of xcb.h and xproto.h, as they have been since libxcb 1.0. Windows, and names that the server knows, are
 // numbers there.
@@ -39,7 +40,14 @@ enum { MESSAGE = 33, ONLY_INPUT = 2, REPLACE = 0, A_NAME = 4, A_WINDOW = 33, BUT
   f(query_pointer, struct cookie, (struct connection *, uint32_t)) \
   f(query_pointer_reply, struct pointer_reply *, (struct connection *, struct cookie, void **)) \
   f(query_keymap, struct cookie, (struct connection *)) \
-  f(query_keymap_reply, struct keys_reply *, (struct connection *, struct cookie, void **))
+  f(query_keymap_reply, struct keys_reply *, (struct connection *, struct cookie, void **)) \
+  f(get_selection_owner, struct cookie, (struct connection *, uint32_t)) \
+  f(get_selection_owner_reply, struct number_reply *, (struct connection *, struct cookie, void **)) \
+  f(create_colormap, struct cookie, (struct connection *, uint8_t, uint32_t, uint32_t, uint32_t)) \
+  f(create_pixmap, struct cookie, (struct connection *, uint8_t, uint32_t, uint32_t, uint16_t, uint16_t)) \
+  f(create_gc, struct cookie, (struct connection *, uint32_t, uint32_t, uint32_t, const void *)) \
+  f(put_image, struct cookie, (struct connection *, uint8_t, uint32_t, uint32_t, uint16_t, uint16_t, int16_t, int16_t, uint8_t, uint8_t, uint32_t, const uint8_t *)) \
+  f(map_window, struct cookie, (struct connection *, uint32_t)) f(configure_window, struct cookie, (struct connection *, uint32_t, uint16_t, const void *))
 #define DECLARE(name, result, arguments) result (*name) arguments;
 extern struct library { EACH_FUNCTION(DECLARE) } gt_drops_xcb;
 #define xcb gt_drops_xcb
@@ -66,7 +74,12 @@ struct drops *gt_drops_hear_x11(uint32_t window, double scale);
 void gt_drops_leave_x11(struct drops *d);
 void gt_drops_hold_x11(struct drops *d);
 void gt_drops_release_x11(struct drops *d);
-// Drags a text from now on, until somebody lets go of it. False when it can't begin.
-bool gt_drops_drag_x11(struct drops *d, const uint8_t *html, size_t html_size, const uint8_t *text, size_t text_size);
+// Drags a text from now on, until somebody lets go of it. False when it can't begin. What follows the pointer then is a picture,
+// if it has pixels. They belong to this when that has worked.
+bool gt_drops_drag_x11(struct drops *d, const uint8_t *html, size_t html_size, const uint8_t *text, size_t text_size, struct picture picture);
+// A window with a picture, for a pointer that is there, or 0 where that can't be. It goes with the connection.
+uint32_t gt_drops_show_x11(const struct side *s, const struct picture *p, int x, int y);
+// The pointer is somewhere else.
+void gt_drops_shift_x11(const struct side *s, const struct picture *p, uint32_t window, int x, int y);
 // The window that something is dragged from right now, if that is done here, or 0.
 extern _Atomic uint32_t gt_drops_own;

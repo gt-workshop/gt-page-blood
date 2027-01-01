@@ -36,7 +36,7 @@ The limits are for ours alone. They leave room for the computers that run [our c
 
 [The app's run](window.mjs) has the same steps and the same limits as [that of a page](page.mjs), in a window that nobody sees. It tells the app [at its door](../../apps/native/test/smoke/door.ts) what to do, and the next answer comes once the window has handed a new picture to the system. So `coldStart` and `reopen` begin with the start of the program, and each letter of `typing` includes the two ways to the door and back, which take about a millisecond. `APP=PATH` measures an app that was built somewhere else.
 
-[The workflow for the app](../../.github/workflows/app.yml) measures it on a Mac, on Windows and on Linux, and all three have to keep the limits. The last two have no graphics card there and draw with the processor, so a letter may take longer on Windows: 150 ms.
+[The workflow for the app](../../.github/workflows/app.yml) measures it on a Mac, on Windows and on Linux, and all three have to keep the limits. The last two have no graphics card there and draw with the processor, so a letter may take longer on Windows: 150 ms. The Mac there mostly takes 20 ms, but in 2 of 38 runs it was slow in everything, the start of the app too, and took 48 ms for a letter. So it may take 75 ms there.
 
 ## Another version
 

@@ -1,0 +1,134 @@
+/// Parts of texts. Windows keeps each one as six numbers, and asks about it later.
+namespace access.windows
+
+fn Window.texts(w: Window, objects: access.texts.Objects) -> access.texts.Texts { access.texts.Texts { live: w.live, objects } }
+
+/// The part of a text that begins at the place `i` of some numbers. Nothing if its things are gone.
+fn Window.range_in(w: Window, numbers: [f64], i: u64 = 0) -> Option<access.texts.Range> {
+    .Some(access.texts.Range { from: w.spot_in(numbers, i)?, to: w.spot_in(numbers, i + 3)? })
+}
+priv fn Window.spot_in(w: Window, numbers: [f64], i: u64) -> Option<access.texts.Spot> {
+    if numbers.len() < i + 3 { return .None }
+    let item = w.item(numbers[i].to_u64())?
+    let spot = access.texts.Spot { thing: thing_of(item), at: count_of(numbers[i + 1]), is_before: numbers[i + 2] > 0.0 }
+    .Some(w.texts(.Name).settled(spot))
+}
+/// A number from the system that counts something.
+fn count_of(n: f64) -> u64 { std.num.clamp(n, 0.0, 4294967296.0).to_u64() }
+
+/// What is selected, from its start to its end: what somebody reads with a screen reader, or else what the window says. Each place
+/// is in a text itself.
+pub fn Window.selected(w: Window) -> Option<access.texts.Range> {
+    let t = w.texts(.Name)
+    if w.reading is .Some(r) && w.live.has(r.from.thing) && w.live.has(r.to.thing) {
+        return .Some(access.texts.Range { from: t.settled(r.from), to: t.settled(r.to) })
+    }
+    let s = w.live.selection
+    if s.head.of == view.NOWHERE { return .None }
+    let head = access.texts.Spot { thing: s.head.of, at: s.head.at, is_before: s.is_before }
+    let to = t.innermost(head)
+    if s.anchor == s.head { return .Some(access.texts.Range { from: to, to }) }
+    let from = t.innermost(access.texts.Spot { thing: s.anchor.of, at: s.anchor.at })
+    .Some(if t.order(from, to) is .Greater { access.texts.Range { from: to, to: from } } else { access.texts.Range { from, to } })
+}
+
+/// The lines of something that are in sight where that is.
+fn Window.lines_in_sight(w: Window, of: Item) -> Vec<access.texts.Range> {
+    let t = w.texts(.Uncounted)
+    let sight = if of is .Thing(at) { w.live.seen(at) } else { w.live.window }
+    let out: Vec<access.texts.Range> = []
+    for line in t.lines_of(thing_of(of)) {
+        if t.pieces_of(line).any({ p => p.thing != view.NOWHERE && !w.box_of(p).shared(sight).is_empty() }) { out.push(line) }
+    }
+    out
+}
+
+/// What can be read in something, if that is in the other one.
+fn Window.range_of(w: Window, of: Item, in: Item) -> Answer {
+    let t = w.texts(.Name)
+    if of is .Frame | .Pane || is_of_menus(of) || in is .Thing(around) && !t.is_in(thing_of(of), around) { return .Refused(.Senseless) }
+    .Range { at: t.all_of(thing_of(of)), moved: 0 }
+}
+
+/// The place in a text that is closest to where somebody points, in pixels from the corner of the window.
+fn Window.range_at(w: Window, left: f64, top: f64) -> access.texts.Range {
+    let ((x, y), t) = (w.in_page(left, top), w.texts(.Name))
+    let at = thing_of(w.hit(left, top))
+    while at == view.NOWHERE || !w.hides_children(at) {
+        let (next, least): (u32, f64) = (view.NOWHERE, 0.0)
+        for one in w.live.children(at) {
+            let far = distance(w.live.seen(one), x, y)
+            if next == view.NOWHERE || far < least { next = one; least = far }
+        }
+        if next == view.NOWHERE { break }
+        at = next
+    }
+    let spot = access.texts.Spot { thing: at }
+    if at != view.NOWHERE && w.live.kind(at) is .Words {
+        let least: Option<f64> = .None
+        for (from, to) in t.letters_of(at) {
+            let far = distance(w.live.rect_of(at, from, to) ?? w.live.whole(at), x, y)
+            if least is .None || least is .Some(best) && far < best { least = .Some(far); spot.at = from }
+        }
+    }
+    access.texts.Range { from: spot, to: spot }
+}
+/// How far a place is from a rectangle, across and down together.
+priv fn distance(r: paint.Rect, x: f64, y: f64) -> f64 { outside(r.x, r.right(), x) + outside(r.y, r.bottom(), y) }
+priv fn outside(from: f64, to: f64, at: f64) -> f64 { std.num.max(std.num.max(from - at, at - to), 0.0) }
+
+/// Where the lines of a range are, in pixels from the corner of the window, each as four numbers. Something without a text is
+/// where all of it is.
+fn Window.rects_of(w: Window, r: access.texts.Range) -> Vec<f64> {
+    let t = w.texts(.Letter)
+    let parts = t.pieces_of(r)
+    let out: Vec<f64> = []
+    let is_cursor = parts.len() == 1 && parts[0].from == parts[0].to && w.live.kind(parts[0].thing) is .Words
+    for p in parts {
+        if p.thing == view.NOWHERE { continue }
+        let all = w.box_of(p)
+        if !is_cursor {
+            if p.from == p.to { continue }
+            all = all.shared(w.live.seen(p.thing))
+        }
+        if all.h <= 0.0 || all.shared(w.live.window).is_empty() && !is_cursor || !w.live.window.holds(all.x, all.y) && is_cursor { continue }
+        let at = w.in_pixels(all)
+        out.append_move([at.x, at.y, std.num.max(at.w, 1.0), at.h])
+    }
+    out
+}
+/// The letters of a part of a text, or all of something without one.
+priv fn Window.box_of(w: Window, p: access.texts.Part) -> paint.Rect {
+    if !(w.live.kind(p.thing) is .Words | .Break) { return w.live.whole(p.thing) }
+    w.live.rect_of(p.thing, p.from, p.to) ?? w.live.whole(p.thing)
+}
+
+/// The innermost thing around a range that somebody is told about.
+fn Window.around(w: Window, r: access.texts.Range) -> u32 {
+    let at = w.texts(.Letter).around_both(r.from.thing, r.to.thing)
+    if at == view.NOWHERE { at } else { w.shown(at) }
+}
+
+/// What is right inside of that and in the range, as far as it is more than a text.
+fn Window.things_in(w: Window, r: access.texts.Range) -> Vec<u32> {
+    let (t, outer) = (w.texts(.Letter), w.around(r))
+    let out: Vec<u32> = []
+    if outer != view.NOWHERE && w.hides_children(outer) { return out }
+    let has_begun = outer == r.from.thing
+    for one in w.live.children(outer) {
+        has_begun = has_begun || t.is_in(r.from.thing, one)
+        if has_begun && stands_out(w.live.thing(one).role) { out.push(one) }
+        if t.is_in(r.to.thing, one) { break }
+    }
+    out
+}
+priv fn stands_out(role: access.Role) -> bool {
+    match role {
+        .Button | .Canvas | .Cell | .Checkbox | .ColumnHeader | .ComboboxGroup | .ComboboxButton | .Select | .Descriptions => true
+        .Summary | .Form | .Grid | .GridCell | .Frame | .Image | .Link | .List | .ListBox | .Choice | .ListItem | .Menu => true
+        .MenuBar | .MenuItem | .MenuItemCheckbox | .MenuItemRadio | .SelectOption | .PopUpButton | .Progress | .Radio => true
+        .RadioGroup | .Row | .RowHeader | .SearchField | .Slider | .SpinButton | .Separator | .Switch | .Tab | .TabList => true
+        .Table | .Term | .TextField | .Combobox | .ToggleButton | .Toolbar | .Tree | .TreeItem | .Video => true
+        _ => false
+    }
+}
