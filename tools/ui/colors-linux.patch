@@ -1,0 +1,144 @@
+diff --git a/ui/linux/shaders.wgsl.inc b/ui/linux/shaders.wgsl.inc
+index e3183d5..10c8fbf 100644
+--- a/ui/linux/shaders.wgsl.inc
++++ b/ui/linux/shaders.wgsl.inc
+@@ -85,6 +85,13 @@ fn f16x4(v: vec2<u32>) -> vec4<f32> {
+     return vec4<f32>(unpack2x16float(v.x), unpack2x16float(v.y));
+ }
+ 
++// GT Page: a color, which arrives as premultiplied light, as premultiplied sRGB numbers. CSS mixes those.
++fn css(c: vec4<f32>) -> vec4<f32> {
++    let l = clamp(c.rgb / max(c.a, 1e-6), vec3<f32>(0.0), vec3<f32>(1.0));
++    let s = select(1.055 * pow(max(l, vec3<f32>(0.0031308)), vec3<f32>(1.0 / 2.4)) - 0.055, l * 12.92, l <= vec3<f32>(0.0031308));
++    return vec4<f32>(s * c.a, c.a);
++}
++
+ fn to_ndc(pt: vec2<f32>) -> vec4<f32> {
+     let vp = max(u.viewport_pt, vec2<f32>(1.0));
+     return vec4<f32>((pt.x / vp.x) * 2.0 - 1.0, 1.0 - (pt.y / vp.y) * 2.0, 0.0, 1.0);
+@@ -227,11 +234,7 @@ fn ign_dither(pixel_pos: vec2<f32>) -> f32 {
+ // Scale linear-space IGN dither by the local inverse sRGB OETF derivative (dL/dE) so noise
+ // stays within +-0.5 sRGB LSB across the ramp instead of amplifying by 12.92x near black.
+ fn ign_dither_srgb(pixel_pos: vec2<f32>, premul: vec4<f32>) -> vec3<f32> {
+-    let d = ign_dither(pixel_pos);
+-    let unpre = premul.rgb / max(premul.a, 1e-6);
+-    let slope = clamp(2.27488 * pow(max(unpre, vec3<f32>(0.0031308)), vec3<f32>(7.0 / 12.0)),
+-                      vec3<f32>(1.0 / 12.92), vec3<f32>(1.0));
+-    return max(premul.rgb + d * slope * premul.a, vec3<f32>(0.0));
++    return premul.rgb; // GT Page: browsers don't dither.
+ }
+ 
+ struct QuadVOut {
+@@ -262,7 +265,7 @@ fn quad_vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -
+ @fragment
+ fn quad_fs(in: QuadVOut) -> @location(0) vec4<f32> {
+     let q = quads[in.iid];
+-    let fill = f16x4(q.fill);
++    let fill = css(f16x4(q.fill)); // GT Page
+     let aa = 0.5 / max(u.scale, 1.0);
+     let pt = frag_pt(in.pos.xy);
+     var clip_cov = 1.0;
+@@ -310,7 +313,7 @@ fn quad_fs(in: QuadVOut) -> @location(0) vec4<f32> {
+         if (fill_cov <= 0.0005) { discard; }
+         let rim = f16x4(q.border);
+         let lit = f16x4(q.shadow);
+-        let rim_ink = f16x4(q.second_ink);
++        let rim_ink = css(f16x4(q.second_ink)); // GT Page
+         let pill = q.kind == 3u;
+         // A C-infinity smooth two-sided outward normal inside the rounded rect (max_rad prevents midline steps on asymmetric radii).
+         let k = min(vec2<f32>(max(max_rad * 1.25, 12.0)), max(half_sz * 0.85, vec2<f32>(2.0)));
+@@ -366,7 +369,7 @@ fn quad_fs(in: QuadVOut) -> @location(0) vec4<f32> {
+         let tx = clamp((pt.x - q.rect.x) / max(q.rect.z, 1.0), 0.0, 1.0);
+         let ty = clamp((pt.y - q.rect.y) / max(q.rect.w, 1.0), 0.0, 1.0);
+         let t = select(tx, ty, gsh.x > 0.5);
+-        let grad = mix(fill, f16x4(q.second_ink), t);
++        let grad = mix(fill, css(f16x4(q.second_ink)), t); // GT Page
+         var ra = 0.0;
+         if (gb.x > 0.01 && gsh.y > 0.001) {
+             let ring = clamp(fill_cov - clamp(0.5 - (d + gb.x) / (2.0 * aa), 0.0, 1.0), 0.0, 1.0);
+@@ -388,7 +391,7 @@ fn quad_fs(in: QuadVOut) -> @location(0) vec4<f32> {
+     //    shadow so outer AA is never double-counted and translucent fills stay unshadowed.
+     var bc = vec4<f32>(0.0);
+     let bw = f16x4(q.border).x;
+-    let ink = f16x4(q.second_ink);
++    let ink = css(f16x4(q.second_ink)); // GT Page
+     if (bw > 0.01 && ink.w > 0.001) {
+         let inner_cov = clamp(0.5 - (d + bw) / (2.0 * aa), 0.0, 1.0);
+         bc = ink * clamp(fill_cov - inner_cov, 0.0, 1.0);
+@@ -470,7 +473,7 @@ fn glyph_vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32)
+     out.pt = (px0 + out.cell) / max(u.scale, 1e-4);
+     out.pos = to_ndc(out.pt);
+     out.uv = unpack2x16float(g.uv_pos) + o * uvs + o * grow * (uvs / max(sz, vec2<f32>(1.0)));
+-    out.color = f16x4(g.color);
++    out.color = css(f16x4(g.color)); // GT Page
+     out.clip_ix = g.clip_ix;
+     out.frac = frac;
+     out.size = sz;
+@@ -496,13 +499,7 @@ fn txb_srgb_cov(a: f32, ink_lin: f32, ink_srgb: f32, bg_srgb: f32) -> f32 {
+ // Linear-light *_sRGB coverage transfer (matches mac/shaders.metal.inc): analytical IEC 61966-2-1
+ // sRGB-blend inverse across light backdrops (pol == 1) and dark backdrops (pol == 2).
+ fn txb_text_coverage(cov: f32, luminance: f32, pol: u32) -> f32 {
+-    let a = clamp(cov, 0.0, 1.0);
+-    let ink_lin = clamp(luminance, 0.0, 1.0);
+-    let ink_srgb = txb_srgb_encode(ink_lin);
+-    if (pol == 1u) { return txb_srgb_cov(a, ink_lin, ink_srgb, 0.94); }
+-    if (pol == 2u) { return txb_srgb_cov(a, ink_lin, ink_srgb, 0.06); }
+-    let t = smoothstep(0.35, 0.65, ink_srgb);
+-    return mix(txb_srgb_cov(a, ink_lin, ink_srgb, 0.94), txb_srgb_cov(a, ink_lin, ink_srgb, 0.06), t);
++    return clamp(cov, 0.0, 1.0); // GT Page: browsers take a letter's coverage as it is.
+ }
+ 
+ @fragment
+@@ -763,7 +760,7 @@ fn stroke_fs(in: StrokeVOut) -> @location(0) vec4<f32> {
+         let duty = f32(s.info.y) / 255.0;
+         if (fract(t * len / period) > duty) { discard; }
+     }
+-    let ink = f16x4(s.ink);
++    let ink = css(f16x4(s.ink)); // GT Page
+     let a = ink.a * cov * fade;
+     if (a <= 0.0005) { discard; }
+     var out_col = vec4<f32>(ink.rgb * cov * fade, a);
+@@ -808,7 +805,7 @@ fn image_fs(in: ImageVOut) -> @location(0) vec4<f32> {
+         discard;
+     }
+     let c = textureSampleLevel(image_tex, image_samp, in.uv, 0.0);
+-    let out_col = vec4<f32>(c.rgb * c.a, c.a) * f16x4(m.tint) * clip_cov;
++    let out_col = vec4<f32>(c.rgb * c.a, c.a) * css(f16x4(m.tint)) * clip_cov; // GT Page
+     if (out_col.a <= 0.0005) { discard; }
+     return out_col;
+ }
+@@ -827,7 +824,7 @@ fn tri_vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Tri
+     let t = triangles[i];
+     let pt = array<vec2f,3>(t.a,t.b,t.c)[v];
+     let color = array<vec2u,3>(t.ink_a,t.ink_b,t.ink_c)[v];
+-    return TriVOut(to_ndc(pt),pt,f16x4(color),t.info.x);
++    return TriVOut(to_ndc(pt),pt,css(f16x4(color)),t.info.x); // GT Page
+ }
+ @fragment
+ fn tri_fs(in: TriVOut) -> @location(0) vec4f {
+diff --git a/ui/linux/wgpu_linux.c b/ui/linux/wgpu_linux.c
+index 414cadd..d62b5da 100644
+--- a/ui/linux/wgpu_linux.c
++++ b/ui/linux/wgpu_linux.c
+@@ -42,6 +42,10 @@ UI_LINUX_DEP_LIB("wgpu_native");
+ #include "shaders_wgsl.h"
+ #include "../ui_clips.h"
+ 
++// GT Page: targets and pictures hold sRGB numbers, which the graphics processor mixes as they are.
++#define WGPUTextureFormat_BGRA8UnormSrgb WGPUTextureFormat_BGRA8Unorm
++#define WGPUTextureFormat_RGBA8UnormSrgb WGPUTextureFormat_RGBA8Unorm
++
+ // Instances each buffer starts with; reserve_instances grows it for a larger frame.
+ #define INITIAL_QUADS   4096u
+ #define INITIAL_TRIS    4096u
+@@ -1519,8 +1523,8 @@ uint64_t ui_gpu_render_scene(
+     ca.storeOp = WGPUStoreOp_Store;
+     ca.clearValue = (transparent || g->post_next) ? (WGPUColor){0}
+         : g->theme_light
+-            ? (WGPUColor){ srgb_to_lin(236), srgb_to_lin(236), srgb_to_lin(236), 1.0 }
+-            : (WGPUColor){ srgb_to_lin(22), srgb_to_lin(22), srgb_to_lin(24), 1.0 };
++            ? (WGPUColor){ 236 / 255.0, 236 / 255.0, 236 / 255.0, 1.0 } // GT Page
++            : (WGPUColor){ 22 / 255.0, 22 / 255.0, 24 / 255.0, 1.0 };
+     WGPURenderPassDescriptor rpd = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
+     rpd.colorAttachmentCount = 1;
+     rpd.colorAttachments = &ca;
