@@ -7,13 +7,18 @@ priv struct Trial {
     live: access.live.Register = .{}
     spots: paint.Canvas = paint.Canvas.new()
     title: str = "Trial"
+    is_loaded: bool = true
     talk: Talk = .{ outside: .{ program: "trial", is_in_front: true } }
     asked: u32 = 0
     /// The nodes of the lists that are open.
     open: Vec<u32> = []
+    menus: Option<access.live.Menus> = .None
 }
 priv fn Trial.window(t: Trial) -> Window {
-    Window { live: t.live, title: t.title, language: "en", spots: t.spots, outside: .{ program: "trial", is_in_front: true } }
+    Window {
+        live: t.live, title: t.title, is_loaded: t.is_loaded, language: "en", spots: t.spots, menus: t.menus
+        outside: .{ program: "trial", is_in_front: true }
+    }
 }
 priv fn Trial.show(mut t: Trial, focus: u32, body: |mut view.View<u32>| -> ()) {
     let tree = view.draw<u32>(body)
@@ -84,13 +89,16 @@ priv fn Trial.first(t: Trial, role: str, of: Item = .Page) -> Item {
 /// Somebody begins to listen to everything.
 priv fn Trial.listen(mut t: Trial) -> str {
     t.talk.begin(":1.5", "trial")
+    t.hear_of_listener("EventListenerRegistered")
+    t.heard()
+}
+/// The registry says that somebody wants to hear of what happens to things, or no longer wants to.
+priv fn Trial.hear_of_listener(mut t: Trial, member: str) {
     let v = Values {}
     v.words(":1.9")
     v.words("Object")
     v.list(4) { mut _v => () }
-    let joined = Head { sort: .News, path: "/", face: REGISTRY, member: "EventListenerRegistered", shape: "ssas" }.with(9, v)
-    t.hear(joined)
-    t.heard()
+    t.hear(Head { sort: .News, path: "/", face: REGISTRY, member: member.clone(), shape: "ssas" }.with(9, v))
 }
 priv fn Trial.hear(mut t: Trial, move bytes: Vec<u8>) {
     let talk = std.mem.replace(mut t.talk, .{})
@@ -153,6 +161,75 @@ test "nothing goes wrong with a message that isn't whole" (seed: u64) {
     assert t.words(.Program, "Accessible", "GetRoleName") == "application"
 }
 
+test "somebody who only wants to know whether the program is still there is no reader" {
+    let t = shown(view.NOWHERE) { mut v => v.p("") { mut v => v.text("Snow") } }
+    t.talk.begin(":1.5", "trial")
+    let _ = t.talk.take()
+    // They wait for no more than some seconds, so the answer comes before it is known what is in the window.
+    t.is_loaded = false
+    t.hear(Head { sort: .Call, path: "/", face: PEER, member: "Ping" }.with(7, .{}))
+    let out = t.talk.take()
+    assert out.len() == 1 && !t.talk.has_readers()
+    let answer = message(out[0].clone()) ?? Message {}
+    assert answer.sort == .Answer && answer.answers == 7
+}
+test "somebody who listened and never asked anything is gone with what they listened to" {
+    let t = shown(view.NOWHERE) { mut v => v.p("") { mut v => v.text("Snow") } }
+    let _ = t.listen()
+    assert t.talk.has_readers()
+    t.hear_of_listener("EventListenerDeregistered")
+    assert !t.talk.has_readers()
+}
+
+/// The registry answers the last question, or says something about those who listen to keys.
+priv fn Trial.hear_of_keys(mut t: Trial, member: str = "", answers: u32 = 0, shape: str = "", add: |mut Values|) {
+    let v = Values {}
+    add(mut v)
+    let sort = if member.is_empty() { Sort.Answer } else { Sort.News }
+    t.hear(Head { sort, answers, path: "/", face: KEY_LISTENERS, member: member.clone(), shape: shape.clone() }.with(9, v))
+}
+/// What was sent last, and its number.
+priv fn Trial.last(mut t: Trial) -> (str, u32) {
+    let out = t.talk.take()
+    if out.is_empty() { return ("", 0) }
+    let m = message(out[out.len() - 1].clone()) ?? Message {}
+    ("${m.member} ${m.shape}", m.serial)
+}
+test "whoever listens to keys has them first, and says which ones they keep" {
+    let t = shown(view.NOWHERE) { mut v => v.p("") { mut v => v.text("Snow") } }
+    t.talk.begin(":1.5", "trial")
+    let (asked, number) = t.last()
+    assert asked == "GetKeystrokeListeners " && !t.talk.hears_keys()
+    t.hear_of_keys("", number, "a(souua(iisi)u(bbb))") { mut v => v.list(8) { mut _v => () } }
+    assert !t.talk.hears_keys()
+    t.hear_of_keys("KeystrokeListenerRegistered") { mut _v => () }
+    assert t.talk.hears_keys() && !t.talk.has_readers()
+    for is_kept in [true, false] {
+        t.talk.offer(.{ is_up: false, symbol: 0xFF63, code: 118, held: 0, time: 4000000000 })
+        let (offered, key) = t.last()
+        assert offered == "NotifyListenersSync (uinnisb)" && t.talk.take_answer() is .None
+        // Somebody else can say something meanwhile. Nobody is asked about the next key before this is answered.
+        t.says(.Page, "Accessible", "ChildCount")
+        assert !t.talk.hears_keys()
+        t.hear_of_keys("", key, "b") { mut v => v.flag(is_kept) }
+        assert t.talk.take_answer() == .Some(is_kept) && t.talk.take_answer() is .None && t.talk.hears_keys()
+    }
+    // Another one doesn't have to wait for somebody who never answers.
+    t.talk.offer(.{ is_up: false, symbol: 97, code: 38, held: 0, time: 1 })
+    let (_, old) = t.last()
+    t.hear_of_keys("KeystrokeListenerRegistered") { mut _v => () }
+    assert t.talk.hears_keys()
+    t.hear_of_keys("", old, "b") { mut v => v.flag(true) }
+    assert t.talk.take_answer() is .None
+    // Some of them may be left, so that is asked again, but only once for many that go at the same time.
+    t.hear_of_keys("KeystrokeListenerDeregistered") { mut _v => () }
+    let (again, last) = t.last()
+    t.hear_of_keys("KeystrokeListenerDeregistered") { mut _v => () }
+    assert again == "GetKeystrokeListeners " && t.talk.take().is_empty() && t.talk.hears_keys()
+    t.hear_of_keys("", last, "a(souua(iisi)u(bbb))") { mut v => v.list(8) { mut _v => () } }
+    assert !t.talk.hears_keys()
+}
+
 test "a window is a program with a frame and a page" {
     let t = shown(view.NOWHERE) { mut v =>
         v.el(.H2, "") { mut v => v.text("Rivers") }
@@ -197,6 +274,43 @@ test "places in a text are counted in characters" {
     assert (mountain.words(), mountain.whole(), mountain.whole()) == ("🏔", 4, 5)
     let end = t.ask(p, "Text", "GetStringAtOffset", "iu") { mut v => v.whole(14); v.count(0) }
     assert (end.words(), end.whole(), end.whole()) == ("", -1, -1)
+}
+
+/// Shows a paragraph with a text in lines. They have room for so many letters, which are 8 points wide and 16 points high each.
+priv fn Trial.lay_out(mut t: Trial, text: str, room: u64) needs { lines.Measure } {
+    t.show(view.NOWHERE) { mut v => v.p("") { mut v => v.text(text) } }
+    let p = lines.Paragraph.new(.{}, lines.Rules { scale: 1.0 })
+    p.write(text)
+    let sheet = access.live.Sheet { lines: lines.Layout.new(p, room.to_f64() * 8.0) }
+    let parts: Vec<access.live.Part> = [.{}, .{ sheet: 0, from: 0, to: text.len() }]
+    t.live.write(access.live.Written { sheets: [move sheet], parts, letters: Vec.filled(2, .None) })
+    let box = paint.rect(10.0, 20.0, room.to_f64() * 8.0, 400.0)
+    let places: Vec<access.live.Place> = [.{ at: box }, .{ at: box }]
+    t.live.put(access.live.Places { nodes: places, sheets: [.{ x: 10.0, y: 20.0 }] }, box, 1.0)
+}
+test "the letter at a place is the first one that is there" (seed: u64) {
+    provide { lines.Measure.Even } {
+        let (t, dice, text) = (Trial {}, std.rand.seeded(seed), "")
+        for _ in 0..60 { text.push(["a", "é", "🏔", " ", "w"][dice.below(5)]) }
+        t.lay_out(text, 9)
+        let w = t.window()
+        let paragraph = w.writing(t.first("paragraph"))
+        // Within the paragraph: nobody finds what sticks out of it.
+        for _ in 0..100 {
+            let (x, y) = (dice.below(72).to_f64() + 10.5, dice.below(180).to_f64() + 20.5)
+            let found: i32 = -1
+            for i in 0..paragraph.size() { if found < 0 && w.place_of(paragraph, i, i + 1).holds(x, y) { found = i } }
+            assert w.character_at(paragraph, x, y) == found
+        }
+    }
+}
+test "it takes no time to find a letter in a very long line" {
+    provide { lines.Measure.Even } {
+        let t = Trial {}
+        t.lay_out("w".repeat(100000), 100000)
+        let w = t.window()
+        assert w.character_at(w.writing(t.first("paragraph")), 10.0 + 8.0 * 99999.5, 28.0) == 99999
+    }
 }
 
 /// A document with some paragraphs, which one knows again by how they begin. The cursor is in one of the texts that they have.
@@ -309,4 +423,190 @@ StateChanged focused 1 0 | menu item
 StateChanged focused 1 0 | combo box
 StateChanged expanded 0 0 | combo box
 "
+}
+
+/// A bar with two menus above the page. The keys are for one of the names, or for a line of the second menu while that is open.
+priv fn menus_with(name: Option<u32>, line: Option<u32>, is_open: bool) -> access.live.Menus {
+    let lines: Vec<access.live.MenuLine> = [
+        access.live.MenuLine { name: "Undo Ctrl+Z", at: paint.rect(44.0, 11.0, 150.0, 28.0) }
+        access.live.MenuLine { name: "", at: paint.rect(44.0, 39.0, 150.0, 17.0) }
+        access.live.MenuLine { name: "Cut", at: paint.rect(44.0, 56.0, 150.0, 28.0) }
+    ]
+    let open = access.live.OpenMenu { of: 1, at: paint.rect(44.0, -1.0, 150.0, 97.0), lines: move lines, focus: line }
+    access.live.Menus {
+        at: paint.rect(0.0, -26.0, 400.0, 26.0), focus: name, open: if is_open { .Some(move open) } else { .None }
+        names: [
+            access.live.MenuLine { name: "File", at: paint.rect(0.0, -26.0, 44.0, 26.0) }
+            access.live.MenuLine { name: "Edit", at: paint.rect(44.0, -26.0, 44.0, 26.0) }
+        ]
+    }
+}
+test "the menus above the page are a bar, and one that is open is a window of its own" {
+    let t = shown(view.NOWHERE) { mut v => v.p("") { mut v => v.text("Snow") } }
+    t.menus = .Some(menus_with(.None, .Some(0), true))
+    assert t.outline() == "application 'trial' '**'
+  frame 'Trial' '**'
+    menu bar '' '**'
+      button 'File' 'File'
+      button 'Edit' 'Edit'
+    document web 'Trial' '*'
+      paragraph '' 'Snow'
+        static 'Snow' 'Snow'
+  frame '' '*'
+    menu '' '***'
+      menu item 'Undo Ctrl+Z' 'Undo Ctrl+Z'
+      separator '' ''
+      menu item 'Cut' 'Cut'
+"
+    let w = t.window()
+    assert w.hit(10.0, -5.0) == .Name(0) && w.hit(300.0, -5.0) == .Bar && w.hit(50.0, 60.0) == .Line(2) && w.hit(300.0, 60.0) == .Page
+    assert w.act(.Name(0), 0) == .Some(.PressName(0)) && w.act(.Line(2), 0) == .Some(.PressLine(2)) && w.act(.Line(1), 0) is .None
+    // A menu counts from its own corner.
+    let m = t.ask(.Line(2), "Component", "GetExtents", "u") { mut v => v.count(1) }
+    assert [m.whole() for _ in 0..4] == [0, 57, 150, 28]
+    let name = t.ask(.Line(2), "Accessible", "GetAttributes", "") { mut _v => () }
+    let (facts, end) = ("", name.list(8))
+    while name.has_more(end) { name.skip_to(8); facts.push("${name.words()}:${name.words()};") }
+    assert facts == "class:MenuItemView;explicit-name:true;name-from:attribute;posinset:2;setsize:2;"
+}
+test "what somebody does with the menus above the page is told as Chromium does it" {
+    let t = shown(view.NOWHERE) { mut v => v.p("") { mut v => v.text("Snow") } }
+    t.menus = .Some(menus_with(.None, .None, false))
+    let _ = t.listen()
+    t.menus = .Some(menus_with(.Some(1), .None, false))
+    assert t.tell() == "StateChanged focused 0 0 | document web
+StateChanged focused 1 0 | button
+"
+    t.menus = .Some(menus_with(.None, .Some(0), true))
+    assert t.tell() == "StateChanged showing 1 0 | menu
+StateChanged active 0 0 | frame
+StateChanged active 1 0 | frame
+StateChanged selected 1 0 | menu item
+SelectionChanged  0 0 | menu
+StateChanged checked 1 0 | button
+"
+    t.menus = .Some(menus_with(.None, .Some(2), true))
+    assert t.tell() == "StateChanged selected 0 0 | menu item
+SelectionChanged  0 0 | menu
+StateChanged selected 1 0 | menu item
+SelectionChanged  0 0 | menu
+"
+    t.menus = .Some(menus_with(.Some(1), .None, false))
+    assert t.tell() == "StateChanged selected 0 0 | nothing
+SelectionChanged  0 0 | nothing
+StateChanged showing 0 0 | nothing
+StateChanged active 0 0 | nothing
+StateChanged active 1 0 | frame
+StateChanged focused 1 0 | button
+"
+    t.menus = .Some(menus_with(.None, .None, false))
+    assert t.tell() == "StateChanged focused 0 0 | button
+StateChanged focused 1 0 | document web
+"
+}
+
+/// Everything that can be asked, with the kinds of what comes with it: `i` is a number, `s` a text, `n` a list of numbers, `t` one
+/// of texts, `f` one of facts, and what is in brackets begins where a group does.
+priv const QUESTIONS: str = "Accessible GetChildAtIndex i, GetChildren, GetIndexInParent, GetRelationSet, GetRole, GetRoleName
+Accessible GetLocalizedRoleName, GetState, GetAttributes, GetApplication, GetInterfaces
+Action GetActions, GetName i, GetLocalizedName i, GetDescription i, GetKeyBinding i, DoAction i
+Application GetLocale i, GetApplicationBusAddress
+Collection GetMatches (ninitinitiiii
+Component GetExtents i, GetPosition i, GetSize, Contains iii, GetAccessibleAtPoint iii, GetLayer, GetMDIZOrder, GetAlpha
+Component GrabFocus, ScrollTo i, ScrollToPoint iii, SetExtents (iiiii, SetPosition iii, SetSize ii
+Document GetLocale, GetAttributeValue s, GetAttributes
+Hyperlink GetObject i, GetURI i, IsValid
+Hypertext GetNLinks, GetLink i, GetLinkIndex i
+Image GetImageExtents i, GetImagePosition i, GetImageSize
+Selection GetSelectedChild i, IsChildSelected i, SelectChild i, DeselectSelectedChild i, DeselectChild i, SelectAll, ClearSelection
+Table GetAccessibleAt ii, GetIndexAt ii, GetRowAtIndex i, GetColumnAtIndex i, GetRowExtentAt ii, GetColumnExtentAt ii
+Table GetRowHeader i, GetColumnHeader i, GetRowDescription i, GetColumnDescription i, GetSelectedRows, GetSelectedColumns
+Table IsRowSelected i, IsColumnSelected i, IsSelected ii, AddRowSelection i, GetRowColumnExtentsAtIndex i
+TableCell GetRowColumnSpan, GetColumnHeaderCells, GetRowHeaderCells
+Text GetText ii, GetStringAtOffset iu, GetTextAtOffset iu, GetTextBeforeOffset iu, GetTextAfterOffset iu, GetCharacterAtOffset i
+Text GetCharacterExtents ii, GetRangeExtents iii, GetOffsetAtPoint iii, GetBoundedRanges iiiiiii, GetAttributes i
+Text GetAttributeRun ii, GetAttributeValue is, GetDefaultAttributes, GetDefaultAttributeSet, GetNSelections, GetSelection i
+Text SetCaretOffset i, AddSelection ii, SetSelection iii, RemoveSelection i, ScrollSubstringTo iii, ScrollSubstringToPoint iiiii"
+
+/// Adds values that nobody would say who means well.
+priv fn Values.odd(mut v: Values, kinds: str, mut dice: std.rand.Rng) {
+    let numbers = [std.i32.MIN, std.i32.MIN + 1, -1, 0, 1, 2, 3, 4, 7, 100, std.i32.MAX - 1, std.i32.MAX]
+    let texts = ["", "é", "Name", "object:é-🏔", ":", "-", "\\:", "a\\:b:é", "Accessible", "URI", "underline"]
+    for i in 0..kinds.len() {
+        match kinds[i..i + 1] {
+            "(" => v.group()
+            "s" => v.words(texts[dice.below(texts.len())])
+            "u" => v.count(dice.below(8).to_u32())
+            "n" => v.list(4) { mut v => for _ in 0..dice.below(4) { v.whole(numbers[dice.below(numbers.len())]) } }
+            "t" => v.list(4) { mut v => for _ in 0..dice.below(3) { v.words(texts[dice.below(texts.len())]) } }
+            "f" => v.list(8) { mut v => for _ in 0..dice.below(3) { v.group(); v.odd("ss", mut dice) } }
+            _ => v.whole(numbers[dice.below(numbers.len())])
+        }
+    }
+}
+/// A window with everything that somebody can ask about, in which a text is selected and a menu is open.
+priv fn full_window() -> Trial {
+    let t = shown(0) { mut v =>
+        v.div("") { mut v =>
+            v.attr(.Contenteditable, "true")
+            v.role(.Textbox)
+            v.p("") { mut v => v.text("Été 🏔 et "); v.a("") { mut v => v.href("https://example.com/"); v.text("neige") }; v.text(". Oui.") }
+            v.p("") { mut _v => () }
+        }
+        v.input("") { mut v => v.label("Name"); v.value("Ada 🏔") }
+        v.input("") { mut v => v.kind(.Range); v.label("Size"); v.attr(.Min, "0"); v.attr(.Max, "10"); v.value("5") }
+        v.el(.Select, "") { mut v => v.label("Size"); for name in ["Small", "Large"] { v.say(.Option, "", name) } }
+        v.el(.Table, "") { mut v =>
+            v.el(.Tr, "") { mut v => for name in ["River", "Length"] { v.say(.Th, "", name) } }
+            v.el(.Tr, "") { mut v => for name in ["Rhine", "1,230 km"] { v.say(.Td, "", name) } }
+        }
+        v.el(.Ul, "") { mut v => for name in ["One", "Two"] { v.el(.Li, "") { mut v => v.text(name) } } }
+        v.el(.Img, "") { mut v => v.attr(.Alt, "A river") }
+        v.button("") { mut v => v.text("Save") }
+    }
+    let node = t.texts()[0]
+    t.live.select(access.live.Selection { anchor: .{ of: node, at: 2 }, head: .{ of: node, at: 10 } })
+    t.menus = .Some(menus_with(.None, .Some(0), true))
+    t
+}
+priv fn Trial.add_all(t: Trial, of: Item, mut out: Vec<Item>) {
+    out.push(of)
+    for one in t.window().children(of) { t.add_all(one, mut out) }
+}
+
+test "every question has an answer, whatever somebody says with it" (seed: u64) {
+    let t = full_window()
+    let dice = std.rand.seeded(seed)
+    let items: Vec<Item> = [.Thing(1000), .List(0)]
+    t.add_all(.Program, mut items)
+    for line in QUESTIONS.split("\n") {
+        let words: Vec<str> = [one.clone() for one in std.text.replace(line, ",", " ,").split(" ")]
+        for i in 1..words.len() {
+            if words[i] == "," || words[i - 1] != "," && i > 1 { continue }
+            let kinds = if i + 1 < words.len() && words[i + 1] != "," { words[i + 1].clone() } else { "" }
+            for of in items { let _ = t.ask(of, words[0], words[i], kinds) { mut v => v.odd(kinds, mut dice) } }
+        }
+    }
+}
+test "whatever somebody wants to hear of or to change is taken" (seed: u64) {
+    let (t, dice) = (full_window(), std.rand.seeded(seed))
+    for i in 0..60u32 {
+        let v = Values {}
+        v.odd("ss", mut dice)
+        let member = if dice.below(3) > 0 { "EventListenerRegistered" } else { "EventListenerDeregistered" }
+        t.hear(Head { sort: .News, path: "/", face: REGISTRY, member, shape: "ss" }.with(100 + i, v))
+    }
+    let items: Vec<Item> = []
+    t.add_all(.Program, mut items)
+    for number in [std.f64.NAN, std.f64.INFINITY, -std.f64.INFINITY, 0.0, 7.0, 1e300] {
+        for of in items {
+            let v = Values {}
+            v.words(face("Value"))
+            v.words("CurrentValue")
+            v.kind("d")
+            v.number(number)
+            t.hear(Head { sort: .Call, path: t.window().path(of), face: PROPERTIES, member: "Set", shape: "ssv" }.with(500, v))
+        }
+    }
+    assert t.words(.Program, "Accessible", "GetRoleName") == "application"
 }

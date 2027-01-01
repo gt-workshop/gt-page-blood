@@ -48,11 +48,11 @@ test('the functions in C are what Blood says about them', () => {
   for (const path of globSync('packages/**/*.blood', { cwd }))
     for (const [, list, gives = 'void', name] of read(path).matchAll(
       /^ +fn \w+\(([^)]*)\)(?: -> (\w+))? = "(\w+)"$/gm
-    ))
-      said.set(
-        name,
-        `${split(list).flatMap(kindsOf).join(', ')} -> ${KINDS[gives] ?? gives}`
-      );
+    )) {
+      // In Blood the end of a line can stand for a comma.
+      const takes = split(list.replaceAll('\n', ',')).flatMap(kindsOf);
+      said.set(name, `${takes.join(', ')} -> ${KINDS[gives] ?? gives}`);
+    }
   assert.ok(said.size > 100);
 
   const found = new Set();

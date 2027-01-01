@@ -62,7 +62,10 @@ struct drag_listener {
   // What comes from here isn't dragged any more.
   void (*end)(void *with);
 };
-// Lets the desktop move something, which belongs to it when that has worked.
-bool gt_wayland_drag(struct copied *what);
+// What follows the pointer meanwhile: so many pixels, with blue first, and colors that are as dark as they are thin. The pointer
+// stays at this place of it, and `scale` of them are a point.
+struct picture { const uint32_t *pixels; int32_t across, down, scale, x, y; };
+// Lets the desktop move something, which belongs to it when that has worked. `picture` is NULL when nothing follows the pointer.
+bool gt_wayland_drag(struct copied *what, const struct picture *picture);
 // Whether a window of this program is shown over Wayland.
 bool gt_is_on_wayland(void);

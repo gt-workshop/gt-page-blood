@@ -62,7 +62,7 @@ static void read_tracking(Face *face) {
   if (!data) return;
   float space = normal_space(bytes_of(data), (float)face->points);
   face->is_tracked = true;
-  face->tracking = (int32_t)lroundf(space * (float)(face->size * 65536.0) / (float)CTFontGetUnitsPerEm(face->font));
+  face->tracking = (int32_t)lroundf(space * (float)(face->size * 65536.0) / (float)units_of(face->font));
   CFRelease(data);
 }
 

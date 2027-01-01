@@ -211,9 +211,9 @@ bool gt_clip_put(const uint8_t *name, size_t size, const uint8_t *html, size_t h
   return is_there;
 }
 // Lets somebody drag a text over Wayland. False when nobody holds the button any more.
-bool gt_clip_drag(const uint8_t *html, size_t html_size, const uint8_t *text, size_t text_size) {
+bool gt_clip_drag(const uint8_t *html, size_t html_size, const uint8_t *text, size_t text_size, const struct picture *picture) {
   struct copied *what = pack(html, html_size, text, text_size);
-  bool is_on = what && gt_wayland_drag(what);
+  bool is_on = what && gt_wayland_drag(what, picture);
   if (what && !is_on) gt_copied_free(what);
   return is_on;
 }
