@@ -4,7 +4,7 @@
  * app, and is the computer around it.
  */
 import type { Site } from '../build/site.ts';
-import { headOf, SHEETS, style, site as website } from '../page/site.ts';
+import { headOf, ROWS, SHEETS, style, site as website } from '../page/site.ts';
 
 /** The styles for GitHub are where the original has them among the others. */
 const [host, ...editor] = SHEETS;
@@ -14,6 +14,7 @@ const STYLES = [
   ...['Commit', 'Settings'].map(github),
   ...editor,
   ...['Project', 'Tree'].map(github),
+  ROWS,
 ];
 
 export const site: Site = {

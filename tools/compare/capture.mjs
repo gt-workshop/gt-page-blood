@@ -188,7 +188,9 @@ function tree(nodes, leftOut) {
         name && JSON.stringify(name),
         node.value?.value !== undefined &&
           `value=${JSON.stringify(node.value.value)}`,
+        // The browser leaves out one that repeats the name, but only once it has laid out the element.
         node.description?.value &&
+          node.description.value !== name &&
           `description=${JSON.stringify(node.description.value)}`,
         ...states,
       ].filter(Boolean);

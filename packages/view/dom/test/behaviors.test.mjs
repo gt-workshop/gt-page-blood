@@ -626,12 +626,12 @@ test('a row is dragged over others, and the click after that does nothing', asyn
   await mouse.up();
   assert.deepEqual((await log()).split(','), [
     'a press 12',
-    'a move 90: b 80 0 0 own; rows 50 80 3',
-    'a move 145: rows 50 80 3 own',
+    'a move 90: b 80 0 own; rows 50 80',
+    'a move 145: rows 50 80 own',
     'a move 170',
-    'a move 111: c 110 0 0 own; rows 50 80 3',
+    'a move 111: c 110 0 own; rows 50 80',
     // Where it is released counts again.
-    'a move 111: c 110 0 0 own; rows 50 80 3',
+    'a move 111: c 110 0 own; rows 50 80',
     'a drop',
   ]);
   await end();
@@ -695,7 +695,7 @@ test('a drag at the edge scrolls until there is no more of the area', async () =
   // The area ends at 50 + 20 * 30 + 20 pixels.
   await page.waitForFunction(() => window.area.scrollTop === 670 - 300);
   // Every step says what is below the pointer by then.
-  assert.match(await log(), /move 290: rows -320 -290 20 own$/);
+  assert.match(await log(), /move 290: rows -320 -290 own$/);
   await mouse.move(10, 2);
   // What is above the area stays out of sight.
   await page.waitForFunction(() => window.area.scrollTop === 50);

@@ -23,7 +23,7 @@ pnpm compare page /legal # the pages beside those of the original, see compare.t
 4. [styles.ts](build/styles.ts) puts the stylesheets of a page together, inside of its HTML, so that it can be drawn after one request. A page that says what `markup` it can ever show gets only the rules for that.
 5. [output.ts](build/output.ts) writes the site in [Vercel's format](https://vercel.com/docs/build-output-api). Files that change have a hash in their name and are cached forever.
 
-[serve](serve) answers requests on this computer by the same rules, so what works there works on Vercel. The fonts, pictures, stylesheets and guides are still those of the original in `apps/page` and `apps/docs`.
+[serve](serve) answers requests on this computer by the same rules, so what works there works on Vercel. The fonts, pictures, stylesheets and guides are still those of the original in `apps/page` and `apps/docs`, apart from [rows.css](page/rows.css), which makes a large library fast.
 
 A page can have several versions: `has` says who gets one. [visitors.ts](page/visitors.ts) gives everybody the one that offers the installer for their computer. A page with installers needs some: build them, or name them in `GT_PAGE_MACOS_DOWNLOAD_URL` and [the others](../../packages/site/downloads/releases.blood). Without any, pages say that there is no download yet.
 
