@@ -2,7 +2,7 @@
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { after } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -45,8 +45,25 @@ const once = {
 };
 
 let count = 0;
-/** Runs code that could be in this folder of the original. `define` says what some names stand for. */
-export async function original(contents, { folder = '.', define = {} } = {}) {
+/** Takes other code for some files of the original, by their paths in `src`. */
+const instead = (files) => ({
+  name: 'instead',
+  setup({ onLoad }) {
+    onLoad({ filter: /\.tsx?$/ }, ({ path }) => {
+      const contents = files[relative(SOURCE, path)];
+      return contents && { contents, loader: 'tsx', resolveDir: dirname(path) };
+    });
+  },
+});
+
+/**
+ * Runs code that could be in this folder of the original. `define` says what some names stand for, `files` has other code
+ * for some of its files, and `plugins` of esbuild can let something else stand for a library.
+ */
+export async function original(
+  contents,
+  { folder = '.', define = {}, files = {}, plugins = [] } = {}
+) {
   const outfile = join(dir, `${count++}.mjs`);
   const resolveDir = join(SOURCE, folder);
   const sourcefile = join(resolveDir, 'test.tsx');
@@ -62,7 +79,7 @@ export async function original(contents, { folder = '.', define = {} } = {}) {
     logLevel: 'error',
     loader: { '.css': 'empty' },
     define,
-    plugins: [once],
+    plugins: [...plugins, once, instead(files)],
     // What a file imports and doesn't use is left out.
     tsconfigRaw: { compilerOptions: { verbatimModuleSyntax: false } },
   });

@@ -1,0 +1,147 @@
+/// Writes the ways out of loops, blocks and functions, and what has to happen on each: iterators are closed, and the
+/// `finally` of every `try` runs.
+namespace script.code
+
+/// Something around a statement.
+priv struct Around {
+    kind: AroundKind
+    names: Vec<str> = []
+    /// Where `break` and `continue` go. For `finally`, `end` is where it starts.
+    end: u64 = NOWHERE
+    next: u64 = NOWHERE
+    /// The registers of an iterator, or for `finally` one for the way that led there and one for its value
+    state: u32 = NONE
+    /// The ways that go through a `finally`
+    exits: Vec<Exit> = []
+}
+@derive(Copy, Eq)
+priv enum AroundKind { Loop, Switch, Block, Walk, Finally }
+
+/// A way out of the current statement.
+@derive(Copy, Eq)
+priv struct Exit {
+    kind: ExitKind
+    /// What is left, as the place in `around`. For `return` that is everything.
+    to: u64
+}
+@derive(Copy, Eq)
+priv enum ExitKind { Break, Continue, Return }
+
+/// Iterators are closed when an error leaves the steps from `from` up to `to`.
+@derive(Copy)
+priv struct Closer { handler: u64, state: u32 }
+
+priv fn leave_statement(mut k: Maker, label: Option<str>, is_break: bool) -> () {
+    let i = k.around.len()
+    while i > 0 {
+        i -= 1
+        let is_wanted = if label is .Some(name) { k.around[i].names.contains(name) }
+            else { k.around[i].kind == .Loop || is_break && k.around[i].kind == .Switch }
+        if is_wanted { return leave_to(mut k, Exit { kind: if is_break { .Break } else { .Continue }, to: i }, NONE) }
+    }
+}
+priv fn return_statement(mut k: Maker, t: script.syntax.Tree, value: Option<u64>) -> () {
+    let result = if value is .Some(v) { evaluate(mut k, t, v) } else { nothing(mut k, NONE) }
+    if k.code.is_async && k.code.is_generator && value is .Some { put(mut k, .Await, result, 0, 0) }
+    leave_to(mut k, Exit { kind: .Return, to: 0 }, result)
+}
+/// Takes a way out from the current statement. `value` is what a `return` gives back.
+priv fn leave_to(mut k: Maker, exit: Exit, value: u32) -> () {
+    let i = k.around.len()
+    while i > exit.to {
+        i -= 1
+        if i == exit.to && exit.kind != .Return { break }
+        let state = k.around[i].state
+        if k.around[i].kind == .Walk { put(mut k, .Close, state, 0, 0) }
+        if k.around[i].kind == .Finally {
+            // What is in `finally` comes first, and goes on from there.
+            let known = k.around[i].exits.find_index({ e => e == exit })
+            if known is .None { k.around[i].exits.push(exit) }
+            if exit.kind == .Return { put(mut k, .Move, state + 1, value, 0) }
+            load(mut k, state, number_constant(mut k, way_number(known ?? (k.around[i].exits.len() - 1))))
+            return jump(mut k, .Jump, k.around[i].end, 0, 0)
+        }
+    }
+    match exit.kind {
+        .Return => return_value(mut k, value)
+        .Break => jump(mut k, .Jump, k.around[exit.to].end, 0, 0)
+        .Continue => jump(mut k, .Jump, k.around[exit.to].next, 0, 0)
+    }
+}
+// How a `finally` was reached: by reaching the end of `try`, by an error, or by a way out.
+priv const BY_END: f64 = 0.0
+priv const BY_ERROR: f64 = 1.0
+priv fn way_number(exit: u64) -> f64 { exit.to_f64() + 2.0 }
+
+/// Sends errors in the steps from `from` up to this one to step `target`.
+priv fn handle(mut k: Maker, from: u64, target: u64, register: u32) -> u64 {
+    k.code.handlers.push(Handler { from, to: here(k), target, register })
+    k.code.handlers.len() - 1
+}
+/// Closes the iterator in `state` after an error in the steps from `from` on. The register after its three is free.
+priv fn close_after_error(mut k: Maker, from: u64, state: u32) -> () {
+    let handler = handle(mut k, from, 0, state + 3)
+    k.closers.push(Closer { handler, state })
+}
+/// Writes the steps for that, at the end of a function.
+priv fn write_closers(mut k: Maker) -> () {
+    for closer in std.mem.take(mut k.closers) {
+        k.code.handlers[closer.handler].target = here(k)
+        put(mut k, .CloseQuietly, closer.state, 0, 0)
+        put(mut k, .Throw, closer.state + 3, 0, 0)
+    }
+}
+
+priv fn try_statement(
+    mut k: Maker, t: script.syntax.Tree, node: u64, block: u64, error: Option<u64>, handler: Option<u64>
+    finalizer: Option<u64>
+) -> () {
+    let .Some(last) = finalizer else {
+        if handler is .Some(h) { try_catch(mut k, t, node, block, error, h) }
+        return
+    }
+    let state = take_row(mut k, 2)
+    let start = new_label(mut k)
+    k.around.push(Around { kind: .Finally, end: start, state })
+    let from = here(k)
+    if handler is .Some(h) { try_catch(mut k, t, node, block, error, h) } else { statement(mut k, t, block) }
+    let exits = if k.around.try_pop() is .Some(around) { script.copied(around.exits) } else { [] }
+    load(mut k, state, number_constant(mut k, BY_END))
+    jump(mut k, .Jump, start, 0, 0)
+    let _ = handle(mut k, from, here(k), state + 1)
+    load(mut k, state, number_constant(mut k, BY_ERROR))
+    set_label(mut k, start)
+    // What a program is worth, `finally` doesn't say.
+    let answer = k.answer
+    k.answer = NONE
+    statement(mut k, t, last)
+    k.answer = answer
+    go_on(mut k, state, move exits)
+}
+/// After a `finally`, goes on with what led there.
+priv fn go_on(mut k: Maker, state: u32, move exits: Vec<Exit>) -> () {
+    let end = new_label(mut k)
+    jump(mut k, .JumpIfSame, end, state, number_constant(mut k, BY_END))
+    for i in 0..exits.len() {
+        let next = new_label(mut k)
+        jump(mut k, .JumpUnlessSame, next, state, number_constant(mut k, way_number(i)))
+        leave_to(mut k, exits[i], state + 1)
+        set_label(mut k, next)
+    }
+    put(mut k, .Throw, state + 1, 0, 0)
+    set_label(mut k, end)
+}
+priv fn try_catch(
+    mut k: Maker, t: script.syntax.Tree, node: u64, block: u64, error: Option<u64>, handler: u64
+) -> () {
+    let caught = take(mut k)
+    let from = here(k)
+    statement(mut k, t, block)
+    let end = new_label(mut k)
+    jump(mut k, .Jump, end, 0, 0)
+    let _ = handle(mut k, from, here(k), caught)
+    open_scope(mut k, t, node)
+    if error is .Some(target) { start_target(mut k, t, target, caught) }
+    statement(mut k, t, handler)
+    set_label(mut k, end)
+}

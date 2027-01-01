@@ -1,0 +1,192 @@
+/// `JSON.stringify`. Like the reader, it keeps what it is in the middle of in a list.
+namespace script.machine
+
+priv struct JsonWriter {
+    out: Builder
+    /// What the program has to change each value, or nothing
+    replacer: Value = .Undefined
+    /// The only properties that it wants, or nothing for all
+    names: Option<Vec<u32>> = .None
+    /// What stands in front of a line once for each level
+    gap: Words
+    open: Vec<JsonWriting> = []
+    /// The objects in `open`, by number
+    around: Map<u32, bool> = Map.new()
+}
+/// An object or a list that is being written.
+priv struct JsonWriting {
+    it: Handle
+    is_list: bool
+    /// How many parts it has, which of them is next, and what they are called in an object
+    count: f64
+    next: f64 = 0.0
+    keys: Vec<u32>
+    /// The line break and the space in front of its parts, and in front of its end
+    inside: Words
+    outside: Words
+    is_empty: bool = true
+}
+
+fn Machine.write_all_json(
+    mut m: Machine, value: Value, replacer: Value, space: Value
+) -> Value needs { World } fails { Thrown } {
+    let w = JsonWriter { out: Builder.new(), gap: empty() }
+    if m.is_callable(replacer) {
+        w.replacer = replacer
+    } else if m.is_list(replacer)? { w.names = .Some(m.wanted_names(replacer)?) }
+    w.gap = m.json_gap(space)?
+    let holder: Value = .Undefined
+    if !(w.replacer is .Undefined) {
+        let o = m.new_plain()
+        m.add(o, NAMES, value, OPEN)
+        holder = .Object(o)
+    }
+    let shown = m.json_value(w, holder, NAMES, value)?
+    if shown is .Undefined { return .Undefined }
+    m.write_json(mut w, shown, m.text_of("\n"))?
+    while w.open.len() > 0 { m.write_part(mut w)? }
+    .Text(m.finish_text(mut w.out))
+}
+/// The properties that a list names.
+priv fn Machine.wanted_names(mut m: Machine, list: Value) -> Vec<u32> needs { World } fails { Thrown } {
+    let out: Vec<u32> = []
+    let .Object(o) = list else { return out }
+    let length = m.length_of(o)?
+    let i: f64 = 0.0
+    while i < length {
+        m.spend(1)?
+        let item = m.get_element(o, i)?
+        i += 1.0
+        if !(item is .Text | .Number || m.has_kind(item, .Text) || m.has_kind(item, .Number)) { continue }
+        let name = m.to_text(item)?
+        let key = m.key_of_words(name)
+        if !out.contains(key) { out.push(key) }
+    }
+    out
+}
+priv fn Machine.json_gap(mut m: Machine, given: Value) -> Words needs { World } fails { Thrown } {
+    let space = given
+    if m.has_kind(space, .Number) { space = .Number(m.to_number(space)?) }
+    if m.has_kind(space, .Text) { space = .Text(m.to_text(space)?) }
+    match space {
+        .Number(n) => m.text_of(" ".repeat(whole(n).clamp(0.0, 10.0).to_u64()))
+        .Text(t) => m.part(t, 0, std.num.min(m.length(t), 10))
+        _ => empty()
+    }
+}
+
+/// What a value is written as: itself, unless it or the program says something else. Nothing stands for what can't be
+/// written.
+priv fn Machine.json_value(
+    mut m: Machine, w: JsonWriter, holder: Value, key: u32, given: Value
+) -> Value needs { World } fails { Thrown } {
+    let value = given
+    if value is .Object | .Big {
+        let method = m.get_of(value, TO_J_S_O_N)?
+        if m.is_callable(method) {
+            let name = m.text_of_key(key)
+            value = m.call(method, value, [.Text(name)])?
+        }
+    }
+    if !(w.replacer is .Undefined) {
+        let name = m.text_of_key(key)
+        value = m.call(w.replacer, holder, [.Text(name), value])?
+    }
+    if value is .Symbol || m.is_callable(value) { .Undefined } else { value }
+}
+/// Writes a plain value, or starts to write an object. `outside` is the line break in front of its end.
+priv fn Machine.write_json(
+    mut m: Machine, mut w: JsonWriter, value: Value, outside: Words
+) -> () needs { World } fails { Thrown } {
+    let plain = value
+    if value is .Object(o) {
+        match m.kind_of(o) {
+            .Text => plain = .Text(m.to_text(value)?)
+            .Number => plain = .Number(m.to_number(value)?)
+            .Bool | .Big => plain = m.objects[o.id.to_u64()].value
+            _ => return m.open_json(mut w, o, outside)?
+        }
+    }
+    match plain {
+        .Text(t) => m.write_quoted(mut w.out, t)?
+        .Big => fail m.type_error("Do not know how to serialize a BigInt")
+        .Number(n) if !n.is_finite() => m.append_str(mut w.out, "null")
+        _ => {
+            let text = m.to_text(plain)?
+            m.write_text(mut w.out, text)?
+        }
+    }
+}
+priv fn Machine.open_json(
+    mut m: Machine, mut w: JsonWriter, o: Handle, outside: Words
+) -> () needs { World } fails { Thrown } {
+    if w.around.contains(o.id) { fail m.type_error("circular reference") }
+    w.around.insert(o.id, true)
+    let inside = if m.length(w.gap) > 0 { m.together(outside, w.gap)? } else { empty() }
+    let is_list = m.is_list(.Object(o))?
+    let keys = if is_list { [] } else if w.names is .Some(names) { script.copied(names) } else { m.visible_keys(o)? }
+    let count = if is_list { m.length_of(o)? } else { keys.len().to_f64() }
+    w.open.push(JsonWriting { it: o, is_list, count, keys, inside, outside })
+    m.append_str(mut w.out, if is_list { "[" } else { "{" })
+}
+/// Writes the next part of what is being written, or its end.
+priv fn Machine.write_part(mut m: Machine, mut w: JsonWriter) -> () needs { World } fails { Thrown } {
+    m.spend(1)?
+    let last = w.open.len() - 1
+    let (it, is_list, next) = (w.open[last].it, w.open[last].is_list, w.open[last].next)
+    let has_gap = m.length(w.gap) > 0
+    if next >= w.open[last].count {
+        if has_gap && !w.open[last].is_empty { m.write_text(mut w.out, w.open[last].outside)? }
+        m.append_str(mut w.out, if is_list { "]" } else { "}" })
+        let _ = w.around.remove(it.id)
+        let _ = w.open.try_pop()
+        return
+    }
+    w.open[last].next = next + 1.0
+    let key = if is_list { m.key_of_index(next) } else { w.open[last].keys[next.to_u64()] }
+    let part = if is_list { m.get_element(it, next)? } else { m.get(it, key)? }
+    let value = m.json_value(w, .Object(it), key, part)?
+    if value is .Undefined {
+        if !is_list { return }
+        value = .Null
+    }
+    if !w.open[last].is_empty { m.append_str(mut w.out, ",") }
+    w.open[last].is_empty = false
+    let inside = w.open[last].inside
+    m.write_text(mut w.out, inside)?
+    if !is_list {
+        let name = m.text_of_key(key)
+        m.write_quoted(mut w.out, name)?
+        m.append_str(mut w.out, if has_gap { ": " } else { ":" })
+    }
+    m.write_json(mut w, value, inside)?
+}
+
+/// Writes a text in quotes.
+priv fn Machine.write_quoted(mut m: Machine, mut b: Builder, t: Words) -> () needs { World } fails { Thrown } {
+    if b.text.len() + m.length(t) > MAX_TEXT { fail m.out_of_memory() }
+    m.spend(m.length(t) / 32)?
+    m.append_quoted(mut b, t)
+}
+/// js: !(#1.text += JSON.stringify(#2))
+priv fn Machine.append_quoted(mut m: Machine, mut b: Builder, t: Words) -> () {
+    m.settle(t)
+    let text = std.mem.replace(mut b.text, script.Text.new()).plus_char('"')
+    let length = m.whole(t).len()
+    let i: u64 = 0
+    while i < length {
+        let c = m.whole(t).char_at(i)
+        i += script.width(c)
+        text = match c {
+            '"' => text.plus_str("\\\"")
+            '\\' => text.plus_str("\\\\")
+            8 => text.plus_str("\\b")
+            9 => text.plus_str("\\t")
+            10 => text.plus_str("\\n")
+            12 => text.plus_str("\\f")
+            13 => text.plus_str("\\r")
+            _ => if c < 32 || script.is_half(c) { text.plus_str("\\u${script.hex(c, 4)}") } else { text.plus_char(c) }
+        }
+    }
+    b.text = text.plus_char('"')
+}

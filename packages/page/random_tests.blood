@@ -49,7 +49,8 @@ priv fn born(move r: std.rand.Rng, has_any: bool, ears: Option<Ears> = .None) ->
 fn Life.open(mut l: Life) needs { Desk, library.Store } {
     l.p = Person { s: start(l.picks([1440.0, 1000.0, 500.0]), false) }
     l.p.s.platform = l.picks([doc.Platform.Mac, .Ios, .Windows, .Other])
-    // An app has the controls of components from the start.
+    // An app has the dialogs and the controls of components from the start.
+    l.p.s.dialogs.parts = if l.is_rare(2) { .Some(dialog_parts()) } else { .None }
     if l.is_rare(2) { l.p.s.editor.mdx.add(page.editor.mdx.parts()) }
     l.answers.clear()
     l.paper.frames.clear()
@@ -175,6 +176,10 @@ priv fn failed(job: Job) -> Option<Msg> {
         .Files(.Save { document, turn }) => .Files(.Saving(.Done { id: document.id.clone(), turn, problem }))
         .Files(.Delete { id, .. }) => .Files(.Dialog(.Undeleted { id: id.clone(), problem }))
         .Files(.Versions(_)) => .Files(.Dialog(.Fail(problem)))
+        .Files(.Exchange(.Import(_))) | .Files(.Exchange(.Read { .. })) => .Warn(library.IMPORT_FAILED.text())
+        .Files(.Exchange(.Copy(_))) => .Warn(library.COPY_FAILED.text())
+        .Files(.Exchange(.Download { .. })) => .Warn(library.DOWNLOAD_FAILED.text())
+        .LoadDialogs => .Dialogs(.Unloaded)
         .Link(.Read { turn, .. }) => .Link(.Failed { turn, problem: library.LINK_UNSUPPORTED.text(), needs_account: false })
         .Clipboard(.Load) => .Editor(.Clipboard(.Loaded(.None)))
         .Grade(_) => page.editor.writing.graded(.Failed)
@@ -315,7 +320,13 @@ priv fn form_in(t: view.Tree) -> Option<u32> { for i in 0..t.nodes.len() { if t.
 fn Life.hear_from(mut l: Life, t: view.Tree, at: u32, kind: view.Event.Kind, move event: view.Event) needs { Desk } {
     let listener = hears(t, at, kind) ?? return
     let heard = view.hear<Msg>(listener, move event) { mut v => draw(l.p.s, mut v) }
-    if move heard.sent is .Some(msg) { l.tell(move msg) }
+    if move heard.sent is .Some(msg) && !l.is_luck(msg) { l.tell(move msg) }
+}
+/// Whether the app and the website do something else with a message, which only a comparison has to leave out. Until the next
+/// grade, a note has its place in an older text. That is in bytes natively and in units in JavaScript, so it is luck which of
+/// them still finds its passage there.
+priv fn Life.is_luck(l: Life, msg: Msg) -> bool {
+    l.has_any && l.ears is .Some(_) && l.p.s.editor.writing.checks.is_stale && msg is .Editor(.Notes(.Select(_)))
 }
 /// The listeners that somebody can reach, with their elements. A dialog is in front of everything else.
 priv fn in_reach(t: view.Tree) -> Vec<(u32, view.Event.Kind)> {
@@ -346,7 +357,12 @@ priv fn can_submit(t: view.Tree, form: u32) -> bool {
 /// An event that fits an element and its listener.
 fn Life.event(mut l: Life, t: view.Tree, at: u32, kind: view.Event.Kind) -> view.Event {
     match kind {
-        .Input => .Value(l.typed())
+        .Input => {
+            // A slider stays between its ends.
+            let least = std.num.parse_u32(t.attr(at, .Min) ?? "") ?? return .Value(l.typed())
+            let most = std.num.parse_u32(t.attr(at, .Max) ?? "") ?? return .Value(l.typed())
+            .Value("${least + l.r.below((most - least + 1).to_u64()).to_u32()}")
+        }
         .Change => {
             if t.nodes[at.to_u64()].tag == .Select {
                 let values = [t.attr(i, .Value) ?? "" for i in at..t.nodes[at.to_u64()].end if t.nodes[i.to_u64()].tag == .Option]
@@ -469,15 +485,12 @@ priv fn painted(text: str) -> Vec<highlight.Range> {
 }
 
 test "whatever somebody does, the library has what the page shows" (seed: u64) {
-    provide {
-        Crayons, std.tasks.PoolTasks, std.sys.Clock.Test, Dice(seed), Glass, host.Clipboard.Brief, host.Settings.Brief, host.Net.Bare, library.Downloads.Relayed
-        library.files.Pictures.Fetched, github.Trees.Brief, view.Files.Bare, library.Store.Brief([])
-    } {
+    provide { Desk, library.Store.Brief([]) } { provide { Crayons, Dice(seed) } {
         let l = born(std.rand.seeded(seed), seed % 2 == 1)
         for i in 0..100u64 {
             let doing = ""
             l.step { what => doing = what.clone() }
             if l.problem() is .Some(problem) { std.test.fail_msg("Step $i, $doing: $problem") }
         }
-    }
+    } }
 }

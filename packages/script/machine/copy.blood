@@ -1,0 +1,109 @@
+/// Copying the properties of objects, closing objects, and the elements of lists.
+namespace script.machine
+
+/// Gives an object all properties of a value that a loop would see, and its symbols, but for those in `except`.
+pub fn Machine.copy_all(
+    mut m: Machine, to: Handle, from: Value, except: Vec<u32>
+) -> () needs { World } fails { Thrown } {
+    // The original leaves out the characters of a text.
+    let .Object(o) = from else { return }
+    if m.kind_of(o) == .Plain && except.len() == 0 && m.has_only_open_values(o) { return m.copy_plain(to, o) }
+    for key in m.keys_to_copy(o)? {
+        if except.contains(key) || m.kind_of(o) == .Proxy && !m.is_visible(o, key)? { continue }
+        m.spend(1)?
+        let value = m.get(o, key)?
+        m.create(to, key, value)?
+    }
+}
+/// The keys of an object whose properties are copied. Those of a proxy have to be checked one by one.
+fn Machine.keys_to_copy(mut m: Machine, o: Handle) -> Vec<u32> needs { World } fails { Thrown } {
+    let keys = m.keys_of(o)?
+    if m.kind_of(o) == .Proxy { return keys }
+    let out: Vec<u32> = []
+    for key in keys { if m.is_visible(o, key)? { out.push(key) } }
+    out
+}
+/// Whether an object has a property that loops go through.
+fn Machine.is_visible(mut m: Machine, o: Handle, key: u32) -> bool needs { World } fails { Thrown } {
+    m.own(o, key)? is .Some(p) && p.flags & ENUMERABLE != 0
+}
+/// Whether all properties of an object are plain ones in the order in which they have to be copied.
+priv fn Machine.has_only_open_values(mut m: Machine, o: Handle) -> bool {
+    m.open(o)
+    let shape = m.objects[o.id.to_u64()].shape.to_u64()
+    for flags in m.shapes[shape].flags { if flags != OPEN { return false } }
+    for key in m.shapes[shape].keys { if key == NOWHERE || m.index_of_key(key) >= 0.0 || m.is_symbol(key) { return false } }
+    true
+}
+priv fn Machine.copy_plain(mut m: Machine, to: Handle, o: Handle) -> () {
+    let id = o.id.to_u64()
+    let target = m.objects[to.id.to_u64()].shape
+    if target == m.plain_shape && m.objects[to.id.to_u64()].slots.len() == 0 && !m.shapes[m.objects[id].shape.to_u64()].is_own
+        && m.is_same(m.proto_plain(o), m.known(OBJECT_PROTOTYPE)) {
+        let slots = script.copied(m.objects[id].slots)
+        m.objects[to.id.to_u64()].shape = m.objects[id].shape
+        m.objects[to.id.to_u64()].slots = move slots
+        return
+    }
+    for i in 0..m.objects[id].slots.len() {
+        let key = m.shapes[m.objects[id].shape.to_u64()].keys[i]
+        m.add(to, key, m.objects[id].slots[i], OPEN)
+    }
+}
+/// An object with all properties of a value but for those whose keys are in `count` places of the stack.
+fn Machine.copy_rest(
+    mut m: Machine, from: Value, first: u64, count: u64
+) -> Handle needs { World } fails { Thrown } {
+    let except: Vec<u32> = []
+    for i in 0..count { except.push(m.to_key(m.stack[first + i])?) }
+    let source = m.to_object(from)?
+    let o = m.new_plain()
+    m.copy_all(o, .Object(source), except)?
+    o
+}
+
+/// Lets nobody change an object any more, as `Object.freeze` does. This is for objects without proxies.
+pub fn Machine.freeze(mut m: Machine, o: Handle) -> () { m.lock(o, true) }
+/// Closes an object and keeps its properties as they are. When `is_frozen`, their values stay as well.
+pub fn Machine.lock(mut m: Machine, o: Handle, is_frozen: bool) -> () {
+    m.open(o)
+    let id = o.id.to_u64()
+    m.changed(o)
+    let shape = m.own_shape(o).to_u64()
+    for i in 0..m.shapes[shape].keys.len() {
+        let key = m.shapes[shape].keys[i]
+        if key == NOWHERE || m.is_private(key) { continue }
+        let flags = m.shapes[shape].flags[i]
+        let kept = if is_frozen && flags & ACCESSOR == 0 { ENUMERABLE } else { ENUMERABLE | WRITABLE | ACCESSOR }
+        m.shapes[shape].flags[i] = flags & kept
+    }
+    m.objects[id].locks |= CLOSED | if is_frozen { FIXED_LENGTH | SEALED_ITEMS | FROZEN_ITEMS } else { SEALED_ITEMS }
+}
+
+// Lists.
+
+/// Adds an element to a list that the library or a step made.
+@inline
+pub fn Machine.push(mut m: Machine, list: Handle, v: Value) -> () { m.objects[list.id.to_u64()].items.push(v) }
+
+/// The same for a list that may have gaps.
+pub fn Machine.add_last(mut m: Machine, list: Handle, v: Value) -> () needs { World } fails { Thrown } {
+    if m.objects[list.id.to_u64()].at == 0 { return m.push(list, v) }
+    m.create_element(list, m.list_length(list).to_f64(), v)?
+}
+
+/// The lengths at which QuickJS needs a longer piece of memory for a list, each one and a half times the one before
+priv const STEPS: [u64; 8] = [92_175, 138_262, 207_393, 311_089, 466_609, 699_913, 1_049_869, 1_574_803]
+/// Fails when there is no memory for `count` more elements in a list.
+pub fn Machine.room_for(mut m: Machine, list: Handle, count: u64) -> () fails { Thrown } {
+    let length = m.objects[list.id.to_u64()].items.len()
+    if length + count < STEPS[0] { return }
+    for step in STEPS { if length <= step && length + count > step { m.need_memory((length + count) * 3 / 2)? } }
+    if length + count > STEPS[7] { m.need_memory((length + count) * 3 / 2)? }
+}
+/// Fails when a piece of memory for `count` values is more than there is.
+pub fn Machine.need_memory(mut m: Machine, count: u64) -> () fails { Thrown } {
+    if (count + m.blocks) * BLOCK <= MEMORY { return }
+    m.collect()?
+    if (count + m.blocks) * BLOCK > MEMORY { fail m.out_of_memory() }
+}

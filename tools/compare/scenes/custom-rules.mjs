@@ -1,11 +1,13 @@
 import {
   code,
   customRule,
+  few,
   library,
   marked,
   matching,
   p,
 } from '../documents.mjs';
+import { connect, file, line, link } from '../google.mjs';
 
 export const covers = [
   'remix/useRules.ts',
@@ -148,6 +150,28 @@ export const scenes = [
     async play({ click, capture }) {
       await click(...show);
       await capture();
+    },
+  },
+  {
+    name: 'rules in a Google document',
+    stored: { documents: few(), rules: [rivers] },
+    google: {
+      files: [
+        file('river', 'The river', [
+          line('The river was high in March.'),
+          line('The boats stayed out of the river.'),
+        ]),
+      ],
+    },
+    address: link('river'),
+    async play(person) {
+      await connect(person);
+      await person.capture('at rest');
+      await person.clickText('of the river.', { side: 'end' });
+      await person.type(' Old river.');
+      await person.capture('after somebody wrote');
+      await person.click(...show);
+      await person.capture('their groups');
     },
   },
   {

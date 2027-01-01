@@ -1,0 +1,114 @@
+/// `Reflect`, and making proxies.
+namespace script.machine
+
+/// js: numbers
+@derive(Copy, Eq)
+pub enum ReflectFunction {
+    Apply
+    Construct
+    DefineProperty
+    DeleteProperty
+    Get
+    GetOwnPropertyDescriptor
+    GetPrototypeOf
+    Has
+    IsExtensible
+    OwnKeys
+    PreventExtensions
+    Set
+    SetPrototypeOf
+    // These are for `Proxy`.
+    Revocable
+    Revoke
+}
+priv const REFLECT_FUNCTIONS: [(str, u32, ReflectFunction); 13] = [
+    ("apply", 3, .Apply)
+    ("construct", 2, .Construct)
+    ("defineProperty", 3, .DefineProperty)
+    ("deleteProperty", 2, .DeleteProperty)
+    ("get", 2, .Get)
+    ("getOwnPropertyDescriptor", 2, .GetOwnPropertyDescriptor)
+    ("getPrototypeOf", 1, .GetPrototypeOf)
+    ("has", 2, .Has)
+    ("isExtensible", 1, .IsExtensible)
+    ("ownKeys", 1, .OwnKeys)
+    ("preventExtensions", 1, .PreventExtensions)
+    ("set", 3, .Set)
+    ("setPrototypeOf", 2, .SetPrototypeOf)
+]
+fn Machine.fill_reflect(mut m: Machine, o: Handle) -> () {
+    for (name, length, does) in REFLECT_FUNCTIONS { m.give(o, name, length, .Reflect(does)) }
+    m.give_tag(o, "Reflect")
+}
+
+fn Machine.do_reflect(mut m: Machine, does: ReflectFunction, args: Args) -> Value needs { World } fails { Thrown } {
+    let (first, second, third) = (m.argument(args, 0), m.argument(args, 1), m.argument(args, 2))
+    match does {
+        .Apply => {
+            if !m.is_callable(first) { fail m.type_error("not a function") }
+            let row = m.new_row(0)
+            let count = m.lay_out(third, row + 2)?
+            return m.call_row(first, second, row, count)?
+        }
+        .Construct => {
+            if args.count > 2 && !m.is_constructor(third) { fail m.not_a_constructor(third)? }
+            let row = m.new_row(0)
+            let count = m.lay_out(second, row + 2)?
+            return m.wait_for(first, row, count, if args.count > 2 { third } else { first })?
+        }
+        .Revocable => return m.new_revocable(first, second)?
+        .Revoke => {
+            let f = m.function_at(m.stack[args.row])
+            if m.functions[f].held[0] is .Object(proxy) {
+                m.proxies[m.objects[proxy.id.to_u64()].at.to_u64()].handler = .Undefined
+            }
+            m.functions[f].held[0] = .Null
+            return .Undefined
+        }
+        _ => {}
+    }
+    let .Object(o) = first else { fail m.type_error("not an object") }
+    match does {
+        .GetPrototypeOf => return m.proto_of(o)?
+        .IsExtensible => return .Bool(m.is_open(o)?)
+        .PreventExtensions => return .Bool(m.close(o)?)
+        .SetPrototypeOf => {
+            if !(second is .Object | .Null) { fail m.type_error("not an object") }
+            return .Bool(m.set_proto(o, second)?)
+        }
+        .OwnKeys => {
+            let names: Vec<Value> = []
+            for key in m.keys_of(o)? { names.push(m.keep(m.value_of_key(key))) }
+            return .Object(m.new_list(names))
+        }
+        _ => {}
+    }
+    let key = m.to_key(second)?
+    match does {
+        .Get => m.read(o, key, if args.count > 2 { third } else { first })?
+        .Set => .Bool(m.write(o, key, third, if args.count > 3 { m.argument(args, 3) } else { first })?)
+        .Has => .Bool(m.has(o, key)?)
+        .DeleteProperty => .Bool(m.remove(o, key)?)
+        .DefineProperty => {
+            let p = m.read_property(third)?
+            .Bool(m.define(o, key, p)?)
+        }
+        _ => if m.own(o, key)? is .Some(p) { .Object(m.show_property(full(p))) } else { .Undefined }
+    }
+}
+
+/// `new Proxy(target, handler)`
+fn Machine.construct_proxy(mut m: Machine, args: Args) -> Value fails { Thrown } {
+    if args.target is .Undefined { fail m.type_error("must be called with new") }
+    .Object(m.new_proxy(m.argument(args, 0), m.argument(args, 1))?)
+}
+/// `Proxy.revocable(target, handler)`
+priv fn Machine.new_revocable(mut m: Machine, target: Value, handler: Value) -> Value fails { Thrown } {
+    let proxy = Value.Object(m.new_proxy(target, handler)?)
+    let revoke = m.new_builtin(NAMES, 0, .Reflect(.Revoke), 0)
+    m.functions[m.function_at(revoke)].held = [proxy]
+    let out = m.new_plain()
+    m.add(out, PROXY, proxy, OPEN)
+    m.add(out, REVOKE, revoke, OPEN)
+    .Object(out)
+}

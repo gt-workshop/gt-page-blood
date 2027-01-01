@@ -1,0 +1,230 @@
+/// Somebody who writes in a document that others change at the same time.
+namespace page.editor.linked
+
+priv struct Writer { p: doc.Pool, now: doc.State, marks: Marks = .{} }
+
+priv fn Writer.at(build: |mut doc.Pool| -> doc.Node) -> Writer {
+    let p = doc.Pool.new()
+    let page = build(mut p)
+    let now = doc.State.new(p, page)
+    Writer { p, now }
+}
+/// With this text, and a line for each of them.
+priv fn Writer.of(texts: [str]) -> Writer { Writer.at({ mut p => lines(mut p, texts) }) }
+priv fn lines(mut p: doc.Pool, texts: [str]) -> doc.Node {
+    let blocks = [line(mut p, [(text.clone(), [])]) for text in texts]
+    page_of(mut p, move blocks)
+}
+priv fn page_of(mut p: doc.Pool, move blocks: Vec<doc.Node>) -> doc.Node { p.node(.Doc { format: .Page }, move blocks) }
+/// A paragraph of texts with their marks.
+priv fn line(mut p: doc.Pool, texts: [(str, Vec<doc.Mark>)]) -> doc.Node {
+    let words: Vec<doc.Node> = []
+    for (text, marks) in texts {
+        let own = p.mark_set(marks.clone())
+        if !text.is_empty() { words.push(p.text_node(text, own)) }
+    }
+    p.node(.Paragraph, move words)
+}
+
+// What happens. Places count UTF-16 units, as Google does.
+
+priv fn Writer.place(w: Writer, units: u64) -> u64 { w.p.from_units(w.now.doc, units) }
+priv fn Writer.select(mut w: Writer, anchor: u64, head: u64) {
+    let tr = w.now.tr()
+    tr.set_selection(.Text { anchor: w.place(anchor), head: w.place(head) })
+    w.does(tr)
+}
+priv fn Writer.does(mut w: Writer, move tr: doc.Transaction) {
+    w.now.apply(mut w.p, mut tr, 1)
+    if tr.doc_changed() { w.marks.edit(w.p, tr) }
+}
+priv fn Writer.types(mut w: Writer, text: str) {
+    let tr = w.now.tr()
+    assert((try tr.insert_text(mut w.p, text)) is .Ok(_))
+    w.does(move tr)
+}
+/// Takes over what the document is now, and says what is marked as new.
+priv fn Writer.hears(mut w: Writer, next: doc.Node) -> Vec<str> {
+    let found = external_update(w.now, mut w.p, next, true)
+    let .Some(u) = move found else { return [] }
+    let new = std.mem.take(mut u.marks)
+    new.sort_by_key { m => m.from }
+    w.does(u.tr)
+    assert(w.p.eq(w.now.doc, next))
+    [w.p.text_between(next, m.from, m.to, .{}) for m in new]
+}
+priv fn Writer.hears_lines(mut w: Writer, texts: [str]) -> Vec<str> {
+    let next = lines(mut w.p, texts)
+    w.hears(next)
+}
+priv fn Writer.undoes(mut w: Writer) -> bool { w.goes(w.now.undo(mut w.p)) }
+priv fn Writer.redoes(mut w: Writer) -> bool { w.goes(w.now.redo(mut w.p)) }
+priv fn Writer.goes(mut w: Writer, move step: Option<doc.Transaction>) -> bool {
+    let .Some(tr) = move step else { return false }
+    w.does(move tr)
+    true
+}
+priv fn Writer.can_undo(w: Writer) -> bool { w.now.history.can_undo() }
+/// The selection, from where it began to where it ends.
+priv fn Writer.selected(w: Writer) -> (u64, u64) {
+    (w.p.to_units(w.now.doc, w.now.selection.anchor()), w.p.to_units(w.now.doc, w.now.selection.head()))
+}
+priv fn Writer.text(w: Writer) -> str { w.p.text_between(w.now.doc, 0, w.p.content(w.now.doc).size(), .{ blocks: "|" }) }
+
+test "what others write moves a selection, and is nothing to undo or to save" {
+    let w = Writer.of(["One", "Two"])
+    w.select(6, 9)
+    assert w.hears_lines(["One 🌲", "Two"]) == [" 🌲"] && w.selected() == (9, 12) && !w.can_undo()
+    let same = lines(mut w.p, ["One 🌲", "Two"])
+    assert external_update(w.now, mut w.p, same, true) is .None
+}
+
+test "only new text is marked, until the next edit" {
+    let w = Writer.of(["Open", "Unchanged", "Now"])
+    assert w.hears_lines(["Opening", "Unchanged", "Now!"]) == ["ing", "!"]
+    let next = lines(mut w.p, ["Opening", "Unchanged", "Now"])
+    let .Some(u) = external_update(w.now, mut w.p, next, false) else { assert(false); return }
+    assert u.marks.is_empty()
+}
+
+test "the same text twice, empty paragraphs, lists and tables come over exactly" {
+    let kinds: u64 = 8
+    for before in 0..kinds {
+        for after in 0..kinds {
+            let w = Writer.at({ mut p => one_of(mut p, before) })
+            let next = one_of(mut w.p, after)
+            let _ = w.hears(next)
+            assert(w.p.eq(w.now.doc, next))
+        }
+    }
+}
+priv fn one_of(mut p: doc.Pool, i: u64) -> doc.Node {
+    let texts: [Vec<str>; 6] = [[""], ["🐁🐁"], ["🐁"], ["One", "One"], ["One", "One", "One"], ["One", ""]]
+    if i < texts.len() { return lines(mut p, texts[i]) }
+    let bird = line(mut p, [("Bird", [])])
+    let item = p.node(.ListItem, [bird])
+    let list = p.node(.BulletList, [item])
+    let swan = line(mut p, [("🦢", [])])
+    let cell = p.node(.GoogleCell { colspan: 1.0, rowspan: 1.0 }, [swan])
+    let row = p.node(.GoogleRow, [cell])
+    let table = p.node(.GoogleTable, [row])
+    page_of(mut p, if i == 6 { [list, table] } else { [table, list] })
+}
+
+test "others write before and after what is typed, which can still be undone" {
+    let w = Writer.of(["One", "Two", "Three"])
+    w.select(9, 9)
+    w.types("!")
+    assert w.hears_lines(["One plus", "Two!", "Three plus"]) == [" plus", " plus"] && w.selected() == (15, 15)
+    assert w.undoes() && w.text() == "One plus|Two|Three plus"
+}
+
+test "others write around what is typed in the same paragraph" {
+    let w = Writer.of(["a middle z"])
+    w.select(9, 9)
+    w.types("!")
+    assert w.hears_lines(["🌱a middle! z🌲"]) == ["🌱", "🌲"] && w.selected() == (12, 12)
+    assert w.undoes() && w.text() == "🌱a middle z🌲" && !w.undoes()
+    assert w.redoes() && w.text() == "🌱a middle! z🌲" && w.selected() == (12, 12)
+}
+
+test "others replace words and change the look of some, and a selection to the left stays" {
+    let w = Writer.of(["old middle z"])
+    w.select(11, 5)
+    let new = line(mut w.p, [("newer ", []), ("middle", [.Strong]), (" x", [])])
+    let next = page_of(mut w.p, [new])
+    assert w.hears(next) == ["newer", "x"] && w.selected() == (13, 7)
+}
+
+test "what others write at the same place stays before what is typed, also after undo and redo" {
+    for (mine, theirs, tail) in [("local", "remote", ""), (" local", " remote", ""), (" here", " there", "x")] {
+        let w = Writer.of(["A!"])
+        w.select(2, 2)
+        w.types(mine)
+        let all = "A$theirs$mine!$tail"
+        let new = w.hears_lines([all.clone()])
+        assert new[0] == theirs && new.len() == (if tail.is_empty() { 1 } else { 2 }) && (tail.is_empty() || new[1] == tail)
+        let end = 2 + theirs.len() + mine.len()
+        assert w.selected() == (end, end)
+        assert w.undoes() && w.text() == "A$theirs!$tail" && w.redoes() && w.text() == all
+    }
+}
+
+test "a size of the text that Google names leaves the cursor, the next look and what can be undone" {
+    let w = Writer.of(["ABC"])
+    w.select(3, 3)
+    w.types("x")
+    let strong = w.p.mark_set([.Strong])
+    let tr = w.now.tr()
+    tr.set_stored_marks(.Some(strong))
+    w.does(tr)
+    let own = line(mut w.p, [("ABxC", [.FontSize { pt: 11.0 }])])
+    let next = page_of(mut w.p, [own])
+    assert w.hears(next).is_empty() && w.selected() == (4, 4)
+    assert w.now.stored_marks is .Some(marks) && w.p.same_marks(marks, strong)
+    assert w.undoes() && w.text() == "ABC" && !w.undoes()
+    let left = w.p.child(w.p.child(w.now.doc, 0), 0)
+    assert w.p.has_mark(w.p.marks(left), .FontSize { pt: 11.0 })
+}
+
+test "a comment that begins and ends within a text leaves a selection in a list" {
+    let w = Writer.at({ mut p => listed(mut p, [("a🌲bc", [])]) })
+    w.select(6, 4)
+    let commented = listed(mut w.p, [("a", []), ("🌲b", [.GoogleComment { id: "one" }]), ("c", [])])
+    let plain = listed(mut w.p, [("a🌲bc", [])])
+    for next in [commented, plain] {
+        assert w.hears(next).is_empty() && w.selected() == (6, 4) && !w.can_undo()
+    }
+}
+priv fn listed(mut p: doc.Pool, texts: [(str, Vec<doc.Mark>)]) -> doc.Node {
+    let own = line(mut p, texts)
+    let item = p.node(.ListItem, [own])
+    let list = p.node(.BulletList, [item])
+    page_of(mut p, [list])
+}
+
+test "the cursor stays at the end of what is typed when others write right behind it" {
+    let w = Writer.of(["Z"])
+    w.types("Second author l")
+    let _ = w.hears_lines(["Second author lFirst author wrZ"])
+    assert w.selected() == (16, 16)
+    w.types("ikes ")
+    assert w.text() == "Second author likes First author wrZ"
+    assert w.undoes() && w.text() == "First author wrZ"
+}
+
+test "a line with a pasted component only changes where it is different" {
+    let w = Writer.at({ mut p => with_note(mut p, "🌲 One ", " end") })
+    w.select(4, 4)
+    w.types("!")
+    let next = with_note(mut w.p, "🌲 !One ", " end, and more")
+    let _ = w.hears(next)
+    assert w.undoes() && w.text() == "🌲 One note end, and more"
+}
+priv fn with_note(mut p: doc.Pool, before: str, after: str) -> doc.Node {
+    let inner = p.words("note")
+    let note = p.node(.MdxSpan(.{ name: "Note", open: "<Note>", close: "</Note>" }), [inner])
+    let (left, right) = (p.words(before), p.words(after))
+    let own = p.node(.Paragraph, [left, note, right])
+    page_of(mut p, [own])
+}
+
+test "the words of a comment stay marked while the text around them changes, and only when they are there once" {
+    let w = Writer.of(["🌲 Leaves"])
+    let quotes: Vec<google.Quote> = [.{ id: "one", quote: "Leaves" }]
+    w.marks.look_for(w.p, w.now.doc, quotes.clone())
+    assert w.quoted() == [(4, 10)]
+    let _ = w.hears_lines(["🌲 New Leaves"])
+    w.marks.look_for(w.p, w.now.doc, quotes.clone())
+    assert w.quoted() == [(8, 14)] && !w.can_undo()
+    w.types("Leaves ")
+    w.marks.look_for(w.p, w.now.doc, quotes.clone())
+    assert w.quoted().is_empty() && w.undoes()
+    w.marks.look_for(w.p, w.now.doc, quotes.clone())
+    assert w.quoted() == [(8, 14)]
+    w.marks.look_for(w.p, w.now.doc, [])
+    assert w.quoted().is_empty()
+}
+priv fn Writer.quoted(w: Writer) -> Vec<(u64, u64)> {
+    [(w.p.to_units(w.now.doc, d.from), w.p.to_units(w.now.doc, d.to)) for d in w.marks.quoted.all()]
+}

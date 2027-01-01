@@ -1,4 +1,4 @@
-// What the app does outside of its page: the original's own code, apps/desktop/src/host.ts, in a world of its own. It
+// What the original's app does outside of its page: its own code, apps/desktop/src/host.ts, in a world of its own. It
 // has the clock of the page, files in memory, and a keychain and a browser that are made up, and everything that it
 // asks the internet for is answered by ../outside.mjs. ./build.mjs makes the program.
 import * as crypto from 'node:crypto';
@@ -6,16 +6,12 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { compileFunction } from 'node:vm';
-import { noise } from '../noise.mjs';
 import { START } from '../time.mjs';
+import { Computer } from './computer.mjs';
 import { memoryFiles } from './files.mjs';
 
-/** The address of the app's own page, and the one to which browsers bring the result of a sign-in. */
+/** The address of the app's own page. */
 const APP = 'gtpage://app';
-export const COMPANION = 'http://127.0.0.1:9465';
-const services = new RegExp(noise.services);
-/** Whether the page asks the app around it. */
-export const isForHost = (url) => services.test(url.pathname);
 
 /** What the program finds as global names instead of Node's. */
 const WORLD = [
@@ -64,7 +60,7 @@ function load(file, world) {
   return module.exports;
 }
 
-export class Host {
+export class Host extends Computer {
   /** What waits for a time, by its number. */
   #waiting = new Map();
   #lastId = 0;
@@ -72,26 +68,10 @@ export class Host {
   #working = 0;
   /** Goes up whenever something begins or ends, so that a quiet moment can be told from a busy one. */
   #happened = 0;
-  /** The addresses that the app opened in the browser. */
-  opened = [];
 
-  /**
-   * `files` is what the keychain and the files of the app hold, by their names. A keychain that `isLocked` refuses
-   * everything. Without `hasBrowser` there's nothing to open addresses with, and without `hasPort` another program
-   * has the port to which browsers come back.
-   */
-  constructor({
-    program,
-    time,
-    outside,
-    log,
-    files = {},
-    isLocked = false,
-    hasBrowser = true,
-    hasPort = true,
-  }) {
-    Object.assign(this, { time, outside, isLocked, hasBrowser, hasPort, log });
-    outside.sites[`${COMPANION}/*`] = (question) => this.#show(question);
+  /** `files` is what the keychain and the files of the app hold, by their names. */
+  constructor({ program, files = {}, ...more }) {
+    super(more);
     this.page = join(dirname(program), 'page/');
     this.files = new Map(
       Object.entries(files).map(([name, content]) => [
@@ -99,11 +79,7 @@ export class Host {
         Buffer.from(content),
       ])
     );
-    const open = async (address) => {
-      if (!this.hasBrowser) throw new Error('There is no browser');
-      this.opened.push(address);
-      log.push(`opens in the browser: ${address}`);
-    };
+    const open = async (address) => this.open(address);
     const storage = {
       directory: '/',
       keychainIdentity: 'test',
@@ -114,11 +90,14 @@ export class Host {
       this.app?.close();
       this.#waiting.clear();
       const { createHost } = load(program, this.#world());
-      this.app = createHost(this.page, open, storage, () =>
-        log.push('the window of the app comes to the front')
-      );
+      this.app = createHost(this.page, open, storage, () => this.show());
     };
     this.start();
+  }
+
+  /** The page goes away, and its sessions with it, as in apps/desktop/src/main.ts. */
+  disconnect() {
+    this.app.disconnect();
   }
 
   get #keychain() {
@@ -315,36 +294,7 @@ export class Host {
       );
   }
 
-  /** What the app answers a browser that comes back from a sign-in. */
-  #browse(address, { headers = {}, ...request } = {}) {
-    const { host } = new URL(COMPANION);
-    return this.app.browser(
-      new Request(address, { ...request, headers: { ...headers, host } })
-    );
-  }
-
-  /** Brings a browser back from a sign-in, and notes what the person sees there. */
-  async browse(address, more) {
-    const response = await this.#browse(address, more);
-    const text = await response.text();
-    const title = text.match(/<title>(.*?)<\/title>/)?.[1];
-    this.log.push(`the browser shows: ${title ?? text} (${response.status})`);
-  }
-
-  /** The same for a page that is a browser itself, as after `go`. */
-  async #show({ url, ...question }) {
-    // Browsers add this on the way, and only pages of this address ask here.
-    const site = { 'sec-fetch-site': 'same-origin' };
-    const response = await this.#browse(url.href, {
-      ...question,
-      headers: { ...site, ...question.headers },
-    });
-    const { status, headers } = response;
-    return {
-      status,
-      type: headers.get('content-type') ?? undefined,
-      headers: Object.fromEntries(headers),
-      text: Buffer.from(await response.arrayBuffer()),
-    };
+  visit(request) {
+    return this.app.browser(request);
   }
 }

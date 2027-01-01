@@ -1,17 +1,6 @@
 /// Somebody with the app in front of a made-up GitHub.
 namespace page.github
 
-/// What the app has besides, for the connection to GitHub.
-priv layer AtGithub = { github.Hub.Small, github.Session.Brief, host.Secrets.Brief, host.Browser.Bare }
-
-/// Opens the app with these documents, as somebody does who isn't signed in.
-priv fn open_app() -> page.Person needs { page.Desk, library.Store, AtGithub } {
-    let p = page.Person { s: page.start(1280.0, false) }
-    page.connections.add(mut p.s, "build")
-    p.tell(.Start)
-    p.work_with_github()
-    p
-}
 /// Two repositories with the same pages, `example/open` for everybody and `example/manual` only for the account. The page
 /// `docs/intro.md` leads to `docs/setup.md`.
 priv fn put_repos() needs { github.Hub } {
@@ -22,33 +11,90 @@ priv fn put_repos() needs { github.Hub } {
     site.add("example/manual", pages)
     github.Hub.put(site)
 }
+/// Changes the private one, as somebody else would.
+priv fn meanwhile(change: |mut github.Hosted| -> ()) needs { github.Hub } {
+    let site = github.Hub.site()
+    site.in_repo("example/manual", change)
+    github.Hub.put(site)
+}
+/// What a page of it says on its newest branch.
+priv fn on_github(path: str) -> str needs { github.Hub } {
+    for r in github.Hub.site().repos {
+        if r.info.name == "example/manual" { break r.files(r.branches()[r.branches().len() - 1].0).get_cloned(path) ?? "" }
+    } else { "" }
+}
 
-/// Does what the page wants from GitHub, one thing after another, with all that comes of it.
-pub fn page.Person.work_with_github(mut p: page.Person) needs { page.Desk, library.Store, AtGithub } {
-    loop {
-        let i = p.errands.find_index { e => e.1 is .Github(_) } ?? break
-        let (_name, job) = p.errands.try_remove(i) ?? break
-        if move job is .Github(own) {
-            let msg = perform(move own)
-            p.tell(move msg)
-        }
-    }
-}
-/// Presses something that GitHub has to do with.
-priv fn presses(mut p: page.Person, label: str) -> bool needs { page.Desk, library.Store, AtGithub } {
-    let is_there = p.press(label)
-    p.work_with_github()
-    is_there
-}
 /// Lets five seconds pass, after which the page asks whether somebody has entered the code.
-priv fn waits_for_code(mut p: page.Person) needs { page.Desk, library.Store, AtGithub } {
+priv fn waits_for_code(mut p: page.Person) needs { page.connections.Computer, library.Store } {
     std.sys.Clock.Test.advance(std.time.seconds(5))
     p.ring("github sign-in")
-    p.work_with_github()
+    page.connections.work(mut p)
 }
 /// Signs in with the button in the library.
-priv fn signs_in(mut p: page.Person) -> bool needs { page.Desk, library.Store, AtGithub } {
-    let is_there = presses(mut p, "Connect GitHub")
+priv fn signs_in(mut p: page.Person) -> bool needs { page.connections.Computer, library.Store } {
+    let is_there = page.connections.press(mut p, "Connect GitHub")
     waits_for_code(mut p)
     is_there
+}
+
+/// The title of the dialog that is open.
+priv fn title(p: page.Person) -> str {
+    let t = p.tree()
+    let own = (t.nodes.find_index { n => n.tag == .Dialog } ?? { return "" }).to_u32()
+    for i in own..t.nodes[own.to_u64()].end { if t.nodes[i.to_u64()].tag == .H2 { break page.text_in(t, i) } } else { "" }
+}
+/// Presses the first button that begins like this, and lets happen what comes of it. Some hold all texts that they can have,
+/// so that they are always as wide.
+priv fn taps(mut p: page.Person, start: str) -> bool needs { page.connections.Computer, library.Store } {
+    let t = p.tree()
+    let at = for i in 0..t.nodes.len() {
+        let at = i.to_u32()
+        let name = t.attr(at, .AriaLabel) ?? page.text_in(t, at)
+        if t.nodes[i].tag == .Button && t.attr(at, .Disabled) is .None && name.starts_with(start) { break at }
+    } else { return false }
+    let is_done = p.does(t, at, .Click, .Pointer(view.Pointer {}))
+    page.connections.work(mut p)
+    is_done
+}
+/// Gives the command of the dialog.
+priv fn gives(mut p: page.Person) needs { page.connections.Computer, library.Store } {
+    let _ = p.submits()
+    page.connections.work(mut p)
+}
+/// Chooses a row of its list.
+priv fn chooses(mut p: page.Person, value: str) -> bool needs { page.connections.Computer, library.Store } {
+    let t = p.tree()
+    for i in 0..t.nodes.len() {
+        if t.nodes[i].tag == .Input && t.attr(i.to_u32(), .Value) == .Some(value.clone()) { break p.does(t, i.to_u32(), .Change, .On(true)) }
+    } else { false }
+}
+/// Chooses a row and gives the command.
+priv fn picks(mut p: page.Person, value: str) -> bool needs { page.connections.Computer, library.Store } {
+    let is_there = chooses(mut p, value)
+    gives(mut p)
+    is_there
+}
+/// Types into the first field that has this name beside it, or for a screen reader.
+priv fn fills(mut p: page.Person, name: str, text: str) -> bool needs { page.connections.Computer, library.Store } {
+    if p.types(name, text) { return true }
+    let t = p.tree()
+    for i in 0..t.nodes.len() {
+        if t.nodes[i].tag != .Label || !page.text_in(t, i.to_u32()).starts_with(name) { continue }
+        for k in i + 1..t.nodes[i].end.to_u64() {
+            if t.nodes[k].tag is .Input | .Textarea { return p.does(t, k.to_u32(), .Input, .Value(text.clone())) }
+        }
+    }
+    false
+}
+
+/// What the open document says, and what the bar says about it.
+priv fn says(p: page.Person) -> str { if p.s.files.entry(p.s.files.active) is .Some(e) { library.plain_text(e.document.content) } else { "" } }
+priv fn status(p: page.Person) -> str { p.reads("save-state local-state") }
+/// Writes something else in it.
+priv fn writes(mut p: page.Person, old: str, new: str) needs { page.connections.Computer, library.Store } {
+    let c = view.Commands<page.Msg, page.Job>.none()
+    let id = p.s.files.active.clone()
+    page.files.change(mut p.s, id, mut c) { mut d => d.write(json.parse(d.content.write().replace(old, new)) ?? json.null()) }
+    p.carry_out(move c)
+    page.connections.work(mut p)
 }
