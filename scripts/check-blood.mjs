@@ -67,9 +67,10 @@ function blood(...args) {
 
 function pass(name, run) {
   if (run.status !== 0) {
-    console.error(run.stdout + run.stderr);
+    const said = run.stdout + run.stderr;
+    console.error(said);
     console.error(`blood ${name} failed`);
-    console.log(tell(failedIn(run.stdout)));
+    console.log(tell(failedIn(said)));
     process.exit(1);
   }
   const last = run.stdout.trim().split('\n').at(-1);
