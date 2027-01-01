@@ -1,0 +1,123 @@
+diff --git a/ui/mac/shell_mac.m b/ui/mac/shell_mac.m
+index cfc3caa..e4192f2 100644
+--- a/ui/mac/shell_mac.m
++++ b/ui/mac/shell_mac.m
+@@ -214,6 +214,10 @@ static OSType mac_next_hotkey_signature(void) {
+     bool               ime_in_key;
+     bool               ime_had_preedit;
+     bool               ime_key_repeat;
++    // GT Page: what the last key has written, as far as the system can ask for it. While somebody holds a key, a list
++    // of accented letters opens, and the one that they pick comes for this one.
++    unichar            ime_letter[2];
++    uint32_t           ime_letter_len;
+ 
+     // Headless telemetry: frames by kind, and Metal submit samples (microseconds).
+     uint32_t           paint_n;
+@@ -1170,6 +1174,13 @@ static void snapshot_ime_preedit(MacShell *s, ImePreeditSnap *out) {
+ 
+ enum { IME_ENCODE_STACK_CAP = 1024u };
+ 
++// GT Page: how many UTF-16 units of the letter before the cursor somebody wants to have replaced.
++static uint32_t ime_replaced_units(const MacShell *s, NSRange replaced) {
++    NSUInteger start = s->ime_cursor.active ? (NSUInteger)s->ime_cursor.sel_start : 0u;
++    if (replaced.location == NSNotFound || replaced.location < start) return 0u;
++    return NSMaxRange(replaced) == start + s->ime_letter_len ? (uint32_t)replaced.length : 0u;
++}
++
+ static bool ime_encode_nsstring(NSString *str, uint8_t *stack, size_t stack_cap,
+                                 const uint8_t **out_bytes, size_t *out_len,
+                                 uint8_t **out_heap) {
+@@ -1763,7 +1774,6 @@ - (id)accessibilityHitTest:(NSPoint)point {
+ 
+ // --- NSTextInputClient (CJK / dead-key IME; queries read committed s->ime_cursor snapshot) ---
+ - (void)insertText:(id)string replacementRange:(NSRange)replacementRange {
+-    (void)replacementRange;
+     BORROW_SHELL(s, self.shellHandle);
+     if (!s) return;
+     NSString *str = plain_string_from_ime(string);
+@@ -1785,6 +1795,13 @@ - (void)insertText:(id)string replacementRange:(NSRange)replacementRange {
+     bool had_preedit = s->ime_preedit.len > 0u;
+     bool composed = had_preedit || s->ime_had_preedit;
+     bool repeat = s->ime_in_key && s->ime_key_repeat && !composed;
++    // GT Page: from bit 8 on, the commit says how many UTF-16 units before the cursor go for it.
++    uint32_t goes = composed ? 0u : ime_replaced_units(s, replacementRange);
++    s->ime_letter_len = 0u;
++    if (!composed && str.length <= 2u) {
++        s->ime_letter_len = (uint32_t)str.length;
++        [str getCharacters:s->ime_letter range:NSMakeRange(0, str.length)];
++    }
+     if (raw_len > 0u) {
+         uint32_t queued = ui_ime_commit_queue_push(&s->ime_commits, utf8, raw_len);
+         if (queued > 0u) {
+@@ -1804,7 +1821,7 @@ - (void)insertText:(id)string replacementRange:(NSRange)replacementRange {
+                     pushed = true;
+                 }
+                 uint32_t mods = (composed ? UI_COMMIT_COMPOSED : 0u)
+-                              | (repeat ? UI_MOD_REPEAT : 0u);
++                              | (repeat ? UI_MOD_REPEAT : 0u) | goes << 8;
+                 if (inbox_push_locked(s, (HostEvent){
+                     .kind = UI_EV_COMMIT,
+                     .mods = mods,
+@@ -1859,11 +1876,11 @@ - (void)doCommandBySelector:(SEL)selector {
+     pthread_mutex_lock(&s->mu);
+     s->ime_handled_key = false;
+     s->ime_key_repeat = false;
++    s->ime_letter_len = 0u;
+     pthread_mutex_unlock(&s->mu);
+ }
+ 
+ - (void)setMarkedText:(id)string selectedRange:(NSRange)selectedRange replacementRange:(NSRange)replacementRange {
+-    (void)replacementRange;
+     BORROW_SHELL(s, self.shellHandle);
+     if (!s) return;
+     NSString *str = plain_string_from_ime(string);
+@@ -1903,13 +1920,16 @@ - (void)setMarkedText:(id)string selectedRange:(NSRange)selectedRange replacemen
+     s->ime_key_repeat = false;
+     s->ime_preedit_sel_start = sel_s;
+     s->ime_preedit_sel_end = sel_e;
++    // GT Page: the same for unfinished text, from bit 24 on.
++    uint32_t goes = copy_len > 0u ? ime_replaced_units(s, replacementRange) : 0u;
++    s->ime_letter_len = 0u;
+     inbox_drop_stale_preedit_locked(s);
+     if (inbox_tail_is_preedit_clear_locked(s)) {
+         s->inbox_tail = (s->inbox_tail + INBOX_CAP - 1u) % INBOX_CAP;
+     }
+     bool pushed = inbox_push_locked(s, (HostEvent){
+         .kind = UI_EV_PREEDIT,
+-        .mods = copy_len,
++        .mods = copy_len | goes << 24,
+         .a = (int32_t)sel_s,
+         .b = (int32_t)sel_e,
+         .t_ns = ts,
+@@ -1963,7 +1983,7 @@ - (NSRange)selectedRange {
+     }
+     ui_ime_buf_free(&snap.buf);
+     uint32_t end = snap.cursor.sel_end >= snap.cursor.sel_start ? snap.cursor.sel_end : snap.cursor.sel_start;
+-    return NSMakeRange(anchor, (NSUInteger)(end - snap.cursor.sel_start));
++    return NSMakeRange(anchor + s->ime_letter_len, (NSUInteger)(end - snap.cursor.sel_start));
+ }
+ 
+ - (NSRange)markedRange {
+@@ -1999,7 +2019,13 @@ - (nullable NSAttributedString *)attributedSubstringForProposedRange:(NSRange)ra
+     snapshot_ime_preedit(s, &snap);
+     if (snap.buf.len == 0u) {
+         ui_ime_buf_free(&snap.buf);
+-        return nil;
++        // GT Page: the letter before the cursor is there too.
++        NSRange letter = NSIntersectionRange(range, NSMakeRange(snap.cursor.sel_start, s->ime_letter_len));
++        if (!snap.cursor.active || letter.length == 0u) return nil;
++        if (actualRange) *actualRange = letter;
++        NSString *own = [NSString stringWithCharacters:s->ime_letter + (letter.location - snap.cursor.sel_start)
++                                                length:letter.length];
++        return [[NSAttributedString alloc] initWithString:own];
+     }
+     const uint8_t *bytes = (const uint8_t *)ui_ime_buf_data(&snap.buf);
+     NSUInteger anchor = snap.cursor.active ? (NSUInteger)snap.cursor.sel_start : 0u;
+@@ -5038,6 +5064,7 @@ uint64_t blood_ui_set_ime_cursor(uint64_t host, const UiImeCursor *cursor, uint6
+         s->ime_preedit_sel_end = 0u;
+         s->ime_had_preedit = false;
+         s->ime_key_repeat = false;
++        s->ime_letter_len = 0u;
+     }
+     pthread_mutex_unlock(&s->mu);
+     if (deactivated && !s->headless && s->metal_view) {
