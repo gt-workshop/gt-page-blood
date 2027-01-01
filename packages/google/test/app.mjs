@@ -1,45 +1,12 @@
 // All of our Google Docs as a program for tests: the account, the document that is open, its comments and its dialogs. The
 // person's answers at Google and the connection come from the test.
 import { build } from '../../../tools/bloodjs/test/build.mjs';
-import { LINE } from './line.mjs';
+import { Computer, COMPUTER, TOLD } from './computer.mjs';
+import { whole } from './theirs.mjs';
 
 const source = String.raw`
-${LINE}
-/// Google's own window, where the test answers for the person.
-priv layer Window: google.SignIn needs { std.tasks.Tasks } {
-    fn prepare() fails { google.Trouble } {}
-    fn ask(move task: google.Task) -> google.Grant { granted(answer(asked(task))) }
-    fn revoke(token: google.Token) fails { google.Trouble } { if !gives_back(token.reveal()) { fail .Revoke } }
-}
-priv fn answer(task: str) -> str needs { std.tasks.Tasks } { js.expr("globalThis.googleWindow.ask(#0)", wait: true) }
-priv fn gives_back(token: str) -> bool needs { std.tasks.Tasks } { js.expr("globalThis.googleWindow.revoke(#0)", wait: true) }
-fn asked(task: google.Task) -> str {
-    let o = json.object()
-    o.put("pick", json.boolean(task.pick))
-    if task.only is .Some(id) { o.put("id", json.text(id)) }
-    if task.token is .Some(token) { o.put("session", json.text(token.reveal())) }
-    o.done().write()
-}
-fn granted(answer: str) -> google.Grant {
-    let v = read(answer)
-    google.Grant {
-        token: if v.get("token") is .Some(own) { .Some(google.Token.new(own.as_str() ?? "", (at(v, "expires").as_f64() ?? 0.0))) } else { .None }
-        file: at(v, "id").as_str()
-        trouble: match text_of(v, "failure") { "auth" => .Some(.Auth), "load" => .Some(.Load), "file" => .Some(.File), "expired" => .Some(.Expired), "browser" => .Some(.Browser), "setup" => .Some(.Setup), _ => .None }
-    }
-}
-
-/// Keeps nothing. The test says how long it takes and whether there is room.
-priv layer Room: library.Store needs { std.tasks.Tasks } {
-    fn list() -> Vec<library.Entry> fails { library.NotKept } { [] }
-    fn read(_id: str) -> Option<library.Document> fails { library.NotKept } { .None }
-    fn save(_document: library.Document) fails { library.NotKept } { if !has_room() { fail .Full } }
-    fn remove(_id: str, _is_confirmed: bool, _other: Option<library.Document>) -> library.Removal fails { library.NotKept } { .Removed }
-    fn versions(_id: str) -> Vec<library.Document> fails { library.NotKept } { [] }
-    fn snapshot(_document: library.Document) -> bool fails { library.NotKept } { false }
-}
-priv fn has_room() -> bool needs { std.tasks.Tasks } { js.expr("globalThis.googleRoom()", wait: true) }
-
+${COMPUTER}
+${TOLD}
 pub struct App {
     pool: doc.Pool
     state: google.State
@@ -89,85 +56,66 @@ fn follow_links(mut a: App, move acts: Vec<library.LinkAct>, now: f64) {
 pub fn perform(move job: google.Job) -> google.Msg needs { std.tasks.Tasks } {
     provide { Line, js.Clock, js.Random, Window, Room } { google.perform(move job) }
 }
-
-/// All that a person can see of it, as the test writes the same about the original.
-pub fn shown(a: App) -> str {
-    let s = a.state
-    let o = json.object()
-    put_page(mut o, a)
-    o.put("connected", json.boolean(s.is_connected()))
-    o.put("busy", json.boolean(s.is_busy()))
-    o.put("signingIn", json.boolean(s.is_signing_in()))
-    o.put("message", json.text(if s.notice() is .Some(n) { n.text() } else { "" }))
-    o.put("error", json.boolean(s.has_error()))
-    o.put("discarding", json.boolean(s.is_discarding()))
-    let (discards, highlights) = (s.discards, s.highlights)
-    o.put("counts", json.text("$discards $highlights"))
-    o.put("guarded", json.boolean(s.holds_window()))
-    o.put("dialog", if s.dialog() is .Some(d) { dialog(s, d) } else { json.null() })
-    o.put("link", json.list([json.text(part) for part in link_parts(a.links)]))
-    o.done().write()
-}
-fn put_page(mut o: json.Object, a: App) {
-    let s = a.state
-    let .Some(f) = s.session.file else { return }
-    o.put("page", json.text(f.page_id()))
-    o.put("title", json.text(f.document.title))
-    o.put("content", a.pool.to_json(f.content()))
-    o.put("status", json.text(s.status().text()))
-    o.put("readOnly", json.boolean(s.is_read_only()))
-    o.put("comments", json.boolean(s.has_panel()))
-    o.put("canComment", json.boolean(s.can_comment()))
-    o.put("offers", json.boolean(s.offers_comment()))
-    o.put("anchor", json.text(if s.chosen is .Some(own) { own.thread.clone() } else { "" }))
-    let t = s.threads
-    o.put("threads", json.text(if t.all is .Some(all) { std.text.join([told(one) for one in all], " | ") } else { "none" }))
-    o.put("targets", json.list([json.text(s.tab_of(one.post.id) ?? "") for one in t.all ?? []]))
-    o.put("quotes", json.list([json.text(q.id) for q in s.quotes()]))
-    o.put("unsent", json.boolean(t.is_unsent()))
-    o.put("posting", json.boolean(t.posting is .Some(_)))
-    o.put("problems", json.list([json.text(if why is .Some(own) { own.text() } else { "" }) for why in [t.unread, t.unsent]]))
-    if s.composing() is .Some(c) {
-        o.put("draft", json.text(c.draft.text))
-        if s.has_panel() { o.put("canPost", json.boolean(c.can_post)) }
-    }
-}
-fn told(t: google.Thread) -> str {
-    let parts: Vec<str> = [told_post(t.post), t.quote.clone(), if t.is_resolved { "true" } else { "false" }]
-    for r in t.replies { parts.push(told_post(r)) }
-    std.text.join(parts, " ")
-}
-fn told_post(p: google.Post) -> str { std.text.join([p.id.clone(), p.author.clone(), p.text.clone(), if p.is_mine { "true" } else { "false" }], " ") }
-fn dialog(s: google.State, d: google.Dialog) -> json.Value {
-    let o = json.object()
-    let kind = match d.kind { .Settings => "settings", .New { .. } => "new", .Rename { .. } => "rename", .Recent { .. } => "recent" }
-    o.put("kind", json.text(kind))
-    o.put("problem", json.text(if d.problem is .Some(why) { why.text() } else { "" }))
-    o.put("busy", json.boolean(d.is_busy))
-    o.put("canSubmit", json.boolean(!d.is_busy && s.can_submit(d)))
-    match d.kind {
-        .Settings => ()
-        .New { name, created } => { o.put("name", json.text(name)); o.put("created", json.boolean(created is .Some(_))) }
-        .Rename { name, .. } => o.put("name", json.text(name))
-        .Recent { files, chosen } => { o.put("name", json.text(chosen)); o.put("files", json.list([json.text(std.text.join([f.id.clone(), f.title.clone()], " ")) for f in files])) }
-    }
-    o.done()
-}
-/// What loads, what is asked with what it says went wrong before and whether it is at work, and what went wrong.
-fn link_parts(l: library.Links) -> Vec<str> {
-    let parts: Vec<str> = [l.loading(), l.problem.clone()]
-    if l.prompt() is .Some((p, url)) {
-        for part in [p.title, p.message, p.problem, if p.is_busy { p.pending.clone() } else { p.label.clone() }, p.view, url] { parts.push(part.clone()) }
-    }
-    parts
-}
-
-fn read(text: str) -> json.Value { json.parse(text) ?? json.null() }
-fn at(v: json.Value, key: str) -> json.Value { v.get(key) ?? json.null() }
-fn text_of(v: json.Value, key: str) -> str { at(v, key).as_str() ?? "" }
+pub fn shown(a: App) -> str { told_all(a.state, a.pool, a.links).done().write() }
 `;
-export const { fast: ours, folder } = await build(
+const { fast: ours } = await build(
   source,
   ['host', 'json', 'doc', 'library', 'google'],
   { onlyFast: true }
 );
+
+/** Ours, which is told what happens and says what to do. */
+export class Ours extends Computer {
+  #app = ours.start(true);
+  isCovered = false;
+  tell(msg) {
+    if (msg.$ === 'Covered') this.isCovered = msg._0;
+    ours.tell(this.#app, msg, Date.now());
+    this.#carryOut();
+  }
+  wake() {
+    this.tell({ $: 'Covered', _0: this.isCovered });
+  }
+  edit(content) {
+    ours.edit(this.#app, JSON.stringify(content), Date.now());
+    this.#carryOut();
+  }
+  paste(link) {
+    const isOpening = ours.paste(this.#app, link, Date.now());
+    this.#carryOut();
+    return isOpening;
+  }
+  tellLinks(msg) {
+    ours.tellLinks(this.#app, msg, Date.now());
+    this.#carryOut();
+  }
+  #carryOut() {
+    for (let ask; (ask = ours.nextAsk(this.#app)) !== undefined; )
+      this.#does[ask.$ ?? ask](ask);
+  }
+  #does = {
+    Do: ({ _0: job }) => this.#does.DoAs({ job }),
+    DoAs: ({ name, job }) =>
+      void this.run(
+        name,
+        () => ours.perform(job),
+        (msg) => msg
+      ),
+    Stop: ({ _0: name }) => this.stop(name),
+    After: ({ name, ms, msg }) => {
+      const act = () => this.tell(msg);
+      if (msg._0 === 'Save') this.afterAll(name, ms, act);
+      else this.after(name, ms, act);
+    },
+    Forget: ({ _0: name }) => this.forget(name),
+    Show: () => this.note('show'),
+    Left: () => this.note('left'),
+    ShowCopy: ({ _0: copy }) =>
+      this.note('copy', copy.title, whole(copy.content)),
+    Link: ({ _0: msg }) => this.tellLinks(msg),
+  };
+  state() {
+    const { content, ...state } = JSON.parse(ours.shown(this.#app));
+    return { ...state, ...(content && { content: whole(content) }) };
+  }
+}
