@@ -24,8 +24,11 @@ export class Broken extends Error {}
 const LOW = 200;
 /** Both views, each in a page of its own. */
 export class Both {
-  constructor(pages) {
+  constructor(pages, name) {
     this.pages = pages;
+    // Firefox either scrolls to the cursor before the view hears of it, or after that. Then the view has scrolled by itself,
+    // and 5 pixels further.
+    this.slack = name === 'firefox' ? 5 : 1;
     this.size = pages[0].viewportSize();
     this.story = [];
     /** What is left of something to compare without what doesn't count in it. */
@@ -36,7 +39,8 @@ export class Both {
     );
   }
   static async open(browser, open, script) {
-    return new Both(await Promise.all([0, 1].map(() => open(browser, script))));
+    const pages = await Promise.all([0, 1].map(() => open(browser, script)));
+    return new Both(pages, browser.name);
   }
   /** Shows a document in both, in the place of the one before. The window is low for a long one. */
   async show(options) {
@@ -113,7 +117,7 @@ export class Both {
       before = now;
       if ((ours === theirs && isStill) || i > 40) return places;
       // Browsers scroll by whole pixels, and ours may go there in several steps.
-      const isClose = Math.abs(ours - theirs) === 1;
+      const isClose = Math.abs(ours - theirs) <= this.slack;
       if (isClose && isStill)
         await this.pages[0].evaluate((top) => window.tests.scroll(top), theirs);
       else await pause(50);
