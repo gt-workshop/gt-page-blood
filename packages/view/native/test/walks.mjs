@@ -254,6 +254,11 @@ const WANTS = ['Focus', 'Focus', 'FocusStill', 'Press'];
 const isField = ({ tag, given }) =>
   tag === 'textarea' || (tag === 'input' && given[0][0] === 'value');
 
+/** A page in which more has to scroll. Where it has no bar, nothing comes of a press beside everything. */
+const LOW = `
+  #page { height: 300px }
+  #page, dialog, [popover] { user-select: none }
+`;
 /** Where the bars that stay are of what scrolls: how far to the right, and how high they are at most. */
 const BARS = {
   page: { x: 592, high: 300 },
@@ -300,19 +305,24 @@ export function walk(seed, { length = 40, bars = false } = {}) {
     page.isAsking = false;
     return [key(name), draw(page)];
   };
-  /** Presses a bar somewhere, and perhaps goes on to other places before letting go. */
+  /**
+   * Presses a bar somewhere, and perhaps goes on to other places before letting go. A field has the focus by then, because in
+   * Chrome it has no cursor after such a press. That also brings it into sight.
+   */
   const pull = () => {
     const around = page.isAsking ? ['page', 'dialog'] : ['page'];
     const long = shown().filter(({ tag }) => tag === 'textarea');
     const name = r.of([...around, ...long.map((one) => one.name)]);
-    const { x, high } = BARS[name] ?? BARS.textarea;
+    const isField = !around.includes(name);
+    const { x, high } = BARS[isField ? 'textarea' : name];
     const ys = Array.from({ length: r.of([1, 3]) }, () => r.below(high));
     return [
+      isField ? [ask('Focus', name)] : [],
       mouse('down', name, x, ys[0]),
-      ...ys.slice(1).map((y) => mouse('move', name, x, y)),
+      ys.slice(1).map((y) => mouse('move', name, x, y)),
       mouse('up', name, x, ys.at(-1)),
       wait(400),
-    ];
+    ].flat();
   };
   const steps = [draw(page)];
   const act = () =>
@@ -341,7 +351,7 @@ export function walk(seed, { length = 40, bars = false } = {}) {
     ])();
   while (steps.length < length) steps.push(...[act()].flat());
   return session(steps, {
-    css: bars ? `${CSS}#page { height: 300px }` : CSS,
+    css: bars ? CSS + LOW : CSS,
     name: `seed ${seed}`,
     bars,
   });
