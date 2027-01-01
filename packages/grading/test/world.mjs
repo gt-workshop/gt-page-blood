@@ -96,7 +96,7 @@ fn World.edit(mut w: World, steps: Vec<json.Value>, mends: Option<u64>) -> () fa
         let step = step_in(s, mut w.p, tr.doc)?
         tr.step(mut w.p, step) ?? fail json.Bad { wanted: "a step that fits" }
     }
-    if mends is .Some(i) && w.finding(i) is .Some(id) { w.s.mend(id) }
+    if mends is .Some(i) && w.finding(i) is .Some(id) { w.s.mend(.Some(id)) }
     w.d = tr.doc
     let asks: Vec<grading.Ask> = []
     w.s.edit(w.p, tr, mut asks)
@@ -256,6 +256,7 @@ fn World.orders(w: World) -> Vec<str> {
         .Grade { id, text: .Open { text, opaque, .. } } => "open $id \${opaque.len()} $text"
         .Grade { id, text: .All { text, opaque } } => "all $id \${opaque.len()} $text"
         .Grade { id, text: .Edit(e) } => "edit $id \${e.insert}"
+        .Try { id, .. } => "try $id"
     } for job in w.jobs]
 }
 `;

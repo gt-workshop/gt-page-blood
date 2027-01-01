@@ -1,0 +1,99 @@
+namespace library.native.electron
+
+/// A change in a table: the key, its number, and the value, or nothing when the key was removed.
+priv struct Change { name: str, order: u64, text: Option<str> = .None }
+priv fn put(name: str, order: u64, text: str) -> Change { Change { name: name.clone(), order, text: .Some(text.clone()) } }
+
+/// A table with these blocks, of which every second one is compressed.
+priv fn table_of(blocks: Vec<Vec<Change>>) -> Vec<u8> fails { snappy.Error } {
+    let (out, index) = (Vec.new<u8>(), Vec.new<(Vec<u8>, Vec<u8>)>())
+    for i in 0..blocks.len() {
+        let rows = [(inner_key(c), if c.text is .Some(text) { value_of(text) } else { [] }) for c in blocks[i]]
+        index.push((rows[rows.len() - 1].0.clone(), add_block(mut out, rows, i % 2 == 1)?))
+    }
+    let foot = add_block(mut out, [], false)?
+    foot.push_bytes(add_block(mut out, index, false)?)
+    while foot.len() < FOOT - 8 { foot.push(0) }
+    out.push_bytes(foot)
+    out.push_u64_le(MAGIC)
+    out
+}
+priv fn inner_key(c: Change) -> Vec<u8> {
+    let out = key_of(c.name)
+    out.push_u64_le(c.order << 8 | if c.text.is_some() { 1 } else { 0 })
+    out
+}
+/// Adds a block and gives its place.
+priv fn add_block(mut out: Vec<u8>, rows: Vec<(Vec<u8>, Vec<u8>)>, is_packed: bool) -> Vec<u8> fails { snappy.Error } {
+    let block: Vec<u8> = []
+    let last: Vec<u8> = []
+    for (key, value) in rows {
+        let same: u64 = 0
+        while same < last.len() && same < key.len() && last[same] == key[same] { same += 1 }
+        for size in [same, key.len() - same, value.len()] { put_varint(mut block, size) }
+        block.push_bytes(key[same..])
+        block.push_bytes(value)
+        last = key.clone()
+    }
+    // One place to begin from, which is the first.
+    block.push_bytes([0, 0, 0, 0, 1, 0, 0, 0])
+    let place: Vec<u8> = []
+    put_varint(mut place, out.len())
+    if is_packed { block = snappy.compress(block)? }
+    put_varint(mut place, block.len())
+    block.push(if is_packed { 1 } else { 0 })
+    let sum = snappy.masked_crc32c(block)
+    block.push_u32_le(sum)
+    out.push_bytes(block)
+    place
+}
+/// The bytes of a manifest with one record.
+priv fn manifest(record: [u8]) -> Vec<u8> {
+    let l = Log {}
+    l.add(record)
+    l.data.clone()
+}
+
+test "what is in tables counts, unless the log says something later" {
+    provide { std.sys.MemFs } {
+        let l = begun([(.Text("a"), "1"), (.Text("b"), "1")])
+        // The first change in the log has the number 1.
+        l.save(LEVEL)?
+        std.sys.Fs.write("$LEVEL/000005.ldb", table_of([[put("a", 0, "0"), put("c", 90, "5"), put("c", 50, "4")], [put("d", 91, "5"), put("e", 92, "5")]])?)?
+        std.sys.Fs.write("$LEVEL/000007.ldb", table_of([[put("b", 100, "7"), Change { name: "e", order: 101 }, put("f", 102, "7")]])?)?
+        std.test.assert_eq("tables", documents()?, "a=1 b=7 c=5 d=5 f=7")
+        // The newer table is gone, and then the older one.
+        std.sys.Fs.write("$LEVEL/MANIFEST-000001", manifest(b"\x06\x00\x07"))?
+        std.test.assert_eq("one", documents()?, "a=1 b=1 c=5 d=5 e=5")
+        std.sys.Fs.write("$LEVEL/MANIFEST-000001", manifest(b"\x06\x00\x07\x06\x01\x05"))?
+        std.test.assert_eq("none", documents()?, "a=1 b=1")
+    }
+}
+test "a log whose changes are in the tables doesn't count" {
+    provide { std.sys.MemFs } {
+        begun([(.Text("a"), "1")]).save(LEVEL)?
+        let old = Log {}
+        old.put(key_of("b"), value_of("2"))
+        std.sys.Fs.write("$LEVEL/000002.log", old.data)?
+        std.test.assert_eq("both", documents()?, "a=1 b=2")
+        std.sys.Fs.write("$LEVEL/MANIFEST-000001", manifest(b"\x02\x03"))?
+        std.test.assert_eq("new", documents()?, "a=1")
+        std.sys.Fs.write("$LEVEL/MANIFEST-000001", manifest(b"\x02\x03\x09\x02"))?
+        std.test.assert_eq("old one named", documents()?, "a=1 b=2")
+    }
+}
+test "a mistake costs no more than its block" {
+    provide { std.sys.MemFs } {
+        begun([]).save(LEVEL)?
+        let table = table_of([[put("a", 50, "1"), put("b", 51, "1")], [put("c", 52, "1"), put("d", 53, "1")], [put("e", 54, "1")]])?
+        let all = "a=1 b=1 c=1 d=1 e=1"
+        for at in 0..table.len() {
+            let broken = table.clone()
+            broken[at] ^= 1
+            std.sys.Fs.write("$LEVEL/000005.ldb", broken)?
+            let found = documents()?
+            // A mistake in the list of blocks costs the table, and one where nothing is costs nothing.
+            assert found == all || found == "c=1 d=1 e=1" || found == "a=1 b=1 e=1" || found == "a=1 b=1 c=1 d=1" || found == ""
+        }
+    }
+}

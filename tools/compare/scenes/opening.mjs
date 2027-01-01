@@ -39,7 +39,7 @@ export const scenes = [
   },
   {
     name: 'before the program is there',
-    slow: true,
+    holds: ['scripts'],
     opening: 0,
     async play({ release, capture }) {
       await capture('as the server sends it');
@@ -49,7 +49,7 @@ export const scenes = [
   },
   {
     name: 'before the program is there, in the dark and in safe mode',
-    slow: true,
+    holds: ['scripts'],
     opening: 0,
     theme: 'dark',
     address: '/?safe=1',

@@ -26,12 +26,18 @@ const read = (build, source) => {
 };
 
 let readable = 0;
-runs('random documents are read as the original reads them', 2000, (build, c) => {
-  const source = randomSource(c);
-  const expected = original(source);
-  if (typeof expected !== 'string') readable += 1;
-  // A comment can start in the middle of a character. Text that is kept in bytes has no halves, so it stays whole there.
-  if (build === ours.checked && /\\ud[89a-f]/.test(JSON.stringify(expected))) return;
-  assert.deepEqual(read(build, source), expected);
-});
-test('most of the random documents can be read', () => assert.ok(readable > 1000, `only ${readable}`));
+runs(
+  'random documents are read as the original reads them',
+  2000,
+  (build, c) => {
+    const source = randomSource(c);
+    const expected = original(source);
+    if (typeof expected !== 'string') readable += 1;
+    // A comment can start in the middle of a character. Text that is kept in bytes has no halves, so it stays whole there.
+    if (build === ours.checked && /\\ud[89a-f]/.test(JSON.stringify(expected)))
+      return;
+    assert.deepEqual(read(build, source), expected);
+  }
+);
+test('most of the random documents can be read', () =>
+  assert.ok(readable > 1000, `only ${readable}`));

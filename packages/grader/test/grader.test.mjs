@@ -8,7 +8,10 @@ import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Grader } from 'gt-grader-typescript';
-import { defaultPlugins, sentenceDifficulty } from 'gt-grader-typescript/plugins';
+import {
+  defaultPlugins,
+  sentenceDifficulty,
+} from 'gt-grader-typescript/plugins';
 
 const root = fileURLToPath(new URL('../../..', import.meta.url));
 const dir = mkdtempSync(join(tmpdir(), 'grader-'));
@@ -16,7 +19,10 @@ after(() => rmSync(dir, { recursive: true }));
 async function build(name, ...flags) {
   const out = join(dir, name);
   const args = ['build', 'grader', '--emit', 'js', ...flags, '-o', out];
-  execFileSync(join(root, 'tools/bloodjs/bloodjs'), args, { cwd: root, stdio: ['ignore', 'ignore', 'inherit'] });
+  execFileSync(join(root, 'tools/bloodjs/bloodjs'), args, {
+    cwd: root,
+    stdio: ['ignore', 'ignore', 'inherit'],
+  });
   return import(pathToFileURL(join(out, 'grader.js')).href);
 }
 const fast = await build('fast', '--fast');
@@ -24,7 +30,8 @@ const fast = await build('fast', '--fast');
 const checked = await build('checked');
 
 /** A new seed for every run, unless SEED says which. */
-const seed = Number(process.env.SEED ?? Math.floor(Math.random() * 2 ** 32)) >>> 0;
+const seed =
+  Number(process.env.SEED ?? Math.floor(Math.random() * 2 ** 32)) >>> 0;
 console.log(`SEED=${seed}`);
 let state = seed;
 const below = (n) => {
@@ -43,8 +50,19 @@ const SENTENCES = [
   'See https://example.com/a?b=c or 日本 😀 café.',
   'No.',
 ];
-const PARTS = [...SENTENCES.flatMap((text) => text.split(/(?<=[ ,.])/)), '\n', '\n\n', ' ', '. ', '😀', 'é'];
-const some = (count, from) => Array.from({ length: below(count) }, () => pick(from)).join(from === PARTS ? '' : ' ');
+const PARTS = [
+  ...SENTENCES.flatMap((text) => text.split(/(?<=[ ,.])/)),
+  '\n',
+  '\n\n',
+  ' ',
+  '. ',
+  '😀',
+  'é',
+];
+const some = (count, from) =>
+  Array.from({ length: below(count) }, () => pick(from)).join(
+    from === PARTS ? '' : ' '
+  );
 const sample = () => (below(3) ? some(12, SENTENCES) : some(40, PARTS));
 /** A place in a text, not inside a character. */
 const place = (text, from = 0) => {
@@ -56,30 +74,52 @@ function ranges(text) {
   for (let end = 0; below(3) && end < text.length; ) {
     const start = place(text, below(3) ? end : Math.min(end + 1, text.length));
     end = place(text, start);
-    if (start >= (out.at(-1)?.end ?? 0) && start < end) out.push({ start, end });
+    if (start >= (out.at(-1)?.end ?? 0) && start < end)
+      out.push({ start, end });
   }
   return out;
 }
 
 /** Settings of ours, and the grader of the original that has them. */
 function grader() {
-  if (!below(4)) return [{ difficulty: { hard: 10, veryHard: 14, minWords: 12 }, rules: fast.allRules() }, new Grader()];
+  if (!below(4))
+    return [
+      {
+        difficulty: { hard: 10, veryHard: 14, minWords: 12 },
+        rules: fast.allRules(),
+      },
+      new Grader(),
+    ];
   const hard = 1 + below(17);
   const veryHard = hard + 1 + below(18 - hard);
-  const own = defaultPlugins.filter(({ name }) => name !== 'difficulty' && below(4));
-  const plugins = below(5) ? [sentenceDifficulty({ hard, veryHard }), ...own] : own;
-  const difficulty = plugins.length > own.length ? { hard, veryHard, minWords: 12 } : undefined;
-  return [{ difficulty, rules: own.map(({ name }) => name) }, new Grader({ plugins })];
+  const own = defaultPlugins.filter(
+    ({ name }) => name !== 'difficulty' && below(4)
+  );
+  const plugins = below(5)
+    ? [sentenceDifficulty({ hard, veryHard }), ...own]
+    : own;
+  const difficulty =
+    plugins.length > own.length ? { hard, veryHard, minWords: 12 } : undefined;
+  return [
+    { difficulty, rules: own.map(({ name }) => name) },
+    new Grader({ plugins }),
+  ];
 }
 const bytes = (text, i) => Buffer.byteLength(text.slice(0, i));
-const inBytes = (text, list) => list.map(({ start, end }) => ({ start: bytes(text, start), end: bytes(text, end) }));
+const inBytes = (text, list) =>
+  list.map(({ start, end }) => ({
+    start: bytes(text, start),
+    end: bytes(text, end),
+  }));
 const plain = ({ score, counts, issues }, text = '') => ({
   score,
   counts: { ...counts },
-  issues: issues.map(({ type, code = type, range, start = range.start, end = range.end }) => [
-    code,
-    ...(text ? [bytes(text, start), bytes(text, end)] : [start, end]),
-  ]),
+  issues: issues.map(
+    ({ type, code = type, range, start = range.start, end = range.end }) => [
+      code,
+      ...(text ? [bytes(text, start), bytes(text, end)] : [start, end]),
+    ]
+  ),
 });
 
 test('grades are those of gt-grader 0.0.1', () => {
@@ -89,10 +129,22 @@ test('grades are those of gt-grader 0.0.1', () => {
     const opaque = ranges(text);
     const wanted = original.grade(text, { opaque });
     const ours = fast.Grader_grade(fast.Grader_new(settings), text, opaque);
-    assert.deepEqual(plain(ours), plain(wanted), JSON.stringify([text, opaque, settings]));
+    assert.deepEqual(
+      plain(ours),
+      plain(wanted),
+      JSON.stringify([text, opaque, settings])
+    );
     if (i % 10) continue;
-    const slow = checked.Grader_grade(checked.Grader_new(settings), text, inBytes(text, opaque));
-    assert.deepEqual(plain(slow), plain(wanted, text), JSON.stringify([text, opaque, settings]));
+    const slow = checked.Grader_grade(
+      checked.Grader_new(settings),
+      text,
+      inBytes(text, opaque)
+    );
+    assert.deepEqual(
+      plain(slow),
+      plain(wanted, text),
+      JSON.stringify([text, opaque, settings])
+    );
   }
 });
 
@@ -120,12 +172,25 @@ test('sessions keep up with edits as those of gt-grader 0.0.1 do', () => {
         fast.Session_apply(ours, { from, to, insert, opaque });
         if (slow) {
           const range = { from: bytes(text, from), to: bytes(text, to) };
-          checked.Session_apply(slow, { ...range, insert, opaque: opaque && inBytes(insert, opaque) });
+          checked.Session_apply(slow, {
+            ...range,
+            insert,
+            opaque: opaque && inBytes(insert, opaque),
+          });
         }
         text = text.slice(0, from) + insert + text.slice(to);
       }
-      assert.deepEqual(plain(fast.Session_grade(ours)), plain(wanted), JSON.stringify(text));
-      if (slow) assert.deepEqual(plain(checked.Session_grade(slow)), plain(wanted, text), JSON.stringify(text));
+      assert.deepEqual(
+        plain(fast.Session_grade(ours)),
+        plain(wanted),
+        JSON.stringify(text)
+      );
+      if (slow)
+        assert.deepEqual(
+          plain(checked.Session_grade(slow)),
+          plain(wanted, text),
+          JSON.stringify(text)
+        );
     }
   }
 });

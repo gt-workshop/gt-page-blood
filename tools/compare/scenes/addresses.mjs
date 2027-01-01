@@ -41,7 +41,8 @@ export const scenes = [
   {
     name: 'while a website is asked',
     address: `/${file}`,
-    sites: { [file]: { text, waits: true } },
+    sites: { [file]: text },
+    holds: [file],
     stored: { documents: few() },
     async play({ release, capture }) {
       await capture('asks');
@@ -52,7 +53,8 @@ export const scenes = [
   {
     name: 'waiting is given up',
     address: `/${file}`,
-    sites: { [file]: { text, waits: true } },
+    sites: { [file]: text },
+    holds: [file],
     stored: { documents: few() },
     async play({ click, capture }) {
       await click('button', 'Cancel');
@@ -117,7 +119,8 @@ export const scenes = [
     name: 'a file that never comes',
     address: `/${file}`,
     stored: { documents: few() },
-    sites: { [file]: { text, waits: true } },
+    sites: { [file]: text },
+    holds: [file],
     async play({ wait, capture }) {
       await wait(18_000);
       await capture('after 19 seconds');
@@ -129,7 +132,8 @@ export const scenes = [
     name: 'a page that never comes',
     address: `/${page}`,
     stored: { documents: few() },
-    sites: { [`${page}.md`]: { text, waits: true } },
+    sites: { [`${page}.md`]: text },
+    holds: [`${page}.md`],
     async play({ wait, capture }) {
       await wait(8000);
       await capture();
@@ -237,7 +241,8 @@ export const scenes = [
     name: 'GitHub never answers',
     address: `/${github}`,
     stored: { documents: few() },
-    sites: { [raw]: { text, waits: true } },
+    sites: { [raw]: text },
+    holds: [raw],
     async play({ wait, capture }) {
       await capture('asks');
       await wait(20_000);
@@ -294,7 +299,8 @@ export const scenes = [
   {
     name: 'an address is pasted into a document',
     stored: { documents: few() },
-    sites: { [file]: { text, waits: true } },
+    sites: { [file]: text },
+    holds: [file],
     async play({ clickText, paste, release, capture }) {
       await clickText('stayed in.', { side: 'end' });
       await paste(file);
@@ -321,7 +327,8 @@ export const scenes = [
   {
     name: 'someone writes on while an address is asked',
     stored: { documents: few() },
-    sites: { [file]: { text, waits: true } },
+    sites: { [file]: text },
+    holds: [file],
     async play({ clickText, paste, type, release, capture }) {
       await clickText('stayed in.', { side: 'end' });
       await paste(file);
@@ -346,7 +353,8 @@ export const scenes = [
     phone: true,
     address: `/${github}`,
     stored: { documents: few() },
-    sites: { [raw]: { ...missing, waits: true } },
+    sites: { [raw]: missing },
+    holds: [raw],
     async play({ release, capture }) {
       await capture('asks');
       await release(raw);
@@ -358,7 +366,8 @@ export const scenes = [
     theme: 'dark',
     address: `/${file}`,
     stored: { documents: few() },
-    sites: { [file]: { ...missing, waits: true } },
+    sites: { [file]: missing },
+    holds: [file],
     async play({ release, capture }) {
       await capture('asks');
       await release(file);

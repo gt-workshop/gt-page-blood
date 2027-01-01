@@ -10,7 +10,7 @@ pub shareable service Downloads {
 /// For an app on the person's computer, which may read what it likes. It leaves servers in the person's own network alone.
 pub layer Downloads.Straight: Downloads needs { host.Net, std.sys.Clock } {
     fn get(page: WebPage, wait_ms: u32) -> host.Response fails { host.NoAnswer } {
-        fetched(host.Request { public_only: true, ..request_for(page) }, moment_in(wait_ms))?
+        sent(host.Request { public_only: true, ..request_for(page) }, moment_in(wait_ms))?
     }
 }
 
@@ -24,27 +24,16 @@ priv fn request_for(page: WebPage) -> host.Request {
     host.Request.get(page.url).header("Accept", "text/markdown, text/mdx, text/plain;q=0.9")
 }
 
-/// Sends a request that has to be answered by then.
+/// Sends a request that has to be answered by then. Many sites answer with a page in HTML. When that is too long, it isn't too
+/// large but not what anybody asked for.
 priv fn sent(move r: host.Request, end: u64) -> host.Response needs { host.Net, std.sys.Clock } fails { host.NoAnswer } {
-    host.Net.send(host.Request { wait_ms: time_until(end) ?? fail .Late, most: MOST_MARKDOWN, redirects: .Refuse, ..r })?
-}
-
-/// The answer to a request. When it is too long, it asks what it is. Many sites answer with a page in HTML, and that one
-/// isn't too large but not what anybody asked for.
-priv fn fetched(move r: host.Request, end: u64) -> host.Response needs { host.Net, std.sys.Clock } fails { host.NoAnswer } {
-    try { sent(r.clone(), end)? } catch {
-        host.NoAnswer.TooLong => {
-            let head = sent(host.Request { method: .Head, ..r }, end)?
-            let is_text = head.status == 200 && media_type(head.header("content-type") ?? "") is .Some(_)
-            host.Response { status: if is_text { 413 } else { head.status }, ..head }
-        }
-        host.NoAnswer.Late => fail .Late
-        host.NoAnswer.Unreachable { detail } => fail .Unreachable { detail }
-    }
+    let answer = host.Net.send(host.Request { wait_ms: time_until(end) ?? fail .Late, most: MOST_MARKDOWN, may_cut: true, redirects: .Refuse, ..r })?
+    let is_text = answer.status == 200 && media_type(answer.header("content-type") ?? "") is .Some(_)
+    if answer.is_cut && is_text { host.Response { status: 413, ..answer } } else { answer }
 }
 
 priv fn relayed(page: WebPage, end: u64) -> host.Response needs { host.Net, std.sys.Clock } fails { host.NoAnswer } {
-    try { fetched(request_for(page), end)? } catch {
+    try { sent(request_for(page), end)? } catch {
         // Our server only takes the address of a file, and only on the usual port.
         host.NoAnswer.Unreachable { detail } => {
             if !page.is_file || has_port(page.url) { fail .Unreachable { detail } }

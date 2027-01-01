@@ -1,0 +1,38 @@
+namespace library.native
+
+priv const ONE: str = r##"{"id":"a","name":"However – «kept»","description":"Use less.","color":"#aB12cd","source":"function* detect() {}"}"##
+
+/// What is in the file, as the names of the checks or the reason why there are none.
+priv fn rules_in(text: Option<str>) -> str needs { host.Files, library.Rules } {
+    if text is .Some(t) { host.Files.write(RULES, std.bytes.of_str(t)) ?? () } else { host.Files.remove(RULES) ?? () }
+    match try library.Rules.list() {
+        .Ok(rules) => std.text.join(["${r.id} ${r.name}" for r in rules], ",")
+        .Err(why) => why.problem().happened
+    }
+}
+
+test "the checks of an older GT Page are in a file of the app" {
+    provide { host.Files.Brief, SavedRules } {
+        std.test.assert_eq("no file", rules_in(.None), "")
+        std.test.assert_eq("none", rules_in(.Some("[]")), "")
+        std.test.assert_eq("one", rules_in(.Some("[$ONE]")), "a However – «kept»")
+        std.test.assert_eq("two", rules_in(.Some("[$ONE,${ONE.replace("\"a\"", "\"b\"")}]")), "a However – «kept»,b However – «kept»")
+        let invalid = library.NoRules.Invalid.problem().happened
+        for text in ["", "{", "null", "{}", "[null]"] { std.test.assert_eq("wrong: $text", rules_in(.Some(text.clone())), invalid) }
+        std.test.assert_eq("one is wrong", rules_in(.Some("[$ONE,${ONE.replace("#aB12cd", "pink")}]")), library.NoRules.Color.problem().happened)
+        let many = std.text.join([ONE.clone() for _ in 0..21], ",")
+        std.test.assert_eq("too many", rules_in(.Some("[$many]")), library.NoRules.TooMany.problem().happened)
+    }
+}
+
+/// A disk that nobody can read.
+priv layer Broken: host.Files {
+    fn read(name: str) -> Option<Vec<u8>> fails { host.NoFile } { fail host.NoFile { detail: "$name is locked" } }
+    fn write(name: str, data: Vec<u8>) fails { host.NoFile } { fail host.NoFile { detail: "$name (${data.len()})" } }
+    fn remove(name: str) fails { host.NoFile } { fail host.NoFile { detail: name.clone() } }
+}
+test "a file that can't be read is a problem, and not the same as no checks" {
+    provide { Broken, SavedRules } {
+        std.test.assert_eq("no access", rules_in(.None), library.NoRules.NoAccess.problem().happened)
+    }
+}
