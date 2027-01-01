@@ -19,6 +19,8 @@ void blood_ui_wait(uint64_t ms);
 uint64_t blood_ui_set_visible(uint64_t window, uint64_t visible);
 // In settings.c: colors, devices and the size of text may be different now.
 void gt_app_look_again(void);
+// Says that the start of the app went well.
+void gt_app_settle(void);
 // In again.c: an input method wants to make another word of a finished one.
 LRESULT gt_app_convert(uint64_t window, WPARAM what, LPARAM with);
 
@@ -156,6 +158,8 @@ static LRESULT CALLBACK hear(HWND window, UINT message, WPARAM one, LPARAM two) 
     case WM_SYSCOLORCHANGE:
     case WM_SETTINGCHANGE:
     case WM_DEVICECHANGE: gt_app_look_again(); break;
+    // Windows ends the app after this.
+    case WM_ENDSESSION: if (one) gt_app_settle(); break;
     }
     return CallWindowProcW(original, window, message, one, two);
 }

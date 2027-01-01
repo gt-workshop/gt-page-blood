@@ -1,0 +1,496 @@
+diff --git a/ui/gt_page_changes.h b/ui/gt_page_changes.h
+index cdac25a..dd64bad 100644
+--- a/ui/gt_page_changes.h
++++ b/ui/gt_page_changes.h
+@@ -15,7 +15,7 @@
+ 
+ enum {
+     GT_SQUARE = 32, // Pixels at each side.
+-    GT_MOST_PARTS = 8, // Each one sends everything to be drawn again, so a few larger ones are faster than many.
++    GT_MOST_PARTS = 8, // For each one, all that is drawn is gone through again, so a few larger ones are faster than many.
+ };
+ 
+ // A part of the picture in pixels, without the column x1 and the row y1.
+@@ -130,13 +130,20 @@ static inline ClipRect gt_take_clip(const GtFrame *f, uint32_t *flags, blood_f32
+     return clip;
+ }
+ 
++// One of the numbers that lie side by side in `from`.
++static inline float gt_lane(const void *from, uint32_t i) { return gt_from_half((const uint8_t *)from + i * 2u); }
++
++// How far around a rectangle the shaders draw, for its shadow or its soft edge.
++static inline float gt_reach(const QuadInst *q) {
++    float blur = gt_lane(&q->shadow, 0), down = gt_lane(&q->shadow, 1);
++    return q->kind == 0 && blur > 0.01f ? blur * 2.4f + fabsf(down) + 2.0f : 1.5f;
++}
++
+ static inline void gt_add_quads(const GtFrame *f, const QuadInst *quads, uint32_t count) {
+     for (uint32_t i = 0; i < count; i++) {
+         QuadInst q = quads[i];
+         ClipRect clip = gt_take_clip(f, &q.flags, q.clip);
+-        // As much as the shaders draw around it, for its shadow or its soft edge.
+-        float blur = gt_from_half(&q.shadow), down = gt_from_half((const uint8_t *)&q.shadow + 2);
+-        float more = q.kind == 0 && blur > 0.01f ? blur * 2.4f + fabsf(down) + 2.0f : 1.5f;
++        float more = gt_reach(&q);
+         gt_add(
+             f, gt_number(&q, sizeof(q), 1), q.rect[0] - more, q.rect[1] - more,
+             q.rect[0] + q.rect[2] + more, q.rect[1] + q.rect[3] + more, &clip
+diff --git a/ui/linux/gt_page_ways.h b/ui/linux/gt_page_ways.h
+new file mode 100644
+index 0000000..fe8957d
+--- /dev/null
++++ b/ui/linux/gt_page_ways.h
+@@ -0,0 +1,101 @@
++// GT Page: how a processor draws the things in a picture, where there is no graphics card. The shaders work out for each pixel
++// what round corners, lines and shadows make of it, which takes a processor far longer than the pixel itself. So it does
++// that only near the edges of a thing, and what lies in between is drawn as if there were none. Only what is in the part that
++// is drawn again counts, because every thing costs some time, even where nothing of it is seen.
++#ifndef GT_PAGE_WAYS_H
++#define GT_PAGE_WAYS_H
++
++#include "../gt_page_changes.h"
++
++enum { GT_MANY_PIXELS = 4096 }; // For fewer, one shader for all of them is faster.
++
++// What is drawn right now. Only a processor draws in parts.
++typedef struct {
++    const ClipRect *clips;
++    uint32_t clip_count;
++    GtPart part;
++    float x, y; // Pixels to a point.
++    bool in_parts, is_all; // `is_all` says that the part is the whole picture.
++} GtNow;
++
++typedef enum { GT_PLAIN, GT_WHOLE, GT_IN_PARTS } GtWay;
++
++// Where a thing has one color or those of its picture, in pixels.
++typedef struct { float left, top, right, bottom; } GtInside;
++static const GtInside GT_EVERYWHERE = { -INFINITY, -INFINITY, INFINITY, INFINITY };
++
++// Takes away what isn't a whole pixel in this rectangle, lies under the line around it, or is in a row with a corner.
++static inline void gt_stay_inside(const GtNow *n, GtInside *in, blood_f32x4 rect, float line, float above, float below) {
++    in->left = fmaxf(in->left, ceilf((rect[0] + line) * n->x));
++    in->top = fmaxf(in->top, ceilf((rect[1] + fmaxf(line, above)) * n->y));
++    in->right = fminf(in->right, floorf((rect[0] + rect[2] - line) * n->x));
++    in->bottom = fminf(in->bottom, floorf((rect[1] + rect[3] - fmaxf(line, below)) * n->y));
++}
++
++// `is_bare` says that a thing is the same everywhere, and `in` where it is. `between` gets what is drawn in the plain way when
++// it is drawn in parts.
++static inline GtWay gt_way(const GtNow *n, blood_f32x4 rect, uint32_t flags, bool is_bare, GtInside in, GtPart *between) {
++    static const blood_f32x4 straight = { 0 };
++    const ClipRect *clip = NULL;
++    if (flags & UI_FLAG_CLIP_INDEX) {
++        if (flags >> 16 >= n->clip_count) return GT_WHOLE;
++        clip = &n->clips[flags >> 16];
++        if (!(clip->rect[2] < 1e9f && clip->rect[3] < 1e9f)) return GT_WHOLE;
++    }
++    bool is_round = clip && memcmp(&clip->radii, &straight, sizeof(straight));
++    if (is_bare && !is_round) return GT_PLAIN;
++    if (!n->in_parts) return GT_WHOLE;
++    if (is_round) gt_stay_inside(n, &in, clip->rect, 0, fmaxf(clip->radii[0], clip->radii[1]), fmaxf(clip->radii[2], clip->radii[3]));
++    GtInside own = { rect[0] * n->x, rect[1] * n->y, (rect[0] + rect[2]) * n->x, (rect[1] + rect[3]) * n->y };
++    if (is_bare && own.left >= in.left && own.top >= in.top && own.right <= in.right && own.bottom <= in.bottom) return GT_PLAIN;
++    float width = fminf(in.right, own.right) - fmaxf(in.left, own.left), height = fminf(in.bottom, own.bottom) - fmaxf(in.top, own.top);
++    if (!(width > 0 && height > 0 && width * height >= GT_MANY_PIXELS)) return GT_WHOLE;
++    // It can lie above or left of the picture, and a part has no numbers for that.
++    float left = fmaxf(in.left, (float)n->part.x0), top = fmaxf(in.top, (float)n->part.y0);
++    float right = fminf(in.right, (float)n->part.x1), bottom = fminf(in.bottom, (float)n->part.y1);
++    if (!(left < right && top < bottom)) return GT_WHOLE;
++    *between = (GtPart){ (uint32_t)left, (uint32_t)top, (uint32_t)right, (uint32_t)bottom };
++    return GT_IN_PARTS;
++}
++static inline GtWay gt_way_of_image(const GtNow *n, const ImageInst *m, GtPart *between) {
++    return gt_way(n, m->rect, m->flags, true, GT_EVERYWHERE, between);
++}
++static inline GtWay gt_way_of_quad(const GtNow *n, const QuadInst *q, GtPart *between) {
++    static const blood_f16x4 none = { 0 };
++    if (q->kind) return GT_WHOLE;
++    bool is_bare = !memcmp(&q->radii, &none, sizeof(none)) && !memcmp(&q->border, &none, sizeof(none)) && !memcmp(&q->shadow, &none, sizeof(none));
++    GtInside in = GT_EVERYWHERE;
++    if (!is_bare) {
++        float above = fmaxf(gt_lane(&q->radii, 0), gt_lane(&q->radii, 1)), below = fmaxf(gt_lane(&q->radii, 2), gt_lane(&q->radii, 3));
++        gt_stay_inside(n, &in, q->rect, gt_lane(&q->border, 0), above, below);
++    }
++    return gt_way(n, q->rect, q->flags, is_bare, in, between);
++}
++
++// What is left of a part around the one in between.
++static inline void gt_around(GtPart all, GtPart between, GtPart around[4]) {
++    around[0] = (GtPart){ all.x0, all.y0, all.x1, between.y0 };
++    around[1] = (GtPart){ all.x0, between.y0, between.x0, between.y1 };
++    around[2] = (GtPart){ between.x1, between.y0, all.x1, between.y1 };
++    around[3] = (GtPart){ all.x0, between.y1, all.x1, all.y1 };
++}
++
++// Whether something between these places in points can be in the part that is drawn right now.
++static inline bool gt_is_near(const GtNow *n, float x0, float y0, float x1, float y1) {
++    return n->is_all || (x1 * n->x + 2 > (float)n->part.x0 && x0 * n->x - 2 < (float)n->part.x1 &&
++                         y1 * n->y + 2 > (float)n->part.y0 && y0 * n->y - 2 < (float)n->part.y1);
++}
++static inline bool gt_is_near_image(const GtNow *n, const ImageInst *m) {
++    return gt_is_near(n, m->rect[0], m->rect[1], m->rect[0] + m->rect[2], m->rect[1] + m->rect[3]);
++}
++static inline bool gt_is_near_quad(const GtNow *n, const QuadInst *q) {
++    float more = gt_reach(q);
++    return gt_is_near(n, q->rect[0] - more, q->rect[1] - more, q->rect[0] + q->rect[2] + more, q->rect[1] + q->rect[3] + more);
++}
++// A letter's place is in pixels, of which `scale` are a point.
++static inline bool gt_is_near_letter(const GtNow *n, const GlyphInst *l, float scale) {
++    float x = l->pos[0], y = l->pos[1], width = gt_lane(&l->size, 0) + 2, height = gt_lane(&l->size, 1) + 2;
++    return gt_is_near(n, x / scale, y / scale, (x + width) / scale, (y + height) / scale);
++}
++
++#endif
+diff --git a/ui/linux/shaders.wgsl.inc b/ui/linux/shaders.wgsl.inc
+index 1cfc024..28198d7 100644
+--- a/ui/linux/shaders.wgsl.inc
++++ b/ui/linux/shaders.wgsl.inc
+@@ -855,6 +855,50 @@ fn image_fs(in: ImageVOut) -> @location(0) vec4<f32> {
+     return out_col;
+ }
+ 
++// GT Page: most pictures have straight edges too, and are clipped to some. Here the processor only reads their colors for each
++// pixel, and nothing about the picture itself, which takes several times as long. That counts for a film.
++struct PlainImageVOut {
++    @builtin(position) pos: vec4<f32>,
++    @location(0) uv: vec2<f32>,
++    @location(1) @interpolate(flat) tint: vec4<f32>,
++}
++
++@vertex
++fn plain_image_vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> PlainImageVOut {
++    let m = images[iid];
++    var clip = m.clip;
++    if ((m.flags & 32u) != 0u) { clip = clips[m.flags >> 16u].rect; }
++    var lo = m.rect.xy;
++    var hi = m.rect.xy + m.rect.zw;
++    if (any(clip != vec4<f32>(0.0))) {
++        lo = max(lo, clip.xy);
++        hi = max(lo, min(hi, clip.xy + clip.zw));
++    }
++    let pt = mix(lo, hi, unit_quad(vid));
++    var out: PlainImageVOut;
++    out.pos = to_ndc(pt);
++    out.uv = mix(m.uv.xy, m.uv.zw, (pt - m.rect.xy) / max(m.rect.zw, vec2<f32>(1e-6)));
++    out.tint = css(f16x4(m.tint));
++    return out;
++}
++
++@fragment
++fn plain_image_fs(in: PlainImageVOut) -> @location(0) vec4<f32> {
++    let c = textureSampleLevel(image_tex, image_samp, in.uv, 0.0);
++    return vec4<f32>(c.rgb * c.a, c.a) * in.tint;
++}
++
++// GT Page: the picture that stays, as it is, over all of the window. One triangle reaches over its four corners.
++@vertex
++fn kept_vs(@builtin(vertex_index) vid: u32) -> @builtin(position) vec4<f32> {
++    return vec4<f32>(f32(vid & 1u) * 4.0 - 1.0, f32(vid >> 1u) * 4.0 - 1.0, 0.0, 1.0);
++}
++
++@fragment
++fn kept_fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
++    return textureLoad(image_tex, vec2<i32>(pos.xy), 0);
++}
++
+ // Premultiplied linear corner colors. Fixed-function rasterization owns shared
+ // edges; a diagonal never double blends when a gradient spans two triangles.
+ @group(0) @binding(8) var<storage, read> triangles: array<TriInst>;
+diff --git a/ui/linux/shell_linux.c b/ui/linux/shell_linux.c
+index 7576b85..5bb3e37 100644
+--- a/ui/linux/shell_linux.c
++++ b/ui/linux/shell_linux.c
+@@ -1989,6 +1989,11 @@ static uint64_t present_scene(
+         eff_strokes, eff_sn, eff_images, eff_in, eff_clips, eff_cn, (float)sidebar_w_milli / 256.0f
+     );
+     linux_oob_filter_free(&oob_owned);
++    // GT Page: without a graphics card the driver lets X11 read the picture from its own memory, and the next one is drawn right
++    // there. X11 answers once it has read this one. Without that it also shows pictures that have only just begun.
++    if (us > 0 && s->kind == UI_SURFACE_XCB && ui_gpu_is_processor(s->gpu)) {
++        free(xcb_get_input_focus_reply(s->xcb, xcb_get_input_focus(s->xcb), NULL));
++    }
+     // No frame, no commit: the compositor will never answer this request.
+     if (us == 0 && s->kind == UI_SURFACE_WAYLAND) wayland_drop_frame(s);
+     if (us > 0) s->wl_scale_pending = false;
+diff --git a/ui/linux/ui_linux.h b/ui/linux/ui_linux.h
+index 0c139d3..02cdead 100644
+--- a/ui/linux/ui_linux.h
++++ b/ui/linux/ui_linux.h
+@@ -270,6 +270,8 @@ uint64_t ui_gpu_render_scene(
+     const ClipRect *clips, uint32_t clip_count,
+     float sidebar_w_pt
+ );
++// GT Page: whether the processor draws the window, because there is no graphics card.
++bool     ui_gpu_is_processor(const UiGpu *g);
+ // Marks the first 'count' TextRuns passed to the next ui_gpu_render_scene call as lowered
+ // IconRuns: caller runs still shape first for MAX_GLYPHS priority, while the icon glyphs draw
+ // before caller glyphs within each layer and draw band. Consumed even on early return.
+diff --git a/ui/linux/wgpu_linux.c b/ui/linux/wgpu_linux.c
+index 09e26d2..bc33f79 100644
+--- a/ui/linux/wgpu_linux.c
++++ b/ui/linux/wgpu_linux.c
+@@ -42,6 +42,7 @@ UI_LINUX_DEP_LIB("wgpu_native");
+ #include "shaders_wgsl.h"
+ #include "../ui_clips.h"
+ #include "../gt_page_changes.h"
++#include "gt_page_ways.h"
+ 
+ // GT Page: targets and pictures hold sRGB numbers, which the graphics processor mixes as they are.
+ #define WGPUTextureFormat_BGRA8UnormSrgb WGPUTextureFormat_BGRA8Unorm
+@@ -111,6 +112,7 @@ struct UiGpu {
+     WGPURenderPipeline  glyph_pso;
+     WGPURenderPipeline  stroke_pso;
+     WGPURenderPipeline  image_pso;
++    WGPURenderPipeline  plain_image_pso, kept_pso; // GT Page
+     WGPUBuffer          uni_buf;
+     WGPUBuffer          quad_buf;
+     WGPUBuffer          glyph_buf;
+@@ -151,6 +153,8 @@ struct UiGpu {
+     WGPUCompositeAlphaMode panel_alpha_mode;
+     bool                surface_ok;
+     bool                surface_configured;
++    bool                can_copy; // GT Page: whether the driver copies into the picture of a window
++    GtNow               now;
+     bool                headless;
+     bool                theme_light;
+     uint32_t            width_pt, height_pt;
+@@ -338,7 +342,7 @@ static WGPUTextureFormat srgb_of(WGPUTextureFormat f) {
+ static void choose_surface_format(UiGpu *g, UiSurfaceKind kind) {
+     WGPUSurfaceCapabilities caps = WGPU_SURFACE_CAPABILITIES_INIT;
+     if (wgpuSurfaceGetCapabilities(g->surface, g->adapter, &caps) != WGPUStatus_Success) return;
+-    if (!(caps.usages & WGPUTextureUsage_CopyDst)) g->by_processor = false; // GT Page
++    g->can_copy = (caps.usages & WGPUTextureUsage_CopyDst) != 0; // GT Page
+     WGPUTextureFormat pick = WGPUTextureFormat_Undefined;
+     for (size_t i = 0; i < caps.formatCount && pick == WGPUTextureFormat_Undefined; i++) {
+         if (caps.formats[i] == WGPUTextureFormat_BGRA8UnormSrgb || caps.formats[i] == WGPUTextureFormat_RGBA8UnormSrgb) pick = caps.formats[i];
+@@ -490,7 +494,7 @@ static bool configure_targets(UiGpu *g) {
+     cfg.device = g->device;
+     cfg.format = g->surface_fmt;
+     cfg.usage = WGPUTextureUsage_RenderAttachment;
+-    if (g->by_processor) cfg.usage |= WGPUTextureUsage_CopyDst; // GT Page
++    if (g->by_processor && g->can_copy) cfg.usage |= WGPUTextureUsage_CopyDst; // GT Page
+     cfg.width = pw;
+     cfg.height = ph;
+     cfg.viewFormatCount = g->view_fmt != g->surface_fmt ? 1 : 0;
+@@ -560,7 +564,13 @@ static bool make_pipelines(UiGpu *g) {
+     g->stroke_pso = make_pso(g, g->frame_pl, "stroke_vs", "stroke_fs");
+     g->image_pso = make_pso(g, g->image_pl, "image_vs", "image_fs");
+     g->plain_pso = make_pso(g, g->frame_pl, "plain_vs", "plain_fs"); // GT Page
+-    return g->tri_pso && g->quad_pso && g->vibrancy_pso && g->glyph_pso && g->stroke_pso && g->image_pso && g->plain_pso;
++    bool is_made = g->tri_pso && g->quad_pso && g->vibrancy_pso && g->glyph_pso && g->stroke_pso && g->image_pso && g->plain_pso;
++    if (!is_made || !g->by_processor) return is_made;
++    g->plain_image_pso = make_pso(g, g->image_pl, "plain_image_vs", "plain_image_fs");
++    if (g->headless || g->can_copy) return g->plain_image_pso != NULL;
++    WGPUBlendComponent as_it_is = { .operation = WGPUBlendOperation_Add, .srcFactor = WGPUBlendFactor_One, .dstFactor = WGPUBlendFactor_Zero };
++    g->kept_pso = make_pso_with_blend(g, g->image_pl, "kept_vs", "kept_fs", (WGPUBlendState){ .color = as_it_is, .alpha = as_it_is });
++    return g->plain_image_pso && g->kept_pso;
+ }
+ 
+ static WGPUBindGroup make_frame_group(UiGpu *g) {
+@@ -1103,21 +1113,44 @@ void ui_gpu_release_image(UiGpu *g, uint32_t image) {
+     if (g && slot != UINT32_MAX) drop_image(&g->images[slot]);
+ }
+ 
++// GT Page: see gt_page_ways.h. Without `plain`, nothing is seen in between.
++static void draw_part(WGPURenderPassEncoder rp, GtPart p, uint32_t i) {
++    if (p.x1 <= p.x0 || p.y1 <= p.y0) return;
++    wgpuRenderPassEncoderSetScissorRect(rp, p.x0, p.y0, p.x1 - p.x0, p.y1 - p.y0);
++    wgpuRenderPassEncoderDraw(rp, 6, 1, 0, i);
++}
++static void draw_in_parts(const UiGpu *g, WGPURenderPassEncoder rp, uint32_t i, GtPart between, WGPURenderPipeline plain, WGPURenderPipeline whole) {
++    GtPart all = g->now.part, around[4];
++    gt_around(all, between, around);
++    if (plain) { wgpuRenderPassEncoderSetPipeline(rp, plain); draw_part(rp, between, i); }
++    wgpuRenderPassEncoderSetPipeline(rp, whole);
++    for (int k = 0; k < 4; k++) draw_part(rp, around[k], i);
++    wgpuRenderPassEncoderSetScissorRect(rp, all.x0, all.y0, all.x1 - all.x0, all.y1 - all.y0);
++}
++
+ // Draws 'count' image instances from 'first', one draw per run of instances naming the same image;
+ // an instance whose image is not uploaded draws nothing.
+ static void draw_images(UiGpu *g, WGPURenderPassEncoder rp, uint32_t first, uint32_t count) {
+     if (count == 0) return;
+-    wgpuRenderPassEncoderSetPipeline(rp, g->image_pso);
+     wgpuRenderPassEncoderSetBindGroup(rp, 0, g->frame_bg, 0, NULL);
+     uint32_t i = first, end = first + count;
+     while (i < end) {
+         uint32_t img = g->imgs[i].image;
++        // GT Page
++        if (!gt_is_near_image(&g->now, &g->imgs[i])) { i++; continue; }
++        GtPart between, other;
++        GtWay way = gt_way_of_image(&g->now, &g->imgs[i], &between);
+         uint32_t j = i + 1;
+-        while (j < end && g->imgs[j].image == img) j++;
++        while (way != GT_IN_PARTS && j < end && g->imgs[j].image == img && gt_is_near_image(&g->now, &g->imgs[j]) &&
++               gt_way_of_image(&g->now, &g->imgs[j], &other) == way) j++;
+         uint32_t slot = image_index(img);
+         if (slot != UINT32_MAX && g->images[slot].group) {
+             wgpuRenderPassEncoderSetBindGroup(rp, 1, g->images[slot].group, 0, NULL);
+-            wgpuRenderPassEncoderDraw(rp, 6, j - i, 0, i);
++            if (way == GT_IN_PARTS) draw_in_parts(g, rp, i, between, g->plain_image_pso, g->image_pso);
++            else {
++                wgpuRenderPassEncoderSetPipeline(rp, way == GT_PLAIN && g->by_processor ? g->plain_image_pso : g->image_pso);
++                wgpuRenderPassEncoderDraw(rp, 6, j - i, 0, i);
++            }
+         }
+         i = j;
+     }
+@@ -1129,28 +1162,78 @@ static void draw(WGPURenderPassEncoder rp, WGPURenderPipeline pso, uint32_t firs
+     wgpuRenderPassEncoderDraw(rp, 6, count, 0, first);
+ }
+ 
+-// GT Page: whether it is only a rectangle of one color with straight edges, and so is what it is clipped to.
+-static bool is_plain(const UiGpu *g, const QuadInst *q) {
+-    static const blood_f16x4 none = { 0 };
+-    if (q->kind || memcmp(&q->radii, &none, sizeof(none)) || memcmp(&q->border, &none, sizeof(none)) || memcmp(&q->shadow, &none, sizeof(none))) return false;
+-    if (!(q->flags & UI_FLAG_CLIP_INDEX)) return true;
+-    static const blood_f32x4 straight = { 0 };
+-    const ClipRect *clip = &g->clips[q->flags >> 16u];
+-    return !memcmp(&clip->radii, &straight, sizeof(straight)) && clip->rect[2] < 1e9f && clip->rect[3] < 1e9f;
++// GT Page: the letters in the part that is drawn right now. A page has more than a thousand, and all of them would cost the
++// processor some milliseconds for each part, even where none of them is seen.
++static void draw_letters(const UiGpu *g, WGPURenderPassEncoder rp, uint32_t first, uint32_t count) {
++    enum { FEW = 16 }; // Letters in between that are faster than another call.
++    if (g->now.is_all) { draw(rp, g->glyph_pso, first, count); return; }
++    uint32_t from = first, to = first; // Those that are drawn next.
++    for (uint32_t i = first; i < first + count; i++) {
++        if (!gt_is_near_letter(&g->now, &g->glyphs[i], g->scale)) continue;
++        if (i - to > FEW) { draw(rp, g->glyph_pso, from, to - from); from = i; }
++        to = i + 1u;
++    }
++    draw(rp, g->glyph_pso, from, to - from);
+ }
+-static WGPURenderPipeline pipeline_of(const UiGpu *g, const QuadInst *q) {
+-    return q->kind == 1u ? g->vibrancy_pso : is_plain(g, q) ? g->plain_pso : g->quad_pso;
++
++static WGPURenderPipeline pipeline_of(const UiGpu *g, const QuadInst *q, GtWay way) { // GT Page
++    return q->kind == 1u ? g->vibrancy_pso : way == GT_PLAIN ? g->plain_pso : g->quad_pso;
+ }
+ 
++// GT Page: the window shows the picture that stays. Not every driver copies into the picture of a window: the one that comes
++// with the app doesn't, so it is painted there.
++static void show_kept(UiGpu *g, WGPUCommandEncoder enc, WGPUTexture window_tex, WGPUTextureView window) {
++    if (g->can_copy) {
++        WGPUTexelCopyTextureInfo from = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT, to = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
++        from.texture = g->target_tex;
++        to.texture = window_tex;
++        uint32_t width = wgpuTextureGetWidth(window_tex), height = wgpuTextureGetHeight(window_tex);
++        WGPUExtent3D all = { width < g->px_w ? width : g->px_w, height < g->px_h ? height : g->px_h, 1 };
++        wgpuCommandEncoderCopyTextureToTexture(enc, &from, &to, &all);
++        return;
++    }
++    WGPUBindGroupEntry kept[2] = { { .binding = 0, .textureView = g->target_view }, { .binding = 1, .sampler = g->nearest } };
++    WGPUBindGroupDescriptor about = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
++    about.layout = g->image_bgl; about.entryCount = 2; about.entries = kept;
++    WGPUBindGroup group = wgpuDeviceCreateBindGroup(g->device, &about);
++    WGPURenderPassColorAttachment onto = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
++    onto.view = window; onto.loadOp = WGPULoadOp_Clear; onto.storeOp = WGPUStoreOp_Store;
++    WGPURenderPassDescriptor desc = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
++    desc.colorAttachmentCount = 1; desc.colorAttachments = &onto;
++    WGPURenderPassEncoder rp = group ? wgpuCommandEncoderBeginRenderPass(enc, &desc) : NULL;
++    if (rp) {
++        wgpuRenderPassEncoderSetPipeline(rp, g->kept_pso);
++        wgpuRenderPassEncoderSetBindGroup(rp, 0, g->frame_bg, 0, NULL);
++        wgpuRenderPassEncoderSetBindGroup(rp, 1, group, 0, NULL);
++        wgpuRenderPassEncoderDraw(rp, 3, 1, 0, 0);
++        wgpuRenderPassEncoderEnd(rp);
++        wgpuRenderPassEncoderRelease(rp);
++    }
++    if (group) wgpuBindGroupRelease(group);
++}
++bool ui_gpu_is_processor(const UiGpu *g) { return g && g->by_processor; }
++
+ // Coalesces contiguous runs of regular quads vs QUAD_VIBRANCY (kind == 1) hole punches while
+ // preserving exact painter's order.
+ static void draw_quads(UiGpu *g, WGPURenderPassEncoder rp, uint32_t first, uint32_t count) {
+     if (count == 0) return;
+     uint32_t i = first, end = first + count;
+     while (i < end) {
+-        WGPURenderPipeline pipeline = pipeline_of(g, &g->quads[i]); // GT Page
++        // GT Page
++        if (!gt_is_near_quad(&g->now, &g->quads[i])) { i++; continue; }
++        GtPart between;
++        GtWay way = gt_way_of_quad(&g->now, &g->quads[i], &between);
++        if (way == GT_IN_PARTS) {
++            draw_in_parts(g, rp, i, between, gt_lane(&g->quads[i].fill, 3) > 0.0f ? g->plain_pso : NULL, g->quad_pso);
++            i++;
++            continue;
++        }
++        WGPURenderPipeline pipeline = pipeline_of(g, &g->quads[i], way);
+         uint32_t j = i + 1;
+-        while (j < end && pipeline_of(g, &g->quads[j]) == pipeline) j++;
++        for (; j < end && gt_is_near_quad(&g->now, &g->quads[j]); j++) {
++            way = gt_way_of_quad(&g->now, &g->quads[j], &between);
++            if (way == GT_IN_PARTS || pipeline_of(g, &g->quads[j], way) != pipeline) break;
++        }
+         wgpuRenderPassEncoderSetPipeline(rp, pipeline);
+         wgpuRenderPassEncoderDraw(rp, 6, j - i, 0, i);
+         i = j;
+@@ -1249,8 +1332,8 @@ static void draw_layer(
+         }
+         draw_images(g, rp, i_start, i_count);
+         draw(rp, g->stroke_pso, s_start, s_count);
+-        draw(rp, g->glyph_pso, ig_start, ig_count);
+-        draw(rp, g->glyph_pso, g_start, g_count);
++        draw_letters(g, rp, ig_start, ig_count); // GT Page
++        draw_letters(g, rp, g_start, g_count);
+         return;
+     }
+     uint32_t qi = q_start, qe = q_start + q_count;
+@@ -1282,10 +1365,10 @@ static void draw_layer(
+             si = s_end;
+         }
+         if (ig_first && ui_band_mask_has(ig_mask, b)) {
+-            draw(rp, g->glyph_pso, ig_first[b], ig_count_by_band[b]);
++            draw_letters(g, rp, ig_first[b], ig_count_by_band[b]); // GT Page
+         }
+         if (ui_band_mask_has(g_mask, b)) {
+-            draw(rp, g->glyph_pso, g_first[b], g_count_by_band[b]);
++            draw_letters(g, rp, g_first[b], g_count_by_band[b]); // GT Page
+         }
+     }
+ }
+@@ -1665,6 +1748,10 @@ uint64_t ui_gpu_render_scene(
+     wgpuRenderPassEncoderSetBindGroup(rp, 0, g->frame_bg, 0, NULL);
+     // GT Page: the whole picture at once, or each part that has changed.
+     for (uint32_t i = 0u; i < (is_whole ? 1u : part_count); i++) {
++        g->now = (GtNow){
++            .clips = g->clips, .clip_count = cn, .part = is_whole ? (GtPart){ 0u, 0u, g->px_w, g->px_h } : parts[i],
++            .x = g->changes.scale_x, .y = g->changes.scale_y, .in_parts = is_known, .is_all = is_whole,
++        };
+         if (!is_whole) {
+             wgpuRenderPassEncoderSetScissorRect(rp, parts[i].x0, parts[i].y0, parts[i].x1 - parts[i].x0, parts[i].y1 - parts[i].y0);
+             draw_quads(g, rp, qn, 1u);
+@@ -1691,17 +1778,7 @@ uint64_t ui_gpu_render_scene(
+         g->post_ctx = NULL;
+         fn(ctx, g->device, enc, g->target_tex, g->px_w, g->px_h);
+     }
+-    // GT Page: the window shows the picture that stays.
+-    if (frame_tex && g->by_processor && !is_device_lost(g)) {
+-        WGPUTexelCopyTextureInfo from = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT, to = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+-        from.texture = g->target_tex;
+-        to.texture = frame_tex;
+-        WGPUExtent3D all = {
+-            wgpuTextureGetWidth(frame_tex) < g->px_w ? wgpuTextureGetWidth(frame_tex) : g->px_w,
+-            wgpuTextureGetHeight(frame_tex) < g->px_h ? wgpuTextureGetHeight(frame_tex) : g->px_h, 1,
+-        };
+-        wgpuCommandEncoderCopyTextureToTexture(enc, &from, &to, &all);
+-    }
++    if (frame_tex && g->by_processor && !is_device_lost(g)) show_kept(g, enc, frame_tex, view); // GT Page
+     WGPUCommandBuffer cb = is_device_lost(g) ? NULL : wgpuCommandEncoderFinish(enc, NULL);
+     wgpuCommandEncoderRelease(enc);
+     pop_scopes(g, &failed);
+@@ -2165,8 +2242,10 @@ void ui_gpu_destroy(UiGpu *g) {
+     if (g->atlas_tex) wgpuTextureRelease(g->atlas_tex);
+     WGPUBuffer bufs[6] = { g->uni_buf, g->quad_buf, g->glyph_buf, g->clip_buf, g->stroke_buf, g->image_buf };
+     for (int i = 0; i < 6; i++) if (bufs[i]) wgpuBufferRelease(bufs[i]);
+-    WGPURenderPipeline psos[6] = { g->quad_pso, g->vibrancy_pso, g->glyph_pso, g->stroke_pso, g->image_pso, g->plain_pso }; // GT Page
+-    for (int i = 0; i < 6; i++) if (psos[i]) wgpuRenderPipelineRelease(psos[i]);
++    WGPURenderPipeline psos[8] = { // GT Page
++        g->quad_pso, g->vibrancy_pso, g->glyph_pso, g->stroke_pso, g->image_pso, g->plain_pso, g->plain_image_pso, g->kept_pso,
++    };
++    for (int i = 0; i < 8; i++) if (psos[i]) wgpuRenderPipelineRelease(psos[i]);
+     if (g->image_pl) wgpuPipelineLayoutRelease(g->image_pl);
+     if (g->frame_pl) wgpuPipelineLayoutRelease(g->frame_pl);
+     if (g->image_bgl) wgpuBindGroupLayoutRelease(g->image_bgl);

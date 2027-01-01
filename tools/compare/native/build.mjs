@@ -40,9 +40,10 @@ export const places = {
   resources: join(folder, 'resources'),
 };
 
-/** Fills a folder with the files that the program reads. */
+/** Fills a folder with the files that the program reads. Call it before a build, which needs a compiler of its own on Linux. */
 export async function writeResources(folder) {
   mkdirSync(folder, { recursive: true });
+  if (HERE === 'linux') prepareLinux(folder);
   await writePictures(folder);
   await writeFonts(join(folder, 'fonts'));
   for (const [name, paths] of Object.entries(STYLES))
@@ -55,7 +56,6 @@ export async function buildProgram() {
   const { program, resources } = places;
   rmSync(resources, { recursive: true, force: true });
   await writeResources(resources);
-  if (HERE === 'linux') prepareLinux(resources);
   run(
     'scripts/alone.mjs',
     'all',
