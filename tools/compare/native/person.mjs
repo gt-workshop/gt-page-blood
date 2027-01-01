@@ -73,13 +73,12 @@ const formatsOf = (content) =>
     ).map(([type, text]) => [SHORT[type] ?? type, text])
   );
 
-/** What people do that the window doesn't take notice of yet. */
-const NOT_YET = {
-  compose: 'The document doesn’t hear of input methods yet',
-};
 export class NotPlayed extends Error {}
 
-/** `open` opens the window again, with what is stored by then. `keep` gets what a capture shows. `world` is around it. */
+/**
+ * `open` opens the window again, with what is stored by then, and at an address if it gets one. `keep` gets what a capture
+ * shows. `world` is around it.
+ */
 export function person({ open, keep, world }) {
   let window = open();
   let mouse = { x: -1, y: -1 };
@@ -320,6 +319,15 @@ export function person({ open, keep, world }) {
       }
       await after(options);
     },
+    async compose(...texts) {
+      const last = texts.pop();
+      for (const text of texts) {
+        await window.ask({ compose: [text, false] });
+        await pass(KEY);
+      }
+      await window.ask({ compose: [last, true] });
+      await after();
+    },
     async walk(times, { back = false, ...options } = {}) {
       for (let i = 0; i < times; i++) {
         await strike(back ? 'Shift+Tab' : 'Tab');
@@ -375,6 +383,12 @@ export function person({ open, keep, world }) {
         const { node } = await find(...wanted);
         await window.ask({ focus: node });
       },
+      /** Everything in a field makes way for a text, without a key for each letter. */
+      async fill(text) {
+        await this.focus();
+        await strike('Mod+a');
+        await window.ask({ compose: [text, true] });
+      },
       async boundingBox() {
         const [x, y, width, height] = (await find(...wanted)).at;
         return { x, y, width, height };
@@ -389,6 +403,12 @@ export function person({ open, keep, world }) {
       await window.close();
       world.computer.start();
       window = open();
+      await after(options);
+    },
+    /** The app only has one other address, which is its safe mode. */
+    async go(address, options) {
+      await window.close();
+      window = open(address);
       await after(options);
     },
     bring: (...files) => world.bring(files),
@@ -414,10 +434,6 @@ export function person({ open, keep, world }) {
     close: () => window.close(),
   };
   steps.reload = steps.restart;
-  for (const [name, why] of Object.entries(NOT_YET))
-    steps[name] = () => {
-      throw new NotPlayed(why);
-    };
   return new Proxy(steps, {
     get: (target, name) =>
       name in target || typeof name === 'symbol'

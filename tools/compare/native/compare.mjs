@@ -167,13 +167,13 @@ async function playNatively(scene, folder) {
   makeHome(folder, { ...scene, stored: { ...stored, raw } });
   const steps = person({
     world,
-    open() {
+    open(address = scene.address) {
       const window = new NativeWindow({
         ...built,
         home: folder,
         size: scene.size ?? [1280, 800],
         world: world.url,
-        isSafe: scene.address === SAFE,
+        isSafe: address === SAFE,
       });
       windows.push(window);
       return window;
