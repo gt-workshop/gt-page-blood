@@ -178,6 +178,12 @@ static NSWindow *window_of(uint64_t number) {
     return nil;
 }
 // Gives it the usual frame with its title, in the middle of the screen. The sizes are those of the whole window.
+static NSSize inside(double width, double height) {
+    NSWindowStyleMask style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable;
+    return [NSWindow contentRectForFrameRect:NSMakeRect(0, 0, width, height) styleMask:style].size;
+}
+double gt_app_width_inside(double width) { return inside(width, 200).width; }
+double gt_app_height_inside(double height) { return inside(200, height).height; }
 void gt_app_frame(uint64_t number, double width, double height, double least_width, double least_height) {
     NSWindow *window = window_of(number);
     if (!window) return;

@@ -157,6 +157,33 @@ describe('reading', () => {
       assert.equal(place, 'div: 6 to 6');
     }
   });
+  test('a caret has one place, in a text as well as around it', async () => {
+    const holders = {
+      'its end': ['b', 1],
+      'the end of its text': ['text', 3],
+      'an empty line': ['p:last-child', 0],
+    };
+    await page.setContent(
+      '<div contenteditable><p>One <b>Two</b></p><p><br></p></div>'
+    );
+    const places = [];
+    for (const [query, at] of Object.values(holders)) {
+      await page.evaluate(
+        ([query, at]) => {
+          const { firstChild } = document.querySelector('b');
+          const isText = query === 'text';
+          const holder = isText ? firstChild : document.querySelector(query);
+          getSelection().collapse(holder, at);
+        },
+        [query, at]
+      );
+      const { selection } = await page.evaluate(read, { noise });
+      places.push(selection[1]);
+    }
+    assert.match(places[0], /^caret at \d/);
+    assert.equal(places[1], places[0]);
+    assert.equal(places[2], 'caret in an empty line');
+  });
   for (const [name, [change, expected]] of Object.entries(CHANGES))
     test(name, async () => {
       assert.deepEqual(await compared(change(SAME)), expected);
