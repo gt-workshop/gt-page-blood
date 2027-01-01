@@ -24,7 +24,10 @@ export async function bundle(entry) {
     define: { 'process.env.SEED': '"1"' },
     plugins: [inPage],
     // One of the libraries is only installed beside those that use it.
-    nodePaths: [join(app, 'node_modules'), dirname(realpathSync(join(app, 'node_modules/prosemirror-state')))],
+    nodePaths: [
+      join(app, 'node_modules'),
+      dirname(realpathSync(join(app, 'node_modules/prosemirror-state'))),
+    ],
     bundle: true,
     format: 'iife',
     globalName: 'tests',

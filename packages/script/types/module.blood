@@ -1,0 +1,222 @@
+/// Imports and exports.
+namespace script.types
+
+/// Reads an import after its first word.
+priv fn import_statement(mut p: Parser) -> () {
+    if p.kind == .Name && kind_ahead(mut p) == .Equals { return import_equals(mut p) }
+    if p.word == .Type {
+        let then = ahead(mut p)
+        if then.kind == .Name && then.word != .From {
+            next(mut p)
+            if kind_ahead(mut p) == .Equals { return import_equals(mut p) }
+        } else if then.kind is .Star | .BraceL {
+            next(mut p)
+        }
+    }
+    if p.kind == .Text { next(mut p) } else {
+        if is_import_module(mut p) { next(mut p) }
+        import_names(mut p)
+        expect_word(mut p, .From)
+        let _ = atom(mut p)
+    }
+    import_attributes(mut p)
+    semicolon(mut p)
+}
+
+/// Whether `module` is a word of its own in `import module a from "b"`, and no name as in `import module from "b"`.
+priv fn is_import_module(mut p: Parser) -> bool {
+    if p.word != .Module { return false }
+    let here = place(p)
+    next(mut p)
+    let is_word = if eat_word(mut p, .From) { p.word == .From } else { p.kind != .Comma }
+    go_back(mut p, here)
+    is_word
+}
+
+priv fn import_name(mut p: Parser) -> () {
+    any_name(mut p)
+    set_role(mut p, .Import)
+}
+priv fn import_names(mut p: Parser) -> () {
+    if p.kind == .Name {
+        import_name(mut p)
+        if !eat(mut p, .Comma) { return }
+    }
+    if eat(mut p, .Star) {
+        expect_word(mut p, .As)
+        return import_name(mut p)
+    }
+    expect(mut p, .BraceL)
+    let is_first = true
+    while !eat(mut p, .BraceR) && !p.is_wrong {
+        if is_first {
+            is_first = false
+        } else {
+            if p.kind == .Colon { wrong(mut p) }
+            expect(mut p, .Comma)
+            if eat(mut p, .BraceR) { return }
+        }
+        let count = names_in_row(mut p)
+        set_role(mut p, .Import)
+        mark_type_names(mut p, count)
+    }
+}
+/// Reads the one to four names of `a`, `type a`, `a as b` or `type a as b`, and gives their number, which is enough
+/// to tell these apart.
+priv fn names_in_row(mut p: Parser) -> u64 {
+    let count: u64 = 1
+    any_name(mut p)
+    while count < 4 && !(p.kind is .Comma | .BraceR) {
+        any_name(mut p)
+        count += 1
+    }
+    count
+}
+/// After an even number of names, the first one was `type`.
+priv fn mark_type_names(mut p: Parser, count: u64) -> () {
+    if count % 2 == 1 { return }
+    let n = p.tokens.len()
+    for i in (n - count)..n { p.tokens[i].is_type = true }
+}
+
+/// `with { type: "json" }`, or `assert` in its place
+priv fn import_attributes(mut p: Parser) -> () {
+    if p.kind != .With && (p.word != .Assert || after_line(p)) { return }
+    next(mut p)
+    object(mut p, .Value)
+}
+
+/// `import a = b.c` and `import a = require("b")`, from the name on
+priv fn import_equals(mut p: Parser) -> () {
+    import_name(mut p)
+    expect(mut p, .Equals)
+    if p.word == .Require && kind_ahead(mut p) == .ParenL {
+        next(mut p)
+        next(mut p)
+        expect(mut p, .Text)
+        expect(mut p, .ParenR)
+    } else {
+        entity(mut p)
+    }
+    semicolon(mut p)
+}
+
+/// Reads an export after its first word.
+priv fn export_statement(mut p: Parser) -> () {
+    let export = last(p)
+    if typescript_export(mut p) { return }
+    if p.kind == .Star {
+        next(mut p)
+        if p.word == .As {
+            next(mut p)
+            set_kind(mut p, .As)
+            any_name(mut p)
+            if eat(mut p, .Comma) { export_names(mut p) }
+        }
+        export_from(mut p)
+    } else if exports_default_from(mut p) {
+        any_name(mut p)
+        if p.kind == .Comma && kind_ahead(mut p) == .Star {
+            next(mut p)
+            next(mut p)
+            expect_word(mut p, .As)
+            any_name(mut p)
+        } else if eat(mut p, .Comma) {
+            export_names(mut p)
+        }
+        export_from(mut p)
+    } else if eat(mut p, .Default) {
+        export_default(mut p)
+    } else if starts_declaration(p) || (p.kind is .Var | .Const | .Let | .Function | .Class | .At) || p.word == .Async {
+        export_declaration(mut p)
+    } else {
+        export_names(mut p)
+        export_from(mut p)
+    }
+    set_end(mut p, export)
+}
+
+/// Reads what only TypeScript can export. The `type` of `export type { .. }` is taken.
+priv fn typescript_export(mut p: Parser) -> bool {
+    if eat(mut p, .Import) {
+        if p.word == .Type && kind_ahead(mut p) != .Equals { next(mut p) }
+        import_equals(mut p)
+        return true
+    }
+    if eat(mut p, .Equals) {
+        expressions(mut p, .Anywhere)
+        semicolon(mut p)
+        return true
+    }
+    if eat_word(mut p, .As) {
+        expect_word(mut p, .Namespace)
+        any_name(mut p)
+        semicolon(mut p)
+        return true
+    }
+    if p.word == .Type && (kind_ahead(mut p) is .BraceL | .Star) { next(mut p) }
+    false
+}
+
+/// Whether this is `export a from "b"`, which somebody once proposed.
+priv fn exports_default_from(mut p: Parser) -> bool {
+    if starts_declaration(p) { return false }
+    if p.kind == .Name { return p.word != .Async }
+    if p.kind != .Default { return false }
+    let then = ahead(mut p)
+    if then.kind == .Comma { return true }
+    if then.word != .From { return false }
+    let from = after_space(p.source, p.at)
+    chars.at(p.source, after_space(p.source, from + 4)) is '"' | '\''
+}
+
+priv fn export_default(mut p: Parser) -> () {
+    if p.word == .Abstract && kind_ahead(mut p) == .Class {
+        p.kind = .Abstract
+        next(mut p)
+        return class(mut p, .Exported)
+    }
+    if p.word == .Interface {
+        let was_type = start_type(mut p, 2)
+        let _ = declaration(mut p, .Interface, true)
+        p.is_type = was_type
+        return
+    }
+    let start = p.start
+    if p.word == .Async && kind_ahead(mut p) == .Function { next(mut p) }
+    if eat(mut p, .Function) {
+        function(mut p, start, .Exported)
+    } else if p.kind is .Class | .At {
+        decorators(mut p)
+        class(mut p, .Exported)
+    } else {
+        expression(mut p, .Anywhere)
+        semicolon(mut p)
+    }
+}
+
+priv fn export_names(mut p: Parser) -> () {
+    expect(mut p, .BraceL)
+    let is_first = true
+    while !eat(mut p, .BraceR) && !p.is_wrong {
+        if is_first {
+            is_first = false
+        } else {
+            expect(mut p, .Comma)
+            if eat(mut p, .BraceR) { return }
+        }
+        let count = names_in_row(mut p)
+        // `a` is what the program uses, in `a`, `type a`, `a as b` and `type a as b`.
+        let n = p.tokens.len()
+        let used = n - (if count < 3 { 1 } else { 3 })
+        p.tokens[used].role = .Use
+        mark_type_names(mut p, count)
+    }
+}
+priv fn export_from(mut p: Parser) -> () {
+    if eat_word(mut p, .From) {
+        let _ = atom(mut p)
+        import_attributes(mut p)
+    }
+    semicolon(mut p)
+}

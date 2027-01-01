@@ -27,27 +27,29 @@ fn ask(asked: js.Ref<Asked>) -> js.Promise<Result<Vec<rules.Span>, rules.Trouble
   { onlyFast: true }
 );
 
-// Puts the original's engine in the place of the stand-in.
+// The interpreter keeps its limits, so a rule can neither hang nor break it. Two words stand for what could go wrong
+// all the same. The clock there only goes on while the worker computes, however busy the computer is.
 const own = join(folder, 'rules');
 const file = join(
   own,
   readdirSync(own).find((name) => name.endsWith('serve.worker.js'))
 );
-const engine = new URL('../../test/original.mjs', import.meta.url).href;
 writeFileSync(
   file,
-  `import { original } from ${JSON.stringify(engine)};
-globalThis.ruleEngine = (source, text) => {
-  if (source.startsWith('hang')) for (;;);
-  if (source.startsWith('break')) throw new TypeError('A bug');
-  const { matches, trouble } = original(source, text);
-  return matches ? { $: 'Ok', value: matches } : { $: 'Err', error: trouble };
+  `import { parentPort } from 'node:worker_threads';
+parentPort.on('message', ({ source }) => {
+  if (source === 'hang') for (;;);
+  if (source === 'break') throw new TypeError('A bug');
+});
+performance.now = () => {
+  const { user, system } = process.threadCpuUsage();
+  return (user + system) / 1000;
 };
 ${readFileSync(file, 'utf8')}`
 );
 
-// How long the page would wait, and how long it really does here. The engine of the original needs a moment to start, and
-// more when the computer has much else to do.
+// How long the page would wait, and how long it really does here. A worker needs a moment to start, and more when the
+// computer has much else to do.
 const later = globalThis.setTimeout;
 const waits = [];
 let short = {};
@@ -70,7 +72,7 @@ const open = async () => {
   };
 };
 const words = (word) =>
-  `function* detect(text: string) { for (const m of text.matchAll(/${word}/g)) yield { start: m.index!, end: m.index! + m[0].length } }`;
+  `function* detect(text) { for (const m of text.matchAll(/${word}/g)) yield { start: m.index, end: m.index + m[0].length } }`;
 
 test('one worker runs all rules, and starts with the first', async () => {
   const find = await open();

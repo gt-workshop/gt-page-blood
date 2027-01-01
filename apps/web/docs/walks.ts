@@ -8,6 +8,11 @@ const click = (selector: string): Step => [
   // A busy computer needs a while for it in some browsers.
   (page) => page.click(selector, { timeout: 20_000 }),
 ];
+/** Safari doesn't focus a button that someone clicks, and then keys scroll the page. */
+const focus = (selector: string): Step => [
+  `the focus on ${selector}`,
+  (page) => page.focus(selector),
+];
 const press = (...keys: string[]): Step => [
   `the keys ${keys.join(' ')}`,
   async (page) => {
@@ -61,6 +66,7 @@ export const walks: Walk[] = [
       click(SIDE),
       click('h1'),
       click(SIDE),
+      focus(SIDE),
       press('Escape'),
       press('ArrowDown'),
       press('ArrowDown'),
@@ -84,6 +90,7 @@ export const walks: Walk[] = [
     width: 1280,
     steps: [
       click(USES),
+      focus(USES),
       press('ArrowUp'),
       press('ArrowUp'),
       press('Home'),

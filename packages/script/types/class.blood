@@ -1,0 +1,179 @@
+/// Classes and what is in them.
+namespace script.types
+
+priv fn class_value(mut p: Parser) -> () { class(mut p, .InExpression) }
+
+/// Reads a class from its first word on.
+priv fn class(mut p: Parser, where_it_is: FunctionPlace) -> () {
+    let group = new_group(mut p)
+    next(mut p)
+    set_group(mut p, group)
+    let first = p.tokens.len()
+    if where_it_is == .InExpression { p.depth += 1 }
+
+    // `class implements T` has no name.
+    if p.word != .Implements || where_it_is == .Declared {
+        if p.kind == .Name { declare_name(mut p, true) }
+        type_parameters_if_any(mut p)
+    }
+    bases(mut p)
+    let brace = p.tokens.len()
+    class_body(mut p, group)
+    if p.is_wrong { return }
+    p.tokens[brace].group = group
+    set_group(mut p, group)
+    if where_it_is == .InExpression { end_scope(mut p, first, false) }
+}
+
+/// Reads what a class extends and implements.
+priv fn bases(mut p: Parser) -> () {
+    if eat(mut p, .Extends) {
+        let _ = value(mut p)
+        if p.kind is .Less | .ShiftLeft {
+            split_shift(mut p)
+            type_arguments(mut p)
+        }
+    }
+    if !eat_word(mut p, .Implements) { return }
+    set_kind(mut p, .Implements)
+    let was_type = start_type(mut p, 1)
+    heritage(mut p)
+    p.is_type = was_type
+}
+
+priv fn class_body(mut p: Parser, group: u32) -> () {
+    expect(mut p, .BraceL)
+    while !eat(mut p, .BraceR) && !p.is_wrong {
+        match p.kind {
+            .Semicolon => next(mut p)
+            .At => decorator(mut p)
+            _ => class_member(mut p, group)
+        }
+    }
+}
+
+priv fn class_member(mut p: Parser, group: u32) -> () {
+    let start = p.start
+    modifiers(mut p, is_of_member)
+    if p.word != .Static { return member_after_static(mut p, start, false, group) }
+    any_name(mut p)
+    if starts_method(p) { return class_method(mut p, start, .Plain) }
+    if starts_field(p) { return field(mut p) }
+    set_kind(mut p, .Static)
+    if p.kind != .BraceL { return member_after_static(mut p, start, true, group) }
+    set_group(mut p, group)
+    block(mut p)
+}
+
+priv fn starts_method(p: Parser) -> bool { p.kind is .ParenL | .Less }
+priv fn starts_field(p: Parser) -> bool { p.kind is .Equals | .Semicolon | .BraceR | .Bang | .Colon }
+
+priv fn member_after_static(mut p: Parser, start: u64, is_static: bool, group: u32) -> () {
+    let first = p.tokens.len()
+    modifiers(mut p, is_of_member_later)
+    let end = p.tokens.len()
+    if index_signature(mut p) {
+        for i in (if is_static { first - 1 } else { first })..end { p.tokens[i].is_type = true }
+        return
+    }
+    if eat(mut p, .Star) {
+        key(mut p, group)
+        return class_method(mut p, start, .Plain)
+    }
+    key(mut p, group)
+    let word = p.tokens[last(p)].word
+    optional_mark(mut p)
+    if starts_method(p) {
+        class_method(mut p, start, if word == .Constructor { .Properties } else { .Plain })
+    } else if starts_field(p) {
+        field(mut p)
+    } else if word == .Async && !ends(mut p) {
+        set_kind(mut p, .Async)
+        let _ = eat(mut p, .Star)
+        key(mut p, group)
+        optional_mark(mut p)
+        class_method(mut p, start, .Plain)
+    } else if (word is .Get | .Set) && !(ends(mut p) && p.kind == .Star) {
+        set_kind(mut p, if word == .Get { .Get } else { .Set })
+        key(mut p, group)
+        class_method(mut p, start, .Plain)
+    } else if word == .Accessor && !ends(mut p) {
+        key(mut p, group)
+        field(mut p)
+    } else if ends(mut p) {
+        field(mut p)
+    } else {
+        wrong(mut p)
+    }
+}
+/// The mark that a member may be missing
+priv fn optional_mark(mut p: Parser) -> () {
+    let was_type = start_type(mut p, 0)
+    let _ = eat(mut p, .Question)
+    p.is_type = was_type
+}
+
+priv fn class_method(mut p: Parser, start: u64, kind: Parameters) -> () {
+    type_parameters_if_any(mut p)
+    method(mut p, start, kind)
+}
+
+priv fn field(mut p: Parser) -> () {
+    if p.kind == .Bang {
+        let was_type = p.is_type
+        p.is_type = true
+        next(mut p)
+        p.is_type = was_type
+    }
+    type_if_any(mut p)
+    default_if_any(mut p)
+    semicolon(mut p)
+}
+
+// Decorators.
+
+priv fn decorators(mut p: Parser) -> () {
+    while p.kind == .At { decorator(mut p) }
+}
+priv fn decorator(mut p: Parser) -> () {
+    next(mut p)
+    if p.kind == .ParenL { return condition(mut p) }
+    any_name(mut p)
+    while eat(mut p, .Dot) { any_name(mut p) }
+    if p.kind is .Less | .ShiftLeft {
+        split_shift(mut p)
+        type_arguments(mut p)
+    }
+    if eat(mut p, .ParenL) { call_arguments(mut p) }
+}
+
+// Modifiers.
+
+/// Reads the words in front of a member or a parameter that `is_one` accepts.
+priv fn modifiers(mut p: Parser, is_one: fn(Word) -> bool) -> () {
+    while modifier(mut p, is_one) {}
+}
+priv fn modifier(mut p: Parser, is_one: fn(Word) -> bool) -> bool {
+    let word = p.word
+    if !is_one(word) || !goes_before_name(mut p) { return false }
+    set_kind(mut p, match word {
+        .Abstract => .Abstract
+        .Static => .Static
+        .Declare => .Declare
+        _ => .Modifier
+    })
+    true
+}
+priv fn is_of_parameter(w: Word) -> bool { w is .Public | .Protected | .Private | .Readonly | .Override }
+priv fn is_of_member(w: Word) -> bool { w is .Declare | .Public | .Protected | .Private | .Override }
+priv fn is_of_member_later(w: Word) -> bool { w is .Abstract | .Readonly | .Declare | .Static | .Override }
+priv fn is_readonly(w: Word) -> bool { w == .Readonly }
+
+/// Goes on to the next token when that can be what a modifier stands in front of.
+priv fn goes_before_name(mut p: Parser) -> bool {
+    let here = place(p)
+    next(mut p)
+    if (p.kind is .BracketL | .BraceL | .Star | .Dots | .Hash || is_key(p.kind)) && !after_line(p) { return true }
+    go_back(mut p, here)
+    false
+}

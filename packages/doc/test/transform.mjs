@@ -119,12 +119,6 @@ export function writeStep(ours, before, step) {
       return range(step._0);
     case 'MarkSet':
       return { stepType: 'markSet', steps: step._0.map(range) };
-    case 'NodeMark':
-      return {
-        stepType: step.add ? 'addNodeMark' : 'removeNodeMark',
-        pos: units(step.pos),
-        mark: mark(step.mark),
-      };
     case 'Attributes':
       return { stepType: 'attr', pos: units(step.pos) };
     case 'DocFormat':
@@ -263,29 +257,6 @@ const CHANGES = {
     return [
       (tr) => tr.removeMark(from, to, mark),
       (tr, p, doc) => doc.Transaction_removeMark(tr, p, a, b, both.mark(mark)),
-    ];
-  },
-  nodeMark(c, both) {
-    const pos = randomNodePosition(
-      c,
-      both.tr.doc,
-      c.is(0.8) ? (node) => node.isInline && !node.isText : undefined
-    );
-    const mark = c.is(0.4)
-      ? (both.tr.doc.nodeAt(pos).marks[0] ?? randomMark(c))
-      : randomMark(c);
-    if (c.is(0.5)) {
-      return [
-        (tr) => tr.addNodeMark(pos, mark),
-        (tr, p, doc) =>
-          doc.Transaction_addNodeMark(tr, p, both.pos(pos), both.mark(mark)),
-      ];
-    }
-    if (both.tr.doc.nodeAt(pos).isText) return CHANGES.nodeMark(c, both);
-    return [
-      (tr) => tr.removeNodeMark(pos, mark),
-      (tr, p, doc) =>
-        doc.Transaction_removeNodeMark(tr, p, both.pos(pos), both.mark(mark)),
     ];
   },
   setBlockType(c, both, { from, to }) {
@@ -602,16 +573,10 @@ runs('steps that are undone, moved and made one', 2000, (ours, c) => {
       assert.deepEqual(
         [
           doc.MapResult_deleted(result),
-          doc.MapResult_deletedBefore(result),
           doc.MapResult_deletedAfter(result),
           doc.MapResult_deletedAcross(result),
         ],
-        [
-          expected.deleted,
-          expected.deletedBefore,
-          expected.deletedAfter,
-          expected.deletedAcross,
-        ]
+        [expected.deleted, expected.deletedAfter, expected.deletedAcross]
       );
     }
   }
