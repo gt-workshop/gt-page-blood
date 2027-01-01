@@ -71,10 +71,12 @@ static hb_position_t step_of(hb_font_t *font, void *face, hb_codepoint_t glyph, 
   (void)font, (void)none;
   return width_of(face, glyph);
 }
-int32_t width_of(const Face *face, hb_codepoint_t glyph) {
+int32_t width_of(const Face *face, uint32_t glyph) {
   return (int32_t)(float)FT_MulDiv(hb_font_get_glyph_h_advance(face->font->units, glyph), face->scale, 64);
 }
-hb_codepoint_t glyph_of(const Face *face, uint32_t c) {
+double size_of(const Face *face) { return face->size; }
+bool makes_wide_space(const Face *face) { return face->has_wide_space; }
+uint32_t glyph_of(const Face *face, uint32_t c) {
   hb_codepoint_t glyph = 0;
   hb_font_get_nominal_glyph(face->measures, c, &glyph);
   return glyph;
@@ -157,7 +159,7 @@ uint64_t lines_face(
     uint32_t n = k % 16 + 1;
     if (forms >> k & 1) ask_for(face, k < 16 ? HB_TAG('c', 'v', '0' + n / 10, '0' + n % 10) : HB_TAG('s', 's', '0' + n / 10, '0' + n % 10), 1);
   }
-  face->makes_wide_space = is_tabular && !glyph_of(face, 0x3000);
+  face->has_wide_space = is_tabular && !glyph_of(face, WIDE_SPACE);
   return (uint64_t)(uintptr_t)face;
 }
 
