@@ -24,59 +24,143 @@ pub struct Run {
 @derive(Copy, Eq, Show)
 pub enum Wanted { All, In(u64, u64), NotIn(u64, u64) }
 
-/// The letters of a piece, from the first to the last. Nothing has to be drawn for spaces alone. Parts that are wider than
-/// `most` are divided where they can be, for windows that count a little differently and would be off at their ends.
-pub fn Layout.runs_of(l: Layout, p: Piece, wanted: Wanted = .All, most: f64 = ANY_WIDTH) -> Vec<Run> {
+/// A piece whose letters are drawn.
+priv struct Drawing {
+    /// Where its text starts and ends, and the same with signs that the pieces beside it have a part of. Those are drawn with
+    /// the piece that they start in.
+    from: u64
+    to: u64
+    first: u64
+    last: u64
+    /// Whether a word goes on in the piece before this one, and in the one after it.
+    goes_back: bool
+    goes_on: bool
+    /// Where its left edge is, and how wide it is in 65,536ths of a pixel of the screen.
+    left: f64
+    width: i64
+    look: Look
+    is_right_to_left: bool
+    /// The letters that are wanted, or those that aren't.
+    start: u64
+    stop: u64
+    wants_others: bool
+    screen: Option<Screen>
+}
+/// The font and the script of some letters, and where those end that have both.
+@derive(Copy)
+priv struct Face {
+    to: u64
+    /// Nothing says that it is the font of their look.
+    other: Option<Other>
+    writing: Writing
+    /// Whether they are letters of our own font in Latin or a script like it, or of our font for code, which draws signs in the
+    /// same way in all scripts.
+    is_plain: bool
+}
+/// Letters that are drawn at once: where they end, how far they have to be moved, how much less room there is before the first
+/// one than in its font, and whether they are one sign in its higher form.
+@derive(Copy)
+priv struct Batch { to: u64, by: f64 = 0.0, before: f64 = 0.0, is_raised: bool = false }
+
+/// The letters of a piece, from the first to the last. Nothing has to be drawn for spaces alone. For a screen, they are moved
+/// and divided so that a window puts all of them where Chrome does.
+pub fn Layout.runs_of(l: Layout, p: Piece, wanted: Wanted = .All, screen: Option<Screen> = .None) -> Vec<Run> {
     if p.kind is .Hyphen | .Dots { return [Run { text: l.text_of(p).clone(), left: p.left, width: p.width }] }
     if !(p.kind is .Text) { return [] }
     let c = l.content
-    let look = l.look_of(p)
-    let (from, to) = (c.shown(p.from), c.shown(p.to))
-    let (before, after) = (l.beside(p, p.from), l.beside(p, p.to))
-    // Signs that two pieces have a part of are drawn with the first one.
-    let first = if before is .Some(_) { c.sign_end(from, to) } else { from }
-    let last = match after { .Some(q) => c.sign_end(to, c.shown(q.to)), .None => to }
-    let is_right_to_left = p.is_right_to_left()
-    let (start, stop) = match wanted { .All => (0u64, to), .In(a, b) | .NotIn(a, b) => (c.shown(a), c.shown(b)) }
-    let all = c.width_of(from, to)
-    let fine = 65536.0 * c.rules.scale
+    let d = l.drawing_of(p, wanted, screen)
     let out: Vec<Run> = []
-    let (i, way) = (first, 0i64)
-    while i < to {
-        let (end, other) = c.font_end(i, to)
-        let font: Option<u32> = match other { .Some(o) => .Some(o.font), .None => .None }
-        let looks_around = other is .Some(o) && o.looks_around
-        let writing = c.writing(c.writing_at(i), to)
-        end = std.num.min(end, writing.to)
-        while i < end {
-            let next = c.drawn_end(i, end, font, writing, is_right_to_left, look, (most * fine).to_i64())
-            if font is .None && writing.is_like_latin() { next = c.cut_at(i, c.cut_at(i, next, stop, look), start, look) }
-            let is_wanted = (next > start && i < stop) != (wanted is .NotIn(_, _))
-            let before_sign = 0.0
-            if font is .Some(f) { if c.halves_in(f) is .Some(h) {
-                next = c.squares_end(h, i, next)
-                before_sign = c.half_before(h, look, i)
-            } }
-            let width = c.width_of(i, next)
-            let left = if is_right_to_left { all - way - width } else { way }
-            let is_leftward = c.is_leftward(i, next)
-            let text = c.drawn(i, if next == to { last } else { next }, font is .None, is_right_to_left && !is_leftward)
-            let joins = joins_of(c.text, i, if next == to { last } else { next })
-            if joins.before && (looks_around || i == first && before is .Some(_)) { text = "$JOINER$text" }
-            if joins.after && (looks_around || next == to && after is .Some(_)) { text.push(JOINER) }
-            if is_wanted && !shows_nothing(text) {
-                out.push(Run {
-                    text, left: p.left + left.to_f64() / fine - before_sign, width: width.to_f64() / fine, font
-                    is_right_to_left: is_leftward
-                    is_foreign: font is .None && !writing.is_like_latin() && look.font.family != MONO
-                    spacing: if writing.is_joined() { 0.0 } else { look.spacing }
-                })
-            }
-            way += width
-            i = next
+    let (i, way) = (d.first, 0i64)
+    while i < d.to {
+        let f = c.face_at(d, i)
+        while i < f.to {
+            let b = if f.is_plain { l.next_plain(d, f, i, way) } else { c.next_other(d, f, i) }
+            if (b.to > d.start && i < d.stop) != d.wants_others { c.add_run(d, f, b, i, way, mut out) }
+            way += c.width_of(i, b.to)
+            i = b.to
         }
     }
     out
+}
+
+priv fn Layout.drawing_of(l: Layout, p: Piece, wanted: Wanted, screen: Option<Screen>) -> Drawing {
+    let c = l.content
+    let (from, to) = (c.shown(p.from), c.shown(p.to))
+    let (before, after) = (l.beside(p, p.from), l.beside(p, p.to))
+    let (start, stop) = match wanted { .All => (0u64, to), .In(a, b) | .NotIn(a, b) => (c.shown(a), c.shown(b)) }
+    Drawing {
+        from, to
+        first: if before is .Some(_) { c.sign_end(from, to) } else { from }
+        last: match after { .Some(q) => c.sign_end(to, c.shown(q.to)), .None => to }
+        goes_back: before is .Some(_), goes_on: after is .Some(_)
+        left: p.left, width: c.width_of(from, to), look: l.look_of(p), is_right_to_left: p.is_right_to_left()
+        start, stop, wants_others: wanted is .NotIn(_, _), screen
+    }
+}
+
+priv fn Content.face_at(c: Content, d: Drawing, at: u64) -> Face {
+    let writing = c.writing(c.writing_at(at), d.to)
+    let n = c.other_at(at)
+    let to = std.num.min(d.to, writing.to)
+    if n < c.others.len() && c.others[n].from <= at {
+        return Face { to: std.num.min(to, c.others[n].to), other: .Some(c.others[n]), writing, is_plain: false }
+    }
+    if n < c.others.len() { to = std.num.min(to, c.others[n].from) }
+    Face { to, other: .None, writing, is_plain: writing.is_like_latin() || d.look.font.family == MONO }
+}
+
+/// The next letters of our font. They are divided where only some of them are wanted, where a window would put one on another
+/// quarter of a pixel than Chrome, and where it would draw a sign higher or lower.
+priv fn Layout.next_plain(l: Layout, d: Drawing, f: Face, from: u64, way: i64) -> Batch {
+    let c = l.content
+    let to = c.cut_at(from, c.cut_at(from, c.same_way_end(d, from, f.to), d.stop), d.start)
+    let by = 0.0
+    if d.screen is .Some(s) && !d.is_right_to_left {
+        let moved = c.moved_on(s, from, to, d.left, way, d.look, false)
+        to = moved.end
+        by = moved.by
+    }
+    if !c.has_raised(d.look, from) { return Batch { to, by } }
+    let drawn = l.signs_end(from, to, d.is_right_to_left)
+    Batch { to: drawn.end, by, is_raised: drawn.is_raised }
+}
+/// The next letters of another font or script. A window doesn't know which script signs are in, and it has ideas of its own
+/// about the space between the letters of other fonts. But letters that change beside others need their whole word, and that
+/// isn't so for emoji in an Arabic text.
+priv fn Content.next_other(c: Content, d: Drawing, f: Face, from: u64) -> Batch {
+    let is_joined = f.writing.is_joined()
+    let stays = f.writing.is_plain() || d.look.spacing != 0.0 && !is_joined || is_sign(chars.at(c.text, from))
+    let to = c.same_way_end(d, from, if stays { c.cluster_end(from, f.to) } else { c.spaces_end(from, f.to) })
+    if f.other is .Some(o) { if c.halves_in(o.font) is .Some(h) {
+        return Batch { to: c.squares_end(h, from, to), before: c.half_before(h, d.look, from) }
+    } }
+    Batch { to }
+}
+/// Adds the letters from a place on, unless they show nothing.
+priv fn Content.add_run(c: Content, d: Drawing, f: Face, b: Batch, from: u64, way: i64, mut out: Vec<Run>) {
+    let to = if b.to == d.to { d.last } else { b.to }
+    let is_leftward = c.is_leftward(from, b.to)
+    let text = c.drawn(from, to, f.other is .None, d.is_right_to_left && !is_leftward)
+    if b.is_raised { text = raised_form(text) }
+    let joins = joins_of(c.text, from, to)
+    let looks_around = f.other is .Some(o) && o.looks_around
+    if joins.before && (looks_around || from == d.first && d.goes_back) { text = "$JOINER$text" }
+    if joins.after && (looks_around || b.to == d.to && d.goes_on) { text.push(JOINER) }
+    if shows_nothing(text) { return }
+    let width = c.width_of(from, b.to)
+    let seen = if d.is_right_to_left { d.width - way - width } else { way }
+    let by = b.by
+    if d.screen is .Some(s) && (d.is_right_to_left || !f.is_plain) {
+        by = c.moved_on(s, from, b.to, d.left - b.before, seen, d.look, is_leftward).by
+    }
+    let fine = 65536.0 * c.rules.scale
+    out.push(Run {
+        text, left: d.left + seen.to_f64() / fine - b.before + by, width: width.to_f64() / fine
+        font: match f.other { .Some(o) => .Some(o.font), .None => .None }
+        is_right_to_left: is_leftward
+        is_foreign: f.other is .None && !f.writing.is_like_latin() && d.look.font.family != MONO
+        spacing: if f.writing.is_joined() { 0.0 } else { d.look.spacing }
+    })
 }
 
 /// The piece that the text of `p` goes on in at one of its ends, if both were measured at once: they have one font, and
@@ -100,62 +184,23 @@ priv fn Content.sign_end(c: Content, from: u64, to: u64) -> u64 {
     std.num.min(i, to)
 }
 
-/// Wider than every text.
-priv const ANY_WIDTH: f64 = 1.0e7
-
-/// How far a window puts letters of one font and one script where they are here when it gets them at once. It doesn't know
-/// which script signs are in, or which way they are written if the letters beside them don't say so, and it has ideas of
-/// its own about the space between the letters of other fonts. But letters that change beside others need their whole word.
-priv fn Content.drawn_end(
-    c: Content, from: u64, to: u64, font: Option<u32>, writing: Writing, is_right_to_left: bool, look: Look, most: i64
-) -> u64 {
-    let end = if font is .None && writing.is_like_latin() {
-        c.end_within(from, to, most, look)
-    } else if writing.is_plain() || look.spacing != 0.0 && !writing.is_joined() {
-        c.cluster_end(from, to)
-    } else {
-        c.spaces_end(from, to)
-    }
-    if c.is_leftward(from, end) == is_right_to_left { end } else { c.cluster_end(from, to) }
+/// A window finds out from the letters of a part which way it is written. Where that isn't the way of the piece, every letter
+/// is drawn on its own.
+priv fn Content.same_way_end(c: Content, d: Drawing, from: u64, to: u64) -> u64 {
+    if c.is_leftward(from, to) == d.is_right_to_left { to } else { c.cluster_end(from, to) }
 }
-/// Where the last letter ends that fits into a width, or the first one.
-priv fn Content.end_within(c: Content, from: u64, to: u64, most: i64, look: Look) -> u64 {
-    if c.width_of(from, to) <= most { return to }
-    let (end, width) = (from, 0i64)
-    while end < to {
-        let next = if look.keeps_words() { c.spaces_end(end, to) } else { c.cluster_end(end, to) }
-        width += c.width_of(end, next)
-        if width > most && end > from { break }
-        end = next
-    }
-    end
+/// Whether a character stays the same beside those of an Arabic word: a sign or a digit, an emoji, or a letter such as `µ`.
+priv fn is_sign(c: u32) -> bool {
+    !chars.is_mark(c) && !is_silent(c) && (!chars.is_letter(c) || !is_of_joined_script(c))
 }
-/// Ends a part at a place in it, or at the start or the end of a word that the place is in if that has to stay whole.
-priv fn Content.cut_at(c: Content, from: u64, to: u64, at: u64, look: Look) -> u64 {
-    if at <= from || at >= to || c.is_inside(at) { return to }
-    if !look.keeps_words() { return at }
-    let (i, end) = (from, c.spaces_end(from, to))
-    while end < at {
-        i = end
-        end = c.spaces_end(i, to)
-    }
-    if end > at && i > from { i } else { end }
-}
-/// Our fonts change letters beside certain signs, so words are drawn whole unless a look rules that out.
-priv fn Look.keeps_words(l: Look) -> bool { l.features.ligatures && l.spacing == 0.0 }
+/// Ends a part at a place in it, unless that is inside of a letter.
+priv fn Content.cut_at(c: Content, from: u64, to: u64, at: u64) -> u64 { if at <= from || at >= to || c.is_inside(at) { to } else { at } }
 
 /// Whether a part has letters that are written from right to left.
 priv fn Content.is_leftward(c: Content, from: u64, to: u64) -> bool {
     c.is_mixed && chars.any(c.text, from, to, { x => Way.of(x) is .R | .Al })
 }
 
-/// Where the letters end that have the same font as the one at `from`, and what is known about that font.
-priv fn Content.font_end(c: Content, from: u64, to: u64) -> (u64, Option<Other>) {
-    let n = c.other_at(from)
-    if n == c.others.len() { return (to, .None) }
-    let other = c.others[n]
-    if other.from > from { (std.num.min(to, other.from), .None) } else { (std.num.min(to, other.to), .Some(other)) }
-}
 priv fn Content.cluster_end(c: Content, from: u64, to: u64) -> u64 {
     let end = from + chars.width(chars.at(c.text, from))
     while end < to && c.is_inside(end) { end += chars.width(chars.at(c.text, end)) }
@@ -168,7 +213,7 @@ priv fn Content.spaces_end(c: Content, from: u64, to: u64) -> u64 {
 }
 
 /// What is drawn for a part of the text. Other fonts need their joiners, and ours have no letters that join. They have some
-/// letters with accents that they only have as one.
+/// letters with accents that they only have as one. A sign that is turned around can have several characters, as `->` does.
 priv fn Content.drawn(c: Content, from: u64, to: u64, is_ours: bool, is_turned: bool) -> str {
     let is_changed = is_turned || is_ours && chars.any(c.text, from, to, { x => is_silent(x) || chars.is_mark(x) })
     if !is_changed { return c.text[from..to].clone() }
@@ -177,7 +222,11 @@ priv fn Content.drawn(c: Content, from: u64, to: u64, is_ours: bool, is_turned: 
     while i < to {
         let x = chars.at(c.text, i)
         let end = i + chars.width(x)
-        if !is_ours || !is_silent(x) { out.push(if is_turned { turned(c.text, i, end) } else { c.text[i..end].clone() }) }
+        if is_turned && is_raisable(x) {
+            out = "${turned(c.text, i, end)}$out"
+        } else if !is_ours || !is_silent(x) {
+            out.push(if is_turned { turned(c.text, i, end) } else { c.text[i..end].clone() })
+        }
         i = end
     }
     if is_ours { chars.composed(out) } else { out }

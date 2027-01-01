@@ -3,7 +3,7 @@
 // To play only some sessions: WINDOW_ONLY=<a part of their names> node --test packages/view/native/test/window.test.mjs
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { isGiven, seedsOr } from '../../../../tools/bloodjs/test/seeds.mts';
+import { seedsOr } from '../../../../tools/bloodjs/test/seeds.mts';
 import { sessions as bars } from './bars.mjs';
 import { sessions as behaviors } from './behaviors.mjs';
 import { compare, report } from './compared.mjs';
@@ -48,17 +48,9 @@ play('the text of a page', selecting);
  */
 const isSooner = (what, { what: pressed }, { selected }) =>
   what.startsWith('selected:') && pressed === 'down' && selected === '';
-/** Pages on which ours still selects something else, by their seeds. */
-const WAITING = new Map([
-  [110867, 'a field is copied that a selection only reaches'],
-  [213814, 'two clicks in a line whose text nobody sees select its start'],
-  [253409, 'a copy from the end of a label on begins with the end of its line'],
-]);
-const pages = () =>
-  seedsOr(1, 40).filter((seed) => isGiven || !WAITING.has(seed));
 play(
   'what people select on pages by chance',
-  () => pages().map(randomSession),
+  () => seedsOr(1, 40).map(randomSession),
   { isKnown: isSooner }
 );
 
@@ -66,13 +58,8 @@ play('what people copy from pages by chance, as HTML', () =>
   seedsOr(1, 60).map(randomCopy)
 );
 
-/** Walks in which ours still selects something else, by their seeds. */
-const WAITING_WALKS = new Map([
-  [
-    1,
-    'of all that Meta+A selected, Chrome keeps the text that the next page has too',
-  ],
-]);
+const walks = (count, options) => () =>
+  seedsOr(1, count).map((seed) => walk(seed, options));
 /**
  * What is selected in fields differs in two moments:
  * - While the button is down, a field in Chrome still tells what was selected in it before it had the focus, and only tells
@@ -84,9 +71,5 @@ const isKnown = (what, { what: pressed }, { open }, before) =>
   what.startsWith('fields:') &&
   (pressed === 'down' ||
     (before?.open.includes('dialog') && !open.includes('dialog')));
-const walks = (count, options) => () =>
-  seedsOr(1, count)
-    .filter((seed) => isGiven || options || !WAITING_WALKS.has(seed))
-    .map((seed) => walk(seed, options));
 play('somebody who goes through a page at random', walks(60), { isKnown });
 play('the same with bars that stay', walks(20, { bars: true }), { isKnown });

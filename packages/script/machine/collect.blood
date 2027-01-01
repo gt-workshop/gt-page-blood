@@ -18,10 +18,12 @@ priv struct Found {
     weak: Vec<u32> = []
     /// What weak maps hold for keys that weren't reached so far, by the key
     waiting: Map<u32, Vec<Value>> = Map.new()
-    /// How many pieces of memory all of it takes, and how many bytes the buffers have
+    /// How many pieces of memory all of it takes, how many bytes the buffers have, and how many values what is long
     blocks: u64 = 0
     bytes: u64 = 0
+    values: u64 = 0
 }
+priv fn Found.count(mut f: Found, length: u64) -> () { if length > LONG { f.values += length } }
 /// The texts that were reached. In a JavaScript build they are only counted: each time first, and when that seems to be
 /// too much, each text once.
 /// ts: { all: Set<string> | null, count: number }
@@ -44,6 +46,8 @@ pub fn Machine.collect(mut m: Machine) -> () fails { Thrown } {
     let most = MEMORY / BLOCK
     m.next_collection = std.num.min(std.num.max(m.blocks * 2, FIRST_COLLECTION), most)
     if m.blocks >= most || m.long_units >= LONG_UNITS { fail m.out_of_memory() }
+    m.long_values = found.values
+    if m.long_values >= LONG_VALUES { fail m.stop() }
 }
 priv fn Machine.find_all(mut m: Machine, is_exact: bool) -> Found {
     let f = Found {
@@ -124,17 +128,22 @@ priv fn Machine.reach_contents(m: Machine, mut f: Found, id: u64) -> () {
     m.reach_shape(mut f, m.objects[id].shape)
     for v in m.objects[id].slots { m.reach(mut f, v) }
     for v in m.objects[id].items { m.reach(mut f, v) }
+    let is_own = m.shapes[m.objects[id].shape.to_u64()].is_own
+    f.count(m.objects[id].slots.len() * if is_own { NAMED } else { 1 })
+    f.count(m.objects[id].items.len())
     if f.waiting.len() > 0 && f.waiting.remove(id.to_u32()) is .Some(values) { for v in values { m.reach(mut f, v) } }
     if m.objects[id].kind != .WeakRef { m.reach(mut f, m.objects[id].value) }
     let at = m.objects[id].at.to_u64()
     match m.objects[id].kind {
         .Function => {
             for v in m.functions[at].held { m.reach(mut f, v) }
+            f.count(m.functions[at].held.len())
             m.reach(mut f, m.functions[at].home)
             m.reach(mut f, m.functions[at].fields)
         }
         .Generator | .AsyncGenerator => if m.generators[at].state != .Running {
             for v in m.generators[at].registers { m.reach(mut f, v) }
+            f.count(m.generators[at].registers.len())
         }
         .Proxy => {
             m.reach(mut f, .Object(m.proxies[at].target))
@@ -159,6 +168,7 @@ priv fn Machine.reach_contents(m: Machine, mut f: Found, id: u64) -> () {
             for v in m.tables[at].keys { m.reach(mut f, v) }
             for v in m.tables[at].values { m.reach(mut f, v) }
             f.blocks += 2 + m.tables[at].size
+            f.count(m.tables[at].keys.len() * 2)
         }
         .Buffer | .SharedBuffer => {
             f.blocks += 2

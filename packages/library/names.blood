@@ -6,7 +6,7 @@ priv const OPENING_WORDS: u64 = 6
 priv const LONGEST_NAME: u64 = 80
 
 /// The first title that says something, or else the beginning of the first line that does.
-priv fn opening_of(content: json.Value) -> str {
+priv fn opening_of(content: json.Part) -> str {
     let search = Opening {}
     search.visit(content)
     search.name()
@@ -16,36 +16,66 @@ struct Opening { title: str = "", line: str = "" }
 fn Opening.name(o: Opening) -> str { shorten(if o.title.is_empty() { o.line } else { o.title }) }
 
 /// Looks at a node and those inside it, until there is a title.
-fn Opening.visit(mut o: Opening, node: json.Value) {
+priv fn Opening.visit(mut o: Opening, node: json.Part) {
     match type_of(node) {
-        "title" => { o.title = first_line(node, .None) }
-        "heading" => { if o.line.is_empty() { o.line = first_line(node, .None) } }
-        "paragraph" | "code_block" | "mdx_block" => { if o.line.is_empty() { o.line = first_line(node, .Some(OPENING_WORDS)) } }
+        "title" => { o.title = first_line(text_in(node), .None) }
+        "heading" => { if o.line.is_empty() { o.line = first_line(text_in(node), .None) } }
+        "paragraph" | "code_block" | "mdx_block" => {
+            if o.line.is_empty() { o.line = first_line(text_in(node), .Some(OPENING_WORDS)) }
+        }
         _ => { for child in nodes_in(node) { if o.title.is_empty() { o.visit(child) } } }
     }
 }
+/// The same for a node that is open in the editor.
+fn Opening.read(mut o: Opening, p: doc.Pool, node: doc.Node) {
+    match p.type_of(node) {
+        .Title => { o.title = first_line(node_text(p, node), .None) }
+        .Heading => { if o.line.is_empty() { o.line = first_line(node_text(p, node), .None) } }
+        .Paragraph | .CodeBlock | .MdxBlock => {
+            if o.line.is_empty() { o.line = first_line(node_text(p, node), .Some(OPENING_WORDS)) }
+        }
+        _ => {
+            let inside = p.content(node)
+            for i in 0..inside.count() { if o.title.is_empty() { o.read(p, p.at(inside, i)) } }
+        }
+    }
+}
 
-/// The first line of a block with one space between its words, or as many of its words as `most` says.
-priv fn first_line(block: json.Value, most: Option<u64>) -> str {
+/// The text of a block, without what is in a component.
+priv fn text_in(block: json.Part) -> str {
     let text = ""
     for part in nodes_in(block) { text.push(if type_of(part) == "hard_break" { "\n" } else { part.text_at("text") ?? "" }) }
-    let at = chars.skip(text, 0, { c => chars.is_space(c) })
-    let end = chars.skip(text, at, { c => c != '\n' && c != '\r' && c != chars.END })
-    first_words(text[at..end], most)
+    text
 }
-priv fn first_words(line: str, most: Option<u64>) -> str {
+priv fn node_text(p: doc.Pool, block: doc.Node) -> str {
+    let text = ""
+    let parts = p.content(block)
+    for i in 0..parts.count() {
+        let part = p.at(parts, i)
+        if p.type_of(part) is .HardBreak { text.push("\n") } else { text.push(p.text(part)) }
+    }
+    text
+}
+/// The first line of a text that says something, or as many of its words as `most` says.
+priv fn first_line(text: str, most: Option<u64>) -> str {
+    let at = chars.skip(text, 0, { c => chars.is_space(c) })
+    first_words(text[at..], most, { c => c == '\n' || c == '\r' })
+}
+/// The words of a text with one space between them, up to white space that ends it, or as many as `most` says.
+priv fn first_words(text: str, most: Option<u64>, is_end: |u32| -> bool) -> str {
     let out = ""
     let words: u64 = 0
     let at: u64 = 0
-    while at < line.len() {
-        let end = chars.skip(line, at, { c => !chars.is_space(c) && c != chars.END })
+    while at < text.len() {
+        let end = chars.skip(text, at, { c => !chars.is_space(c) && c != chars.END })
         if end > at {
             if words > 0 { out.push(" ") }
-            out.push(line[at..end])
+            out.push(text[at..end])
             words += 1
             if most is .Some(limit) && words == limit { break }
         }
-        at = chars.skip(line, end, { c => chars.is_space(c) })
+        at = chars.skip(text, end, { c => chars.is_space(c) && !is_end(c) })
+        if is_end(chars.at(text, at)) { break }
     }
     out
 }

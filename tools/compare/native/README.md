@@ -20,7 +20,7 @@ GT Page in a native window has no browser in it: our own code finds the place of
 - **Contrast themes.** With `media: { forcedColors: 'active' }` Chrome has one of two fixed themes, the one for dark pages if the scene also says `colorScheme: 'dark'`. The window gets the same colors, see [contrast.blood](../../../packages/page/native/trial/contrast.blood). [contrast.mjs](../scenes/contrast.mjs) has scenes about that, and `--contrast dark` plays all others with such a theme too.
 - **Only in a browser.** Scenes about a phone, a saved editor, an address, parts of the program that load later or Google's own windows are left out, and so are those that say why with `native: { needs: 'why' }`. `--list` has all the reasons.
 
-`--random 20` plays [scenes that chance makes up](../scenes/README.md#scenes-that-chance-makes-up) here too, and `"random 4711"` plays that one again. What somebody does in them depends on what is in the page, so the original plays first. Each click, key and drag is noted there, with its points and with how far everything was scrolled, and the window does the same again: see [random.mjs](random.mjs).
+`--random 20` and `--random-google 20` play [scenes that chance makes up](../scenes/README.md#scenes-that-chance-makes-up) here too, and `"random 4711"` plays that one again. What somebody does in them depends on what is in the page, so the original plays first. Each click, key and drag is noted there, with its points and with how far everything was scrolled, and the window does the same again: see [random.mjs](random.mjs).
 
 It only works on a Mac so far. The first run builds [the program](../../../packages/page/native/trial) and plays everything in Chrome, which takes some minutes. What Chrome showed is kept for the next time.
 

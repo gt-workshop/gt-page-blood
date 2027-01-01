@@ -241,16 +241,19 @@ export async function write({ page, press }, place, { text, keys, times }) {
     return `type ${JSON.stringify(text)} ${where}`;
   }
   for (let i = 0; i < times; i++) {
+    // Outside of a text, Playwright's engine of Safari takes this key for a way back to the page before.
+    if (keys.endsWith('Backspace') && !(await isInText(page)))
+      return `nobody can write ${where}`;
     await page.keyboard.press(keys.replace('Mod', 'ControlOrMeta'));
     await takeTime(page);
   }
   return `press ${keys} ${times} times ${where}`;
 }
 
+const isInText = (page) => page.evaluate(() => window.__hands.isInText());
 /** Waits for what a key has opened, unless it has written something. */
 async function takeTime(page) {
-  if (!(await page.evaluate(() => window.__hands.isInText())))
-    await page.waitForTimeout(MOMENT);
+  if (!(await isInText(page))) await page.waitForTimeout(MOMENT);
 }
 
 const reach = (page, { index }) =>

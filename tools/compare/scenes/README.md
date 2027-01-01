@@ -57,6 +57,8 @@ random › 4711 › press Enter
 
 `pnpm compare:app "random 4711"` plays that scene again, as long as nobody changes what scenes are made of. What it finds deserves a scene of its own here, or a test of the package. A difference has to be there with a little more time between the steps as well: when a color has faded one frame later than in the original, nobody sees it. The documents and steps are made in [random.mjs](../random.mjs).
 
+`--random-google 50` makes up documents of Google Docs instead, which somebody writes in with the app while somebody else does the same: with suggestions, chips, pictures, tables and comments. `"random google 4711"` is one of them, and they are made in [random-google.mjs](../random-google.mjs).
+
 Chance finds some things again and again that nobody has to mend, such as a text that jumps in the original. They stand in [known.mjs](../known.mjs), with the reason, and count as “on purpose”.
 
 ## With a finger, on phones and tablets
@@ -73,6 +75,7 @@ pnpm compare:app --random 20 --on "wide tablet"   # what chance does there
 - If something is in the library, among the notes or in the document's menu and that's closed, the person opens it first, and closes it to get at what is behind it.
 - As long as somebody can write, a keyboard lies over the lower part of the page ([page/keyboard.mjs](../page/keyboard.mjs)). The one of Android composes each word until it ends, and its keys don't say which ones they are ([android.mjs](../android.mjs)).
 - The browser shows for a moment what has been touched, so a picture waits for the end of that. `pointed` in a capture is what the finger touched last, which can look as if a mouse were over it.
+- Browsers give a tap that hits nothing to something nearby that listens for clicks. `listening` in a capture has the elements that do so without being controls ([listening.mjs](../listening.mjs)).
 
 Chance also swipes, pinches, marks text with the handles, writes on both keyboards and turns the device ([random-finger.mjs](../random-finger.mjs)). What a device can't do, such as opening a menu with the second button, ends a scene in both versions at the same step. Such scenes count as the same, and `--full` lists them.
 

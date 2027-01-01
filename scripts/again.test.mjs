@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, relative } from 'node:path';
+import { delimiter, join, relative } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import again, { failedIn, tell } from './again.mjs';
@@ -17,7 +17,7 @@ const TESTS = `
   test('names none', fail('3 is not 4'));
   test('has parts', (t) => t.test('a part with seed 8', fail('3 is not 4')));
 `;
-/** Two tests of \`spelling.native\` that failed on a Mac, where Blood has put what the system says between its own lines. */
+/** What Blood says about tests, on a Mac whose system says something in between. */
 const NATIVE = `spelling.native.a Mac says which words are wrong (depth 0, Direct) native
   fail cases=1: 2027-01-01 11:32:57.741 52d5ce99.bin[93459:127773] NSSpellServer dataFromCheckingString timed out
 2027-01-01 11:32:57.912 52d5ce99.bin[93459:127773] NSSpellServer dataFromCheckingString succeeded
@@ -32,7 +32,14 @@ styles.looks that are remembered are those that they would be (depth 0, Direct) 
 seed 374689
 
   rerun: blood test 'styles.looks that are remembered are those that they would be' --engine native
-listed=0 picked=2037 executed=2037 passed=2035 failed=2 skipped=0 refused=0
+urls.a part like 1.5 stays as it is (depth 0, Direct) native
+  fail cases=1 seed=5: blood failure: assert failed in std.test.assert_eq (std/asserts.blood:127)
+expected: "1.5"
+     got: "1"
+
+  original: bt1_34_urls.a part like 1.5 stays as it is_5
+  rerun: blood test --replay 'bt1_34_urls.a part like 1.5 stays as it is_5' --engine native
+listed=0 picked=2037 executed=2037 passed=2034 failed=3 skipped=0 refused=0
 `;
 
 test('each test that failed has a command that plays it again', (t) => {
@@ -52,7 +59,7 @@ test('each test that failed has a command that plays it again', (t) => {
       }
     ).stdout;
   const path = relative(root, file).replaceAll('\\', '/');
-  const here = { CHROME: '', GITHUB_ACTIONS: '' };
+  const here = { CHROME: '', GITHUB_ACTIONS: '', TIMES: '' };
   assert.equal(
     play(here),
     `
@@ -70,8 +77,8 @@ What failed, and how to play it again:
     /^\n::error file=\S+,line=6,title=names its seed::CHROME=beta SEED=7 node --test \S+\n::error /
   );
   assert.match(
-    play({ ...here, CHROME: '/Some Chrome' }),
-    / CHROME='\/Some Chrome' SEED=7 /
+    play({ ...here, CHROME: '/Some Chrome', TIMES: '10' }),
+    / CHROME='\/Some Chrome' TIMES=10 SEED=7 /
   );
   writeFileSync(file, `import 'node:test';`);
   assert.equal(play(here), '');
@@ -108,10 +115,38 @@ test('native tests are found in what Blood says about them', () => {
       line: '118',
       command: 'SEED=374689 pnpm alone styles test',
     },
+    {
+      name: 'urls.a part like 1.5 stays as it is',
+      path: 'packages',
+      line: 1,
+      command: 'SEED=5 pnpm alone urls test',
+    },
   ];
   assert.deepEqual(failedIn(NATIVE), failures);
   assert.deepEqual(failedIn(NATIVE.replaceAll('\n', '\r\n')), failures);
   assert.deepEqual(failedIn('blood: no such package'), []);
+});
+
+test('the check tells them, although Blood names them where errors go', (t) => {
+  const folder = mkdtempSync(join(tmpdir(), 'again-'));
+  t.after(() => rmSync(folder, { recursive: true }));
+  const says = `#!/bin/sh\ncat >&2 <<'EOF'\n${NATIVE}EOF\nexit 1\n`;
+  writeFileSync(join(folder, 'blood'), says, { mode: 0o755 });
+  const { status, stdout } = spawnSync(
+    process.execPath,
+    ['scripts/check-blood.mjs', 'test', 'styles'],
+    {
+      cwd: root,
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        PATH: `${folder}${delimiter}${process.env.PATH}`,
+        GITHUB_ACTIONS: '',
+      },
+    }
+  );
+  assert.equal(status, 1);
+  assert.match(stdout, / {4}SEED=374689 pnpm alone styles test\n/);
 });
 
 test('GitHub shows one error for each command', () => {

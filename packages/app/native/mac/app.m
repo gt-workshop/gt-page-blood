@@ -108,6 +108,9 @@ void gt_app_follow(void) {}
 // Every Mac can draw the window.
 bool gt_app_bring_driver(const uint8_t *folder, size_t size) { return (void)folder, (void)size, false; }
 void gt_app_forget_driver(void) {}
+// Pages hear nothing of a Mac's settings for contrast, and there is always something to point with.
+uint32_t gt_app_contrast(uint32_t which) { return (void)which, 0; }
+uint32_t gt_app_pointers(void) { return 1; }
 // A Mac lets every app come to the front.
 void gt_app_let_front(void) {}
 
@@ -226,8 +229,9 @@ void gt_app_frame(uint64_t number, double width, double height, double least_wid
     NSScreen *screen = window.screen ? window.screen : NSScreen.mainScreen;
     NSRect all = screen.frame, room = screen.visibleFrame;
     // On a small screen it only takes the room that there is. The system sees to that too, but goes back to the whole size after
-    // full screen.
-    double w = MIN(width, NSWidth(room)), h = MIN(height, NSHeight(room));
+    // full screen. What nobody sees doesn't need any room.
+    bool is_unseen = NSApp.activationPolicy == NSApplicationActivationPolicyAccessory;
+    double w = is_unseen ? width : MIN(width, NSWidth(room)), h = is_unseen ? height : MIN(height, NSHeight(room));
     double x = MAX(NSMinX(room), MIN(NSMidX(all) - w / 2, NSMaxX(room) - w));
     double y = h < height ? NSMinY(room) : NSMidY(all) - h / 2;
     [window setFrame:NSMakeRect(x, y, w, h) display:NO];

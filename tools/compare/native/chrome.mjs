@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import { openClipboard } from '../clipboard.mjs';
 import { play } from '../play.mjs';
 import { withBars } from './bars.mjs';
+import { sixteenthsOf } from './person.mjs';
 import { read } from './read.mjs';
 
 const require = createRequire(
@@ -25,6 +26,15 @@ function goRound(page) {
     await press(key, options);
     const isTab = key === 'Tab' || key === 'Shift+Tab';
     if (isTab && (await page.evaluate(hasNoFocus))) await press(key, options);
+  };
+}
+
+/** The mouse only goes where that of a window can be. A page hears of parts of a point while somebody drags something. */
+function countAsWindow({ mouse }) {
+  const move = mouse.move.bind(mouse);
+  mouse.move = (x, y, options) => {
+    const [across, down] = sixteenthsOf({ x, y });
+    return move(across / 16, down / 16, options);
   };
 }
 
@@ -72,6 +82,7 @@ export async function openBrowser(scale = 2, hasBars = false) {
       };
       await measure(options.viewport);
       goRound(page);
+      countAsWindow(page);
       const draw = (clip) =>
         devtools.send('Page.captureScreenshot', {
           format: 'png',
@@ -80,11 +91,19 @@ export async function openBrowser(scale = 2, hasBars = false) {
         });
       const hurry = (playbackRate) =>
         devtools.send('Animation.setPlaybackRate', { playbackRate });
+      const glance = () => draw({ x: 0, y: 0, width: 1, height: 1, scale: 1 });
       page.takePicture = async () => {
         const isMoving = await page.evaluate(creep, true);
         if (isMoving) await hurry(1);
+        if (await page.evaluate(arrive, true)) {
+          await glance();
+          await hurry(0);
+          await glance();
+          await page.evaluate(arrive, false);
+          await hurry(1);
+        }
         await page.evaluate(drawAnew, true);
-        await draw({ x: 0, y: 0, width: 1, height: 1, scale: 1 });
+        await glance();
         await page.evaluate(drawAnew, false);
         const { data } = await draw();
         if (isMoving) {
@@ -119,6 +138,37 @@ function creep(isOn) {
     for (const { animation, ...was } of window.__creeping)
       Object.assign(animation, was);
   return window.__creeping.length > 0;
+}
+
+/**
+ * Runs in the page: lets all that only changes its place stand at its goal, or go back to where it was, and says whether
+ * there is anything. Chrome draws what moves once and shows that picture between the pixels. It has to have drawn it on
+ * whole ones for that, as where it comes from and where it goes to. Here time stands still on the way, and each time it
+ * does Chrome draws it for the part of a pixel where it is. Its letters would be up to half a pixel beside where people
+ * see them from then on.
+ */
+function arrive(isOn) {
+  if (!isOn)
+    for (const { effect, easing } of window.__arrived)
+      effect.updateTiming({ easing });
+  else
+    window.__arrived = window.__creeping
+      .map(({ animation: { effect } }) => effect)
+      .filter(({ target, pseudoElement }) => {
+        const style = getComputedStyle(target, pseudoElement);
+        const { a, b, c, d } = new DOMMatrix(style.transform);
+        const isMoved =
+          style.transform !== 'none' || style.translate !== 'none';
+        return (
+          isMoved && style.scale === 'none' && `${[a, b, c, d]}` === '1,0,0,1'
+        );
+      })
+      .map((effect) => {
+        const { easing } = effect.getTiming();
+        effect.updateTiming({ easing: 'step-start' });
+        return { effect, easing };
+      });
+  return window.__arrived.length > 0;
 }
 
 /**

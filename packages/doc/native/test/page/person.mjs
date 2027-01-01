@@ -194,12 +194,9 @@ async function settle() {
   while (due.size || isScrolling) await new Promise((done) => later(done, 5));
 }
 
-/** How far a page is, as Chrome counts it. */
-function pageStep() {
-  const { height: all } = view.dom.getBoundingClientRect();
-  const height = Math.min(Math.trunc(all), innerHeight);
-  return Math.max(Math.trunc(height * 0.875), height - 40, 1);
-}
+/** How high a page is for a key that goes by one. */
+const pageHeight = () =>
+  Math.min(Math.trunc(view.dom.getBoundingClientRect().height), innerHeight);
 
 /** Whether a point is on something that is selected, as the view asks. */
 function isSelected(x, y) {
@@ -293,7 +290,7 @@ export async function look(points = []) {
     doc: doc.toJSON(),
     selection: selected(),
     marks: storedMarks?.map((mark) => mark.toJSON()) ?? null,
-    step: pageStep(),
+    pageHeight: pageHeight(),
     atTop: scrollY < 1,
     atBottom: scrollY + innerHeight > document.documentElement.scrollHeight - 1,
     points: points.map(pointAt),
