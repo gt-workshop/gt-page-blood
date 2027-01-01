@@ -29,10 +29,10 @@ test(
     // Nobody looks at a word that somebody is still writing.
     assert.deepEqual(await lines(), []);
     await page.type(' ');
-    const [line] = await until('there was a line', async () => {
-      const all = await lines();
-      return all.length ? all : undefined;
-    });
+    const line = await until(
+      'there was a line',
+      async () => (await lines())[0]
+    );
 
     // The menu opens for the word above the line, at the mouse.
     await app.tell('plan words');
@@ -40,9 +40,10 @@ test(
     await app.tell(`menu ${x} ${y}`);
     await titled('A words');
     const offers = JSON.parse(await app.tell('offers')) as Offer[];
-    assert.equal(offers.length, 1);
-    assert.ok(offers[0].corrections.includes('words'));
-    assert.deepEqual([offers[0].x, offers[0].y], [x, y]);
+    assert.deepEqual(
+      offers.map((one) => [one.x, one.y, one.corrections.includes('words')]),
+      [[x, y, true]]
+    );
     assert.deepEqual(await lines(), []);
 
     await app.tell('choose Undo');
