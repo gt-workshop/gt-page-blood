@@ -14,7 +14,6 @@ import * as original from './original.mjs';
 import * as ours from './ours.mjs';
 import { Chance, seed, Texts } from './random.mjs';
 
-console.log(`SEED=${seed}`);
 const more = Number(process.env.MORE ?? 1);
 const root = fileURLToPath(new URL('../../..', import.meta.url));
 

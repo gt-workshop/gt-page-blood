@@ -4,6 +4,7 @@ import { noise } from './noise.mjs';
 const uuid = new RegExp(noise.uuids, 'g');
 const hashes = new RegExp(noise.hashes, 'g');
 const secrets = new RegExp(noise.secrets, 'g');
+const noAttributes = new RegExp(noise.noAttributes, 'g');
 const silent = noise.messages.map((text) => new RegExp(text));
 const repeated = noise.repeated.map((text) => new RegExp(text));
 /** Without the lines that have been there before, if that says nothing. */
@@ -78,7 +79,9 @@ export async function capture({
     messages: [...log.splice(0), ...hints]
       .filter((text) => !silent.some((p) => p.test(text)))
       .toSorted((a, b) => (kind(a) < kind(b) ? -1 : kind(a) > kind(b) ? 1 : 0)),
-    clipboard: copies.flatMap(([type, text]) => block(type, text)),
+    clipboard: copies.flatMap(([type, text]) =>
+      block(type, text.replace(noAttributes, 'null'))
+    ),
     files: files.flatMap(([file, text]) => block(file, text)),
   };
   return {

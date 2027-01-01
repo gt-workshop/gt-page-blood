@@ -1,0 +1,92 @@
+/// What the mouse does on a bar: its piece follows the mouse, and a press beside that scrolls by a page, and on toward the mouse
+/// for as long as the button is down.
+namespace view.native
+
+@derive(Copy)
+priv struct Hold { element: u32, is_across: bool, does: Does }
+@derive(Copy)
+priv enum Does {
+    /// The piece follows the mouse. This is where the mouse was on the strip when that began, and how far the element was
+    /// scrolled.
+    Follow { from: f64, at: f64 }
+    /// It goes toward the mouse from this time on, which moves on with it.
+    Turn { from: f64, is_back: bool }
+}
+/// A page that is scrolled in one movement.
+@derive(Copy)
+priv struct Ride { element: u32, is_across: bool, from: f64, to: f64, start: f64, ms: f64 }
+
+/// How long a press takes until it goes on, in milliseconds, and how many pages that are in a second then.
+priv const HOLDS: f64 = 250.0
+priv const PAGES: f64 = 20.0
+
+/// Takes the bar below the mouse, if there is one and this button has a use for it.
+fn Screen.press_bar(mut s: Screen, button: u8) {
+    if button == 2 || s.opens_menu(button) { return }
+    let Shown { element, is_across, .. } = s.bars.all[s.bar_below_mouse() ?? return]
+    let bar = s.bar_of(element, is_across) ?? return
+    let (at, most) = s.way_of(element, is_across)
+    let from = s.mouse_on(bar)
+    s.bars.ride = .None
+    let does: Does = if from >= bar.from && from < bar.from + bar.length { .Follow { from, at } } else if s.mouse.held.alt {
+        // With Option the middle of the piece jumps to the mouse.
+        s.scroll_way(element, is_across, at + (from - bar.from - bar.length / 2.0) * most / bar.way())
+        .Follow { from, at: s.way_of(element, is_across).0 }
+    } else {
+        let is_back = from < bar.from
+        s.ride_page(element, is_across, is_back)
+        .Turn { from: s.now + HOLDS, is_back }
+    }
+    s.bars.hold = .Some(Hold { element, is_across, does })
+}
+/// Whether the button is down on a bar. Nobody else hears that the mouse moves meanwhile.
+fn Screen.holds_bar(s: Screen) -> bool { s.bars.hold is .Some(_) }
+/// Lets go of it. Says whether there was one.
+fn Screen.release_bar(mut s: Screen) -> bool { s.bars.hold.take() is .Some(_) }
+
+/// The mouse has moved.
+fn Screen.pull_bar(mut s: Screen) {
+    let .Some(Hold { element, is_across, does: .Follow { from, at } }) = s.bars.hold else { return }
+    let bar = s.bar_of(element, is_across) ?? return
+    s.scroll_way(element, is_across, at + (s.mouse_on(bar) - from) * s.way_of(element, is_across).1 / bar.way())
+}
+/// How far along its strip the mouse is.
+priv fn Screen.mouse_on(s: Screen, b: layout.Bar) -> f64 { if b.is_across { s.mouse.x - b.strip.x } else { s.mouse.y - b.strip.y } }
+/// How far an element is scrolled this way, and how far it can be.
+priv fn Screen.way_of(s: Screen, element: u32, is_across: bool) -> (f64, f64) {
+    let r = s.extent_of(element) ?? return (0.0, 0.0)
+    if is_across { (r.at.x, r.most.x) } else { (r.at.y, r.most.y) }
+}
+/// How far a page is in an element.
+fn Screen.page_in(s: Screen, element: u32, is_across: bool) -> f64 {
+    let r = s.extent_of(element) ?? return 0.0
+    page_of(if is_across { r.room.w } else { r.room.h }, s.window.scale)
+}
+
+priv fn Screen.ride_page(mut s: Screen, element: u32, is_across: bool, is_back: bool) {
+    let (from, most) = s.way_of(element, is_across)
+    let page = s.page_in(element, is_across)
+    let to = std.num.clamp(if is_back { from - page } else { from + page }, 0.0, most)
+    // Between 100 and 200 milliseconds. Chrome counts the way in pixels of the screen.
+    let far = (to - from).abs() * s.window.scale
+    let frames = std.num.clamp(12.0 - (far - 120.0) / 60.0, 6.0, 12.0)
+    s.bars.ride = .Some(Ride { element, is_across, from, to, start: s.now, ms: frames * 1000.0 / 60.0 })
+}
+/// Goes on with a movement that takes some time.
+fn Screen.ride_on(mut s: Screen) {
+    if s.bars.ride is .Some(r) {
+        let done = std.num.min((s.now - r.start) / r.ms, 1.0)
+        s.scroll_way(r.element, r.is_across, r.from + (r.to - r.from) * styles.Ease.EaseInOut.after(done))
+        if done >= 1.0 { s.bars.ride = .None }
+    }
+    let .Some(Hold { element, is_across, does: .Turn { from, is_back } }) = s.bars.hold else { return }
+    if s.now < from { return }
+    s.bars.ride = .None
+    s.bars.hold = .Some(Hold { element, is_across, does: .Turn { from: s.now, is_back } })
+    let bar = s.bar_of(element, is_across) ?? return
+    let mouse = s.mouse_on(bar)
+    // The piece stays below the mouse once it is there.
+    if if is_back { mouse >= bar.from } else { mouse < bar.from + bar.length } { return }
+    let by = s.page_in(element, is_across) * PAGES * (s.now - from) / 1000.0
+    s.scroll_way(element, is_across, s.way_of(element, is_across).0 + if is_back { -by } else { by })
+}

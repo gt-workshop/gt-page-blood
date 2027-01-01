@@ -5,9 +5,9 @@ import { build } from '../../../../tools/bloodjs/test/build.mjs';
 
 const { fast } = await build(
   String.raw`
-pub fn first() -> Option<site.Installer> { site.web.installer() }
-pub fn exact() -> Option<site.Installer> needs { std.tasks.Tasks } { site.web.exact_installer() }`,
-  ['site', 'site.web'],
+pub fn first() -> Option<installers.Installer> { site.web.installer() }
+pub fn exact() -> Option<installers.Installer> needs { std.tasks.Tasks } { site.web.exact_installer() }`,
+  ['installers', 'site.web'],
   { onlyFast: true }
 );
 

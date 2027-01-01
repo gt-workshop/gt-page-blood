@@ -87,6 +87,9 @@ function missing(scene) {
   // The website signs in with a window of Google's, and the app with the person's browser.
   if (scene.google && !scene.app && !scene.native) return 'Google’s own window';
   if (scene.clipboard === false) return 'clipboard';
+  // Nothing of a native window is still on its way.
+  if (scene.holds?.some((what) => /^(later )?scripts$/.test(what)))
+    return 'parts that load later';
   // The native app keeps files, and no browser counts how much room they have.
   const stored = typeof scene.stored === 'function' ? {} : scene.stored;
   for (const name of ['newer', 'full', 'space', 'session'])
@@ -180,8 +183,12 @@ async function playNatively(scene, folder) {
     },
     async keep(name = scene.name, window) {
       const path = join(folder, `${captures.length}.png`);
-      const { places } = await window.ask({ places: true, picture: path });
-      captures.push({ name, places, picture: readFileSync(path) });
+      const { places, message } = await window.ask({
+        places: true,
+        message: true,
+        picture: path,
+      });
+      captures.push({ name, places, message, picture: readFileSync(path) });
     },
   });
   let failure;
@@ -215,6 +222,11 @@ function compareOne(scene, number, a, b) {
   const { differs: why, without: own = '' } = scene;
   const classes = [...without, ...own.split(',').map(classIn)].filter(Boolean);
   const places = comparePlaces(a.places, b.places, classes);
+  const [theirs, ours] = [a, b].map(({ message }) => message ?? '');
+  if (theirs !== ours)
+    places.said.push(
+      `The message beside a field says “${ours}” and should say “${theirs}”`
+    );
   const pictures = comparePictures(a.picture, b.picture, {
     without: rectsOf(places.tree, classes),
   });

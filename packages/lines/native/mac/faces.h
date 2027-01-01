@@ -42,6 +42,7 @@ CTFontRef with_feature(CTFontRef font, const char *name);
 CGGlyph glyph_of(CTFontRef font, UniChar c);
 double width_of(CTFontRef font, CGGlyph glyph);
 bool has_table(CTFontRef font, CTFontTableTag tag);
+bool has_axis(CTFontRef font, uint32_t name);
 // Whether the font has a feature with this name that moves letters.
 bool has_place_feature(CTFontRef font, uint32_t name);
 // Finds out about the tables of a new one.

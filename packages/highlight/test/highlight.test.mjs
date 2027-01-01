@@ -19,7 +19,6 @@ import { ours } from './both.mjs';
 import { Chance, seed } from './chance.mjs';
 import { files, samples } from './texts.mjs';
 
-console.log(`SEED=${seed}`);
 const times = Number(process.env.TIMES ?? 1);
 
 const folder = mkdtempSync(join(tmpdir(), 'highlight-'));
@@ -120,10 +119,12 @@ async function compare(t, rounds) {
   const results = [];
   async function work() {
     while (left.length) {
-      const data = { folder, names, seed, calls: 2 * times };
+      const data = { folder, names, calls: 2 * times };
       data.rounds = left.splice(0, 5);
       const file = new URL('rounds.mjs', import.meta.url);
-      const worker = new Worker(file, { workerData: data });
+      // Otherwise each worker would say that it has a seed of its own.
+      const env = { ...process.env, SEED: String(seed) };
+      const worker = new Worker(file, { workerData: data, env });
       const [result] = await once(worker, 'message');
       results.push(result);
     }

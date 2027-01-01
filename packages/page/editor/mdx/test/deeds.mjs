@@ -56,24 +56,21 @@ export const LINES = [
 ];
 const TYPED = ['a', 'b c', ' ', '.', '1', '"', '<', '&', 'ä'];
 
-const passing = (c) => {
-  const ms = c.pick([5, 30, 250, 700]);
-  return (page) => page.evaluate((ms) => globalThis.tests.pass(ms), ms);
-};
-/** Does something a while after the deed before. */
-const after = (c, [name, act]) => {
-  const pass = passing(c);
+/**
+ * Does something a while after the deed before, which takes longer in a dialog. When one closes, a browser puts the cursor
+ * to the start of the document for a moment, and the original can take that for a click that has just been there.
+ */
+const after = (c, [name, act], isInDialog) => {
+  const ms = Math.max(c.pick([5, 30, 250, 700]), isInDialog ? 400 : 0);
   return [
     name,
     async (page) => {
-      await pass(page);
+      await page.evaluate((ms) => globalThis.tests.pass(ms), ms);
       await act(page);
     },
   ];
 };
 const painted = (page) => page.evaluate(() => globalThis.tests.painted());
-const rest = (page) =>
-  page.evaluate(() => new Promise((done) => setTimeout(done, 40)));
 const key = (name) => [name, (page) => page.keyboard.press(name)];
 const type = (text, ...keys) => [
   `typing ${JSON.stringify(text)} ${keys.join(' ')}`.trim(),
@@ -86,15 +83,11 @@ const type = (text, ...keys) => [
     for (const one of keys) await page.keyboard.press(one);
   },
 ];
-/**
- * Clicks once or more, as fast as a person can. What follows a focus comes after 20 milliseconds, and a click at just
- * that time ends by chance in one way or another, in both versions. So the page counts the pause itself: its timers come
- * in their order, however slow the machine is.
- */
+/** Clicks once or more. The first click can close a dialog, and the page has to come to rest before the second one. */
 async function clickAt(page, x, y, times) {
   await page.mouse.move(x, y);
   for (let clickCount = 1; clickCount <= times; clickCount++) {
-    if (clickCount > 1) await rest(page);
+    if (clickCount > 1) await page.evaluate(() => globalThis.tests.rested());
     await page.mouse.down({ clickCount });
     await page.mouse.up({ clickCount });
   }
@@ -201,17 +194,18 @@ const label = (c) => randomLabel(c).replaceAll('"', '');
 /** What a person does next, given what they see: its name, and how to do it in a page. */
 export function randomDeed(c, seen, content) {
   const { controls, menu, field, isInSource, isInDialog } = seen;
+  const later = (deed) => after(c, deed, isInDialog);
   // A browser takes back a run of letters at once in a field for long texts, even while a button beside it has the focus.
   // The original's code there makes Chrome do it letter by letter, which ours doesn't follow.
   const keys =
     field === 'textarea' || isInDialog
       ? KEYS.filter((key) => !key.endsWith('z'))
       : KEYS;
-  if (menu?.length && c.is(0.8)) return after(c, press(c, menu, 'menu'));
-  if (isInSource && c.is(0.5)) return after(c, write(c));
+  if (menu?.length && c.is(0.8)) return later(press(c, menu, 'menu'));
+  if (isInSource && c.is(0.5)) return later(write(c));
   if (field && c.is(0.7)) {
     const end = c.pick([[], ['Enter'], ['Enter'], ['Escape'], ['Tab']]);
-    return after(c, type(c.is(0.7) ? label(c) : c.pick(TYPED), ...end));
+    return later(type(c.is(0.7) ? label(c) : c.pick(TYPED), ...end));
   }
   const kind = c.pick([
     ...Array(8).fill('press'),
@@ -222,15 +216,14 @@ export function randomDeed(c, seen, content) {
       : ['edit', 'edit', 'edit', 'insert', 'scroll']),
   ]);
   if (kind === 'press' && controls.length)
-    return after(c, press(c, controls, 'all'));
-  if (kind === 'type') return after(c, type(c.pick(TYPED)));
+    return later(press(c, controls, 'all'));
+  if (kind === 'type') return later(type(c.pick(TYPED)));
   if (kind === 'line')
-    return after(
-      c,
+    return later(
       type(c.pick(LINES), ...c.pick([['Enter'], ['Enter'], ['Escape']]))
     );
-  if (kind === 'click') return after(c, click(c));
-  if (kind === 'edit') return after(c, change(c, content));
+  if (kind === 'click') return later(click(c));
+  if (kind === 'edit') return later(change(c, content));
   if (kind === 'insert')
     return [
       'the toolbar’s button for components',
@@ -246,5 +239,5 @@ export function randomDeed(c, seen, content) {
       (page) => page.evaluate((share) => globalThis.tests.scroll(share), share),
     ];
   }
-  return after(c, key(c.pick(keys)));
+  return later(key(c.pick(keys)));
 }

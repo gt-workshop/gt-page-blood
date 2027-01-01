@@ -70,6 +70,7 @@ test('fixes get the same names, which depend on the same things', () => {
         ...profile,
         reconsent: false,
         cacheKey: '',
+        build: '',
       });
     }
   }

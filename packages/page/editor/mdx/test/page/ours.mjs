@@ -27,6 +27,8 @@ function selected({ $, anchor, head, from }) {
   if ($ === 'Text') return { type: 'text', anchor, head };
   return $ === 'Node' ? { type: 'node', anchor: from } : { type: 'all' };
 }
+/** Only the original may lose its cursor. */
+export const isLost = () => false;
 /** Makes an edit that nobody makes with the mouse or the keys. */
 export function edit({ kind, from, to = from, content = null }) {
   const text = typeof content === 'string' ? content : JSON.stringify(content);
