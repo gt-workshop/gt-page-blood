@@ -24,7 +24,7 @@ GT Page in a native window has no browser in it: our own code finds the place of
 
 The window is one of the system that plays, and the original's page believes to be on that system too, so their shortcuts, scroll bars and fonts are those of a Mac, of Linux or of Windows. The first run builds [the program](../../../packages/page/native/trial) and plays everything in Chrome, which takes some minutes. What Chrome showed is kept for the next time.
 
-On Linux and Windows, letters get their edges, their widths and their height from the desktop, and a browser that nobody sees has none. So there the Electron of the original's own app stands for Chrome, see [electron.mjs](electron.mjs). It comes by itself with the first run. You see its windows, and it takes the clipboard of the computer, so only one scene plays at a time.
+On Linux and Windows, letters get their edges, their widths and their height from the desktop, and a browser that nobody sees has none. So there the Electron of the original's own app stands for Chrome, see [electron.mjs](electron.mjs). It comes by itself with the first run. You see its windows, and they share the clipboard and the mouse with the rest of the computer. So leave both alone meanwhile, and only one scene plays at a time.
 
 ## On GitHub's machines
 
