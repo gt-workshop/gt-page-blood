@@ -1,0 +1,312 @@
+/// What screen readers on Linux are told about small windows, as Chrome tells it about the same pages. They ask in the bytes of
+/// the bus, so that the way there and back is tried too.
+namespace access.linux
+
+/// A window with somebody who asks about it and listens.
+priv struct Trial {
+    live: access.live.Register = .{}
+    spots: paint.Canvas = paint.Canvas.new()
+    title: str = "Trial"
+    talk: Talk = .{ outside: .{ program: "trial", is_in_front: true } }
+    asked: u32 = 0
+    /// The nodes of the lists that are open.
+    open: Vec<u32> = []
+}
+priv fn Trial.window(t: Trial) -> Window {
+    Window { live: t.live, title: t.title, language: "en", spots: t.spots, outside: .{ program: "trial", is_in_front: true } }
+}
+priv fn Trial.show(mut t: Trial, focus: u32, body: |mut view.View<u32>| -> ()) {
+    let tree = view.draw<u32>(body)
+    t.live.counts_things = true
+    let gone = t.live.show(tree, access.read(tree, [access.plain_look(n.tag) for n in tree.nodes], .{ focus, open: t.open.clone() }), focus)
+    t.talk.forget(t.live, gone)
+}
+priv fn shown(focus: u32, body: |mut view.View<u32>| -> ()) -> Trial {
+    let t = Trial {}
+    t.show(focus, body)
+    t
+}
+
+/// Asks something, and gives the answer.
+priv fn Trial.ask(mut t: Trial, of: Item, group: str, member: str, shape: str, add: |mut Values|) -> Message {
+    let v = Values {}
+    add(mut v)
+    t.asked += 1
+    let question = Head { sort: .Call, path: t.window().path(of), face: face(group), member: member.clone(), shape: shape.clone() }.with(t.asked, v)
+    t.hear(question)
+    let out = t.talk.take()
+    let answer = message(out[out.len() - 1].clone()) ?? Message {}
+    assert answer.answers == t.asked
+    answer
+}
+priv fn Trial.words(mut t: Trial, of: Item, group: str, member: str) -> str {
+    let m = t.ask(of, group, member, "") { mut _v => () }
+    m.words()
+}
+/// The value of a property.
+priv fn Trial.says(mut t: Trial, of: Item, group: str, name: str) -> str {
+    let v = Values {}
+    v.words(face(group))
+    v.words(name)
+    t.hear(Head { sort: .Call, path: t.window().path(of), face: PROPERTIES, member: "Get", shape: "ss" }.with(7, v))
+    let out = t.talk.take()
+    let m = message(out[out.len() - 1].clone()) ?? Message {}
+    match m.kind() {
+        "s" => m.words()
+        "i" => "${m.whole()}"
+        "d" => "${m.number()}"
+        _ => "?"
+    }
+}
+
+/// Everything in the window, a line for each part, with what is written in it.
+priv fn Trial.outline(mut t: Trial, of: Item = .Program, depth: u64 = 0) -> str {
+    let (name, text) = (t.says(of, "Accessible", "Name"), t.text(of, 0, -1))
+    let out = "${" ".repeat(depth * 2)}${t.words(of, "Accessible", "GetRoleName")} '$name' '${std.text.replace(text, "\u{FFFC}", "*")}'\n"
+    for one in t.window().children(of) { out.push(t.outline(one, depth + 1)) }
+    out
+}
+priv fn Trial.text(mut t: Trial, of: Item, from: i32, to: i32) -> str {
+    let m = t.ask(of, "Text", "GetText", "ii") { mut v => v.whole(from); v.whole(to) }
+    m.words()
+}
+/// The first thing with a role.
+priv fn Trial.first(t: Trial, role: str, of: Item = .Page) -> Item {
+    let w = t.window()
+    for one in w.children(of) {
+        if w.kind_of(one).name == role { return one }
+        let inner = t.first(role, one)
+        if !(inner is .Page) { return inner }
+    }
+    .Page
+}
+
+/// Somebody begins to listen to everything.
+priv fn Trial.listen(mut t: Trial) -> str {
+    t.talk.begin(":1.5", "trial")
+    let v = Values {}
+    v.words(":1.9")
+    v.words("Object")
+    v.list(4) { mut _v => () }
+    let joined = Head { sort: .News, path: "/", face: REGISTRY, member: "EventListenerRegistered", shape: "ssas" }.with(9, v)
+    t.hear(joined)
+    t.heard()
+}
+priv fn Trial.hear(mut t: Trial, move bytes: Vec<u8>) {
+    let talk = std.mem.replace(mut t.talk, .{})
+    let _ = talk.hear(t.window(), move bytes)
+    t.talk = talk
+}
+/// What they have heard since the last time, a line for each.
+priv fn Trial.heard(mut t: Trial) -> str {
+    let out = ""
+    for bytes in t.talk.take() {
+        let m = message(bytes.clone()) ?? Message {}
+        if m.shape != "siiva{sv}" { continue }
+        let minor = m.words()
+        let first = m.whole()
+        let second = m.whole()
+        let value = match m.kind() { "s" => " '${std.text.replace(m.words(), "\u{FFFC}", "*")}'", "(so)" => " ${t.role_at(m.reference().1)}", _ => "" }
+        out.push("${m.member} $minor $first $second$value | ${t.role_at(m.path)}\n")
+    }
+    out
+}
+priv fn Trial.role_at(t: Trial, path: str) -> str {
+    let of = t.window().item_at_path(path) ?? return "nothing"
+    t.window().kind_of(of).name.to_owned()
+}
+priv fn Trial.tell(mut t: Trial) -> str {
+    let (news, talk) = (t.live.take_news(), std.mem.replace(mut t.talk, .{}))
+    let _ = talk.tell_news(t.window(), news)
+    t.talk = talk
+    t.heard()
+}
+
+test "a message is written as the bus wants it" {
+    let v = Values {}
+    v.words("ab")
+    v.count(7)
+    let bytes = Head { sort: .Answer, answers: 3, to: ":1.2", shape: "su" }.with(5, v)
+    let wanted: Vec<u8> = [
+        'l', 2, 1, 1, 12, 0, 0, 0, 5, 0, 0, 0, 32, 0, 0, 0
+        6, 1, 's', 0, 4, 0, 0, 0, ':', '1', '.', '2', 0, 0, 0, 0
+        5, 1, 'u', 0, 3, 0, 0, 0
+        8, 1, 'g', 0, 2, 's', 'u', 0
+        2, 0, 0, 0, 'a', 'b', 0, 0, 7, 0, 0, 0
+    ]
+    assert bytes == wanted
+}
+
+test "nothing goes wrong with a message that isn't whole" (seed: u64) {
+    let v = Values {}
+    v.words("org.a11y.atspi.Accessible")
+    v.words("Name")
+    let whole = Head { sort: .Call, path: "/org/a11y/atspi/accessible/2", face: PROPERTIES, member: "Get", shape: "ss" }.with(1, v)
+    let t = shown(view.NOWHERE) { mut v => v.p("") { mut v => v.text("Rivers") } }
+    for size in 0..whole.len() { t.hear(whole[0..size].to_vec()) }
+    let dice = std.rand.seeded(seed)
+    for _ in 0..50 {
+        let other = whole.clone()
+        for _ in 0..3 { other[dice.below(other.len())] = dice.below(256).to_u8() }
+        t.hear(other)
+    }
+    assert t.words(.Program, "Accessible", "GetRoleName") == "application"
+}
+
+test "a window is a program with a frame and a page" {
+    let t = shown(view.NOWHERE) { mut v =>
+        v.el(.H2, "") { mut v => v.text("Rivers") }
+        v.p("") { mut v => v.text("The "); v.a("") { mut v => v.href("https://example.com/"); v.text("Po") }; v.text(" flows") }
+        v.button("") { mut v => v.text("Save") }
+        v.input("") { mut v => v.label("Name"); v.value("Ada") }
+        v.input("") { mut v => v.kind(.Checkbox); v.label("Dark"); v.checked(true) }
+    }
+    assert t.outline() == "application 'trial' '*'
+  frame 'Trial' '*'
+    document web 'Trial' '*****'
+      heading 'Rivers' 'Rivers'
+        static 'Rivers' 'Rivers'
+      paragraph '' 'The * flows'
+        static 'The ' 'The '
+        link 'Po' 'Po'
+          static 'Po' 'Po'
+        static ' flows' ' flows'
+      button 'Save' 'Save'
+      entry 'Name' 'Ada'
+      check box 'Dark' ''
+"
+}
+
+test "places in a text are counted in characters" {
+    // The snowman is one character although UTF-16 needs two for it, and the letters with accents take two bytes.
+    let t = shown(0) { mut v => v.div("") { mut v =>
+        v.attr(.Contenteditable, "true")
+        v.role(.Textbox)
+        v.p("") { mut v => v.text("Été 🏔 et neige") }
+    } }
+    let p = t.first("paragraph")
+    assert t.says(p, "Text", "CharacterCount") == "14"
+    assert t.text(p, 4, 8) == "🏔 et"
+    let .Thing(static) = t.first("static") else { assert false; return }
+    let at = "Été 🏔 et".len()
+    t.live.select(access.live.select_in(t.live.entry(static).node, at, at))
+    assert t.says(p, "Text", "CaretOffset") == "8"
+    let word = t.ask(p, "Text", "GetStringAtOffset", "iu") { mut v => v.whole(6); v.count(1) }
+    assert (word.words(), word.whole(), word.whole()) == ("et ", 6, 9)
+    let mountain = t.ask(p, "Text", "GetStringAtOffset", "iu") { mut v => v.whole(4); v.count(0) }
+    assert (mountain.words(), mountain.whole(), mountain.whole()) == ("🏔", 4, 5)
+    let end = t.ask(p, "Text", "GetStringAtOffset", "iu") { mut v => v.whole(14); v.count(0) }
+    assert (end.words(), end.whole(), end.whole()) == ("", -1, -1)
+}
+
+/// A document with some paragraphs, which one knows again by how they begin. The cursor is in one of the texts that they have.
+priv fn Trial.write(mut t: Trial, texts: [str], cursor: u64, at: u64) {
+    t.show(0) { mut v => v.div("") { mut v =>
+        v.attr(.Contenteditable, "true")
+        v.role(.Textbox)
+        v.label("Body")
+        for text in texts { v.p("") { mut v => v.key(text[0..std.num.min(text.len(), 3)].clone()); v.text(text) } }
+    } }
+    let node = t.texts()[cursor]
+    t.live.select(access.live.select_in(node, at, at))
+}
+/// The nodes of all texts.
+priv fn Trial.texts(t: Trial) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for p in t.window().children(.Thing(t.live.top[0])) { for one in t.window().children(p) { if one is .Thing(at) { out.push(t.live.entry(at).node) } } }
+    out
+}
+
+test "what is selected reaches over paragraphs" {
+    let t = Trial {}
+    t.write(["One", "Two", "Three"], 0, 0)
+    let texts = t.texts()
+    t.live.select(access.live.Selection { anchor: .{ of: texts[0], at: 1 }, head: .{ of: texts[1], at: 2 } })
+    let said: Vec<str> = []
+    for name in ["entry", "paragraph"] {
+        let m = t.ask(t.first(name), "Text", "GetSelection", "i") { mut v => v.whole(0) }
+        let from = m.whole()
+        said.push("$from-${m.whole()}")
+    }
+    assert said == ["0-2", "1-3"]
+}
+
+test "what people write is told where it happens" {
+    let t = Trial {}
+    t.write(["Snow", "Ice"], 0, 4)
+    assert t.listen() == "StateChanged busy 1 0 | document web
+StateChanged busy 0 0 | document web
+StateChanged active 1 0 | frame
+TextCaretMoved  4 0 | paragraph
+StateChanged focused 1 0 | entry
+"
+    t.write(["Snow 🏔", "Ice"], 0, 9)
+    assert t.tell() == "TextChanged insert 4 2 ' 🏔' | paragraph
+TextCaretMoved  6 0 | paragraph
+PropertyChange accessible-name 0 0 'Snow 🏔' | static
+"
+    t.write(["Snow 🏔", "Hail", "Ice"], 1, 4)
+    assert t.tell() == "TextChanged insert 1 1 '*' | entry
+TextChanged insert 0 4 'Hail' | paragraph
+TextCaretMoved  4 0 | paragraph
+ChildrenChanged add 1 0 paragraph | entry
+"
+}
+
+test "nothing new is where something else was" {
+    let t = shown(view.NOWHERE) { mut v => v.p("") { mut v => v.text("One") } }
+    let old = t.window().path(t.first("paragraph"))
+    t.show(view.NOWHERE) { mut v => v.button("") { mut v => v.text("Two") } }
+    t.show(view.NOWHERE) { mut v =>
+        v.button("") { mut v => v.text("Two") }
+        v.p("") { mut v => v.text("One") }
+    }
+    assert t.role_at(old) == "nothing" && t.role_at(t.window().path(t.first("paragraph"))) == "paragraph"
+}
+
+test "a link in a text isn't where the thing is that it leads to" {
+    let t = shown(view.NOWHERE) { mut v => v.p("") { mut v => v.text("The "); v.a("") { mut v => v.href("https://example.com/"); v.text("Po") } } }
+    let found = t.ask(t.first("paragraph"), "Hypertext", "GetLink", "i") { mut v => v.whole(0) }
+    let (link, thing) = (found.reference().1, t.window().path(t.first("link")))
+    assert link != thing
+    let v = Values {}
+    v.whole(0)
+    t.hear(Head { sort: .Call, path: link.clone(), face: face("Hyperlink"), member: "GetObject", shape: "i" }.with(8, v))
+    let out = t.talk.take()
+    let answer = message(out[out.len() - 1].clone()) ?? Message {}
+    assert answer.reference().1 == thing
+}
+
+priv fn draw_sizes(mut v: view.View<u32>) {
+    v.el(.Select, "") { mut v =>
+        v.label("Size")
+        for name in ["Small", "Large"] { v.say(.Option, "", name) }
+    }
+}
+test "a select has the same list while it is open" {
+    let t = Trial {}
+    t.show(0) { mut v => draw_sizes(mut v) }
+    let closed = t.outline()
+    assert closed == "application 'trial' '*'
+  frame 'Trial' '*'
+    document web 'Trial' '*'
+      combo box 'Size' '*'
+        menu '' '**'
+          menu item 'Small' 'Small'
+          menu item 'Large' 'Large'
+"
+    let (_, list) = (t.listen(), t.window().path(t.first("menu")))
+    t.open = [0]
+    t.show(1) { mut v => draw_sizes(mut v) }
+    assert t.outline() == closed && t.window().path(t.first("menu")) == list
+    assert t.tell() == "StateChanged expanded 1 0 | combo box
+StateChanged focused 0 0 | combo box
+StateChanged focused 1 0 | menu item
+"
+    t.open = []
+    t.show(0) { mut v => draw_sizes(mut v) }
+    assert t.tell() == "StateChanged focused 0 0 | menu item
+StateChanged focused 1 0 | combo box
+StateChanged expanded 0 0 | combo box
+"
+}

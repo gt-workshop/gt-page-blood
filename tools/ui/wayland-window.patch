@@ -1,0 +1,112 @@
+diff --git a/ui/linux/gt_page_parent.h b/ui/linux/gt_page_parent.h
+new file mode 100644
+index 0000000..921fa35
+--- /dev/null
++++ b/ui/linux/gt_page_parent.h
+@@ -0,0 +1,39 @@
++// GT Page: the name by which another program finds the window under Wayland (xdg_foreign), as `blood_linux_x11_window` has one for
++// X11. The system's panels for files are windows of another program, and stay in front of ours when they know it.
++static const struct wl_interface gt_named_window;
++static const struct wl_interface *gt_for_name[] = { &gt_named_window, &wl_surface_interface };
++static const struct wl_message gt_namer_asks[] = { { "destroy", "", gt_no_kinds }, { "export_toplevel", "no", gt_for_name } };
++static const struct wl_message gt_named_window_asks[] = { { "destroy", "", gt_no_kinds } };
++static const struct wl_message gt_named_window_tells[] = { { "handle", "s", gt_no_kinds } };
++static const struct wl_interface gt_namer = { "zxdg_exporter_v2", 1, 2, gt_namer_asks, 0, NULL };
++static const struct wl_interface gt_named_window = { "zxdg_exported_v2", 1, 1, gt_named_window_asks, 1, gt_named_window_tells };
++
++static void gt_window_named(void *d, struct wl_proxy *from, const char *name) {
++    (void)from;
++    LinuxShell *s = d;
++    snprintf(s->own_name, sizeof(s->own_name), "%s", name);
++}
++static const struct { void (*handle)(void *, struct wl_proxy *, const char *); } gt_named_window_l = { gt_window_named };
++
++// Asks for the name once the desktop knows the window.
++static void gt_name_window(LinuxShell *s) {
++    if (!s->namer || s->named) return;
++    s->named = wl_proxy_marshal_flags(s->namer, GT_FOR_SURFACE, &gt_named_window, 1, 0, NULL, s->wl_surf);
++    if (s->named) wl_proxy_add_listener(s->named, (void (**)(void))&gt_named_window_l, s);
++}
++// The name is gone with the window.
++static void gt_unname_window(LinuxShell *s) {
++    gt_scale_drop(&s->named);
++    s->own_name[0] = 0;
++}
++
++// For whoever opens such a panel. Says whether there is a name.
++static bool gt_is_named(void *one, void *d) { return (void)d, ((LinuxShell *)one)->own_name[0] != 0; }
++bool blood_linux_wayland_window(char *out, size_t size);
++bool blood_linux_wayland_window(char *out, size_t size) {
++    uint64_t handle = 0uLL;
++    LinuxShell *s = ui_host_table_borrow_matching(&g_shells, gt_is_named, NULL, &handle);
++    snprintf(out, size, "%s", s ? s->own_name : "");
++    ui_linux_end_borrow_shell(handle);
++    return out[0] != 0;
++}
+diff --git a/ui/linux/shell_linux.c b/ui/linux/shell_linux.c
+index 96604c8..2b9ad31 100644
+--- a/ui/linux/shell_linux.c
++++ b/ui/linux/shell_linux.c
+@@ -2863,6 +2863,7 @@ uint64_t blood_linux_toggle_fullscreen(uint64_t host) {
+     errno = ENOSYS;
+     return 0;
+ }
++bool blood_linux_wayland_window(char *out, size_t size) { (void)out; (void)size; return false; } // GT Page
+ void blood_linux_minimize(uint64_t host) { (void)host; } // GT Page
+ void blood_linux_maximize(uint64_t host) { (void)host; }
+ bool blood_linux_is_full(uint64_t host) { (void)host; return false; }
+diff --git a/ui/linux/shell_linux.h b/ui/linux/shell_linux.h
+index 47de766..83127fc 100644
+--- a/ui/linux/shell_linux.h
++++ b/ui/linux/shell_linux.h
+@@ -143,6 +143,8 @@ typedef struct LinuxShell {
+     struct libdecor       *decor;
+     struct libdecor_frame *frame;
+     uint32_t               screens_name;
++    struct wl_proxy       *namer, *named; // GT Page: see gt_page_parent.h
++    char                   own_name[128];
+     struct xdg_wm_base   *xdg_base;
+     struct zxdg_decoration_manager_v1 *deco_mgr;
+     struct zxdg_toplevel_decoration_v1 *deco;
+diff --git a/ui/linux/wayland_linux.c b/ui/linux/wayland_linux.c
+index d5a758a..79861d6 100644
+--- a/ui/linux/wayland_linux.c
++++ b/ui/linux/wayland_linux.c
+@@ -1163,9 +1163,11 @@ static uint32_t wayland_points(const LinuxShell *s, uint32_t size) {
+     return pt < 1L ? 1u : (pt > 16384L ? 16384u : (uint32_t)pt);
+ }
+ #include "gt_page_scale.h" // GT Page
++#include "gt_page_parent.h"
+ 
+ // GT Page: a function of its own, because a window with its own title hears of it another way.
+ static void wayland_take_configure(LinuxShell *s) {
++    gt_name_window(s);
+     // Only a change is news: a configure sent before a fullscreen request repeats the old state.
+     if (s->acked_full != s->pending_full) s->fullscreen = s->acked_full = s->pending_full;
+     s->configured = true;
+@@ -1416,6 +1418,7 @@ static void reg_global(void *d, struct wl_registry *reg, uint32_t name, const ch
+     LinuxShell *s = state->shell;
+     if (gt_scale_bind(s, reg, name, iface)) return; // GT Page
+     if (strcmp(iface, gt_screens.name) == 0) s->screens_name = name; // GT Page: only bound if somebody asks
++    if (!s->namer && strcmp(iface, gt_namer.name) == 0) s->namer = wl_registry_bind(reg, name, &gt_namer, 1);
+     // Freeze role before s->wl_surf exists; Wayland forbids changing a surface's role.
+     if (s->is_panel && !s->wl_surf && !state->manager && strcmp(iface, zwlr_layer_shell_v1_interface.name) == 0) {
+         state->manager = wl_registry_bind(reg, name, &zwlr_layer_shell_v1_interface, ver < 4u ? ver : 4u);
+@@ -1507,7 +1510,8 @@ static void app_id_of(const char *title, char *out, size_t cap) {
+ }
+ 
+ static void destroy_toplevel(LinuxShell *s) {
+-    gt_title_destroy(s); // GT Page
++    gt_unname_window(s); // GT Page
++    gt_title_destroy(s);
+     if (s->deco) { zxdg_toplevel_decoration_v1_destroy(s->deco); s->deco = NULL; }
+     if (s->xdg_top) { xdg_toplevel_destroy(s->xdg_top); s->xdg_top = NULL; }
+     if (s->xdg_surf) { xdg_surface_destroy(s->xdg_surf); s->xdg_surf = NULL; }
+@@ -1562,6 +1566,7 @@ UI_LINUX_INTERNAL void teardown_wayland(LinuxShell *s) {
+     wayland_drop_frame(s);
+     gt_title_end(s); // GT Page
+     gt_scale_end(s);
++    gt_scale_drop(&s->namer);
+     if (s->wl_surf) { wl_surface_destroy(s->wl_surf); s->wl_surf = NULL; }
+     release_wl_keyboard(s);
+     release_wl_pointer(s);

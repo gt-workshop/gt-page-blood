@@ -165,10 +165,11 @@ static struct bytes take_parts(void) {
   close_end(&asking);
   return (struct bytes){ 0 };
 }
-// Asks whoever owns a board for one format of it. There is no data when they don't have that, or don't answer.
-static struct bytes ask(uint32_t board, uint32_t target) {
+// Asks whoever owns a board for one format of it. There is no data when they don't have that, or don't answer. `time` is when
+// it was dropped, and 0 for a clipboard.
+static struct bytes ask(uint32_t board, uint32_t target, uint32_t time) {
   if (!asking.c) return (struct bytes){ 0 };
-  xcb_convert_selection(asking.c, asking.window, board, target, asking.names[GT_PAGE_CLIPBOARD], 0);
+  xcb_convert_selection(asking.c, asking.window, board, target, asking.names[GT_PAGE_CLIPBOARD], time);
   xcb_flush(asking.c);
   bool is_answered = false, is_there = false;
   uint64_t until = gt_now() + PATIENCE;
@@ -195,7 +196,7 @@ static struct bytes from_latin(struct bytes old) {
   free(old.data);
   return out;
 }
-static struct bytes ask_for(uint32_t board, struct bytes offered, const struct format *format) {
+static struct bytes ask_for(uint32_t board, uint32_t time, struct bytes offered, const struct format *format) {
   uint32_t numbers[MOST_NAMES];
   int count = 0;
   while (count < MOST_NAMES && format->names[count]) count++;
@@ -203,7 +204,7 @@ static struct bytes ask_for(uint32_t board, struct bytes offered, const struct f
   for (int n = 0; n < count; n++) {
     for (size_t at = 0; at + 4 <= offered.size; at += 4) {
       if (memcmp(offered.data + at, &numbers[n], 4) != 0) continue;
-      struct bytes found = ask(board, numbers[n]);
+      struct bytes found = ask(board, numbers[n], time);
       return strcmp(format->names[n], "STRING") == 0 ? from_latin(found) : found;
     }
   }
@@ -214,12 +215,24 @@ static bool read_board(const char *name, const struct format *const *formats, in
   bool is_there = open_end(&asking);
   if (is_there) {
     uint32_t board = board_of(&asking, name);
-    struct bytes offered = ask(board, asking.names[TARGETS]);
-    for (int i = 0; i < count && asking.c; i++) out[i] = ask_for(board, offered, formats[i]);
+    struct bytes offered = ask(board, asking.names[TARGETS], 0);
+    for (int i = 0; i < count && asking.c; i++) out[i] = ask_for(board, 0, offered, formats[i]);
     free(offered.data);
     // Somebody who doesn't answer isn't the same as an empty clipboard.
     is_there = asking.c;
   }
+  pthread_mutex_unlock(&asks);
+  return is_there;
+}
+
+bool gt_x11_read_dropped(const void *from, const struct format *const *formats, int count, struct bytes *out) {
+  const struct dropped *what = from;
+  struct bytes offered = { (uint8_t *)what->types, what->count * sizeof *what->types };
+  pthread_mutex_lock(&asks);
+  bool is_there = open_end(&asking);
+  uint32_t board = is_there ? number_of(asking.c, "XdndSelection") : 0;
+  for (int i = 0; i < count && asking.c; i++) out[i] = ask_for(board, what->time, offered, formats[i]);
+  is_there = is_there && asking.c;
   pthread_mutex_unlock(&asks);
   return is_there;
 }
@@ -411,7 +424,7 @@ static void hand_over(void) {
   pthread_mutex_unlock(&gives);
   pthread_mutex_lock(&asks);
   if (has_copied && open_end(&asking) && owner_of(asking.c, asking.names[CLIPBOARD_MANAGER]))
-    free(ask(asking.names[CLIPBOARD_MANAGER], asking.names[SAVE_TARGETS]).data);
+    free(ask(asking.names[CLIPBOARD_MANAGER], asking.names[SAVE_TARGETS], 0).data);
   pthread_mutex_unlock(&asks);
 }
 // Gives up a board of a test.

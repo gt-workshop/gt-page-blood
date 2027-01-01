@@ -15,7 +15,9 @@ pub fn Composing.to(c: Composing) -> u64 { c.from + c.text.len() }
 
 /// Shows such a text at the cursor or over what is selected, or in the place of what there was of it until now. The part of it
 /// between two places in it is selected. When nothing of it is left, somebody has given it up.
-pub fn Hands.compose(mut h: Hands, mut p: doc.Pool, now: Shown, hidden: Hidden, text: str, from: u64, to: u64) -> Outcome {
+pub fn Hands.compose(
+    mut h: Hands, mut p: doc.Pool, now: Shown, hidden: Hidden, sets: Vec<doc.decorations.DecorationSet>, text: str, from: u64, to: u64
+) -> Outcome {
     if !now.editable { return .Nothing }
     let last = h.take_composing(now)
     let seen = now
@@ -24,8 +26,8 @@ pub fn Hands.compose(mut h: Hands, mut p: doc.Pool, now: Shown, hidden: Hidden, 
         seen = h.seen(p, now, hidden) ?? return .Done
         h.compositions += 1
     }
-    let tr = seen.tr()
-    let .Ok(start) = try put_composed(mut tr, mut p, last, text) else { return .Done }
+    let (tr, cuts) = (seen.tr(), cuts_around(p, seen.doc, sets, if last is .Some(c) { c.from } else { seen.selection.from() }))
+    let .Ok(start) = try put_composed(mut tr, mut p, cuts, last, text) else { return .Done }
     if !text.is_empty() {
         tr.set_selection(.Text { anchor: start + std.num.min(from, text.len()), head: start + std.num.min(to, text.len()) })
         h.composing = .Some(Composing { from: start, text: text.clone(), doc: tr.doc })
@@ -36,15 +38,18 @@ pub fn Hands.compose(mut h: Hands, mut p: doc.Pool, now: Shown, hidden: Hidden, 
     tr.composition = .Some(h.compositions)
     .Edit(move tr)
 }
-/// Puts in a text: what came of the unfinished one, in its place, or else what somebody types.
-pub fn Hands.write(mut h: Hands, mut p: doc.Pool, now: Shown, hidden: Hidden, text: str) -> Outcome {
+/// Puts in a text: what came of the unfinished one, in its place, or else what somebody types. `sets` are the decorations over
+/// the document.
+pub fn Hands.write(
+    mut h: Hands, mut p: doc.Pool, now: Shown, hidden: Hidden, sets: Vec<doc.decorations.DecorationSet>, text: str
+) -> Outcome {
     let .Some(last) = h.take_composing(now) else {
         let seen = h.seen(p, now, hidden) ?? return .Done
         if seen.is_in_one_text(p) { h.shows = .Some(.Changed) }
-        return write(mut p, seen, text)
+        return write(mut p, seen, cuts_around(p, seen.doc, sets, seen.selection.from()), text)
     }
     h.composing = .Some(move last)
-    let outcome = h.compose(mut p, now, hidden, text, text.len(), text.len())
+    let outcome = h.compose(mut p, now, hidden, sets, text, text.len(), text.len())
     h.composing = .None
     outcome
 }
@@ -65,12 +70,12 @@ priv fn Hands.take_composing(mut h: Hands, now: Shown) -> Option<Composing> {
 
 /// Puts a text in the place of the last version, or where the selection is when this is the first one. Says where it starts.
 priv fn put_composed(
-    mut tr: doc.Transaction, mut p: doc.Pool, last: Option<Composing>, text: str
+    mut tr: doc.Transaction, mut p: doc.Pool, cuts: Vec<u64>, last: Option<Composing>, text: str
 ) -> u64 fails { doc.ReplaceError } {
     if last is .Some(c) {
         if c.text == text { return c.from }
-        if !text.is_empty() { return put_text(mut tr, mut p, c.from, c.to(), text)? }
-        delete(mut tr, mut p, c.from, c.to())?
+        if !text.is_empty() { return put_text(mut tr, mut p, cuts, c.from, c.to(), text)? }
+        delete(mut tr, mut p, cuts, c.from, c.to())?
         return c.from
     }
     let s = tr.selection(p)
@@ -81,9 +86,11 @@ priv fn put_composed(
     let (from, to) = (p.resolve(tr.doc, s.from()), p.resolve(tr.doc, s.to()))
     if from.pos == to.pos {
         let pos = end_inside(p, tr.doc, from.pos)
-        return put_text(mut tr, mut p, pos, pos, text)?
+        return put_text(mut tr, mut p, cuts, pos, pos, text)?
     }
-    if from.same_parent(to) && p.type_of(from.parent()).is_textblock() { return put_text(mut tr, mut p, from.pos, to.pos, text)? }
+    if from.same_parent(to) && p.type_of(from.parent()).is_textblock() {
+        return put_text(mut tr, mut p, cuts, from.pos, to.pos, text)?
+    }
     // Blocks make way for it. Even where everything is selected, the first one keeps its look, as a browser does it.
     if s is .All { .. } { tr.set_selection(p.selection_between(from, to)) }
     let (start, end) = { let s = tr.selection(p); (p.resolve(tr.doc, s.from()), p.resolve(tr.doc, s.to())) }
@@ -96,7 +103,8 @@ priv fn put_composed(
         tr.set_selection(doc.Selection.cursor_at(pos))
         tr.ensure_marks(mut p, m)
     }
-    put_text(mut tr, mut p, pos, pos, text)?
+    // The cuts aren't where they were.
+    put_text(mut tr, mut p, [], pos, pos, text)?
 }
 /// Takes out the first block when nothing of it is left and the last one stays on its own, because they don't fit together.
 priv fn drop_emptied(mut tr: doc.Transaction, mut p: doc.Pool, start: u64) fails { doc.ReplaceError } {
@@ -105,9 +113,9 @@ priv fn drop_emptied(mut tr: doc.Transaction, mut p: doc.Pool, start: u64) fails
     tr.delete_range(mut p, first.before(first.depth), first.after(first.depth))?
 }
 priv fn put_text(
-    mut tr: doc.Transaction, mut p: doc.Pool, from: u64, to: u64, text: str
+    mut tr: doc.Transaction, mut p: doc.Pool, cuts: Vec<u64>, from: u64, to: u64, text: str
 ) -> u64 fails { doc.ReplaceError } {
-    if change(mut tr, mut p, from, to, text)? { from } else { tr.selection(p).head() - text.len() }
+    if change(mut tr, mut p, cuts, from, to, text)? { from } else { tr.selection(p).head() - text.len() }
 }
 
 /// Finds it again in what the program shows now. When it isn't there any more as it was, it stays as it is, and so it does when

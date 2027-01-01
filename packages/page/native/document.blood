@@ -65,7 +65,7 @@ priv fn Paper.follow(mut p: Paper, mut s: page.State, mut screen: view.native.Sc
     let is_same = s.editor.open is .Some(now) && p.is_of(now)
     if !is_same && move p.view.take() is .Some(old) {
         old.leave(mut screen)
-        screen.renew_guest(page.editor.DOCUMENT)
+        screen.renew_guest(page.editor.DOCUMENT, page.editor.WORKSPACE)
     }
     screen.let_write(page.editor.DOCUMENT, s.editor.can_edit)
     let .Some(o) = s.editor.open else { return }
@@ -178,24 +178,37 @@ fn Paper.hear(
         // The program hears what somebody does in the controls of components. Only some of it is for the document as well.
         .Key(k) if !k.within.is_empty() => false
         .Key(k) => p.press(mut desk, mut screen, k)
-        .KeyBeside(k) => p.press_while_reading(mut desk, mut screen, k)
+        .KeyBeside(k) => p.enter_link(mut desk, screen, k) || p.press_while_reading(mut desk, mut screen, k)
+        .Tab(tab) => p.tab_to_link(desk.state, mut screen, tab)
         .Run(c) => p.use_view(mut desk, mut screen) { mut v, mut pool, mut screen => v.run(mut pool, mut screen, c) }
         .Typed(text) => p.write(mut desk, mut screen, text)
         .Swapped { text, units } => p.use_view(mut desk, mut screen) { mut v, mut pool, _ => v.swap_typed(mut pool, units, text) }
         .Edit(action) => {
-            edit(mut desk, action)
+            let has_page = action is .Copy && screen.beyond(page.editor.DOCUMENT) is .Some(b) && b.before
+            if has_page { p.copy_shown(mut desk.state, screen) } else { edit(mut desk, action) }
+            true
+        }
+        .PasteSelected(at) => {
+            if !p.is_on_link(screen, at) { edit(mut desk, .Paste) }
             true
         }
         .Down(at) => {
             if p.press_for_menu(mut desk, mut screen, at) { return true }
             if p.press_for_own_menu(mut desk, mut screen, at) { return false }
             let (there, is_for_menu) = (pointer_of(at, now), screen.opens_menu(at.button))
+            let puts_cursor = view.native.puts_cursor_with(at.button)
             let is_done = p.presses_link(screen, at) || p.pick_up(mut desk, mut screen, at)
+            if !is_done { p.press_to_read(desk.state, mut screen, at) }
             let _ = p.use_view(mut desk, mut screen) { mut v, mut pool, mut screen =>
                 v.note_press(there, at.within)
                 if is_done || !at.within.is_empty() { .Nothing } else if is_for_menu { v.push_menu(mut pool, mut screen, there) }
-                    else if at.button == 0 { v.push(mut pool, mut screen, there) } else { .Nothing }
+                    else if puts_cursor { v.push(mut pool, mut screen, there) } else { .Nothing }
             }
+            // Only the main button selects on for as long as it is down.
+            if puts_cursor && at.button != 0 && at.within.is_empty() {
+                let _ = p.use_view(mut desk, mut screen) { mut v, mut pool, mut screen => v.let_go(mut pool, mut screen, there) }
+            }
+            if view.native.pans_with(at.button) && !p.is_on_link(screen, at) { screen.begin_pan() }
             is_done
         }
         .Hold(at) => {
@@ -325,12 +338,18 @@ priv fn Paper.press(
 priv fn press_of(k: view.native.Key) -> doc.KeyPress {
     doc.KeyPress { key: k.key.clone(), code: k.code, shift: k.held.shift, ctrl: k.held.ctrl, alt: k.held.alt, meta: k.held.meta }
 }
-/// The same in a document that can only be read. Somebody can select more or less there with Shift, and comment on it.
+/// The same in a document that can only be read. Somebody can select more or less there with Shift, and comment on it. To the
+/// start and the end of everything they also select what is around the document.
 priv fn Paper.press_while_reading(
     mut p: Paper, mut desk: view.native.Desk<page.State, page.Msg, page.Job>, mut screen: view.native.Screen, k: view.native.Key
 ) -> bool needs { lines.Measure, std.sys.Fs } {
     let has_selected = desk.state.editor.open is .Some(o) && !o.now.selection.is_empty()
-    if has_selected && k.held.shift && k.key.starts_with("Arrow") {
+    if has_selected && k.held.shift && (k.key.starts_with("Arrow") || k.key == "Home" || k.key == "End") {
+        for one in typing.commands_of(typing.here(), k.key, k.held) {
+            let .Move { way, by: .DocumentEnd, .. } = one else { continue }
+            screen.extend_beyond(way.is_back())
+            return true
+        }
         return p.use_view(mut desk, mut screen) { mut v, mut pool, mut screen => v.press(mut pool, mut screen, press_of(k)) }
     }
     p.start_comment(mut desk, press_of(k), k.is_repeat)

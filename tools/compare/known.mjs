@@ -69,7 +69,8 @@ const KNOWN = [
     why: 'Behind a component in a line, the original makes a link of the wrong letters when somebody types an address, because it doesn’t count the edges of the component.',
     fits: ({ scene, lines, did }) =>
       JSON.stringify(scene.blocks ?? []).includes('"mdx_span"') &&
-      did.slice(-2).some((one) => /^type ".*\s/.test(one)) &&
+      // A space or Enter, which a recipe writes as \n, ends the address.
+      did.slice(-2).some((one) => /^type ".*(?:\s|\\n)/.test(one)) &&
       lines.some((line) => LINK.test(line)),
   },
   {

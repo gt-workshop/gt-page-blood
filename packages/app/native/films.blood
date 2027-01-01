@@ -59,3 +59,32 @@ fn file_at(address: str) -> str {
     let name = (urls.decode(part) ?? part).replace("/", "_").replace(":", "_")
     if name.contains(".") { name } else { "$name.mp4" }
 }
+
+/// The address of a film, and where somebody wants to have it.
+struct Kept { address: str, path: str }
+
+/// Fetches the next one of these films. As in the original, nobody hears when it doesn't come.
+fn fetch_next(films: std.sync.Channel<Kept>) needs { host.native.System, std.sys.Fs, std.sys.Threads } {
+    if films.try_recv() is .Ok(film) { film.fetch() ?? () }
+}
+
+/// How long a server may say nothing about a film, in milliseconds.
+priv const SILENT_MS: u32 = 60000
+
+/// Puts a film where somebody wants to have it, in the place of another file. Until all of it is there it has a name of its
+/// own, so that nobody takes half of one for the whole.
+fn Kept.fetch(k: Kept) -> ()
+    needs { host.native.System, std.sys.Fs, std.sys.Threads } fails { host.NoAnswer, std.sys.IoError } {
+    let part = "${k.path}.part"
+    errdefer std.sys.Fs.remove(part) ?? ()
+    k.write(part)?
+    std.sys.Fs.rename(part, k.path)?
+}
+priv fn Kept.write(k: Kept, path: str) -> ()
+    needs { host.native.System, std.sys.Fs, std.sys.Threads } fails { host.NoAnswer, std.sys.IoError } {
+    let out = std.sys.Fs.open(path, .Truncate)?
+    defer std.sys.Fs.close_quiet(move out)
+    // A disk that is full ends it like a server that says no more.
+    let request = host.Request { most: std.u32.MAX, wait_ms: SILENT_MS, ..host.Request.get(k.address) }
+    host.native.fetch(request, { piece => (try std.sys.Fs.write_all(out, piece)).is_ok() })?
+}

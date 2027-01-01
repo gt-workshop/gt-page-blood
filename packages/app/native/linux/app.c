@@ -1,6 +1,6 @@
-// The app around its window on Linux. Desktops have no menus for it, so the window hears the keys, and its questions come
-// from GTK, which is there wherever a desktop is. It is loaded when it is first needed. All of this belongs to the main
-// thread, apart from gt_app_wake.
+// The app around its window on Linux. Desktops have no place for its menus, so the window shows them and hears their keys, and its
+// questions come from GTK, which is there wherever a desktop is. It is loaded when it is first needed. All of this belongs to the
+// main thread, apart from gt_app_wake.
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <ifaddrs.h>
@@ -19,6 +19,10 @@ void blood_ui_wait(uint64_t ms);
 uint64_t blood_ui_set_visible(uint64_t window, uint64_t visible);
 uint64_t blood_ui_set_min_size(uint64_t window, float width, float height);
 float blood_ui_ui_scale(uint64_t window);
+void blood_linux_minimize(uint64_t window);
+void blood_linux_maximize(uint64_t window);
+bool blood_linux_is_full(uint64_t window);
+void blood_linux_set_icon(uint64_t window, const void *icon, uint32_t count);
 
 // The Electron app waits for a byte from its helper before it ends, and its windows are closed by then: see
 // shell/browser/relauncher.cc of Electron. After that, this program belongs to another parent.
@@ -37,7 +41,6 @@ void gt_app_follow(void) {
   if (nothing >= BYTE_FOR_PARENT) close(nothing);
   setsid();
 }
-void gt_app_begin(const uint8_t *id, size_t size, bool is_hidden) { (void)id, (void)size, (void)is_hidden; }
 void gt_app_let_front(void) {}
 
 void gt_app_menus(uint64_t window, const uint8_t *rows, size_t size, int64_t show, int64_t quit) {
@@ -86,10 +89,10 @@ void gt_app_frame(uint64_t window, double width, double height, double least_wid
   blood_ui_set_min_size(window, (float)least_width / zoom, (float)least_height / zoom);
 }
 void gt_app_front(uint64_t window) { blood_ui_set_visible(window, 1); }
+void gt_app_icon(uint64_t window, const uint8_t *icon, size_t size) { blood_linux_set_icon(window, icon, (uint32_t)(size / 4)); }
 // `ui` doesn't know when the desktop has put it away.
 bool gt_app_is_seen(uint64_t window) { return (void)window, true; }
-// Only videos ask for that, and nobody plays them here yet.
-bool gt_app_fills_screen(uint64_t window) { return (void)window, false; }
+bool gt_app_fills_screen(uint64_t window) { return blood_linux_is_full(window); }
 // A desktop has its own way to show a keyboard, if it has one.
 void gt_app_keyboard(uint64_t window, bool comes) { (void)window, (void)comes; }
 double gt_app_covered(uint64_t window) { return (void)window, 0; }
@@ -109,9 +112,8 @@ bool gt_app_is_online(void) {
 // Bars for what is scrolled always stay here. A press beside the piece of one goes by a page.
 bool gt_app_keeps_bars(void) { return true; }
 bool gt_app_bars_jump(void) { return false; }
-// Only the buttons and the keys of the desktop do these.
-void gt_app_minimize(uint64_t window) { (void)window; }
-void gt_app_maximize(uint64_t window) { (void)window; }
+void gt_app_minimize(uint64_t window) { blood_linux_minimize(window); }
+void gt_app_maximize(uint64_t window) { blood_linux_maximize(window); }
 // Questions wait for their answer, so none is left.
 void gt_app_clear(uint64_t window) { (void)window; }
 

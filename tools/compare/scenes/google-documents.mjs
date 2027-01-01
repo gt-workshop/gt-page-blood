@@ -34,6 +34,47 @@ const rivers = file('river', 'Rivers', [
 const google = { files: [rivers] };
 const address = link('river');
 
+const to = (text, url, style = {}) => run(text, { link: { url }, ...style });
+/** Links of all kinds in a document that can only be read, some of them out of sight. */
+const places = file(
+  'river',
+  'Rivers',
+  [
+    line('Rivers', { style: 'HEADING_1' }),
+    line([
+      'See ',
+      to('the first place', 'https://one.example/'),
+      ' and ',
+      to('a bo', 'https://two.example/'),
+      to('ld', 'https://two.example/', { bold: true }),
+      to(' end', 'https://two.example/'),
+      '.',
+    ]),
+    ...Array.from({ length: 50 }, (_, i) =>
+      line(`The boats went out in week ${i + 1}.`)
+    ),
+    grid(
+      ['Left', 'Right'],
+      [
+        [line(['In a cell ', to('there', 'https://three.example/'), '.'])],
+        'End',
+      ]
+    ),
+    line([
+      'An odd one: ',
+      to('above', '#heading=h.1'),
+      ', and ',
+      to(
+        'one that is so long that it does not fit into the rest of this line, and goes on in the next one below it',
+        'https://four.example/'
+      ),
+      '.',
+    ]),
+    line('The boats stayed in.'),
+  ],
+  { can: { edit: false, comment: false, rename: false } }
+);
+
 const PHOTO = 'https://lh3.googleusercontent.com/river';
 const points = (width, height) => ({
   width: { magnitude: width, unit: 'PT' },
@@ -534,6 +575,39 @@ const byAddress = [
       await person.press('Escape');
       await menu(person);
       await person.capture('its menu');
+    },
+  },
+  {
+    name: 'links in one that may only be read',
+    stored,
+    google: { files: [places] },
+    address,
+    async play(person) {
+      await connect(person);
+      for (const at of ['the first', 'of two looks', 'in a cell', 'the last']) {
+        await person.press('Tab');
+        await person.capture(at);
+      }
+      await person.press('Enter');
+      await person.capture('its card');
+      await person.press('Escape');
+      await person.press('Tab');
+      await person.capture('what comes after them');
+      await person.press('Shift+Tab');
+      await person.press('Mod+a');
+      await person.capture('all of the page');
+      await person.clickText('stayed in.', { times: 2 });
+      await person.press('Shift+Tab');
+      await person.capture('from a word on');
+      await person.clickText('stayed in.', { times: 2 });
+      await person.press('Shift+End');
+      await person.capture('up to the end of the page');
+      await person.press('Shift+Home');
+      await person.capture('from its start');
+      await person.clickText('above');
+      await person.press('Shift+Tab');
+      await person.press('Shift+Tab');
+      await person.capture('back to the top');
     },
   },
   {

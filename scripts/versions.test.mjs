@@ -9,6 +9,8 @@ const find = (path, pattern) => read(path).match(pattern)?.[1];
 
 const blood = find('workspace.blood', /toolchain: "(.+)"/);
 const node = read('.nvmrc').trim();
+/** All that Vercel lets us choose. */
+const major = node.split('.')[0];
 const pnpm = find('package.json', /"packageManager": "pnpm@([\d.]+)/);
 const installs = /install\.sh \| sh -s -- --version ([\d.]+)/;
 for (const [what, path, pattern, version] of [
@@ -18,6 +20,8 @@ for (const [what, path, pattern, version] of [
   ['Blood', 'apps/web/vercel.json', installs, blood],
   ['Blood', '.github/actions/blood/action.yml', /[0-9a-f]{40} # v(.+)/, blood],
   ['Node.js', 'README.md', /Node\.js ([\d.]+\d)/, node],
+  ['Node.js', 'apps/web/package.json', /"node": "(\d+)\.x"/, major],
+  ['Node.js', 'apps/web/build/output.ts', /'nodejs(\d+)\.x'/, major],
   ['pnpm', 'README.md', /pnpm ([\d.]+\d)/, pnpm],
   ['pnpm', 'apps/web/vercel.json', /pnpm@([\d.]+)/, pnpm],
 ])
