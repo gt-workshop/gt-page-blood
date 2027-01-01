@@ -1,0 +1,131 @@
+/// Other programs, a voice and the dictionary have the text of a window that nobody sees.
+namespace page.native
+
+priv fn draw_served(s: page.State, mut v: view.View<page.Msg>) {
+    v.say(.P, "", "Two words")
+    v.el(.Input, "") { mut v =>
+        v.name("field")
+        v.value("in a field")
+    }
+    v.el(.Input, "") { mut v =>
+        v.name("secret")
+        v.kind("password")
+        v.value("sesame")
+    }
+    v.div("") { mut v =>
+        v.name(page.editor.DOCUMENT)
+        v.foreign()
+    }
+    v.button("") { mut v => v.text("Press") }
+    v.say(.P, "kept", "Only for reading")
+    if s.frame.settings.is_open { v.el(.Dialog, "") { mut v =>
+        v.behavior(.Dialog(.{}))
+        v.say(.P, "", "In front")
+    } }
+}
+priv const AROUND_SERVED: str = "
+    p { margin: 0 }
+    button { border: 0; padding: 0; font: inherit }
+    .kept { user-select: none }
+"
+/// A document that was written as Markdown, with this selected in it.
+fn with_window(
+    text: str, anchor: u64, head: u64, scene: |mut Window| -> ()
+) needs { view.native.Host, OwnMenu, spelling.Checker, std.test.Asserts } fails { styles.Refused } {
+    let sheet = styles.read([styles.File { name: "a.css", text: "$AROUND_TYPED$AROUND_SERVED" }])?
+    let opened = paint.native.open(paint.native.Opening { title: "Services", width: 400.0, height: 300.0, fonts: [], folder: "", is_hidden: true })
+    let .Some(own) = move opened else { return std.test.skip("There are no windows here") }
+    let app = view.native.App<page.State, page.Msg, page.Job> { draw: draw_served, on: page.on }
+    let program = view.native.Program.new(app, written(text, anchor, head), move own, move sheet, ["Even"])
+    let w = Window { program: move program, opening: Opening { resources: "" }, before: 0 }
+    w.turn()
+    w.focus_on_part(page.editor.DOCUMENT)
+    scene(mut w)
+}
+fn Window.turn(mut w: Window) needs { view.native.Host, OwnMenu, spelling.Checker } {
+    let _ = get_ready(mut w.program, mut w.paper, 0.0)
+    let _ = w.go_on(w.program.screen.wait(0))
+}
+fn Window.focus_on_part(mut w: Window, name: str) needs { view.native.Host, OwnMenu, spelling.Checker } {
+    w.program.screen.focus_on(name, false)
+    w.turn()
+}
+/// What the document says now, and where its cursor is.
+fn Window.document(w: Window) -> str {
+    let .Some(o) = w.program.desk.state.editor.open else { return "nothing" }
+    "${o.pool.text_between(o.now.doc, 0, o.pool.content(o.now.doc).size(), doc.Gaps { blocks: "|", leaves: "*" })} ${o.now.selection.head()}"
+}
+
+test "another program gets what is selected in the document, and what it gives back takes the place of that" {
+    provide { view.native.Unseen, OwnMenu.Unseen, spelling.Checker.Taught } {
+        with_window("first here\n\nsecond", 1, 6) { mut w =>
+            assert w.serves() == Serves { has_text: true, takes_text: true }
+            w.answer(ui.engine.HostEvent { kind: WANTS_SELECTED, mods: 0, a: 0, b: 0, t_ns: 0 })
+            assert Plan.given() == ["first"]
+            w.take_text("1st\nand")
+            w.turn()
+            assert w.document() == "1st|and here|second 9" && w.serves() == Serves { has_text: false, takes_text: true }
+            w.edit(.Undo)
+            w.turn()
+            assert w.document() == "first here|second 6" && w.selected_text() == "first"
+
+            // A field has the focus, and something is still selected in the document.
+            w.focus_on_part("field")
+            w.edit(.SelectAll)
+            assert w.selected_text() == "in a field"
+            w.take_text("elsewhere")
+            w.turn()
+            assert w.document() == "first here|second 6" && w.serves() == Serves { has_text: false, takes_text: true }
+            w.focus_on_part("secret")
+            w.edit(.SelectAll)
+            assert w.serves() == Serves { has_text: false, takes_text: true } && w.selected_text() == "" && w.words_to_speak() == ""
+        }?
+    }
+}
+
+test "a voice reads what is selected, or every text of the window" {
+    provide { view.native.Unseen, OwnMenu.Unseen, spelling.Checker.Taught } {
+        with_window("first here\n\nsecond", 7, 11) { mut w => assert w.words_to_speak() == "here" }?
+        with_window("first here\n\nsecond", 7, 7) { mut w =>
+            let all = "Two words\nin a field\n••••••\nfirst here\nsecond\nPress\nOnly for reading"
+            std.test.assert_eq_str("everything", w.words_to_speak(), all)
+            w.program.desk.send(.Frame(.Settings(true)))
+            w.turn()
+            std.test.assert_eq_str("a dialog", w.words_to_speak(), "In front")
+        }?
+    }
+}
+
+test "the word at a point of the window is in a field or in the document, in points of the system" {
+    provide { view.native.Unseen, OwnMenu.Unseen, spelling.Checker.Taught } {
+        with_window("first here\n\nsecond", 1, 1) { mut w =>
+            assert w.word_here(3.0, 30.0) == "in 0.0 34.0" && w.word_here(50.0, 70.0) == "here 48.0 74.0" && w.word_here(3.0, 50.0) == ""
+            w.set_zoom(2.0)
+            w.turn()
+            assert w.word_here(100.0, 140.0) == "here 96.0 148.0"
+        }?
+    }
+}
+
+test "text beside the document is given, looked up and read aloud too, but nothing takes its place" {
+    provide { view.native.Unseen, OwnMenu.Unseen, spelling.Checker.Taught } {
+        with_window("first here\n\nsecond", 1, 6) { mut w =>
+            let way: Vec<(u32, i32)> = [(ui.engine.EV_DOWN, 1), (ui.engine.EV_MOVE, 50), (ui.engine.EV_UP, 50)]
+            for (kind, x) in way {
+                assert w.program.screen.window.ui.post_event(kind, 0, x * 16, 10 * 16)
+                w.turn()
+            }
+            std.test.assert_eq_str("selected", w.selected_text(), "Two wo")
+            assert w.serves() == Serves { has_text: true, takes_text: false } && w.words_to_speak() == "Two wo"
+            w.take_text("nowhere")
+            w.turn()
+            assert w.document() == "first here|second 6" && w.selected_text() == "Two wo"
+            let places: Vec<(f64, f64, str)> = [(40.0, 10.0, "words 32.0 14.0"), (3.0, 110.0, "Press 0.0 114.0"), (3.0, 130.0, "")]
+            for (x, y, word) in places { std.test.assert_eq_str("the word at $x $y", w.word_here(x, y), word) }
+        }?
+    }
+}
+/// The word at a point of the window, and where the dictionary shows it.
+priv fn Window.word_here(mut w: Window, x: f64, y: f64) -> str needs { lines.Measure, std.sys.Fs } {
+    if w.word_at(x, y) is .Some(found) { "${found.text} ${found.x} ${found.y}" } else { "" }
+}
