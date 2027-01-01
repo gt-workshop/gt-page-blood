@@ -39,7 +39,12 @@ const { unchecked } = options;
 const without = options.without?.join(', ');
 
 // `top-bar` is the name of a file, and the group is called “top bar”.
-const plain = (text) => text.toLowerCase().replaceAll('-', ' ');
+// A name may be copied from a report, where › stands behind the group.
+const plain = (text) =>
+  text
+    .toLowerCase()
+    .replaceAll(/-| ›/g, ' ')
+    .replaceAll(/ +/g, ' ');
 let scenes = (await loadScenes()).filter(
   ({ name, group }) =>
     !words.length ||
