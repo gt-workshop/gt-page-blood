@@ -1,0 +1,110 @@
+/// Signing in to ChatGPT, which a person does on a page of OpenAI in their browser. The browser then comes back to this
+/// computer with a code, and [[Attempt.finish]] trades it for tokens.
+namespace chatgpt
+
+priv const ISSUER: str = "https://auth.openai.com"
+/// What the tokens are for.
+priv const RESOURCE: str = "https://api.openai.com/v1"
+/// Where the browser comes back to. OpenAI takes no other address.
+pub const CALLBACK: str = "http://127.0.0.1:9465/auth/callback"
+/// The same as a path, for `host.Visits`.
+pub const CALLBACK_PATH: str = "/auth/callback"
+/// How long a person has to sign in.
+pub const SIGN_IN_MS: u32 = 600000
+
+/// A sign-in that waits for the browser to come back.
+pub struct Attempt {
+    /// The page to open.
+    pub url: str
+    /// What only the page that was opened for this sign-in can bring back.
+    priv state: str
+    /// What only the ID token of this sign-in can have.
+    priv nonce: str
+    /// What only this program can know about the code.
+    priv verifier: str
+    /// What OpenAI calls this copy of the app, and whom it knows there, if somebody signed in before.
+    priv client: Option<str>
+    priv subject: Option<str>
+    /// When it is too late, in milliseconds since 1970.
+    pub until: f64
+}
+
+/// What a sign-in starts with.
+pub struct Before {
+    /// The name that this copy of the app gave itself.
+    pub host: str
+    pub client: Option<str>
+    pub subject: Option<str>
+    /// Whether OpenAI should ask for permission again.
+    pub asks_again: bool = false
+}
+
+/// Prepares a sign-in.
+pub fn Attempt.new(b: Before) -> Attempt needs { std.sys.Clock, std.sys.Random } fails { Trouble } {
+    if b.client is .Some(client) && !is_client(client) { fail .Configuration }
+    let state = secret(32)?
+    let nonce = secret(32)?
+    let verifier = secret(64)?
+    let fields: Vec<(str, str)> = [
+        ("client_id", b.client.clone() ?? "dynamic_agent_client")
+        ("ext_agent_host_id", b.host.clone())
+        ("response_type", "code")
+        ("redirect_uri", CALLBACK.clone())
+        ("scope", "openid profile email offline_access $USE $PLAN")
+        ("resource", RESOURCE.clone())
+        ("state", state.clone())
+        ("nonce", nonce.clone())
+        ("code_challenge_method", "S256")
+        ("code_challenge", std.enc.base64_str(std.crypto.sha256(std.bytes.of_str(verifier).view_of()), .UrlNoPad))
+    ]
+    if b.client is .None { fields.push(("agent_name_hint", "GT Page")) }
+    if b.client is .Some && b.asks_again { fields.push(("prompt", "consent")) }
+    Attempt {
+        url: "$ISSUER/api/accounts/authorize?${urls.query(fields)}"
+        state, nonce, verifier
+        client: b.client.clone()
+        subject: b.subject.clone()
+        until: texts.now() + SIGN_IN_MS.to_f64()
+    }
+}
+
+/// A text that nobody can guess, made of this many random bytes.
+priv fn secret(size: u64) -> str needs { std.sys.Random } fails { Trouble } {
+    let bytes = std.sys.Random.bytes(size) catch { std.os.Errno { .. } => fail .Failed }
+    std.enc.base64_str(bytes.view_of(), .UrlNoPad)
+}
+
+/// A name that OpenAI gives a copy of the app.
+priv fn is_client(text: str) -> bool {
+    let start = "oaiapp_"
+    text.starts_with(start) && text.len() > start.len() && chars.skip(text, start.len(), is_name) == text.len()
+}
+priv fn is_name(c: u32) -> bool { c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-' }
+
+/// What the browser brought back.
+pub struct Permit {
+    priv code: str
+    pub client: str
+    /// Whether OpenAI has just given the name. Keep it before you go on: the code works only once, and a second name for
+    /// the same copy of the app isn't wanted even if it fails.
+    pub is_new: bool
+}
+
+/// Whether the query of a visit belongs to this sign-in. Anything else isn't from the page that was opened.
+pub fn Attempt.knows(a: Attempt, query: str) -> bool { all_named(query, "state") == [a.state.clone()] }
+
+/// Reads the query of the visit.
+pub fn Attempt.read(a: Attempt, query: str) -> Permit needs { std.sys.Clock } fails { Trouble } {
+    for name in ["code", "client_id", "iss"] { if all_named(query, name).len() > 1 { fail .Verification } }
+    let is_ours = a.until > texts.now() && a.knows(query) && (urls.param(query, "iss") ?? ISSUER) == ISSUER
+    if !is_ours { fail .Verification }
+    let error = urls.param(query, "error")
+    if error == .Some("access_denied") { fail .Declined }
+    let code = urls.param(query, "code") ?? ""
+    if error is .Some || !is_token(code) { fail .SignInInterrupted }
+    let client = urls.param(query, "client_id") ?? a.client.clone() ?? ""
+    if !is_client(client) || a.client is .Some(known) && known != client { fail .Registration }
+    Permit { code, client, is_new: a.client is .None }
+}
+
+priv fn all_named(query: str, name: str) -> Vec<str> { [value for (own, value) in move urls.params(query) if own == name] }
