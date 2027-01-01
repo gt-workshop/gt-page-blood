@@ -6,9 +6,10 @@ const { ours } = globalThis;
 let running;
 
 /** Shows a document, which may come from an address. */
-export function show(content, address) {
-  const given = { root: document.body, document: JSON.stringify(content) };
-  running = ours.open({ ...given, address });
+export async function show(content, address) {
+  running = ours.start(document.body);
+  while (!ours.ready(running)) await new Promise((done) => setTimeout(done));
+  ours.open(running, { document: JSON.stringify(content), address });
 }
 /** What the document says, what is selected, and how much can be undone and done again. */
 export function now() {

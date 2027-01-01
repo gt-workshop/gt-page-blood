@@ -2,7 +2,7 @@
 namespace page.web
 
 /// What is known about the view that is there.
-priv struct Paper {
+struct Paper {
     /// The program, once it runs.
     program: Option<view.dom.Running<page.State, page.Msg, page.Job>> = .None
     view: Option<doc.web.View> = .None
@@ -21,8 +21,12 @@ priv struct Paper {
     writing: Writing = .{}
     /// Does the work for rules and editors of somebody's own, once it is loaded.
     own: Option<js.Fn<fn(js.Ref<page.own.Job>) -> ()>> = .None
+    /// What comes after the first screen, what waits for it, and the last click in the document before that.
+    rest: Option<Rest> = .None
+    left: Vec<js.Ref<Left>> = []
+    click: Option<js.Event> = .None
 }
-priv fn view_of(paper: js.Ref<Paper>) -> Option<doc.web.View> { paper.use { mut p => p.view } }
+fn view_of(paper: js.Ref<Paper>) -> Option<doc.web.View> { paper.use { mut p => p.view } }
 
 /// Shows the document of the program whenever its state has changed.
 priv fn show_documents(paper: js.Ref<Paper>) -> view.dom.Guest<page.State, page.Msg, page.Job> needs { std.sys.Clock } {
@@ -36,8 +40,7 @@ priv fn show_documents(paper: js.Ref<Paper>) -> view.dom.Guest<page.State, page.
             // The element for the first view wasn't there before. The toolbar still has to say how large its text is.
             if !is_current(paper, program) && replace(paper, program) { program.send(.Nothing) }
             follow_room(paper, program)
-            show_open_tabs(paper, program)
-            follow_writing(paper, program)
+            if rest_of(paper) is .Some(rest) { rest.drawn.call() }
         }
         find: .Some(js.answer2 { from, to => find_text(paper, from, to) })
     }
@@ -91,18 +94,25 @@ priv fn replace(paper: js.Ref<Paper>, program: view.dom.Running<page.State, page
     }
     let .Some(shown) = move shown else { return false }
     let v = doc.web.View.new(around, asks(paper, program), move shown)
-    hear_menu(program, v)
-    let stop = hear_select_all(program, v)
     // A browser lets the view read what was typed after each listener for this. Without one it scrolls to the cursor by
     // itself before that, and leaves less room below it.
     let _ = v.dom().listen("input", false) { _ => () }
-    paper.use { mut p =>
-        p.view = .Some(v)
-        p.stop_hearing = .Some(stop)
-    }
+    paper.use { mut p => p.view = .Some(v) }
+    listen_to(paper, v)
     // In a narrow window the paper itself scrolls.
     for name in [".scroll-page", ".paper"] { if around.closest(name) is .Some(n) { n.set_scroll_top(0.0) } }
     true
+}
+/// Listens beside a view, if what does that is here.
+fn listen_to(paper: js.Ref<Paper>, v: doc.web.View) {
+    let .Some(rest) = rest_of(paper) else { return }
+    let stop = rest.listen.call1(v)
+    paper.use { mut p => p.stop_hearing = .Some(stop) }
+}
+/// Hears when somebody asks for the menu of the text, or selects everything from outside of it. Gives what ends that.
+fn listen_beside(program: view.dom.Running<page.State, page.Msg, page.Job>, v: doc.web.View) -> js.Fn<fn() -> ()> {
+    hear_menu(program, v)
+    hear_select_all(program, v)
 }
 priv fn shown_of(s: page.editor.State, o: page.editor.Open) -> doc.web.Shown {
     let attributes: Vec<doc.html.Attribute> = [
@@ -133,18 +143,25 @@ priv fn asks(paper: js.Ref<Paper>, move program: view.dom.Running<page.State, pa
     doc.web.Asks {
         edit: js.on { tr => program.send(.Editor(.Edit(tr.take()))) }
         key: js.answer { k => press(paper, program, k) }
-        paste: js.answer { pasted => paste(program, pasted) }
-        reader: js.getter { => .Some(doc.web.reader()) }
+        paste: js.answer { pasted => rest_of(paper) is .Some(rest) && rest.paste.call1(pasted) }
+        // What is pasted before that waits in the view.
+        reader: js.getter { => if rest_of(paper) is .Some(rest) { .Some(rest.reader) } else { .None } }
         copied: js.answer { slice => copied(program, slice) }
         // Says whether there is nothing else to do.
-        event: js.answer { event =>
-            hear_edit(program, event) || hear_link(paper, program, event) || is_linked && hear_comment(program, event)
-                || hear_mark(paper, program, event) || hear_picture(paper, program, event)
-        }
+        event: js.answer { event => hear_edit(program, event) || hear_rest(paper, event) }
         // Google Docs has pictures of its own, and no components.
         draws: if is_linked { [.GoogleImage] } else { [.MdxComponent, .MdxSpan] }
         draw: js.answer2 { n, at => if is_linked { draw_picture(program, n) } else { draw_component(paper, program, n, at) } }
     }
+}
+priv fn hear_rest(paper: js.Ref<Paper>, event: js.Event) -> bool {
+    if rest_of(paper) is .Some(rest) { return rest.hear.call1(event) }
+    if event.name() == "click" {
+        // The browser may not follow a link by itself.
+        if link_around(event) is .Some(_) { event.prevent() }
+        paper.use { mut p => p.click = .Some(event) }
+    }
+    false
 }
 /// Does what a key is for, and says whether it is for anything.
 priv fn press(paper: js.Ref<Paper>, program: view.dom.Running<page.State, page.Msg, page.Job>, k: doc.web.KeyDown) -> bool {
@@ -159,8 +176,7 @@ priv fn press(paper: js.Ref<Paper>, program: view.dom.Running<page.State, page.M
 // What the program asks.
 
 /// Does what only the view of the document can do.
-priv fn do_in_document(paper: js.Ref<Paper>, move ask: page.editor.Ask) needs { std.tasks.Tasks } {
-    let .Some(program) = paper.use({ mut p => p.program }) else { return }
+priv fn ask_document(paper: js.Ref<Paper>, move ask: page.editor.Ask) {
     let .Some(v) = view_of(paper) else { return }
     match move ask {
         .Focus => v.focus()
@@ -168,6 +184,13 @@ priv fn do_in_document(paper: js.Ref<Paper>, move ask: page.editor.Ask) needs { 
             v.focus()
             if is_framed() && !v.has_focus() { wait_for_typing(paper, v) }
         }
+        other => leave(paper, .Ask(move other))
+    }
+}
+fn do_in_document(paper: js.Ref<Paper>, program: view.dom.Running<page.State, page.Msg, page.Job>, move ask: page.editor.Ask) needs { std.tasks.Tasks } {
+    let .Some(v) = view_of(paper) else { return }
+    match move ask {
+        .Focus | .Invite => ()
         .Resize(change) => {
             let found = program.reach { mut s => page.editor.resize(mut s, change) { pos => usual_size(v, pos) } }
             if move found is .Some(msg) { program.send(move msg) }
