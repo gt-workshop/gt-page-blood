@@ -1,0 +1,120 @@
+diff --git a/ui/linux/shell_linux.h b/ui/linux/shell_linux.h
+index 5c18cb9..86b6a20 100644
+--- a/ui/linux/shell_linux.h
++++ b/ui/linux/shell_linux.h
+@@ -183,6 +183,10 @@ typedef struct LinuxShell {
+     double                ptr_x, ptr_y;
+     bool                  axis_fine;
+     int32_t               axis_discrete_y;
++    // GT Page: what the pointer has scrolled since its last frame, and whether two fingers are on their way.
++    int32_t               axis_discrete_x;
++    double                axis_x, axis_y;
++    bool                  axis_fingers, axis_stops, axis_runs;
+ 
+     // Keyboard: xkbcommon state, and key repeat on Wayland (X11 repeats on its own).
+     struct xkb_context   *xkb_ctx;
+diff --git a/ui/linux/wayland_linux.c b/ui/linux/wayland_linux.c
+index 6de2f30..82b6bc7 100644
+--- a/ui/linux/wayland_linux.c
++++ b/ui/linux/wayland_linux.c
+@@ -857,6 +857,7 @@ static void ptr_enter(void *d, struct wl_pointer *p, uint32_t ser, struct wl_sur
+ // not while the button is down, when the move would drag what it holds there.
+ static void pointer_left(LinuxShell *s) {
+     bool dragging = s->ptr_buttons != 0u;
++    s->axis_runs = false; // GT Page
+     s->ptr_inside = false;
+     s->ptr_buttons = 0u;
+     if (!dragging) push_point(s, EV_MOVE, xkb_mods(s->xkb_st), -1.0, -1.0);
+@@ -896,31 +897,52 @@ static void ptr_button(void *d, struct wl_pointer *p, uint32_t ser, uint32_t t,
+         push_point(s, pressed ? EV_DOWN : EV_UP, xkb_mods(s->xkb_st) | (btn << UI_BUTTON_SHIFT), s->ptr_x, s->ptr_y);
+     }
+ }
++// GT Page: what one frame of the pointer scrolls is one event for both directions, because a window chooses what it scrolls
++// by the first part of a movement. Two fingers also say when they begin and when they have let go, as on a Mac.
++static void ptr_frame(void *d, struct wl_pointer *p) {
++    (void)p;
++    LinuxShell *s = d;
++    double dx = s->axis_discrete_x != 0 ? -(double)s->axis_discrete_x * 120.0 : s->axis_x;
++    double dy = s->axis_discrete_y != 0 ? -(double)s->axis_discrete_y * 120.0 : s->axis_y;
++    bool moves = dx != 0.0 || dy != 0.0, ends = s->axis_stops && s->axis_runs && !moves;
++    uint32_t flags = s->axis_fine ? UI_WHEEL_PRECISE : UI_WHEEL_NOTCH;
++    if (s->axis_fingers || ends) {
++        uint32_t phase = ends ? UI_WHEEL_PHASE_ENDED : s->axis_runs ? UI_WHEEL_PHASE_CHANGED : UI_WHEEL_PHASE_BEGAN;
++        flags |= phase << UI_WHEEL_PHASE_SHIFT;
++        if (moves || ends) s->axis_runs = moves;
++    }
++    s->axis_x = s->axis_y = 0.0;
++    s->axis_discrete_x = s->axis_discrete_y = 0;
++    s->axis_fine = s->axis_fingers = s->axis_stops = false;
++    if (!moves && !ends) return;
++    ui_linux_push(s, (HostEvent){
++        .kind = EV_SCROLL, .mods = xkb_mods(s->xkb_st) | flags, .a = clamp_fp16(dx), .b = clamp_fp16(dy), .t_ns = mono_ns(),
++    });
++}
+ // Wayland scrolls down by positive points; EV_SCROLL uses content-motion sign, 120 pt/notch on Linux.
++// GT Page: a notch is 10 of Wayland's, and fingers count the same as in Chromium.
+ static void ptr_axis(void *d, struct wl_pointer *p, uint32_t t, uint32_t axis, wl_fixed_t v) {
+-    (void)p; (void)t;
++    (void)t;
+     LinuxShell *s = d;
+-    if (axis != WL_POINTER_AXIS_VERTICAL_SCROLL) return;
+-    int32_t disc = s->axis_discrete_y;
+-    s->axis_discrete_y = 0;
+-    double dy = s->axis_fine
+-        ? -wl_fixed_to_double(v)
+-        : (disc != 0 ? -(double)disc * 120.0 : -wl_fixed_to_double(v) * 12.0);
+-    uint32_t wflag = s->axis_fine ? UI_WHEEL_PRECISE : UI_WHEEL_NOTCH;
+-    ui_linux_push(s, (HostEvent){ .kind = EV_SCROLL, .mods = xkb_mods(s->xkb_st) | wflag, .b = clamp_fp16(dy), .t_ns = mono_ns() });
+-}
+-static void ptr_frame(void *d, struct wl_pointer *p) {
+-    (void)p;
+-    ((LinuxShell *)d)->axis_discrete_y = 0;
++    double by = -wl_fixed_to_double(v) * 12.0;
++    if (axis == WL_POINTER_AXIS_VERTICAL_SCROLL) s->axis_y += by;
++    else if (axis == WL_POINTER_AXIS_HORIZONTAL_SCROLL) s->axis_x += by;
++    if (s->wl_seat_ver < 5u) ptr_frame(s, p); // Nothing says where a frame ends.
+ }
+ static void ptr_source(void *d, struct wl_pointer *p, uint32_t source) {
+     (void)p;
+-    ((LinuxShell *)d)->axis_fine = source == WL_POINTER_AXIS_SOURCE_FINGER || source == WL_POINTER_AXIS_SOURCE_CONTINUOUS;
++    LinuxShell *s = d;
++    s->axis_fingers = source == WL_POINTER_AXIS_SOURCE_FINGER;
++    s->axis_fine = s->axis_fingers || source == WL_POINTER_AXIS_SOURCE_CONTINUOUS;
++}
++static void ptr_stop(void *d, struct wl_pointer *p, uint32_t t, uint32_t axis) {
++    (void)p; (void)t; (void)axis;
++    ((LinuxShell *)d)->axis_stops = true;
+ }
+-static void ptr_stop(void *d, struct wl_pointer *p, uint32_t t, uint32_t axis) { (void)d; (void)p; (void)t; (void)axis; }
+ static void ptr_discrete(void *d, struct wl_pointer *p, uint32_t axis, int32_t v) {
+     (void)p;
+     if (axis == WL_POINTER_AXIS_VERTICAL_SCROLL) ((LinuxShell *)d)->axis_discrete_y += v;
++    else if (axis == WL_POINTER_AXIS_HORIZONTAL_SCROLL) ((LinuxShell *)d)->axis_discrete_x += v;
+ }
+ static const struct wl_pointer_listener ptr_l = {
+     .enter = ptr_enter, .leave = ptr_leave, .motion = ptr_motion, .button = ptr_button, .axis = ptr_axis,
+diff --git a/ui/linux/x11_linux.c b/ui/linux/x11_linux.c
+index 29d6960..e17649e 100644
+--- a/ui/linux/x11_linux.c
++++ b/ui/linux/x11_linux.c
+@@ -1572,7 +1572,7 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
+                 if (x11_button_code(bp->detail, &btn)) {
+                     push_point(s, type == XCB_BUTTON_PRESS ? EV_DOWN : EV_UP, x11_pointer_mods(s, bp->state) | (btn << UI_BUTTON_SHIFT),
+                         bp->event_x / effective_scale(s), bp->event_y / effective_scale(s));
+-                } else if (type == XCB_BUTTON_PRESS && (bp->detail == 4 || bp->detail == 5)) {
++                } else if (type == XCB_BUTTON_PRESS && bp->detail >= 4 && bp->detail <= 7) { // GT Page: 6 and 7 go to the sides.
+                     // EV_SCROLL carries no point; emit EV_MOVE first with the same timestamp so
+                     // the wheel hits the event's logical position with no tick in between.
+                     uint32_t mods = x11_pointer_mods(s, bp->state);
+@@ -1581,8 +1581,10 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
+                     ui_linux_push(s, (HostEvent){ .kind = EV_MOVE, .mods = mods,
+                                                   .a = clamp_fp16(bp->event_x / es),
+                                                   .b = clamp_fp16(bp->event_y / es), .t_ns = ts });
++                    int32_t by = (bp->detail % 2u == 0u ? 120 : -120) * 16;
++                    bool aside = bp->detail > 5;
+                     ui_linux_push(s, (HostEvent){ .kind = EV_SCROLL, .mods = mods | UI_WHEEL_NOTCH,
+-                                                  .b = (bp->detail == 4 ? 120 : -120) * 16, .t_ns = ts });
++                                                  .a = aside ? by : 0, .b = aside ? 0 : by, .t_ns = ts });
+                 }
+             }
+         } else if (type == XCB_SELECTION_CLEAR) {

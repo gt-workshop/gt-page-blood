@@ -61,7 +61,10 @@ export const click = (at, x = 5, y = 5, more = {}) => [
 ];
 export const wheel = (x, y) => ({ kind: 'wheel', x, y });
 export const wait = (ms) => ({ kind: 'wait', ms });
-/** Something from the Edit menu: `SelectAll`, or `Copy` with what is selected on the page. The mouse is anywhere after that. */
+/**
+ * Something from the Edit menu: `SelectAll`, or `Copy` with what is selected on the page. The mouse is anywhere after that, and
+ * nothing is selected any more in Chrome.
+ */
 export const edit = (action) => ({ kind: 'edit', action });
 export const resize = (width, height) => ({ kind: 'resize', width, height });
 /** Compares what both show, pixel by pixel. That is for pages without any text. */

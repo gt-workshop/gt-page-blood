@@ -91,8 +91,8 @@ async function rounds(t, count, one) {
       const kind = await one(requests);
       seen[kind] = (seen[kind] ?? 0) + 1;
     } catch (error) {
-      console.log(`seed ${seed}, round ${round}:\n${shared.show()}`);
-      throw error;
+      const said = `seed ${seed}, round ${round}:\n${shared.show()}`;
+      throw new Error(said, { cause: error });
     }
   }
   t.diagnostic(JSON.stringify(seen));

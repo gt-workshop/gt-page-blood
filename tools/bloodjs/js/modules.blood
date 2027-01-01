@@ -62,6 +62,8 @@ pub fn build_as(roots: Vec<str>, extras: Vec<str>, fast: bool, load: |Vec<str>| 
     let cases = Map.new<str, str>()
     let untagged = Set.new<str>()
     let literals = Map.new<str, str>()
+    // What a comparison gives to JavaScript's own sort.
+    for (name, code) in [("Less", "-1"), ("Equal", "0"), ("Greater", "1")] { literals.insert("std.Ordering.$name", code.clone()) }
     let nothings = Set.new<str>()
     let frozen = Set.new<str>()
     let settable = Set.new<str>()
@@ -100,21 +102,32 @@ pub fn build_as(roots: Vec<str>, extras: Vec<str>, fast: bool, load: |Vec<str>| 
         if !(found[k] is .Some(i) && i.sig.node is .Impl { target, .. } && (row_label(i, i.row(target)) ?? "") == "js.$style") { continue }
         if style == "Untagged" { let _ = untagged.insert(name.clone()) } else { cases.insert(name.clone(), style.clone()) }
     }
-    let shared = Shares { keys: Set.new(), open: [], seen: Set.new() }
-    for m in members.values_view() { share_member(m, mut shared) }
-    share_fields(mut shared, members, load)?
-    let w = Whole { facts: facts_of(members), cases, untagged, literals, nothings, frozen, settable, members, shares: shared.keys.clone(), natives: natives(members, fast), fast }
+    let w = Whole { facts: facts_of(members), cases, untagged, literals, nothings, frozen, settable, members, natives: natives(members, fast), fast }
+    let plain = plain_types(w.members, fast)
+    w.plain = plain
+    let lookers = find_lookers(w.members)
+    w.lookers = lookers
     let fresh = find_fresh(w)
     w.fresh = fresh
     let by_hand = find_by_hand(w.members)
     w.hashes = by_hand.len() > 0 || w.members.values_view().any { m => m.env.names.any { n => is_partial_std(n) } }
     w.by_hand = by_hand
     let stds = Map.new<str, Member>()
-    let (out, items) = lower_all(wanted, w, mut stds, mut shared, load)?
-    // A function of `std` can clone a type of its own.
-    while shared.keys.len() > w.shares.len() {
-        w.shares = shared.keys.clone()
-        let (again, lowered) = lower_all(wanted, w, mut stds, mut shared, load)?
+    let after_all = Set.new<str>()
+    let survey = survey_of(w, wanted, after_all, mut stds, load)?
+    w.survey = survey
+    let unseen = find_unseen(w, wanted)
+    w.unseen = unseen
+    let (out, items) = lower_all(wanted, w, mut stds, load)?
+    // One with a twin is printed after all when it gets a function that waits. What it does may concern all the others.
+    while find_missed(w, items, mut after_all) {
+        let known = facts_in(w.survey) + w.members.len() - w.unseen.len()
+        let more = survey_of(w, wanted, after_all, mut stds, load)?
+        w.survey = more
+        let less = find_unseen(w, wanted)
+        w.unseen = less
+        if facts_in(w.survey) + w.members.len() - w.unseen.len() == known { break }
+        let (again, lowered) = lower_all(wanted, w, mut stds, load)?
         out = again
         items = lowered
     }
@@ -142,7 +155,7 @@ pub fn build_as(roots: Vec<str>, extras: Vec<str>, fast: bool, load: |Vec<str>| 
         if fast { share_words(mut items) }
         tell_apart(mut items)
         let types = write_types(items, extras, w)
-        out.files = write_files(move items, fast, mut out.wasm)
+        out.files = write_files(move items, types, fast, mut out.wasm)
         out.files.append_move(types)
         if write_checks(w) is .Some(f) { out.files.push(f) }
     }
@@ -163,7 +176,8 @@ pub struct Whole {
     cases: Map<str, str>
     /// The enums with `impl js.Untagged for ..`, whose value is its payload alone.
     untagged: Set<str>
-    /// What a variant of an untagged enum is that holds nothing, by `script.Value.Undefined`, when its docs say so.
+    /// What a variant that holds nothing is, by `script.Value.Undefined`: one of an untagged enum whose docs say so, and
+    /// those of `std.Ordering`.
     literals: Map<str, str> = Map.new()
     /// The untagged enums with a variant that is `undefined` or `null`, so that `.Some` of one needs a mark.
     nothings: Set<str> = Set.new()
@@ -172,8 +186,14 @@ pub struct Whole {
     /// Those that are options: JavaScript may set their fields one by one, and only reads the lists in them.
     settable: Set<str> = Set.new()
     members: Map<str, Member>
-    /// The types `.clone()` leaves shared.
-    shares: Set<str>
+    /// The types that are a number or a text of JavaScript, which nothing can change in place.
+    plain: Set<str> = Set.new()
+    /// The types that may have a view in them.
+    lookers: Set<str> = Set.new()
+    /// What it does with its types.
+    survey: Survey = Survey {}
+    /// The structs and enums that no JavaScript but what is printed here looks into.
+    unseen: Set<str> = Set.new()
     /// Functions whose result nobody else holds.
     fresh: Set<str> = Set.new()
     /// The project's impls of `std.Hash` that someone wrote, and those derived from one.
@@ -190,7 +210,7 @@ priv struct Lowered { item: Option<Item> = .None, refused: Option<Refusal> = .No
 
 /// Lowers `roots` and what they use, breadth first: every definition of one step at once. `stds`
 /// keeps the functions of `std` this needed to load.
-priv fn lower_all(roots: Vec<str>, w: Whole, mut stds: Map<str, Member>, mut shared: Shares, load: |Vec<str>| -> Vec<Option<Member>> fails E) -> (Output, Vec<Item>) fails E {
+priv fn lower_all(roots: Vec<str>, w: Whole, mut stds: Map<str, Member>, load: |Vec<str>| -> Vec<Option<Member>> fails E) -> (Output, Vec<Item>) fails E {
     let out = Output { files: [], refused: [] }
     let items: Vec<Item> = []
     let seen = Set.new<str>()
@@ -208,10 +228,8 @@ priv fn lower_all(roots: Vec<str>, w: Whole, mut stds: Map<str, Member>, mut sha
         for one in move load(wanted)? {
             let .Some(m) = one else { continue }
             ready(mut m)
-            share_member(m, mut shared)
             stds.insert(m.name.clone(), m)
         }
-        share_fields(mut shared, w.members, load)?
         let all = provide { std.tasks.Tasks = std.tasks.PoolTasks } { std.tasks.par_map_dynamic(jobs.view_of(), 1, |job: Job| -> Lowered { lower_job(job, w, stds) }) }
         for one in move all {
             if one.refused is .Some(r) { out.refused.push(r.clone()) }
@@ -220,6 +238,17 @@ priv fn lower_all(roots: Vec<str>, w: Whole, mut stds: Map<str, Member>, mut sha
         }
     }
     (out, items)
+}
+/// Adds the functions whose bodies are printed although the survey took them for not printed. Whether there are any.
+priv fn find_missed(w: Whole, items: Vec<Item>, mut after_all: Set<str>) -> bool {
+    let any = false
+    for it in items {
+        let name = plain_name(it.name)
+        // Whoever imports one with a twin gets a function around that.
+        if w.survey.printed.contains(name) || w.fast && name == it.name && w.members.get_view_str(name) is .Some(m) && m.twin is .Some { continue }
+        if after_all.insert(name) { any = true }
+    }
+    any
 }
 /// The other version of a function, for one that waits or yields, is another way to print the same one.
 priv fn plain_name(name: str) -> str { name[0..std.text.find(name, "~") ?? name.len()].clone() }
@@ -260,8 +289,8 @@ priv fn used_by(from: Vec<str>, uses: Map<str, Vec<str>>) -> Set<str> {
     }
     out
 }
-/// Readies the graphs of a definition: failures get edges, and `held` is filled in.
-priv fn ready(mut m: Member) { for g in mut m.graphs { land_failures(mut g) }; let held = [held_closures(m.graphs[i]) for i in 0..m.graphs.len()]; m.held = held }
+/// Readies the graphs of a definition: failures get edges, all that functions take has a name, and `held` is filled in.
+priv fn ready(mut m: Member) { for g in mut m.graphs { land_failures(mut g); name_captures(mut g) }; let held = [held_closures(m.graphs[i]) for i in 0..m.graphs.len()]; m.held = held }
 priv fn called_as_hook(n: Js, mut out: Set<str>) {
     if n.op is .Raw && n.id == HOOKED && n.text.starts_with("#0(") && n.kids[0].op is .Def { let _ = out.insert(n.kids[0].text.clone()) }
     for k in n.kids { called_as_hook(k, mut out) }
@@ -544,6 +573,8 @@ priv fn finish_code(mut n: Js, mut vars: Vec<Var>, fast: bool) fails { Refused }
 /// The same for code that was checked and may have been tidied before.
 pub fn finish_tidied(mut n: Js, mut vars: Vec<Var>, fast: bool) fails { Refused } {
     tidy(mut n, mut vars)
+    // Names are for reading, and code that ships is not read: what is used once can go where it is used.
+    if fast { for v in mut vars { if v.kind is .User { v.kind = .Hidden } } }
     // `load_later` goes on from here, once the whole program is known.
     if has_later(n) { return }
     to_jsx(mut n, mut vars)?
@@ -627,7 +658,7 @@ pub fn import_path(from: str, to: str) -> str {
 }
 priv fn has_jsx(n: Js) -> bool { n.op is .Elem || n.kids.any { k => has_jsx(k) } }
 
-priv fn write_files(move items: Vec<Item>, fast: bool, mut wasm: Vec<str>) -> Vec<File> {
+priv fn write_files(move items: Vec<Item>, types: Vec<File>, fast: bool, mut wasm: Vec<str>) -> Vec<File> {
     let spaces: Vec<str> = []
     let ends = Map.new<str, str>()
     // An import takes the default export by the word `default`.
@@ -675,7 +706,11 @@ export default await openWasm(new URL("./$name.wasm", import.meta.url));
 """ })
     }
     out.append_move(worker_files(all))
-    if runtime { out.push(File { path: "blood-runtime.js", text: runtime_text(fast) }) }
+    if runtime {
+        let code = [f.text.clone() for f in out]
+        for f in types { if f.path != "blood-runtime.d.ts" { code.push(f.text.clone()) } }
+        out.push(File { path: "blood-runtime.js", text: runtime_text(fast, code) })
+    }
     out
 }
 /// A value that moved to another module, and the names it has there and in its own namespace.
@@ -776,6 +811,7 @@ priv fn write_module(ns: str, all: Homes) -> Module {
     let unfit = Map.new<str, Vec<str>>()
     for i in mine { find_unfit(all.items[i].code, mut unfit) }
     let taken = Set.new<str>()
+    for i in mine { find_globals(all.items[i].code, mut taken) }
     let defs = Map.new<str, str>()
     let exports: Vec<(str, str)> = []
     for i in mine {

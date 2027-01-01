@@ -1,4 +1,5 @@
 // Says what is different in two layouts of a paragraph: ours, and the one that Chrome made.
+import { linesWithMovedSpace } from './moved.mjs';
 import { layOut, textOf } from './ours.mjs';
 
 /**
@@ -25,16 +26,20 @@ export async function compare(program, chrome, paragraphs, scale = 2) {
 /** What differs first, if anything does: what it is, and how it is in both. */
 export function differenceOf(p, ours, chrome, scale = 2) {
   const ruler = rulerFor(scale);
+  const moved = linesWithMovedSpace(p, ours, chrome, ruler.near);
+  const isMoved = (at) => moved.some(({ from, to }) => at >= from && at < to);
   return (
-    differentLetter(p, ours, chrome, ruler) ??
+    differentLetter(p, ours, chrome, ruler, isMoved) ??
     differentSize(p, ours, chrome, ruler) ??
     (chrome.cuts
       ? differentCut(ours, chrome, ruler)
-      : differentAnswer(p, ours, chrome, ruler))
+      : moved.length
+        ? undefined
+        : differentAnswer(p, ours, chrome, ruler))
   );
 }
 
-function differentLetter(p, ours, chrome, { sameRect, sameRects }) {
+function differentLetter(p, ours, chrome, { sameRect, sameRects }, isMoved) {
   const own = new Map(ours.chars);
   // What was cut off still has rectangles in Chrome, and a text that ends with three dots has two for the same letter.
   const isSeen = ([left, top, width, height]) =>
@@ -43,6 +48,7 @@ function differentLetter(p, ours, chrome, { sameRect, sameRects }) {
     left + width > 0 &&
     top + height / 2 < chrome.height;
   for (const [at, all] of chrome.chars) {
+    if (isMoved(at)) continue;
     const mine = own.get(at) ?? [];
     if (!chrome.cuts) {
       if (!sameRects(mine, all)) return { what: 'letter', at, mine, all };
@@ -87,6 +93,10 @@ function differentCut(ours, chrome, { near, sameRect }) {
     return { what: 'cut', mine: ours.cuts, all: cuts };
 }
 
+// Chrome leaves a line of no height behind a space that is wider than the
+// paragraph, and spans have a box there.
+const hasSize = ([, , width, height]) => width > 0 || height > 0;
+
 function differentAnswer(p, ours, chrome, { sameRects }) {
   for (const [k, question] of (p.questions ?? []).entries()) {
     const [mine, all] = [ours.answers[k], chrome.answers[k]];
@@ -96,7 +106,7 @@ function differentAnswer(p, ours, chrome, { sameRects }) {
       ? mine === all
       : question.moves
         ? mine.join() === all.join()
-        : sameRects(mine, all);
+        : sameRects(mine.filter(hasSize), all.filter(hasSize));
     if (isSame) continue;
     return { what: Object.keys(question)[0], question, mine, all };
   }

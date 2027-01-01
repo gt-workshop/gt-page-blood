@@ -8,11 +8,12 @@ pub fn Plan.text_in_passage(
     p: Plan, looks: styles.Page, s: styles.Scene, t: view.Tree, all: Passage, fields: Map<u32, str>
 ) -> str {
     let c = Copy { plan: p, looks, scene: s, tree: t, all, fields, runs: p.runs_by_node() }
+    if c.is_outside(all.from) { c.last = .Break }
     c.run()
     move c.text
 }
 /// The box and the run of each text.
-priv fn Plan.runs_by_node(p: Plan) -> Map<u32, (u32, Run)> {
+fn Plan.runs_by_node(p: Plan) -> Map<u32, (u32, Run)> {
     let out: Map<u32, (u32, Run)> = Map.new()
     for i in 0..p.boxes.len().to_u32() {
         let text = p.text_in(i) ?? continue
@@ -22,7 +23,7 @@ priv fn Plan.runs_by_node(p: Plan) -> Map<u32, (u32, Run)> {
 }
 
 /// A copy while it is made.
-priv struct Copy {
+struct Copy {
     plan: view Plan
     looks: view styles.Page
     scene: view styles.Scene
@@ -37,7 +38,7 @@ priv struct Copy {
 }
 /// What came last in a copy.
 @derive(Copy, Eq)
-priv enum Last {
+enum Last {
     Nothing
     Words
     Break
@@ -47,7 +48,8 @@ priv enum Last {
 }
 priv fn Copy.run(mut c: Copy) {
     let at = c.all.from.node
-    while at <= c.all.to.node {
+    let end = if c.is_outside(c.all.to) { c.all.to.node } else { c.all.to.node + 1 }
+    while at < end {
         let goes_in = c.is_shown(at) && !is_closed(c.tree.nodes[at.to_u64()])
         if c.is_shown(at) { c.take_along(at) }
         let next = if goes_in { at + 1 } else { c.tree.next(at) }
@@ -63,16 +65,21 @@ priv fn Copy.run(mut c: Copy) {
         at = next
     }
 }
+/// Whether a place is right before an element with other things in it, and so in none of them.
+priv fn Copy.is_outside(c: Copy, spot: Spot) -> bool {
+    let i = c.plan.box_of(spot.node)
+    spot.at == 0 && !(c.tree.nodes[spot.node.to_u64()].tag is .Text | .Br) && (i == view.NOWHERE || !c.plan.is_letter(c.tree, i))
+}
 /// Whether the lines of a screen don't have what is inside of an element.
 priv fn is_closed(n: view.Node) -> bool { n.raw || n.foreign || n.tag is .Select | .Svg }
 
-priv fn Copy.style(c: Copy, node: u32) -> view styles.Style { c.looks.look(c.scene, element_of(c.tree, node)).style }
+fn Copy.style(c: Copy, node: u32) -> view styles.Style { c.looks.look(c.scene, element_of(c.tree, node)).style }
 /// Whether an element has a part in what a screen shows. Nobody has asked how something looks that is in one which has none.
-priv fn Copy.is_shown(c: Copy, node: u32) -> bool {
+fn Copy.is_shown(c: Copy, node: u32) -> bool {
     let is_beside = c.tree.nodes[node.to_u64()].tag is .Window | .Document | .Inside
     !is_beside && c.scene.look(element_of(c.tree, node)) != view.NOWHERE && !(c.style(node).frame.display is .None)
 }
-priv fn Copy.has_box(c: Copy, node: u32) -> bool {
+fn Copy.has_box(c: Copy, node: u32) -> bool {
     c.is_shown(node) && (element_of(c.tree, node) != node || !(c.style(node).frame.display is .Contents))
 }
 
@@ -104,30 +111,34 @@ priv fn Copy.has_all(c: Copy, node: u32) -> bool {
     !(node == c.all.from.node && c.all.from.at > 0) && !(node == c.all.to.node && c.all.to.at == 0)
 }
 priv fn Copy.take_words(mut c: Copy, node: u32) {
-    let (i, r) = c.runs.lookup(node) ?? return
-    let text = c.plan.text_in(i) ?? return
+    if !c.runs.contains(node) { return }
+    c.has_words = true
+    c.say(c.words_in(node))
+}
+/// What is copied of a text that somebody can see and select.
+fn Copy.words_in(c: Copy, node: u32) -> str {
+    let (i, r) = c.runs.lookup(node) ?? return ""
     let from = if node == c.all.from.node { r.from + c.all.from.at } else { r.from }
     let to = if node == c.all.to.node { r.from + c.all.to.at } else { r.to }
-    c.has_words = true
-    if from < to { c.say(text.lines.text_between(from, to)) }
+    if c.plan.text_in(i) is .Some(text) && from < to { text.lines.text_between(from, to) } else { "" }
 }
 /// Takes a picture or a control along: what describes the picture, and what a field shows. People can select what is in a field
 /// wherever that is. Nobody gets the choice that a closed list shows, but it stands in a line of its own.
 priv fn Copy.take_thing(mut c: Copy, node: u32, can_select: bool, is_seen: bool) {
     let tag = c.tree.nodes[node.to_u64()].tag
-    if tag is .Select { return c.take_lines("") }
-    if c.fields.get_cloned(node) is .Some(text) { return c.take_lines(if is_seen { text } else { "" }) }
+    if tag is .Select { return c.take_lines(node, "") }
+    if c.fields.get_cloned(node) is .Some(text) { return c.take_lines(node, if is_seen { text } else { "" }) }
     if !can_select || !is_seen { return }
     c.last = .Thing
     if tag is .Img { c.say(c.tree.attr(node, .Alt) ?? "") }
 }
-/// Takes a text along that has lines of its own.
-priv fn Copy.take_lines(mut c: Copy, text: str) {
+/// Takes a text along that has lines of its own. Nothing comes after one that is the last of all.
+priv fn Copy.take_lines(mut c: Copy, node: u32, text: str) {
     if !(c.last is .Break) { c.end_line() }
     if text.is_empty() { return }
     c.has_words = true
     c.say(text)
-    if !(c.last is .Break) { c.end_line() }
+    if !(c.last is .Break) && !c.is_last(node) { c.end_line() }
 }
 priv fn Copy.say(mut c: Copy, text: str) {
     if text.is_empty() { return }

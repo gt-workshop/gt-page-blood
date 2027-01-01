@@ -1,0 +1,22 @@
+# Measuring
+
+```sh
+pnpm measure:app                                  # everything, about two minutes for each run
+pnpm measure:app typing                           # the parts whose name has that word
+pnpm measure:app --new http://localhost:9471      # a build of your own
+pnpm measure:app --on phone                       # as on a phone
+pnpm measure:app --list                           # which parts there are
+```
+
+Measures both versions in the same browser, one after the other, and says what each needed and how they compare: a first visit, also on a slow line, later visits, typing in documents of 500, 10,000 and 100,000 words, opening one of 100,000 words, and memory. `--runs 9` takes more runs than three. Measure a real build and not the development server, because that one may be building while you measure. If your computer is busy, [a machine of GitHub's](README.md#on-githubs-machines) isn't: `gh workflow run compare.yml --ref BRANCH -f measure=9`.
+
+[`pnpm bench:app`](../bench/README.md) measures in the way of the original's own benchmark, with limits that ours has to keep. This tool says what is behind such a number: how long the processor worked, what went through the line, and how both grow with a document.
+
+- **Times** are what somebody sees on the clock, so other programs on the machine make them longer. **Work** is the time in which the processor really worked for the page, which is steadier. Both versions take turns, so a busy machine is as busy for one as for the other.
+- **A visit** ends when the first letter that somebody types is there. On a first one, that is in the HTML of the new version, before its program runs. A later one is the third with the same profile, so that the browser has kept what it compiled, and has a tab of its own. **A key** ends with the frame that shows its letter.
+- **The servers make no difference.** A small one in between serves both the way the website's host does: HTTP/2, brotli, and files that the browser keeps. Bytes are what then goes through the line.
+- **Memory** is what only the process of the page has, after it has been cleaned up.
+
+`--on phone` measures visits and typing as on a phone: the page's own work takes four times as long as on your computer, or as often as `--slower 6` says, and visits come through the line of a busy mobile network. These are the numbers with which Google's Lighthouse stands for a phone. Work in the background, such as the writing checks, isn't slowed down. `gh workflow run compare.yml --ref BRANCH -f measure=9 -f device=phone` measures it on one of GitHub's machines.
+
+`--save` keeps what the original needed in [original.json](original.json). Those numbers stand in for it when it isn't running. They belong to the machine on which they were taken, which the file names.

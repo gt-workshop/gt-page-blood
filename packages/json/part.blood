@@ -1,0 +1,118 @@
+/// Looking at a value, and at what is inside of it, without a copy. Natively [[Value.get]] and [[Value.items]] copy all of what
+/// they give, and that takes much longer than reading it when there are many levels.
+namespace json
+
+/// A value, or something in one, for as long as that is there. In JavaScript it is the value itself.
+/// ts: unknown
+@derive(Copy)
+pub struct Part {
+    priv flat: view Flat
+    /// Where its text starts and ends, and the marks of what is in it.
+    priv from: u64
+    priv to: u64
+    priv first: u64
+    priv end: u64
+}
+
+/// js: #0
+pub fn Value.part(v: Value) -> Part { Part { flat: v.flat, from: 0, to: v.flat.text.len(), first: 0, end: v.flat.inside.len() } }
+/// A copy, for somebody who keeps it.
+/// js: #0
+pub fn Part.value(p: Part) -> Value {
+    Value { flat: Flat { text: p.flat.text[p.from..p.to].clone(), inside: p.flat.inside[p.first..p.end].to_vec() } }
+}
+
+/// js: #0 === null
+pub fn Part.is_null(p: Part) -> bool { p.begins_with('n') }
+/// js: (typeof #0 === "object" && #0 !== null && !Array.isArray(#0))
+pub fn Part.is_object(p: Part) -> bool { p.begins_with('{') }
+/// js: Array.isArray(#0)
+pub fn Part.is_list(p: Part) -> bool { p.begins_with('[') }
+/// js: (typeof #0 === "string" ? #0 : undefined)
+pub fn Part.as_str(p: Part) -> Option<str> { if p.begins_with('"') { .Some(p.flat.unquoted(p.from, p.to)) } else { .None } }
+/// js: (typeof #0 === "number" ? #0 : undefined)
+pub fn Part.as_f64(p: Part) -> Option<f64> {
+    let c = p.flat.text.byte(p.from)
+    if c == '-' || (c >= '0' && c <= '9') { .Some(std.num.parse_f64(p.flat.text[p.from..p.to]) ?? 0.0) } else { .None }
+}
+/// js: (typeof #0 === "boolean" ? #0 : undefined)
+pub fn Part.as_bool(p: Part) -> Option<bool> {
+    if p.begins_with('t') { .Some(true) } else if p.begins_with('f') { .Some(false) } else { .None }
+}
+
+/// What an object has for `key`, unless that is `null`.
+pub fn Part.get(p: Part, key: str) -> Option<Part> { if p.is_object() { own(p, key) } else { .None } }
+/// js: (Object.hasOwn(#0, #1) ? #0[#1] ?? undefined : undefined)
+priv fn own(p: Part, key: str) -> Option<Part> {
+    let found = p.find(key)?
+    if found.is_null() { .None } else { .Some(found) }
+}
+/// Whether an object has `key`, even for `null`.
+pub fn Part.has(p: Part, key: str) -> bool { p.is_object() && has_key(p, key) }
+/// js: Object.hasOwn(#0, #1)
+priv fn has_key(p: Part, key: str) -> bool { p.find(key) is .Some }
+/// The values in a list, or none when it is something else.
+/// js: (Array.isArray(#0) ? #0 : [])
+pub fn Part.items(p: Part) -> Vec<Part> {
+    let out: Vec<Part> = []
+    if !p.is_list() { return out }
+    let at = p.inside()
+    while at.mark < p.end { out.push(p.at(at)); at = p.flat.after(at) }
+    out
+}
+/// Copies of the values in a list.
+/// js: (Array.isArray(#0) ? #0 : [])
+fn Part.values(p: Part) -> Vec<Value> { [item.value() for item in p.items()] }
+pub fn Part.text_at(p: Part, key: str) -> Option<str> { p.get(key)?.as_str() }
+pub fn Part.number_at(p: Part, key: str) -> Option<f64> { p.get(key)?.as_f64() }
+pub fn Part.flag_at(p: Part, key: str) -> Option<bool> { p.get(key)?.as_bool() }
+/// The values in the list that an object has for `key`, or none.
+pub fn Part.items_at(p: Part, key: str) -> Vec<Part> { if p.get(key) is .Some(list) { list.items() } else { [] } }
+
+// How that works natively.
+
+priv fn Part.begins_with(p: Part, c: u8) -> bool { p.flat.text.byte(p.from) == c }
+/// Where the first thing in a list or an object is.
+priv fn Part.inside(p: Part) -> Place { Place { at: p.from + 1, mark: p.first } }
+/// What is at a place in it.
+priv fn Part.at(p: Part, place: Place) -> Part {
+    let next = p.flat.after(place)
+    Part { flat: p.flat, from: place.at, to: next.at - 1, first: place.mark + 1, end: next.mark }
+}
+/// The value that an object has for a key. If there are two, the last one counts.
+priv fn Part.find(p: Part, key: str) -> Option<Part> {
+    let found: Option<Place> = .None
+    let at = p.inside()
+    while at.mark < p.end {
+        let value = p.flat.after(at)
+        if std.json.key_eq(p.flat.text[at.at + 1..value.at - 2], key) { found = .Some(value) }
+        at = p.flat.after(value)
+    }
+    .Some(p.at(found?))
+}
+/// The keys of an object, each with its value.
+fn Part.entries(p: Part) -> Vec<(str, Part)> {
+    let out: Vec<(str, Part)> = []
+    let at = p.inside()
+    while at.mark < p.end {
+        let value = p.flat.after(at)
+        out.push((p.flat.unquoted(at.at, value.at - 1), p.at(value)))
+        at = p.flat.after(value)
+    }
+    out
+}
+
+/// Where the list is that an object has for a key, or with a path the one that an item in there has for it, and so on. The
+/// places of whatever is around it come first.
+fn Part.way_to(p: Part, key: str, path: Vec<u64>) -> Option<Vec<Place>> {
+    let list = p.get(key)?
+    let way: Vec<Place> = [list.place()]
+    for i in path {
+        let item = list.at(list.flat.later(list.inside(), i))
+        list = item.get(key)?
+        way.push(item.place())
+        way.push(list.place())
+    }
+    .Some(way)
+}
+priv fn Part.place(p: Part) -> Place { Place { at: p.from, mark: p.first - 1 } }

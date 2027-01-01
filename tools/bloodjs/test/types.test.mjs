@@ -33,6 +33,7 @@ pub struct Options {
 /// Looks for words.
 pub fn find(text: str, options: Options, signal: Option<Signal>) -> Finding { .Nothing }
 pub fn pairs(m: Map<str, u64>, xs: [f64]) -> Vec<(str, bool)> { [] }
+pub fn words_in(text: str, all: |str| -> Vec<Range>) -> u64 { all(text).len() }
 pub fn later() -> str needs { std.tasks.Tasks } { js.yield_now(); "late" }
 pub fn risky(n: u64) -> u64 fails { Bad } { fail Bad { n } }
 pub struct Bad { n: u64 }
@@ -70,8 +71,10 @@ test('options are set one by one, and lists in them are only read', () => {
 test('functions say what they take, give and throw', () => {
   says('find(text: string, options: Options, signal?: AbortSignal): Finding;');
   says(
-    'pairs(m: $.BloodMap<string, number>, xs: readonly number[]): [string, boolean][];'
+    'pairs(m: Map<string, number>, xs: readonly number[]): [string, boolean][];'
   );
+  // Only a list can be one that is only read, and not a function that gives one.
+  says('wordsIn(text: string, all: (a: string) => Range[]): number;');
   says('later(): Promise<string>;');
   says(
     '/** Throws a `BloodError` of type `demo.Bad`. */\nexport function risky(n: number): number;'

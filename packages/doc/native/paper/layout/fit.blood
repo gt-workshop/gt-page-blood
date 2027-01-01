@@ -10,7 +10,7 @@ pub struct Reach { pub from: f64, pub to: f64 }
 /// many lists they are in.
 @derive(Copy)
 struct Above {
-    sets: view Vec<doc.decorations.DecorationSet>
+    sets: view Vec<view doc.decorations.DecorationSet>
     chosen: Option<u64>
     dresses: view Map<u32, Dress>
     dress: Option<view Dress> = .None
@@ -22,7 +22,7 @@ struct Above {
 fn Block.fit_inside(
     mut b: Block, mut t: Bench, mut looks: styles.Page, a: Around, outer: Outer, above: Above, room: f64, seen: Reach
 ) needs { lines.Measure } {
-    let marks = doc.decorations.decorations_of(above.sets, a.pool, b.node)
+    let marks = doc.decorations.on_children(above.sets)
     let (first, end) = b.between(seen)
     for i in first..end {
         let wide = if above.columns is .Some(all) { all[i % all.len()] } else { b.room_for(i, room, a.window.scale) }
@@ -31,11 +31,11 @@ fn Block.fit_inside(
         b.inside[i].fit(mut t, mut looks, a, outer, above, move over, beside, wide, inner)
     }
 }
-/// What is over one of the blocks in a block, but for the decorations of what is in it. `marks` are those of the blocks.
+/// What is over one of the blocks in a block, but for the decorations of what is in it. `marks` are those of whole blocks.
 fn Above.over(above: Above, p: doc.Pool, b: Block, i: u64, marks: Vec<doc.decorations.Decoration>) -> Over {
     let c: view Block = b.inside[i]
     let (from, to) = (c.from, c.from + c.size)
-    let own = [d.at(0, 0) for d in marks if d.is_on_node() && d.from <= from && d.to >= to]
+    let own = [d.at(0, 0) for d in marks if d.from <= from && d.to >= to]
     let dress = if c.kind is .MdxComponent | .Image { above.dresses.get_cloned(c.id) ?? .{} } else { Dress {} }
     Over {
         own: move own, is_chosen: above.chosen == .Some(from), chosen: inside_of(above.chosen, from, to), dress: move dress
@@ -44,9 +44,9 @@ fn Above.over(above: Above, p: doc.Pool, b: Block, i: u64, marks: Vec<doc.decora
         sign: sign_in(p, b.node, i, above.lists)
     }
 }
-/// What is over the blocks in the one that `over` is over.
-fn Above.inside(above: Above, over: view Over) -> Above {
-    Above { sets: over.sets, chosen: over.chosen, dresses: above.dresses, dress: .Some(over.dress), lists: above.lists }
+/// What is over the blocks in the one that `over` is over, with their decorations.
+fn Above.inside(above: Above, over: view Over, sets: view Vec<view doc.decorations.DecorationSet>) -> Above {
+    Above { sets, chosen: over.chosen, dresses: above.dresses, dress: .Some(over.dress), lists: above.lists }
 }
 /// How many lists the blocks in one of these are in.
 fn Above.lists_in(above: Above, b: Block) -> u32 { above.lists + (if b.kind is .BulletList | .OrderedList { 1 } else { 0 }) }
@@ -74,31 +74,51 @@ priv fn Block.fit(
     move over: Over, beside: Beside, room: f64, seen: Reach
 ) needs { lines.Measure } {
     let before: Option<doc.Type> = if beside.before is .Some(n) { .Some(a.pool.type_of(n)) } else { .None }
+    let reaching = doc.decorations.reaching_in(above.sets, a.pool, b.node, b.from)
+    let sets = doc.decorations.lend_inside(above.sets, reaching, b.from)
     let old = t.body_in(mut looks, a, outer, b.id)
     let (made, shifts) = (t.made, t.shifts)
     let body = match move old {
-        .Some(d) if d.made_for.node == b.node && d.made_for.room == room && d.made_for.before == before
-            && d.made_for.has_after == beside.has_after && d.made_for.has_right == b.has_right()
-            && d.made_for.over.is_like(over) && doc.decorations.is_same_inside(above.sets, a.pool, b.node, b.from, d.made_for.over.sets) => d
+        // Only texts are drawn with the decorations in them. Other blocks just pass them on.
+        .Some(d) if d.view().is_made_for(b, room, before, beside.has_after, over)
+            && (!b.kind.is_textblock() || doc.decorations.are_copies(d.view().made_for.over.sets, sets)) => d
         _ => {
-            over.sets = doc.decorations.inside_child(above.sets, a.pool, b.node, b.from)
+            if b.kind.is_textblock() { over.sets = doc.decorations.copies_of(sets) }
             let m = MadeFor { node: b.node, room, over, before, has_after: beside.has_after, has_right: b.has_right() }
-            t.make(mut looks, a, outer, b, move m, beside)
+            std.Box.new(t.make(mut looks, a, outer, b, move m, beside))
         }
     }
+    let all = body.view_of_mut()
+    b.fit_body(mut all[0], mut t, mut looks, a, Above { sets, ..above }, seen, made, shifts)
+    let _ = t.redressed.remove(b.id)
+    t.bodies.put(b.id, move body)
+}
+/// Whether a body is still right for a block, but for the decorations in it.
+priv fn Body.is_made_for(d: Body, b: Block, room: f64, before: Option<doc.Type>, has_after: bool, over: Over) -> bool {
+    let m: view MadeFor = d.made_for
+    m.node == b.node && m.room == room && m.before == before && m.has_after == has_after && m.has_right == b.has_right() && m.over.is_like(over)
+}
+/// Lays out what is in a block, and gives it its size. `above` has the decorations in it, and `made` and `shifts` are what
+/// [[Bench]] had counted before it was its turn.
+priv fn Block.fit_body(
+    mut b: Block, mut body: Body, mut t: Bench, mut looks: styles.Page, a: Around, above: Above, seen: Reach, made: u32, shifts: u32
+) needs { lines.Measure } {
     body.round = t.round
     // So far the blocks in it stand where somebody has guessed that they are.
     if t.made != made && !b.is_whole() { b.size_up(mut body, looks, mut t.known, a.window.scale) }
     if body.holds is .Blocks && body.room_inside() is .Some(wide) {
         let inner = Outer { scene: body.scene, tree: body.elements.tree, node: body.elements.inside }
-        let next = Above { columns: body.columns(), lists: above.lists_in(b), ..above.inside(body.made_for.over) }
+        let next = Above { columns: body.columns(), lists: above.lists_in(b), ..above.inside(body.made_for.over, above.sets) }
         b.fit_inside(mut t, mut looks, a, inner, next, wide, seen)
     }
-    b.size_up(mut body, looks, mut t.known, a.window.scale)
-    let was = std.mem.replace(mut b.high, b.at.h)
-    if std.mem.replace(mut b.is_guess, false) || b.high != was { t.shifts += 1 }
-    if t.shifts != shifts { b.shift = t.shifts }
-    b.is_exact = b.inside.all { c => c.is_exact }
-    let _ = t.redressed.remove(b.id)
-    t.bodies.put(b.id, move body)
+    // A long table has thousands of cells, which all stay where they are while nothing in it changes. Somebody can have measured
+    // the controls of a component.
+    if t.made != made || t.shifts != shifts || !b.is_sized || body.nest is .Some(_) {
+        b.size_up(mut body, looks, mut t.known, a.window.scale)
+        b.is_sized = true
+        let was = std.mem.replace(mut b.high, b.at.h)
+        if std.mem.replace(mut b.is_guess, false) || b.high != was { t.shifts += 1 }
+        if t.shifts != shifts { b.shift = t.shifts }
+    }
+    if !b.is_exact { b.is_exact = b.inside.all { c => c.is_exact } }
 }

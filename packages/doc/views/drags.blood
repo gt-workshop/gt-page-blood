@@ -1,0 +1,64 @@
+/// Dragging something out of a document, or to another place in it.
+namespace doc
+
+/// What somebody drags. It can't be copied, because JavaScript shares it between the view and what waits for the end.
+@derive(Holder)
+pub struct Dragged {
+    pub slice: Slice
+    /// The node, if it isn't what is selected.
+    pub node: Option<Placed> = .None
+}
+/// A node and the position before it.
+@derive(Copy, Holder)
+pub struct Placed { pub pos: u64, pub node: Node }
+pub fn Placed.selection(n: Placed, p: Pool) -> Selection { .Node { from: n.pos, to: n.pos + p.size(n.node) } }
+
+/// The position of the node that can be dragged from a place: the selected one, or one that can always be dragged.
+pub fn Pool.handle_at(p: Pool, doc: Node, s: Selection, hit: Hit) -> Option<u64> {
+    if s is .Node { from, to } && from <= hit.pos && to >= hit.pos { return .Some(from) }
+    let pos = hit.inside ?? 0
+    if hit.inside is .None {
+        let at = p.resolve(doc, hit.pos)
+        if at.depth == 0 { return .None }
+        pos = at.before(at.depth)
+    }
+    if p.type_of(p.node_at(doc, pos)?).is_draggable() { .Some(pos) } else { .None }
+}
+
+/// The node to drag from a position that a press has found, or nothing when somebody has deleted so much since that it is gone.
+pub fn Pool.to_drag(p: Pool, doc: Node, pos: u64) -> Option<Placed> {
+    if pos >= p.content(doc).size() { return .None }
+    .Some(Placed { pos, node: p.node_at(doc, pos)? })
+}
+/// Where the node is after somebody has changed the document, or nothing when it is gone.
+pub fn Placed.follow(n: Placed, p: Pool, old: Node, now: Node) -> Option<Placed> {
+    .Some(Placed { pos: p.find_again(n.node, n.pos, old, now)?, node: n.node })
+}
+
+/// Puts a slice near a position, after what is `moved` was taken from its old place. Gives what selects it there, or nothing
+/// when that changes nothing.
+pub fn Transaction.drop_in(
+    mut tr: Transaction, mut p: Pool, slice: Slice, near: u64, moved: Option<Dragged>
+) -> Option<Selection> fails { ReplaceError } {
+    let place = p.drop_point(tr.doc, near, slice) ?? near
+    if moved is .Some(dragged) { tr.take_out(mut p, dragged)? }
+    let pos = tr.mapping.map(place)
+    let before = tr.doc
+    let single = p.only_node(slice)
+    if single is .Some(n) { tr.replace_range_with(mut p, pos, pos, n)? } else { tr.replace_range(mut p, pos, pos, slice)? }
+    // An open slice with nothing in it can take away the empty block at the end that it was dropped on.
+    if p.eq(tr.doc, before) || pos > p.content(tr.doc).size() { return .None }
+    let is_whole = single is .Some(n) && p.resolve(tr.doc, pos).node_after(mut p) is .Some(there) && p.same_markup(there, n)
+    let whole: Option<Selection> = if is_whole { p.select_node(tr.doc, pos) } else { .None }
+    .Some(whole ?? p.selection_between(p.resolve(tr.doc, pos), p.resolve(tr.doc, end_of_last(tr, place))))
+}
+/// Takes what is dragged from its old place.
+pub fn Transaction.take_out(mut tr: Transaction, mut p: Pool, dragged: Dragged) fails { ReplaceError } {
+    if dragged.node is .Some(n) { tr.delete_range(mut p, n.pos, n.pos + p.size(n.node))? } else { tr.delete_selection(mut p)? }
+}
+/// Where what the last step put in ends.
+priv fn end_of_last(tr: Transaction, place: u64) -> u64 {
+    let last = tr.mapping.maps[tr.mapping.maps.len() - 1]
+    let count = last.changes.len()
+    if count == 0 { tr.mapping.map(place) } else { last.changes[count - 1].new_to }
+}

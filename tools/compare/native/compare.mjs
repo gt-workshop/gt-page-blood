@@ -3,9 +3,9 @@
 //   pnpm compare:native                all scenes that a native window can play
 //   pnpm compare:native looks sidebar  those whose name, or whose group's name, has one of these words
 //   pnpm compare:native --list         only says which scenes there are, and which can't be played
-//   pnpm compare:native --random 20    so many scenes that chance makes up
+//   pnpm compare:native --random 20    so many scenes that chance makes up, or --random-google 20 with Google Docs
 //
-// See ../README.md for the other options.
+// See README.md for the other options.
 import {
   mkdirSync,
   mkdtempSync,
@@ -69,10 +69,14 @@ const { values: options, positionals: words } = parseArgs({
     program: { type: 'string' },
     resources: { type: 'string' },
     scale: { type: 'string', default: '2' },
+    bars: { type: 'boolean' },
     random: { type: 'string' },
+    'random-google': { type: 'string' },
     contrast: { type: 'string' },
   },
 });
+/** Whether both have scroll bars that stay, as with a mouse. Otherwise there are none. */
+const hasBars = Boolean(options.bars);
 /**
  * How many pixels both versions draw for each point. A Mac's own display has two and others have one. Windows can show
  * everything larger, such as 1.25 times, and so can people who zoom, with 2.4 after two steps on a Mac.
@@ -148,11 +152,12 @@ const written = (await loadScenes())
   .filter(({ name, group }) =>
     words.length
       ? words.some((word) => plain(`${group} ${name}`).includes(plain(word)))
-      : !options.random
+      : !options.random && !options['random-google']
   );
-const all = [...written, ...madeUp(words, options.random)].map((scene) =>
-  contrast ? withContrast(scene) : scene
-);
+const all = [
+  ...written,
+  ...madeUp(words.map(plain), options.random, options['random-google']),
+].map((scene) => (contrast ? withContrast(scene) : scene));
 let scenes = all.filter((scene) => !missing(scene));
 if (options.list) {
   for (const scene of all)
@@ -201,6 +206,7 @@ const kept = await openKept(
     native: source('chrome') + source('read'),
     heard: options.heard && source('heard'),
     ...(scale !== 2 && { scale }),
+    ...(hasBars && { hasBars }),
     ...(contrast && { contrast }),
   },
   options.fresh
@@ -233,6 +239,7 @@ async function playNatively(scene, folder) {
         size,
         world: world.url,
         scale,
+        hasBars,
         isSafe: address === SAFE,
         isHeard: options.heard,
         media,
@@ -479,7 +486,7 @@ const tasks = [...scenes.entries()];
 async function lane() {
   // What the original shows is mostly known already, and then nobody needs a browser.
   let opened;
-  const browser = () => (opened ??= openBrowser(scale));
+  const browser = () => (opened ??= openBrowser(scale, hasBars));
   for (let task; (task = tasks.shift()); ) {
     const [number, scene] = task;
     try {

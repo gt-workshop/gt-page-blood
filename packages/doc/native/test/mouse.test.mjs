@@ -20,9 +20,9 @@ const KEYS = [
 ];
 
 /** What somebody did to a document, and what Chrome had before each event. */
-async function record(browser, script, own) {
+async function record(browser, script, own, hasTables) {
   const c = new Chance(own);
-  const { page, devtools } = await open(browser, script, own, c);
+  const { page, devtools } = await open(browser, script, own, c, hasTables);
   const mouse = await Mouse.in(page, devtools);
   const steps = [];
   const look = async (points) =>
@@ -89,13 +89,16 @@ async function record(browser, script, own) {
   return steps;
 }
 
-test('the mouse at random', { timeout: 600_000 }, async () => {
-  const [script, browser] = await Promise.all([
-    bundle('person.mjs'),
-    start('chrome'),
-  ]);
-  const sessions = await sessionsOf((own) => record(browser, script, own));
-  // Chrome also scrolls by itself while the mouse drags something near an edge of the window, and doesn't say when. That is
-  // in one or two of 24 sessions, and a new mistake in far more.
-  playAgain(sessions, sessions.length / 6);
-});
+for (const where of ['', ' in tables'])
+  test(`the mouse at random${where}`, { timeout: 600_000 }, async () => {
+    const [script, browser] = await Promise.all([
+      bundle('person.mjs'),
+      start('chrome'),
+    ]);
+    const sessions = await sessionsOf((own) =>
+      record(browser, script, own, Boolean(where))
+    );
+    // Chrome also scrolls by itself while the mouse drags something near an edge of the window, and doesn't say when. That is
+    // in one or two of 24 sessions, and a new mistake in far more.
+    playAgain(sessions, sessions.length / 6);
+  });

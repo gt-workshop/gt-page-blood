@@ -29,8 +29,8 @@ export class NativeWindow {
 
   /**
    * `home` is the folder with what belongs to the person, see ./home.mjs, and `world` the address of a ./world.mjs. `scale`
-   * is how many pixels the window has to a point, and `media` what the system prefers. If it `isHeard`, the person uses a
-   * screen reader.
+   * is how many pixels the window has to a point, `hasBars` says whether its scroll bars stay, and `media` what the system
+   * prefers. If it `isHeard`, the person uses a screen reader.
    */
   constructor({
     program,
@@ -39,6 +39,7 @@ export class NativeWindow {
     size,
     world = '',
     scale = 2,
+    hasBars,
     isSafe,
     media = {},
     isHeard,
@@ -49,6 +50,7 @@ export class NativeWindow {
       [
         ...[resources, home, ...size.map(String), ...VERSIONS, world],
         `--scale=${scale}`,
+        ...(hasBars ? ['--bars'] : []),
         `--contrast=${contrast}`,
         ...(still ? ['--still'] : []),
         ...(isSafe ? ['--safe'] : []),
