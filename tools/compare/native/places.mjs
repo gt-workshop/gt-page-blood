@@ -1,7 +1,7 @@
 // Compares where everything is in the original and in the native window.
 
-/** By less than this, in points, two places only differ in how they were rounded. */
-const NEAR = 0.07;
+/** Both sides count in 128ths of a point, so what is closer than half of that is the same place. */
+const NEAR = 0.004;
 
 /** The lines of ./read.mjs as a tree. Texts beside each other are one. */
 function grow(lines) {
