@@ -10,11 +10,11 @@ import { event, Node, openPage, paint } from './page.mjs';
 const dir = build('note');
 const trial = await import(pathToFileURL(join(dir, 'view/dom/trial.js')).href);
 
-/** A note in an empty page, and the titles with which it was drawn since. */
-function open() {
+/** A note in an empty page, and the titles with which it was drawn since. `work` is done when someone tidies it. */
+function open(work = () => {}) {
   const page = openPage();
   const drawn = [];
-  const note = trial.startNote(page, (title) => drawn.push(title));
+  const note = trial.startNote(page, (title) => drawn.push(title), work);
   drawn.length = 0;
   const say = ($, text) =>
     trial.tellNote(note, text === undefined ? $ : { $, _0: text });
@@ -101,4 +101,20 @@ test('the program fills elements that somebody else has', () => {
   trial.takeBack(note, 'a');
   say('Label', []);
   assert.equal(other.inside(), '');
+});
+
+test('what happens while the program is at work is heard by what the page has then', () => {
+  const press = (bar) => bar.children[1].dispatchEvent(event('click'));
+  const bars = {};
+  const { note, say } = open(() => {
+    // The first one is gone, although nobody has seen that yet.
+    if (bars.a.inside()) press(bars.a);
+    press(bars.b);
+  });
+  say('Label', ['a', 'b', 'c']);
+  for (const name of ['a', 'b', 'c'])
+    trial.lend(note, name, (bars[name] = new Node('span')));
+  say('Tidy');
+  assert.equal(bars.a.inside() + bars.b.inside(), '');
+  assert.notEqual(bars.c.inside(), '');
 });

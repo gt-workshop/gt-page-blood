@@ -1,0 +1,127 @@
+/// The paragraph that a marked passage is in, as far as ChatGPT may see it.
+///
+/// Text with a mark for code or for a formula in MDX is closed, and so is everything that isn't text, such as an image. None
+/// of that is shown to ChatGPT or changed for a fix.
+namespace page.editor.fixes
+
+/// What the passages of one paragraph have in common. Marks come in the order of the document, so it is read once for all.
+struct Paragraph {
+    /// Where its content starts and ends in the document.
+    start: u64
+    end: u64
+    /// Its text, in which every offset is a position. What is closed is there as [[CLOSED]].
+    text: str = ""
+    closed: Vec<Closed> = []
+    /// A number that changes with everything that the checks read in the paragraph.
+    number: u64 = 0
+    /// The sentence that was looked up last.
+    sentence: Option<Sentence> = .None
+}
+/// Something closed, and how many units of UTF-16 it takes.
+@derive(Copy)
+struct Closed { from: u64, to: u64, units: u64 }
+/// A sentence without the spaces after it, and a number that changes with its text.
+@derive(Copy)
+struct Sentence { from: u64, to: u64, number: i32 }
+
+/// Stands for one position. No sentence starts or ends at it.
+priv const CLOSED: str = "\u{1}"
+/// The sign that the original has for that.
+priv const SIGN: u32 = 0xFFFC
+
+/// Reads the paragraph at a position, unless that isn't one with prose.
+fn Paragraph.read(p: doc.Pool, document: doc.Node, pos: u64) -> Option<Paragraph> {
+    let at = p.resolve(document, pos)
+    let node = at.parent()
+    if !p.type_of(node).is_textblock() || p.type_of(node).is_code() { return .None }
+    let own = Paragraph { start: at.start(at.depth), end: at.end(at.depth) }
+    let print = Print {}
+    for i in 0..p.count(node) {
+        let n = p.child(node, i)
+        if is_open(p, n) {
+            own.text.push(p.text(n))
+            print.add_text(p.text(n))
+            continue
+        }
+        own.closed.push(Closed { from: own.text.len(), to: own.text.len() + p.size(n), units: p.units_of(n) })
+        own.text.push(std.text.repeat(CLOSED, p.size(n)))
+        print.add(SIGN)
+        print.add_text(p.text_content(n))
+        print.add(SIGN)
+    }
+    own.number = (print.hash.to_i64() - i32.MIN.to_i64()).to_u64()
+    .Some(own)
+}
+priv fn is_open(p: doc.Pool, n: doc.Node) -> bool {
+    p.type_of(n).is_text() && p.find_mark(p.marks(n), .Code) is .None && p.find_mark(p.marks(n), .MdxInline) is .None
+}
+
+/// Whether nothing is closed between two offsets.
+fn Paragraph.is_open(own: Paragraph, from: u64, to: u64) -> bool { !own.closed.any { c => c.from < to && c.to > from } }
+
+/// How far the words around a range go: so many units of UTF-16 to each side, but never past something closed.
+fn Paragraph.around(own: Paragraph, from: u64, to: u64, reach: u64) -> (u64, u64) {
+    let start = units_before(own.text, from, reach)
+    let end = chars.units_after(own.text, to, reach)
+    while !chars.is_edge(own.text, end) { end -= 1 }
+    for c in own.closed {
+        if c.to <= from { start = std.num.max(start, c.to) }
+        if c.from >= to {
+            end = std.num.min(end, c.from)
+            break
+        }
+    }
+    (start, end)
+}
+/// The offset `count` units of UTF-16 before `i`, or the one after it when that is in the middle of a character.
+priv fn units_before(text: str, i: u64, count: u64) -> u64 {
+    let (at, left) = (i, count)
+    while at > 0 {
+        let c = chars.before(text, at)
+        let units: u64 = if c > 0xFFFF { 2 } else { 1 }
+        if units > left { break }
+        left -= units
+        at -= chars.width(c)
+    }
+    at
+}
+
+/// The number of the sentence at an offset, if any of it is outside of a range around that.
+fn Paragraph.sentence_beyond(mut own: Paragraph, at: u64, from: u64, to: u64) -> Option<i32> {
+    if from == 0 && to == own.text.len() { return .None }
+    let is_known = own.sentence is .Some(s) && s.from <= at && at < s.to
+    if !is_known { own.sentence = own.find_sentence(at) }
+    let s = own.sentence?
+    if s.from < from || s.to > to { .Some(s.number) } else { .None }
+}
+priv fn Paragraph.find_sentence(own: Paragraph, at: u64) -> Option<Sentence> {
+    let found = segments.at(own.text, at, .Sentence)?
+    let to = chars.skip_back(own.text, found.to, chars.is_space)
+    let print = Print {}
+    let next = found.from
+    for c in own.closed {
+        if c.to <= found.from { continue }
+        if c.from >= to { break }
+        print.add_text(own.text[next..c.from])
+        for _ in 0..c.units { print.add(SIGN) }
+        next = c.to
+    }
+    print.add_text(own.text[next..to])
+    .Some(Sentence { from: found.from, to, number: print.hash })
+}
+
+/// A number for a text, which another text rarely has: FNV-1a over its units of UTF-16.
+@derive(Copy)
+struct Print { hash: i32 = -2128831035 }
+priv fn Print.add(mut print: Print, unit: u32) { print.hash = (print.hash ^ unit.to_i32()).wrapping_mul(16777619) }
+priv fn Print.add_text(mut print: Print, text: str) {
+    let i: u64 = 0
+    while i < text.len() {
+        let c = chars.at(text, i)
+        i += chars.width(c)
+        if c > 0xFFFF {
+            print.add(0xD800 + ((c - 0x10000) >> 10))
+            print.add(0xDC00 + ((c - 0x10000) & 0x3FF))
+        } else { print.add(c) }
+    }
+}

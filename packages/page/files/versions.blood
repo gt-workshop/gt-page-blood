@@ -1,0 +1,71 @@
+/// The versions of a document: reading them, adding one and going back to one. All of this is loaded when someone asks for
+/// them.
+namespace page.files
+
+pub enum VersionsJob {
+    /// Reads the versions of a document.
+    Read(library.Document)
+    /// Keeps the document as another version, unless it says the same as the last one.
+    Add(library.Document)
+    /// The same, before the document goes back to a version.
+    Restore { document: library.Document, version: library.Document }
+}
+
+priv fn work_on_versions(job: VersionsJob) -> DialogMsg needs { library.Store, std.sys.Clock } fails { library.NotKept } {
+    match job {
+        .Read(document) => versions_of(document, false)?
+        .Add(document) => {
+            let is_new = library.Store.snapshot(document)?
+            versions_of(document, !is_new)?
+        }
+        .Restore { document, version } => {
+            let _ = library.Store.snapshot(document)?
+            .Restored { id: document.id.clone(), version: version.clone() }
+        }
+    }
+}
+priv fn versions_of(document: library.Document, is_unchanged: bool) -> DialogMsg needs { library.Store, std.sys.Clock } fails { library.NotKept } {
+    let list: Vec<Version> = []
+    let saved = library.Store.versions(document.id)?
+    for version in move saved {
+        let moment = texts.exact_moment(texts.here(version.updated_at))
+        list.push(Version { moment, preview: library.version_preview(version, document), document: move version })
+    }
+    .Versions { id: document.id.clone(), list, is_unchanged }
+}
+
+// What people see of them.
+
+priv fn versions(mut v: view.View<page.Msg>, d: Versions) {
+    page.ui.dialog(mut v, page.ui.Dialog {
+        id: "history", title: HISTORY_TITLE, command: SNAPSHOT, dismiss: .Some(page.ui.CLOSE), size: .Medium, error: d.problem.clone()
+        status: .Some(if d.is_unchanged { UNCHANGED } else { "" }), loading: d.list is .None && d.problem.is_empty()
+        close: .Files(.Dialog(.Close)), submit: .Files(.Dialog(.Submit))
+    }) { mut v =>
+        v.say(.P, "", about_history(library.MOST_VERSIONS))
+        if d.list is .Some(list) { version_list(mut v, list) }
+    }
+}
+
+priv fn version_list(mut v: view.View<page.Msg>, list: [Version]) {
+    v.div("versions") { mut v =>
+        // As tall as a row, so that the first snapshot takes its place.
+        if list.is_empty() { v.say(.P, "version", NO_SNAPSHOTS); return }
+        v.name("versions")
+        v.on_key_first { key => page.ui.press_in_list("versions", key) }
+        for i in 0..list.len() {
+            let version = list[i]
+            v.div("version") { mut v =>
+                v.key("${version.document.updated_at}")
+                v.div("") { mut v =>
+                    v.say(.Strong, "", version.moment)
+                    v.say(.Span, "ellipsis", version.preview)
+                }
+                v.button("") { mut v =>
+                    v.on_click(.Files(.Dialog(.Restore(i))))
+                    v.text(RESTORE)
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,94 @@
+/// GitHub in GT Page: the account, the dialogs about files and their edits, and a repository in place of the documents. What
+/// it knows and does is in the package `github`. Only the app has it. A website opens public files, which [[page.links]]
+/// does.
+namespace page.github
+
+/// Tells it what has happened, and does what it asks for.
+pub fn on(mut s: page.State, move msg: github.Msg, mut c: view.Commands<page.Msg, page.Job>) {
+    // That is the button of [[link_help]], and what it says goes with it.
+    if msg is .Go(.Link) { page.links.on(mut s, .Dismiss, mut c) }
+    let was = s.github.take()
+    let .Some(own) = move was else { return }
+    let asks = own.on(move msg, s.files.entries, around(s))
+    s.github = .Some(move own)
+    for ask in move asks { carry_out(mut s, move ask, mut c) }
+}
+/// Comes after everything that happens, whether it was about GitHub or not.
+pub fn follow(mut s: page.State, mut c: view.Commands<page.Msg, page.Job>) {
+    let was = s.github.take()
+    let .Some(own) = move was else { return }
+    let asks = own.watch(s.files.entries, around(s))
+    s.github = .Some(move own)
+    for ask in move asks { carry_out(mut s, move ask, mut c) }
+}
+
+/// What else is on the screen. The dialogs of GitHub don't count, because `s` is without its state meanwhile.
+priv fn around(s: page.State) -> github.Now {
+    github.Now { active: s.files.active.clone(), is_asking: s.files.is_asking(), has_dialog: s.has_dialog(), has_library: s.frame.library.is_open }
+}
+
+/// Whether someone is signing in or has one of its dialogs open.
+pub fn is_open(s: page.State) -> bool { page.is_app() && s.github is .Some(own) && own.is_open() }
+/// Whether one of its dialogs is in front of everything else.
+pub fn has_dialog(s: page.State) -> bool { page.is_app() && s.github is .Some(own) && own.dialog() is .Some(_) }
+/// The work that opens a link to GitHub, which the account may help with.
+pub fn job_for(s: page.State, link: library.Link, turn: u32) -> Option<page.Job> {
+    let .Some(own) = s.github else { return .None }
+    let e = s.files.entry(s.files.active)?
+    .Some(.Account(.Github(.Open { route: own.route(link, e.document, s.files.entries)?, turn })))
+}
+/// What someone can do when a link leads to a file that only an account may see.
+pub fn link_help(mut v: view.View<page.Msg>, s: page.State) {
+    if s.github is .Some(own) {
+        v.button("") { mut v =>
+            v.on_click(.Github(.Go(.Link)))
+            v.text(own.link_help())
+        }
+    }
+}
+
+/// Whether closing the window now would cut something short.
+pub fn is_at_work(s: page.State) -> bool { page.is_app() && s.github is .Some(own) && own.is_at_work() }
+
+priv fn carry_out(mut s: page.State, move ask: github.Ask, mut c: view.Commands<page.Msg, page.Job>) {
+    match move ask {
+        .Do { turn, job } => c.run_as(name_of(turn), .Account(.Github(.Do { turn, job })))
+        .Stop(turn) => c.stop(name_of(turn))
+        .After { name, ms, msg } => c.after(name, ms, .Github(msg))
+        .Forget(name) => c.forget(name)
+        .Add(document) => page.files.add(mut s, move document, "", mut c)
+        .Open(id) => page.files.open(mut s, id, mut c)
+        .List(copy) => page.files.list(mut s, move copy, mut c)
+        .Replace { document, is_edit, is_other } => page.files.replace(mut s, .{ document, is_edit, is_other }, mut c)
+        .RetryLink => page.links.on(mut s, .Retry, mut c)
+        .Copy(code) => c.run(.Account(.Github(.Copy(code))))
+        .Warn(problem) => s.problem = problem
+        .Focus(_) | .Reveal => ()
+    }
+}
+/// What the job with this number is called, so that it can be stopped.
+priv fn name_of(turn: u32) -> str { "github $turn" }
+
+pub enum Job {
+    /// Does what the package wants to have done. The answer repeats `turn`.
+    Do { turn: u32, job: github.Job }
+    /// Opens a file for [[page.links]].
+    Open { route: github.Route, turn: u32 }
+    /// Copies the code for a sign-in.
+    Copy(str)
+}
+
+pub fn perform(move job: Job) -> page.Msg
+    needs { github.Session, github.Trees, host.Browser, host.Clipboard, host.Net, host.Secrets, host.Settings, library.Store, std.sys.Clock, std.sys.Random } {
+    match move job {
+        .Do { turn, job: own } => .Github(github.perform(turn, move own))
+        .Open { route, turn } => .Link(route.open(turn))
+        .Copy(code) => .Github(.SignIn(.Copied(is_copied(code))))
+    }
+}
+priv fn is_copied(code: str) -> bool needs { host.Clipboard } {
+    try {
+        host.Clipboard.write(.{ text: code.clone() })?
+        true
+    } catch { host.NotCopied { .. } => false }
+}
