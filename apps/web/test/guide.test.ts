@@ -18,11 +18,14 @@ const own = { guide: 'page/guide.ts' };
 const { files, scripts } = await bundle(own, options);
 const code = await embed('page/downloads.ts', own, scripts, options);
 
-/** The files of a page with one link. */
+/** The files of a page with the link that is at the top of pages, and one from the list. */
 const site: Record<string, { contentType: string; body: string }> = {
   '/': {
     contentType: 'text/html',
-    body: `<a href="/download?platform=windows">Windows</a><script type="module">${code}</script>`,
+    body: `
+      <a class="download-page" href="/download?platform=windows" target="_blank">Get the app</a>
+      <a href="/download?platform=windows">Windows</a>
+      <script type="module">${code}</script>`,
   },
   [ART]: {
     contentType: 'image/svg+xml',
@@ -56,7 +59,7 @@ test('the download begins once the guide is there with its picture', () =>
   everywhere(async (newPage, engine) => {
     const page = await newPage();
     const begun = await open(page, true);
-    await page.click('a');
+    await page.click('text=Windows');
     await until(() => begun.length > 0);
     const guide = page.getByRole('dialog', {
       name: 'Install GT Page on Windows',
@@ -69,7 +72,7 @@ test('the download begins once the guide is there with its picture', () =>
 
     await page.getByRole('button', { name: 'Done' }).click();
     await guide.waitFor({ state: 'hidden' });
-    await page.click('a');
+    await page.click('text=Windows');
     await guide.waitFor();
     await until(() => begun.length > 1);
     assert.deepEqual(begun, ['?platform=windows', '?platform=windows'], engine);
@@ -79,6 +82,23 @@ test('the download begins without a guide that can’t be loaded', () =>
   everywhere(async (newPage) => {
     const page = await newPage();
     const begun = await open(page, false);
-    await page.click('a');
+    await page.click('text=Windows');
     await until(() => begun.length > 0);
+  }));
+
+test('the browser itself follows the link at the top of a page, in another tab', () =>
+  everywhere(async (newPage, engine) => {
+    const page = await newPage();
+    const begun = await open(page, true);
+    await page.evaluate(() =>
+      addEventListener('click', (event) => {
+        document.title = event.defaultPrevented ? 'stopped' : 'followed';
+        event.preventDefault();
+      })
+    );
+    await page.click('text=Get the app');
+    await page.getByRole('link', { name: 'View all downloads' }).waitFor();
+    assert.equal(await page.title(), 'followed', engine);
+    await page.waitForTimeout(100);
+    assert.deepEqual(begun, [], engine);
   }));

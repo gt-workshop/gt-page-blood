@@ -29,5 +29,7 @@ export const offer = () =>
       void ready()
         .then(({ open }) => open(guide))
         .catch(() => undefined)
-        .then(() => location.assign(address))
+        .then(() => {
+          if (address) location.assign(address);
+        })
   );
