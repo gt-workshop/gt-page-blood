@@ -176,6 +176,14 @@ void gt_app_menus(uint64_t number, const uint8_t *rows, size_t size, int64_t sho
 // The window.
 
 void gt_app_wait(uint32_t ms) { blood_ui_wait(ms); }
+// What the borders, the title and the menus leave of a window, all in points.
+static RECT borders(void) {
+    RECT around = {0};
+    AdjustWindowRectExForDpi(&around, WS_OVERLAPPEDWINDOW, TRUE, 0, 96);
+    return around;
+}
+double gt_app_width_inside(double width) { RECT around = borders(); return width - (around.right - around.left); }
+double gt_app_height_inside(double height) { RECT around = borders(); return height - (around.bottom - around.top); }
 // In the middle of the space that the taskbar leaves, and not larger than that.
 void gt_app_frame(uint64_t number, double width, double height, double lowest_width, double lowest_height) {
     HWND window = blood_win_hwnd_for_host(number);
