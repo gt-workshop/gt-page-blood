@@ -188,10 +188,12 @@ export class OurComputer extends Ours {
   open({ key, doc, canCopy }, isCustom) {
     if (!this.#library.has(key)) fast.add(this.state, key, JSON.stringify(doc));
     this.#library.add(key);
-    fast.setCanCopy(this.state, canCopy);
     if (isCustom !== this.#isCustom) this.tell(fast.changeEditor(isCustom));
     this.#isCustom = isCustom;
     this.tell({ $: 'Files', _0: { $: 'Open', _0: key } });
+    // A document that closes takes along what its owner allowed.
+    fast.setCanCopy(this.state, canCopy);
+    this.tell({ $: 'Nothing' });
   }
   edit = ({ steps }) => this.tell(fast.edit(this.state, JSON.stringify(steps)));
 
