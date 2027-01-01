@@ -105,7 +105,8 @@ function tell(steps, said) {
 }
 /**
  * Plays all of it once more, and fails if anything is different. Chrome does odd things that we leave alone in rare places,
- * mostly beside empty components and Google's objects, so one session in 24 may differ unless it was asked for.
+ * mostly beside empty components and Google's objects. That is in one or two of 24 sessions, and a new mistake in far more,
+ * so a sixth of them may differ unless one was asked for.
  */
 export function playAgain(sessions) {
   const answers = play(sessions.map(({ steps }) => JSON.stringify(steps)));
@@ -117,7 +118,6 @@ export function playAgain(sessions) {
     .filter(Boolean);
   if (!wrong.length) return;
   const said = `${wrong.length} of ${sessions.length} sessions:\n${wrong.join('\n\n')}`;
-  // One or two of 24 random sessions end at something rare that is known to be different. A new mistake is in far more.
   if (wrong.length > sessions.length / 6) throw new Error(said);
   console.log(said);
 }

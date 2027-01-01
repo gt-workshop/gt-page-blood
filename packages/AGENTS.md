@@ -19,6 +19,7 @@ Read the Blood section of [the root instructions](../AGENTS.md) first. This page
 | `doc`                                          | The document: nodes, marks, the schema, changes, selections, history and commands          |
 | `doc.markdown`, `doc.html`                     | Documents as Markdown, MDX and HTML: files, copying and pasting                            |
 | `doc.decorations`                              | Highlights and other marks over a document, which follow its changes                       |
+| `doc.spelling`                                 | The wrong words of a document, and when to look for more of them                           |
 | `doc.web`                                      | The view in which people edit a document in a browser                                      |
 | `doc.native`, `doc.native.paper`               | The same view in a window, and what the document looks like there                          |
 | `markdown`                                     | Markdown, GFM, front matter and MDX as a tree with positions                               |
@@ -89,6 +90,8 @@ for row in list.rows { v.keep(.Div, "row", row.id, row, draw_row) }
 **Services** are in `host`, or in the feature that is alone in needing one. An app provides the real ones and a test provides made-up ones, such as `host.Net.Told([..])`. A service that is shared between jobs is `shareable`.
 
 **Another account** is a package like `pangram`, the smallest of them: its state, its texts, and its `Msg`, `Ask` and `Job`. `page` keeps the state in `page.State` and hands on the messages, and the job, the row and the dialogs go into `page.connections`. The page that ends its sign-in is an `Account` of `site`. The compiler asks for all of this except for the row, the dialogs and the `.Start`, so follow `pangram` through `page` for those.
+
+**Another kind of block or mark** begins at the top of [doc/type.blood](doc/type.blood) or [doc/mark.blood](doc/mark.blood). They say which places the compiler names and which it doesn't. In the same way `Rule` in [grader/en/rules/rules.blood](grader/en/rules/rules.blood) leads to a writing check, `Syntax` in [markdown/markdown.blood](markdown/markdown.blood) to more of Markdown, and [script/machine/library/library.blood](script/machine/library/library.blood) to a function that saved rules can call.
 
 **What only the app has** is behind `page.is_app()`, which the website's build knows to be false, so that its JavaScript doesn't have that code. Work that needs the app's own services, such as the keychain, is a `page.Job.Account`, which only the app's shell does.
 

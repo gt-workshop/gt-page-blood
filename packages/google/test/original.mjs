@@ -31,12 +31,13 @@ import { createGoogleIntegration } from '../library/googleIntegration';
 import { libraryErrors } from '../library/errors';
 import { localDocuments } from '../library/storage';
 import { DocumentLinkDialog } from './DocumentLinkDialog';
+import { driveErrors } from './errors';
 import { GoogleComments } from './GoogleComments';
 import { GoogleConnection, GoogleDialogs } from './GoogleConnection';
 import { GoogleActions, GoogleDiscardDialog, GoogleFeedback, GoogleMenu, GoogleTabs } from './GoogleDocs';
 import { useDocumentLinks } from './useDocumentLinks';
 import { useGoogleDocs } from './useGoogleDocs';
-export { GoogleClient, history, libraryErrors, linked, localDocuments, react, schema, state, UserError };
+export { driveErrors, GoogleClient, history, libraryErrors, linked, localDocuments, react, schema, state, UserError };
 
 const local = { id: 'local' };
 function Screens({ integration, page }) {

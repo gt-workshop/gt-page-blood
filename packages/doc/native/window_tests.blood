@@ -1,15 +1,19 @@
 /// The view in a window that nobody sees, with a page around it that changes.
 namespace doc.native
 
-priv struct PageAround { pool: doc.Pool, shown: Shown, rows: u32 = 1, view: View }
+struct PageAround { pool: doc.Pool, shown: Shown, rows: u32 = 1, view: View }
 @derive(Copy)
-priv enum AroundMsg { Grow, GrowAgain }
+enum AroundMsg { Grow, GrowAgain }
+/// The window and the page in it.
+struct Trial { raw: view.native.Program<PageAround, AroundMsg, str> }
 
 priv fn draw_around(p: PageAround, mut v: view.View<AroundMsg>) {
-    for i in 0..p.rows { v.div("") { mut v => v.text("row $i") } }
-    v.div("") { mut v =>
-        v.name("document")
-        v.foreign()
+    v.div("room") { mut v =>
+        for i in 0..p.rows { v.div("") { mut v => v.text("row $i") } }
+        v.div("") { mut v =>
+            v.name("document")
+            v.foreign()
+        }
     }
 }
 priv fn on_around(mut p: PageAround, move msg: AroundMsg, mut out: view.Commands<AroundMsg, str>) {
@@ -25,24 +29,34 @@ priv fn answer_around(move ask: view.native.Ask<str>, mut p: PageAround, mut scr
         .Height { place, width } => return .Height(p.view.fit(p.pool, mut screen, place, width))
         .Paint(place) => p.view.paint(p.pool, mut screen, place)
         .Work(job) => return .Back(move job)
-        .Awake | .Drawing | .Painted | .Find { .. } | .Hear { .. } => ()
+        .Hear { input, .. } => if input is .Time { p.view.tick(p.pool, mut screen) }
+        .Awake | .Drawing | .Painted | .Find { .. } => ()
     }
     .Done
 }
 
+/// A window with a page that has these rules, around a document with these texts. There is none where there are no windows.
+fn open_around(rules: str, texts: str) -> Option<Trial> needs { access.native.System, ui.WindowHost } {
+    let sheet = styles.read([styles.File { name: "a.css", text: "body { margin: 0; font-size: 16px; line-height: 20px } $rules" }]) ?? return .None
+    let window = paint.native.open(paint.native.Opening { title: "Trial", width: 400.0, height: 300.0, fonts: [], folder: "", is_hidden: true })?
+    let w = writer(texts, "1")
+    let page = PageAround { view: View.new("document", w.pool, w.shown(), [], []), shown: w.shown(), pool: move w.pool }
+    let app = view.native.App<PageAround, AroundMsg, str> { draw: draw_around, on: on_around }
+    .Some(Trial { raw: view.native.Program.new(app, move page, move window, move sheet, ["Even"]) })
+}
+/// Lets so many milliseconds pass, and the window do what it has to do then.
+fn Trial.step(mut t: Trial, ms: i64) needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Clock.TestControl, std.sys.Fs, ui.WindowHost } {
+    std.sys.Clock.Test.advance(std.time.millis(ms))
+    let _ = t.raw.step(0.0) { move ask, mut desk, mut screen => answer_around(move ask, mut desk.state, mut screen) }
+}
+
 test "the document keeps its place when the page around it changes twice before anybody sees it" {
     provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
-        let sheet = styles.read([styles.File { name: "a.css", text: "body { margin: 0; font-size: 16px; line-height: 20px }" }])?
-        let opened = paint.native.open(paint.native.Opening { title: "Trial", width: 400.0, height: 300.0, fonts: [], folder: "", is_hidden: true })
-        let .Some(window) = move opened else { return std.test.skip("There are no windows here") }
-        let w = writer("a", "1")
-        let page = PageAround { view: View.new("document", w.pool, w.shown(), [], []), shown: w.shown(), pool: move w.pool }
-        let app = view.native.App<PageAround, AroundMsg, str> { draw: draw_around, on: on_around }
-        let program = view.native.Program.new(app, move page, move window, move sheet, ["Even"])
-        let _ = program.step(0.0) { move ask, mut desk, mut screen => answer_around(move ask, mut desk.state, mut screen) }
-        assert program.desk.state.view.y == 20.0
-        program.send(.Grow)
-        let _ = program.step(0.0) { move ask, mut desk, mut screen => answer_around(move ask, mut desk.state, mut screen) }
-        assert program.desk.state.view.y == 1620.0
+        let .Some(t) = open_around("", "a") else { return std.test.skip("There are no windows here") }
+        t.step(0)
+        assert t.raw.desk.state.view.y == 20.0
+        t.raw.send(.Grow)
+        t.step(0)
+        assert t.raw.desk.state.view.y == 1620.0
     }
 }

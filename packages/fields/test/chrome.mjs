@@ -51,6 +51,14 @@ export async function press(page, devtools, step) {
   for (const one of held.reverse()) await page.keyboard.up(one);
 }
 
+/** Presses the key for a letter. Playwright only has those of an American keyboard. */
+async function type(page, devtools, text) {
+  if (text < '\x7f') return page.keyboard.press(text);
+  const event = { text, key: text, unmodifiedText: text };
+  await devtools.send('Input.dispatchKeyEvent', { type: 'keyDown', ...event });
+  await devtools.send('Input.dispatchKeyEvent', { type: 'keyUp', ...event });
+}
+
 /**
  * Opens Chrome as it is on a screen with `scale` pixels to a CSS pixel. Scrolling isn't animated, so that there is an
  * answer after every step.
@@ -142,7 +150,7 @@ async function act(page, devtools, step, corner) {
       return press(page, devtools, step);
     case 'write':
       return step.isTyped
-        ? page.keyboard.press(step.text)
+        ? type(page, devtools, step.text)
         : page.keyboard.insertText(step.text);
     case 'press':
       corner.pressed = Date.now() / 1000;
