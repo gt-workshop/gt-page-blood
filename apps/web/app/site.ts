@@ -4,7 +4,14 @@
  * app, and is the computer around it.
  */
 import type { Site } from '../build/site.ts';
-import { FONTS, headOf, SHEETS, style, site as website } from '../page/site.ts';
+import {
+  FONTS,
+  headOf,
+  ROWS,
+  SHEETS,
+  style,
+  site as website,
+} from '../page/site.ts';
 
 const github = (name: string) => style(`workspace/github${name}.css`);
 /** The styles for GitHub are where the original has them among the others. */
@@ -13,6 +20,7 @@ const STYLES = [
   ...['Commit', 'Settings'].map(github),
   ...SHEETS.slice(1),
   ...['Project', 'Tree'].map(github),
+  ROWS,
 ];
 
 export const site: Site = {

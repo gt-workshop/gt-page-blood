@@ -1,7 +1,9 @@
 // What the tests of documents share: our functions, built both ways. The fast build counts text as JavaScript does, and
 // the checked one in bytes, as native code.
+import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { build } from '../../../tools/bloodjs/test/build.mjs';
+import { native } from '../../../tools/bloodjs/test/native.mjs';
 import { Chance, seed } from '../../doc/test/random.mjs';
 
 const source = String.raw`
@@ -114,10 +116,49 @@ fn thread_of(v: json.Value) -> google.Thread {
 fn text_in(v: json.Value, key: str) -> str { if v.get(key) is .Some(found) { found.as_str() ?? "" } else { "" } }
 fn node_of(mut p: doc.Pool, text: str) -> doc.Node { match try p.from_json(parsed(text)) { .Ok(n) => n, .Err(_) => p.node(.Title, []) } }
 `;
+/** Stands between the parts of a question for the native program, and is in none of them. */
+const BETWEEN = '\u{10fffe}';
+const answering = `${source}
+fn answer(question: str) -> str {
+    let q = question.split("\\u{10fffe}")
+    match q[0] {
+        "read" => read(q[1])
+        "write" => write(q[1], q[2])
+        "merge" => merge(q[1], q[2], q[3], q[4], q[5] == "true")
+        "select" => select(q[1], number(q[2]), number(q[3]), number(q[4]), q[5])
+        _ => find_quotes(q[1], q[2])
+    }
+}
+fn number(text: str) -> u64 { std.text.parse_u64(text) ?? 0 }
+`;
 
-const { fast, checked } = await build(source, ['json', 'google']);
+const uses = ['json', 'google'];
+const { fast, checked: real } = await build(source, uses);
+/** What the checked build was asked, and what it said. */
+const asked = [];
+const checked = Object.fromEntries(
+  ['read', 'write', 'merge', 'select', 'findQuotes'].map((name) => [
+    name,
+    (...args) => {
+      const answer = real[name](...args);
+      asked.push({ question: [name, ...args].join(BETWEEN), answer });
+      return answer;
+    },
+  ])
+);
 /** Our functions in both builds. */
 export const ours = { fast, checked };
+
+/** Ends a file of tests: native code has to say all that the checked build said. */
+export function natively() {
+  const ask = native(answering, uses);
+  test('native code says the same', () => {
+    assert.ok(asked.length > 50, `only ${asked.length} questions`);
+    const answers = ask(asked.map(({ question }) => question));
+    for (const [i, { question, answer }] of asked.entries())
+      assert.equal(answers[i], answer, question.slice(0, 2000));
+  });
+}
 
 const times = Number(process.env.RUNS ?? 1);
 

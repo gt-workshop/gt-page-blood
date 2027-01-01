@@ -126,7 +126,12 @@ async function act(page, devtools, step, mouse) {
     case 'ask':
       return page.evaluate((want) => window.tell('Ask', want), step.want);
     case 'key': {
-      if (step.phase === 'press') return press(page, devtools, step);
+      if (step.phase === 'press') {
+        await press(page, devtools, step);
+        // After the last stop Chrome goes on in its own toolbar. The window of an app begins again, as after another Tab.
+        const isOut = step.key === 'Tab' && (await page.evaluate(hasLeft));
+        return isOut ? press(page, devtools, step) : undefined;
+      }
       const held = ['shift', 'ctrl', 'alt', 'meta'].filter((k) => step[k]);
       if (held.length > 0) throw new Error('Only a key alone can be held');
       // Another one while it is down comes again, as when it is held.
@@ -178,12 +183,14 @@ async function act(page, devtools, step, mouse) {
     case 'wait':
       return page.waitForTimeout(step.ms);
     default:
-      // Playwright keeps every page as if somebody worked there.
-      return devtools.send('Emulation.setFocusEmulationEnabled', {
-        enabled: step.kind === 'return',
-      });
+      // A window without a screen is always the one in which people work.
+      throw new Error(`Chrome can't play ${step.kind}`);
   }
 }
+
+/** Runs in the page: whether a Tab that nobody has prevented has left nothing with the focus. */
+const hasLeft = () =>
+  document.activeElement === document.body && !window.isPrevented;
 
 /** Runs in the page: gives it a stylesheet, once its fonts are there. */
 async function begin(css) {
@@ -196,6 +203,9 @@ async function begin(css) {
     ].map((font) => document.fonts.load(font))
   );
   window.known = 0;
+  window.addEventListener('keydown', (event) => {
+    window.isPrevented = event.defaultPrevented;
+  });
 }
 
 /** Runs in the page: what it shows once the next frames are there. */
@@ -248,7 +258,9 @@ async function look() {
   window.known = log.length;
   return {
     focus: nameOf(focused),
-    isShown: !!nameOf(focused) && focused.matches(':focus-visible'),
+    // What people see of it. Nothing else has an outline in these pages.
+    isShown:
+      !!nameOf(focused) && getComputedStyle(focused).outlineStyle !== 'none',
     open: all
       .filter((e) => e.matches('dialog:modal, :popover-open'))
       .map((e) => e.id)

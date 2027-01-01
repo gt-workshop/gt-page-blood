@@ -36,6 +36,14 @@ pub struct List {
 }
 pub impl Eq for List { fn eq(a: List, b: List) -> bool { a.facts == b.facts } }
 
+// A large library is in parts that a browser leaves out while they are out of sight. `apps/web/page/rows.css` says how.
+
+/// From so many documents and folders on, a library is large. In a small one, nobody gains anything.
+priv const LARGE: u64 = 100
+/// A list with more documents is in groups there, and about how many documents each of these has.
+priv const LONG: u64 = 64
+priv const GROUP: u32 = 32
+
 /// A folder in the list, with what it shows. The one without a path is at the top and holds everything.
 @derive(Eq)
 pub struct Branch {
@@ -57,8 +65,17 @@ pub struct Branch {
     /// What is in it, unless it is closed. Only the one at the top has a document in Google Docs.
     pub tabs: Option<page.google.Tabs> = .None
     pub folders: Vec<Branch> = []
+    /// Its documents. Those of a long list are in groups, apart from the first ones.
     pub rows: Vec<Row> = []
+    pub groups: Vec<Group> = []
+    /// How many rows it has in sight, with its own.
+    pub height: u64 = 1
+    /// Whether the library is large and nothing reaches out of it, such as a menu.
+    pub is_calm: bool = false
 }
+/// Some documents of a long list, one after the other. All others stay as they are when something changes among them.
+@derive(Eq)
+pub struct Group { pub rows: Vec<Row> = [], pub is_calm: bool = true }
 
 /// A document in the list.
 @derive(Eq)
@@ -88,13 +105,14 @@ priv fn follow_facts(mut s: page.State) {
 fn List.new(shelf: page.files.shelf.Shelf, move facts: Facts) -> List {
     let closed: Set<str> = Set.new()
     for path in facts.closed { closed.insert(path.clone()) }
-    let top = Source { shelf, facts, closed }.branch("", 0, 0)
+    let is_large = shelf.entries.len() + shelf.folders.len() >= LARGE
+    let top = Source { shelf, facts, closed, is_large }.branch("", 0, 0)
     let is_end = is_target(facts.held, .End)
     List { facts, top, is_end }
 }
 
 /// What a list is made from. Nothing else can get into it.
-priv struct Source { shelf: view page.files.shelf.Shelf, facts: view Facts, closed: Set<str> }
+priv struct Source { shelf: view page.files.shelf.Shelf, facts: view Facts, closed: Set<str>, is_large: bool }
 
 priv fn Source.branch(s: Source, path: str, number: u64, depth: u32) -> Branch {
     let (folders, places) = (s.shelf.folders_in(path), s.shelf.places_in(path))
@@ -103,12 +121,42 @@ priv fn Source.branch(s: Source, path: str, number: u64, depth: u32) -> Branch {
         can_move: s.shelf.folders.len() > 1, can_drag: can_drag(s.shelf, places.len()), is_target: is_target(s.facts.held, .Folder(path.clone()))
         menu: s.menu_of("folder-", "$number")
     }
+    b.is_calm = s.is_large && b.menu == .Closed && !b.is_target
     if !b.is_open { return b }
     if path.is_empty() { b.tabs = s.facts.tabs.clone() }
     for own in s.facts.moved { if own.path == path { b.said = own.said.clone() } }
-    for i in folders { b.folders.push(s.branch(s.shelf.folders[i].path, i, depth + 1)) }
-    for at in 0..places.len() { b.rows.push(s.row(path, at, places)) }
+    for i in folders {
+        let inner = s.branch(s.shelf.folders[i].path, i, depth + 1)
+        b.height += inner.height
+        b.is_calm = b.is_calm && inner.is_calm
+        b.folders.push(move inner)
+    }
+    s.add_rows(mut b, places)
     b
+}
+/// Adds the documents at `places` to their folder.
+priv fn Source.add_rows(s: Source, mut b: Branch, places: [u64]) {
+    let has_groups = s.is_large && places.len() > LONG
+    let group = Group {}
+    for at in 0..places.len() {
+        let row = s.row(b.path, at, places)
+        if has_groups && at > 0 && begins_group(row.id) { b.add(std.mem.replace(mut group, Group {})) }
+        group.is_calm = group.is_calm && row.menu == .Closed && row.gap is .None && !is_passed(s.facts.held, b.path, at)
+        group.rows.push(move row)
+    }
+    b.add(move group)
+}
+priv fn Branch.add(mut b: Branch, move group: Group) {
+    b.height += group.rows.len()
+    b.is_calm = b.is_calm && group.is_calm
+    if b.rows.is_empty() { b.rows = move group.rows } else { b.groups.push(move group) }
+}
+/// Whether a group begins with this document. Only its identifier decides that, so that one that comes, goes or moves
+/// leaves almost all groups as they are.
+priv fn begins_group(id: str) -> bool {
+    let sum: u32 = 0
+    for i in id.len() - std.num.min(id.len(), 8)..id.len() { sum = (sum * 257 + id.byte(i).to_u32()) % 65_521 }
+    sum * 40_503 % 65_536 < 65_536 / GROUP
 }
 /// The document at `at` in a folder with those at `places`.
 priv fn Source.row(s: Source, path: str, at: u64, places: [u64]) -> Row {

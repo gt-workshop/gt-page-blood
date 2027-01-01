@@ -5,7 +5,8 @@ This makes the app that people install: a program written in Blood, without a br
 These commands work in the repository's root, after `pnpm install --frozen-lockfile` and with [Blood](https://blood-lang.org) installed:
 
 ```sh
-pnpm dev:desktop          # builds the app as it is now and opens it. --safe and others go on to the app
+pnpm dev                  # builds the app as it is now and opens it. --safe and others go on to the app
+pnpm start                # opens the one that was built last
 pnpm build:desktop        # only builds it: apps/native/dist/GT Page.app on a Mac
 pnpm package:desktop      # its installers for this computer, in apps/native/dist/downloads
 pnpm smoke:desktop        # builds the app, starts it unseen and tries what it does, a whole update included
@@ -16,7 +17,7 @@ They build the packages as they are in this checkout. With `ALONE=app.native` in
 
 ## Secrets and builds
 
-An app that is packaged without a signature keeps its secrets in the keychain under **GT Page Local**, one from `pnpm dev:desktop` under **GT Page Dev**, and a release under **GT Page**. So nobody who works on the app is asked about the secrets of the one they use. All three share the same documents. macOS knows an unsigned app by the hash of its program, and asks again about its own secrets after each change of that.
+An app that is packaged without a signature keeps its secrets in the keychain under **GT Page Local**, one from `pnpm dev` under **GT Page Dev**, and a release under **GT Page**. So nobody who works on the app is asked about the secrets of the one they use. All three share the same documents. macOS knows an unsigned app by the hash of its program, and asks again about its own secrets after each change of that.
 
 ## Installers
 
@@ -27,9 +28,9 @@ An app that is packaged without a signature keeps its secrets in the keychain un
 | Linux x64   | `pnpm package:desktop --target=linux-x64`   | `GT-Page-Linux-x64.AppImage` and `GT-Page-Linux-x64.deb`     |
 | Linux ARM64 | `pnpm package:desktop --target=linux-arm64` | `GT-Page-Linux-arm64.AppImage` and `GT-Page-Linux-arm64.deb` |
 
-Blood builds programs for both kinds of Macs on a Mac. For Windows and Linux it needs the libraries of these systems, so build the program there. `--program=PATH` packs one that is there already, on any computer.
+A Mac builds the programs for both kinds of Macs and of Linux. For Linux it needs `brew install llvm lld`, and the first build downloads the libraries of Debian 12, which are the same on every computer: see [build/linux.ts](build/linux.ts). The program for Windows has to be built on Windows. `--program=PATH` packs one that is there already, on any computer.
 
-The app needs macOS 14.4, and Intel processors with AVX2.
+The app needs macOS 14.4, or a Linux with glibc 2.35 and a driver for Vulkan, such as Ubuntu 22.04 and Debian 12. Intel and AMD processors need AVX2.
 
 ## Sign a release for the Mac
 

@@ -1,0 +1,174 @@
+/// What can have the focus, and in which order Tab goes there.
+namespace view.native
+
+/// From where Tab goes on. What was there can be gone by now.
+@derive(Copy, Eq, Show)
+enum Start {
+    Top
+    At(u32)
+    /// Right behind this element, and right inside of it.
+    Behind(u32)
+    Inside(u32)
+}
+
+/// A node at which Tab stops, with its `tabindex`. One that only says from where Tab goes on can have -1.
+@derive(Copy, Eq, Show)
+struct Stop { node: u32, index: i64 }
+
+/// The stop that comes next, or the one before. Those with a number above 0 come first, in the order of their numbers, and
+/// then all others as they are in the tree. After the last one comes the first. From something without a number, only the
+/// tree counts.
+fn next_stop(stops: [Stop], from: Option<Stop>, is_back: bool) -> Option<u32> {
+    let by_tree = from is .Some(f) && f.index < 0
+    let order = [(if by_tree { 0 } else { rank(s.index) }, s.node) for s in stops]
+    if order.is_empty() { return .None }
+    order.sort()
+    let f = from ?? return .Some(order[if is_back { order.len() - 1 } else { 0 }].1)
+    let here = (if by_tree { 0 } else { rank(f.index) }, f.node)
+    let before = order.count({ one => if is_back { one < here } else { one <= here } })
+    .Some(order[(if is_back { before + order.len() - 1 } else { before }) % order.len()].1)
+}
+priv fn rank(index: i64) -> i64 { if index == 0 { std.i64.MAX } else { index } }
+
+/// The node to which Tab goes now. This is right once everything has settled.
+fn Screen.next_stop(s: Screen, is_back: bool) -> Option<u32> { next_stop(s.stops(), s.tab_from(is_back), is_back) }
+
+priv fn Screen.tab_from(s: Screen, is_back: bool) -> Option<Stop> {
+    let start = if s.focus.at != view.NOWHERE { Start.At(s.focus.at) } else { s.focus.start }
+    // The first node after the gap in which something was.
+    let gap = match start {
+        .Top => return .None
+        .At(element) => {
+            let node = s.elements.node(element)
+            if node == view.NOWHERE { return .None }
+            return .Some(Stop { node, index: s.given_index(node) ?? if s.can_focus(element) { 0 } else { -1 } })
+        }
+        .Behind(element) => s.tree.nodes[s.elements.node(element).to_u64()].end
+        .Inside(element) => s.elements.node(element) + 1
+    }
+    if gap == 0 && !is_back { .None } else { .Some(Stop { node: if is_back { gap } else { gap - 1 }, index: -1 }) }
+}
+
+/// The element around which keys scroll: the one with the focus, or the one that had it or was pressed last.
+fn Screen.place_for_keys(s: Screen) -> u32 {
+    if s.focus.at != view.NOWHERE { return s.focus.at }
+    match s.focus.start {
+        .Top => view.NOWHERE
+        .At(element) | .Behind(element) | .Inside(element) => element
+    }
+}
+
+/// Remembers where the element was from which Tab goes on, if the program has just taken it away. `was` has the numbers of
+/// the elements that the nodes of the tree before stood for.
+fn Screen.follow_start(mut s: Screen, old: view.Tree, was: [u32]) {
+    let gone = match s.focus.start {
+        .Top => return
+        .At(element) | .Behind(element) | .Inside(element) => element
+    }
+    if s.elements.node(gone) != view.NOWHERE { return }
+    let at = (was.find_index({ one => one == gone }) ?? 0).to_u32()
+    s.focus.start = .Top
+    while at != view.NOWHERE && s.focus.start is .Top {
+        let around = old.nodes[at.to_u64()].parent
+        let i = if around == view.NOWHERE { 0 } else { around + 1 }
+        while i < at {
+            if s.elements.node(was[i.to_u64()]) != view.NOWHERE { s.focus.start = .Behind(was[i.to_u64()]) }
+            i = old.next(i)
+        }
+        let is_there = around != view.NOWHERE && s.elements.node(was[around.to_u64()]) != view.NOWHERE
+        if s.focus.start is .Top && is_there { s.focus.start = .Inside(was[around.to_u64()]) }
+        at = around
+    }
+}
+
+/// All nodes at which Tab stops, as they are in the tree.
+fn Screen.stops(s: Screen) -> Vec<Stop> {
+    let out: Vec<Stop> = []
+    // What scrolls is a stop if nothing in it is one, so that the keys can reach all of it.
+    let scrolled: Vec<u32> = []
+    let (i, end) = s.reach()
+    while i < end {
+        let n = s.tree.nodes[i.to_u64()]
+        if !is_element(n.tag) { i += 1; continue }
+        if !s.is_shown(i) || s.tree.attr(i, .Inert) is .Some(_) { i = n.end; continue }
+        if s.tab_index(i) is .Some(index) && index >= 0 { out.push(Stop { node: i, index }) } else if s.scrolls(i) { scrolled.push(i) }
+        i = if n.foreign { n.end } else { i + 1 }
+    }
+    while scrolled.try_pop() is .Some(node) {
+        let end = s.tree.nodes[node.to_u64()].end
+        if !out.any({ one => one.node > node && one.node < end }) { out.push(Stop { node, index: 0 }) }
+    }
+    out.sort_by_key({ one => one.node })
+    out
+}
+/// The nodes that somebody can get to now, from the first up to the end: all of them, or only those of an open dialog.
+fn Screen.reach(s: Screen) -> (u32, u32) {
+    let dialog = s.elements.node(s.open_dialog())
+    if dialog == view.NOWHERE { (0, s.tree.nodes.len().to_u32()) } else { (dialog, s.tree.nodes[dialog.to_u64()].end) }
+}
+priv fn is_element(t: view.Tag) -> bool { !(t is .Text | .Window | .Document | .Inside) }
+
+/// The place of a node in the order of Tab, if keys can get there at all.
+priv fn Screen.tab_index(s: Screen, node: u32) -> Option<i64> {
+    if s.is_hidden(node) || !s.takes_focus(node) { return .None }
+    if s.tree.nodes[node.to_u64()].tag is .Input && s.tree.attr(node, .Type) == .Some("radio") && !s.is_entrance(node) { return .None }
+    .Some(s.given_index(node) ?? 0)
+}
+priv fn Screen.given_index(s: Screen, node: u32) -> Option<i64> {
+    let text = s.tree.attr(node, .Tabindex)?
+    .Some(std.num.parse_i64(text) ?? return .None)
+}
+
+/// Whether an element can have the focus at all, for the program and for screen readers. This is right once everything has
+/// settled.
+pub fn Screen.can_focus(s: Screen, element: u32) -> bool {
+    let node = s.elements.node(element)
+    node != view.NOWHERE && (s.takes_focus(node) || s.scrolls(node)) && s.is_reachable(node)
+}
+/// The same for a press with the mouse, for which something that only scrolls isn't enough.
+fn Screen.can_press_into(s: Screen, element: u32) -> bool {
+    let node = s.elements.node(element)
+    s.takes_focus(node) && s.is_reachable(node)
+}
+/// Whether nothing around a node keeps people from it.
+fn Screen.is_reachable(s: Screen, node: u32) -> bool {
+    let (from, end) = s.reach()
+    if node < from || node >= end || s.is_hidden(node) { return false }
+    let at = node
+    while at != view.NOWHERE {
+        if !s.is_shown(at) || s.tree.attr(at, .Inert) is .Some(_) { return false }
+        // Nothing around an open dialog matters to it.
+        if at == from && from > 0 { return true }
+        at = s.tree.nodes[at.to_u64()].parent
+    }
+    true
+}
+/// Whether an element of this kind takes the focus.
+priv fn Screen.takes_focus(s: Screen, node: u32) -> bool {
+    let n = s.tree.nodes[node.to_u64()]
+    match n.tag {
+        .Button | .Input | .Select | .Textarea => !s.is_disabled(node)
+        _ => n.foreign || s.given_index(node) is .Some(_) || match n.tag {
+            .A => s.tree.attr(node, .Href) is .Some(_)
+            .Summary => true
+            _ => false
+        }
+    }
+}
+
+/// Whether the stylesheet lets a node have a place in the window. What is around it isn't asked.
+priv fn Screen.is_shown(s: Screen, node: u32) -> bool {
+    if !is_element(s.tree.nodes[node.to_u64()].tag) { return true }
+    s.scene.look(node) != view.NOWHERE && !(s.looks.look(s.scene, node).style.frame.display is .None)
+}
+priv fn Screen.is_hidden(s: Screen, node: u32) -> bool {
+    s.scene.look(node) == view.NOWHERE || s.looks.look(s.scene, node).style.ink.is_hidden
+}
+/// Whether there is more in an element than can be seen, and somebody can scroll there.
+priv fn Screen.scrolls(s: Screen, node: u32) -> bool {
+    let i = s.layout.plan().box_of(node)
+    if i == view.NOWHERE || is_text_field(s.tree, node) { return false }
+    let f: view styles.Frame = s.layout.plan().style(s.looks, i).frame
+    let most = s.layout.plan().most_scroll(s.looks, i)
+    f.overflow_x is .Auto && most.x > 0.0 || f.overflow_y is .Auto && most.y > 0.0
+}
