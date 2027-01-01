@@ -119,8 +119,10 @@ export class Both {
         !this.isLong || (isKnown && String(now) === String(before));
       before = now;
       if ((ours === theirs && isStill) || i > 40) return places;
-      // Browsers scroll by whole pixels, and ours may go there in several steps.
-      const isClose = Math.abs(ours - theirs) <= this.slack;
+      // Browsers scroll by whole pixels, and ours may go there in several steps. And what a browser keeps in its place is up to
+      // it once it has written over several blocks.
+      const isClose =
+        Math.abs(ours - theirs) <= this.slack || places[1].hasMerged;
       if (isClose && isStill)
         await this.pages[0].evaluate((top) => window.tests.scroll(top), theirs);
       else await pause(50);

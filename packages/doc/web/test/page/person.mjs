@@ -76,6 +76,20 @@ addEventListener(
   true
 );
 
+// Whether a browser has written over several blocks by itself since it last chose what it keeps in its place. That takes apart
+// what it had chosen. So it chooses again in the middle of it, and in ours once more when a block comes back that was left out.
+const BLOCKS = 'p, pre, h1, h2, h3, h4, h5, h6';
+let hasMerged = false;
+addEventListener(
+  'beforeinput',
+  () => {
+    const s = document.getSelection();
+    const n = s.rangeCount ? s.getRangeAt(0).commonAncestorContainer : null;
+    if (n) hasMerged ||= !(n.closest ? n : n.parentNode).closest(BLOCKS);
+  },
+  true
+);
+
 const VIEWS = { ours: Ours, theirs: Theirs };
 const randomFor = (c) =>
   isLong
@@ -162,11 +176,15 @@ function box() {
  */
 export async function place() {
   if (isLong) await pass(1);
-  return { box: box(), scrolled: isLong ? Math.round(scrollY) : 0 };
+  return {
+    ...{ box: box(), hasMerged },
+    scrolled: isLong ? Math.round(scrollY) : 0,
+  };
 }
 /** Lets the browser choose now what it keeps in its place in a long document. */
 export function choose() {
   if (isLong) chooseAnchor(document.documentElement);
+  hasMerged = false;
 }
 /** Scrolls the window to there. */
 export function scroll(top) {
