@@ -1,0 +1,211 @@
+/// The smallest expressions: names, literals, and everything in a pair of marks.
+namespace script.syntax
+
+priv fn atom(mut p: Parser, around: ValuePlace, mut doubts: Doubts) -> u64 fails { Error } {
+    let start = p.start
+    // acorn-jsx forgets where it is, so there an arrow function in the head of a loop can use `in`.
+    let place: ValuePlace = if p.dialect.has_elements { .Anywhere } else { around }
+    if p.token == .Slash {
+        // The tokenizer took the start of a regular expression for a division.
+        p.at = p.end
+        read_regex(mut p)?
+    }
+    match p.token {
+        .Name => name_or_function(mut p, place)?
+        .Text | .Number | .BigInt | .Regex | .Null | .True | .False => literal(mut p)?
+        .ParenL => {
+            let node = paren_or_function(mut p, place)?
+            if doubts.paren_assigned == NOWHERE && !is_simple_target(p, node) { doubts.paren_assigned = start }
+            if doubts.paren_bound == NOWHERE { doubts.paren_bound = start }
+            node
+        }
+        .BracketL => {
+            next(mut p)?
+            let items = values(mut p, .BracketR, mut doubts)?
+            finish(mut p, start, .Array(move items))
+        }
+        .BraceL => {
+            set_context(mut p, .Object)
+            object(mut p, false, mut doubts)?
+        }
+        .Function => {
+            next(mut p)?
+            function(mut p, start, FunctionWords {}, .Anywhere)?
+        }
+        .Class => class(mut p, .Value)?
+        .New => new_value(mut p)?
+        .Backquote => template(mut p, false)?
+        .This => {
+            next(mut p)?
+            finish(mut p, start, .This)
+        }
+        .Super => super_value(mut p)?
+        .Import => import_value(mut p, false)?
+        .TagStart => element(mut p)?
+        _ => fail unexpected(p)
+    }
+}
+/// Whether a value can be assigned to, apart from parentheses around it.
+priv fn is_simple_target(p: Parser, node: u64) -> bool {
+    p.tree.nodes[without_parens(p, node)] is .Name(_) | .Member { .. }
+}
+
+priv fn literal(mut p: Parser) -> u64 fails { Error } {
+    let start = p.start
+    let node: Node = match p.token {
+        .Text => .Text(p.text.clone())
+        .Number => .Number(p.number)
+        .BigInt => .BigInt(p.word.clone())
+        .Regex => .Regex { pattern: p.word.clone(), flags: p.flags.clone() }
+        .Null => .Null
+        _ => .Bool(p.token == .True)
+    }
+    next(mut p)?
+    finish(mut p, start, move node)
+}
+
+priv fn super_value(mut p: Parser) -> u64 fails { Error } {
+    let flags = around_this(p)
+    if flags & SUPER == 0 { fail wrong(p, p.start, "'super' keyword outside a method") }
+    let start = p.start
+    next(mut p)?
+    if p.token == .ParenL && flags & SUPER_CALL == 0 {
+        fail wrong(p, start, "super() call outside constructor of a subclass")
+    }
+    if !(p.token is .Dot | .BracketL | .ParenL) { fail unexpected(p) }
+    finish(mut p, start, .Super)
+}
+
+// Names.
+
+/// Reads a name or a keyword and answers with its text.
+priv fn word(mut p: Parser) -> str fails { Error } {
+    if p.is_keyword {
+        // As a name it opens no function or class.
+        let after_dot = p.last_end == p.last_start + 1 && p.source.byte(p.last_start) == '.'
+            || p.last_end == p.last_start + 2 && chars.has_at(p.source, p.last_start, "?.")
+        if p.token is .Class | .Function && !after_dot { let _ = p.contexts.try_pop() }
+        p.token = .Name
+        p.is_keyword = false
+    } else if p.token != .Name {
+        fail unexpected(p)
+    }
+    let found = p.word.clone()
+    step(mut p)?
+    found
+}
+/// A name after a dot or in an object, which can be a keyword.
+priv fn any_name(mut p: Parser) -> u64 fails { Error } {
+    let start = p.start
+    let found = word(mut p)?
+    finish(mut p, start, .Name(move found))
+}
+/// The name of a variable.
+priv fn identifier(mut p: Parser) -> u64 fails { Error } {
+    let start = p.start
+    let found = word(mut p)?
+    check_name(p, found, start)?
+    if found == "await" && p.await_name_at == 0 { p.await_name_at = start }
+    finish(mut p, start, .Name(move found))
+}
+
+/// A name, or a function that starts with one: `a => b`, `async a => b` or `async function`.
+priv fn name_or_function(mut p: Parser, place: ValuePlace) -> u64 fails { Error } {
+    let start = p.start
+    let can_be_arrow = p.arrow_at == start
+    let is_async = is_word(p, "async")
+    let name = identifier(mut p)?
+    if can_end(p) { return name }
+    if is_async && p.token == .Function {
+        set_context(mut p, .FunctionValue)
+        next(mut p)?
+        return function(mut p, start, FunctionWords { is_async: true }, place)?
+    }
+    if !can_be_arrow { return name }
+    if eat(mut p, .Arrow)? { return arrow(mut p, start, [name], false, place)? }
+    if is_async && p.token == .Name && !(p.arrow_in_for_await && is_word(p, "of")) {
+        let param = identifier(mut p)?
+        if can_end(p) || p.token != .Arrow { fail unexpected(p) }
+        next(mut p)?
+        return arrow(mut p, start, [param], true, place)?
+    }
+    name
+}
+
+// Parentheses.
+
+/// A value in parentheses, or the parameters of an arrow function and the rest of it.
+priv fn paren_or_function(mut p: Parser, place: ValuePlace) -> u64 fails { Error } {
+    let start = p.start
+    let can_be_arrow = p.arrow_at == start
+    next(mut p)?
+    let inner_start = p.start
+    let doubts = Doubts {}
+    let yield_at = p.yield_at
+    let await_at = p.await_at
+    p.yield_at = 0
+    p.await_at = 0
+    let items: Vec<u64> = []
+    let rest_at = NOWHERE
+    let ends_with_comma = false
+    while p.token != .ParenR {
+        if items.len() > 0 {
+            expect(mut p, .Comma)?
+            if p.token == .ParenR {
+                ends_with_comma = true
+                break
+            }
+        }
+        if p.token == .Dots {
+            rest_at = p.start
+            items.push(rest_binding(mut p)?)
+            if p.token == .Comma { fail wrong(p, p.start, "Comma is not permitted after the rest element") }
+            break
+        }
+        items.push(assign(mut p, .Anywhere, mut doubts)?)
+    }
+    let inner_end = p.last_end
+    expect(mut p, .ParenR)?
+    if can_be_arrow && !can_end(p) && eat(mut p, .Arrow)? {
+        check_pattern(p, doubts, false)?
+        check_defaults(p)?
+        p.yield_at = yield_at
+        p.await_at = await_at
+        return arrow(mut p, start, move items, false, place)?
+    }
+    if items.len() == 0 || ends_with_comma { fail wrong(p, p.last_start, "Unexpected token") }
+    if rest_at != NOWHERE { fail wrong(p, rest_at, "Unexpected token") }
+    check_expression(p, doubts)?
+    if yield_at != 0 { p.yield_at = yield_at }
+    if await_at != 0 { p.await_at = await_at }
+    let value = if items.len() == 1 { items[0] } else { p.tree.add(inner_start, inner_end, .Sequence(move items)) }
+    finish(mut p, start, .Paren(value))
+}
+
+// Templates.
+
+priv fn template(mut p: Parser, has_tag: bool) -> u64 fails { Error } {
+    let start = p.start
+    let texts: Vec<TemplateText> = []
+    let values: Vec<u64> = []
+    next(mut p)?
+    loop {
+        texts.push(template_text(mut p, has_tag)?)
+        if p.token == .Backquote { break }
+        if p.token == .End { fail wrong(p, p.at, "Unterminated template literal") }
+        expect(mut p, .DollarBrace)?
+        values.push(expression(mut p, .Anywhere)?)
+        expect(mut p, .BraceR)?
+    }
+    next(mut p)?
+    finish(mut p, start, .Template { texts, values })
+}
+priv fn template_text(mut p: Parser, has_tag: bool) -> TemplateText fails { Error } {
+    let is_broken = p.token == .BrokenTemplate
+    if is_broken && !has_tag { fail wrong(p, p.start, "Bad escape sequence in untagged template literal") }
+    let written = p.source[p.start..p.end].clone()
+    let raw = if written.contains("\r") { written.replace("\r\n", "\n").replace("\r", "\n") } else { written }
+    let text: Option<script.Text> = if is_broken { .None } else { .Some(p.text.clone()) }
+    next(mut p)?
+    TemplateText { text, raw }
+}

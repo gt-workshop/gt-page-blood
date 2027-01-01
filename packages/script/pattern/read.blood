@@ -1,0 +1,331 @@
+/// Reads patterns, in the order of acorn's checks so that the first mistake has the same message.
+namespace script.pattern
+
+priv struct Reader {
+    source: script.Text
+    at: u64 = 0
+    /// Whether the `u` or `v` flag is there. Without them a pattern goes through UTF-16 units, and more is allowed.
+    is_unicode: bool
+    has_sets: bool
+    /// Whether `\k` has to name a group
+    has_names: bool
+    extras: Extras
+    nodes: Vec<Node> = []
+    /// How many groups were opened so far, and how many there are
+    groups: u32 = 0
+    all_groups: u32
+    names: Vec<KnownName> = []
+    /// The names and the highest number that the pattern refers to
+    used_names: Vec<str> = []
+    most_used: f64 = 0.0
+    /// The alternatives around the current part
+    branches: Vec<Branch> = []
+    choices: u32 = 0
+    depth: u32 = 0
+}
+priv struct KnownName { name: str, group: u32, branches: Vec<Branch> }
+/// One alternative of a choice.
+@derive(Copy, Eq)
+priv struct Branch { choice: u32, option: u32 }
+
+/// How many groups can stand inside one another.
+priv const MAX_DEPTH: u32 = 1000
+
+/// Reads the pattern between the slashes.
+pub fn read(source: script.Text, flags: Flags, extras: Extras) -> Pattern fails { Error } {
+    let is_unicode = flags.is_unicode || flags.has_sets
+    let found = read_as(source, flags, extras, is_unicode)?
+    // In old patterns, `\k` is a plain letter unless some group has a name.
+    if found.names.len() == 0 || is_unicode { return found }
+    read_as(source, flags, extras, true)?
+}
+priv fn read_as(source: script.Text, flags: Flags, extras: Extras, has_names: bool) -> Pattern fails { Error } {
+    let r = Reader {
+        source: source.clone(), is_unicode: flags.is_unicode || flags.has_sets, has_sets: flags.has_sets, has_names, extras
+        all_groups: count_groups(source, flags.has_sets)
+    }
+    let top = choice(mut r)?
+    match current(r) {
+        ')' => fail Error { message: "Unmatched ')'" }
+        ']' | '}' => fail Error { message: "Lone quantifier brackets" }
+        _ => {}
+    }
+    if r.most_used > r.all_groups.to_f64() { fail Error { message: "Invalid escape" } }
+    for name in r.used_names {
+        if !is_known(r, name) { fail Error { message: "Invalid named capture referenced" } }
+    }
+    let names = [GroupName { name: n.name.clone(), group: n.group } for n in r.names]
+    Pattern { nodes: r.nodes, top, groups: r.all_groups, names }
+}
+priv fn is_known(r: Reader, name: str) -> bool {
+    for n in r.names { if n.name == name { return true } }
+    false
+}
+
+/// How many groups capture something. What `\2` means depends on that, even before the groups.
+priv fn count_groups(source: script.Text, has_sets: bool) -> u32 {
+    let count: u32 = 0
+    let brackets: u32 = 0
+    let i: u64 = 0
+    while i < source.len() {
+        match source.unit(i) {
+            '\\' => i += 1
+            '[' => if brackets == 0 || has_sets { brackets += 1 }
+            ']' => if brackets > 0 { brackets -= 1 }
+            '(' => if brackets == 0 {
+                let is_plain = unit(source, i + 1) != '?'
+                let is_named = unit(source, i + 2) == '<' && !(unit(source, i + 3) is '=' | '!')
+                if is_plain || is_named { count += 1 }
+            }
+            _ => {}
+        }
+        i += 1
+    }
+    count
+}
+priv fn unit(t: script.Text, i: u64) -> u32 { if i < t.len() { t.unit(i) } else { chars.END } }
+
+// Steps.
+
+/// The character at `at`, which is a UTF-16 unit in old patterns.
+priv fn current(r: Reader) -> u32 {
+    if r.at >= r.source.len() { return chars.END }
+    if r.is_unicode { r.source.char_at(r.at) } else { r.source.unit(r.at) }
+}
+priv fn ahead(r: Reader, units: u64) -> u32 { unit(r.source, r.at + units) }
+priv fn eat(mut r: Reader, c: u32) -> bool {
+    if r.at >= r.source.len() || r.source.unit(r.at) != c { return false }
+    r.at += 1
+    true
+}
+priv fn add(mut r: Reader, move node: Node) -> u64 {
+    r.nodes.push(move node)
+    r.nodes.len() - 1
+}
+
+// Parts.
+
+/// Alternatives with `|` between them.
+priv fn choice(mut r: Reader) -> u64 fails { Error } {
+    if r.depth >= MAX_DEPTH { fail Error { message: "Regular expression too large" } }
+    r.depth += 1
+    r.choices += 1
+    let branch = Branch { choice: r.choices, option: 0 }
+    r.branches.push(branch)
+    let options: Vec<u64> = [sequence(mut r)?]
+    while eat(mut r, '|') {
+        branch.option += 1
+        let _ = r.branches.try_pop()
+        r.branches.push(branch)
+        options.push(sequence(mut r)?)
+    }
+    let _ = r.branches.try_pop()
+    r.depth -= 1
+    if current(r) is '*' | '+' | '?' || read_count(mut r, true)? is .Some { fail Error { message: "Nothing to repeat" } }
+    if current(r) == '{' { fail Error { message: "Lone quantifier brackets" } }
+    if options.len() == 1 { options[0] } else { add(mut r, .Choice(move options)) }
+}
+priv fn sequence(mut r: Reader) -> u64 fails { Error } {
+    let items: Vec<u64> = []
+    while r.at < r.source.len() {
+        let groups = r.groups
+        let start = r.at
+        if assertion(mut r)? is .Some(found) {
+            let node = found
+            if r.nodes[node] is .Look { is_behind: false, .. } { node = repeated(mut r, node, groups, true)? }
+            items.push(node)
+            continue
+        }
+        r.at = start
+        let .Some(part) = atom(mut r)? else { break }
+        items.push(repeated(mut r, part, groups, false)?)
+    }
+    match items.len() {
+        0 => add(mut r, .Empty)
+        1 => items[0]
+        _ => add(mut r, .Sequence(move items))
+    }
+}
+
+/// What matches a place instead of characters.
+priv fn assertion(mut r: Reader) -> Option<u64> fails { Error } {
+    if eat(mut r, '^') { return .Some(add(mut r, .Start)) }
+    if eat(mut r, '$') { return .Some(add(mut r, .End)) }
+    if eat(mut r, '\\') {
+        if eat(mut r, 'b') { return .Some(add(mut r, .Boundary { is_negated: false })) }
+        if eat(mut r, 'B') { return .Some(add(mut r, .Boundary { is_negated: true })) }
+        return .None
+    }
+    if !eat(mut r, '(') || !eat(mut r, '?') { return .None }
+    let is_behind = eat(mut r, '<')
+    let is_negated = current(r) == '!'
+    if !is_negated && current(r) != '=' { return .None }
+    r.at += 1
+    let after = r.groups
+    let body = rest_of_group(mut r)?
+    .Some(add(mut r, .Look { body, is_behind, is_negated, groups: Groups { after, last: r.groups } }))
+}
+priv fn rest_of_group(mut r: Reader) -> u64 fails { Error } {
+    let body = choice(mut r)?
+    if !eat(mut r, ')') { fail Error { message: "Unterminated group" } }
+    body
+}
+
+/// What matches characters, or nothing at the end of an alternative.
+priv fn atom(mut r: Reader) -> Option<u64> fails { Error } {
+    let start = r.at
+    let c = current(r)
+    match c {
+        chars.END | '^' | '$' | '*' | '+' | '?' | ')' | '|' => return .None
+        ']' | '}' if r.is_unicode => return .None
+        '{' => {
+            if r.is_unicode { return .None }
+            if read_count(mut r, true)? is .Some { fail Error { message: "Nothing to repeat" } }
+        }
+        '.' => {
+            r.at += 1
+            return .Some(add(mut r, .Any))
+        }
+        '[' => {
+            r.at += 1
+            let class = class(mut r)?
+            return .Some(add(mut r, .Class(move class)))
+        }
+        '(' => return .Some(group(mut r)?)
+        '\\' => {
+            if r.at + 1 == r.source.len() { fail Error { message: "\\ at end of pattern" } }
+            r.at += 1
+            if escape(mut r)? is .Some(node) { return .Some(add(mut r, node.clone())) }
+            r.at = start
+        }
+        _ => {}
+    }
+    r.at += if r.is_unicode { script.width(c) } else { 1 }
+    .Some(add(mut r, .Char(c)))
+}
+
+priv fn group(mut r: Reader) -> u64 fails { Error } {
+    r.at += 1
+    if !eat(mut r, '?') { return capture(mut r)? }
+    if r.extras.modifiers {
+        let start = r.at
+        let on = modes(mut r)?
+        let off = if eat(mut r, '-') { modes(mut r)? } else { Modes {} }
+        let count = r.at - start
+        if count > 0 {
+            if on.ignores_case && off.ignores_case || on.is_multiline && off.is_multiline || on.dot_is_all && off.dot_is_all {
+                fail Error { message: "Duplicate regular expression modifiers" }
+            }
+            if !eat(mut r, ':') { fail Error { message: "Invalid group" } }
+            if count == 1 && on == off { fail Error { message: "Invalid regular expression modifiers" } }
+            let body = rest_of_group(mut r)?
+            return add(mut r, .Changed { body, on, off })
+        }
+    }
+    if eat(mut r, ':') { return rest_of_group(mut r)? }
+    let .Some(name) = group_name(mut r)? else { fail Error { message: "Invalid group" } }
+    for known in r.names {
+        if known.name == name && !(r.extras.repeated_names && are_separate(known.branches, r.branches)) {
+            fail Error { message: "Duplicate capture group name" }
+        }
+    }
+    r.names.push(KnownName { name, group: r.groups + 1, branches: r.branches.clone() })
+    capture(mut r)?
+}
+priv fn capture(mut r: Reader) -> u64 fails { Error } {
+    r.groups += 1
+    let group = r.groups
+    let body = rest_of_group(mut r)?
+    add(mut r, .Group { group, body })
+}
+priv fn modes(mut r: Reader) -> Modes fails { Error } {
+    let found = Modes {}
+    loop {
+        let c = current(r)
+        let is_known = match c {
+            'i' => std.mem.replace(mut found.ignores_case, true)
+            'm' => std.mem.replace(mut found.is_multiline, true)
+            's' => std.mem.replace(mut found.dot_is_all, true)
+            _ => return found
+        }
+        if is_known { fail Error { message: "Duplicate regular expression modifiers" } }
+        r.at += 1
+    }
+}
+/// Whether two parts stand in different alternatives of one choice, so that only one of them can match.
+priv fn are_separate(a: Vec<Branch>, b: Vec<Branch>) -> bool {
+    for i in 0..std.num.min(a.len(), b.len()) {
+        if a[i] != b[i] { return a[i].choice == b[i].choice }
+    }
+    false
+}
+
+/// The name in `(?<name>` and `\k<name>`, from its `<` on.
+priv fn group_name(mut r: Reader) -> Option<str> fails { Error } {
+    if !eat(mut r, '<') { return .None }
+    let name = ""
+    loop {
+        if name.len() > 0 && eat(mut r, '>') { return .Some(name) }
+        let c = if r.at < r.source.len() { r.source.char_at(r.at) } else { chars.END }
+        r.at += script.width(c)
+        if c == '\\' && read_unicode_escape(mut r, true)? is .Some(code) { c = code }
+        if c == chars.END || !(if name.len() == 0 { script.syntax.starts_name(c) } else { script.syntax.continues_name(c) }) {
+            fail Error { message: "Invalid capture group name" }
+        }
+        std.text.push_scalar(mut name, c)
+    }
+}
+
+// Repetition.
+
+/// How often something repeats.
+@derive(Copy)
+priv struct Count { least: u32, most: u32 }
+
+/// `part` with the `*`, `+`, `?` or `{2,3}` after it, if there is one.
+priv fn repeated(mut r: Reader, part: u64, groups: u32, is_look: bool) -> u64 fails { Error } {
+    let count: Count = match current(r) {
+        '*' => Count { least: 0, most: MANY }
+        '+' => Count { least: 1, most: MANY }
+        '?' => Count { least: 0, most: 1 }
+        '{' => {
+            let .Some(found) = read_count(mut r, false)? else { return part }
+            // The step over a sign below is for the others.
+            r.at -= 1
+            found
+        }
+        _ => return part
+    }
+    r.at += 1
+    let is_lazy = eat(mut r, '?')
+    if is_look && r.is_unicode { fail Error { message: "Invalid quantifier" } }
+    let inside = Groups { after: groups, last: r.groups }
+    add(mut r, .Repeat { body: part, least: count.least, most: count.most, is_lazy, groups: inside })
+}
+/// Reads `{2}`, `{2,}` or `{2,3}`. Anything else with a brace is plain text in old patterns.
+priv fn read_count(mut r: Reader, may_fail: bool) -> Option<Count> fails { Error } {
+    let start = r.at
+    if !eat(mut r, '{') { return .None }
+    if digits(mut r) is .Some(least) {
+        let most = least
+        if eat(mut r, ',') { most = digits(mut r) ?? MANY.to_f64() }
+        if eat(mut r, '}') {
+            if most < least && !may_fail { fail Error { message: "numbers out of order in {} quantifier" } }
+            return .Some(Count { least: as_count(least), most: as_count(most) })
+        }
+    }
+    if r.is_unicode && !may_fail { fail Error { message: "Incomplete quantifier" } }
+    r.at = start
+    .None
+}
+priv fn as_count(n: f64) -> u32 { if n >= MANY.to_f64() { MANY } else { n.to_u32() } }
+/// Reads a whole number.
+priv fn digits(mut r: Reader) -> Option<f64> {
+    let start = r.at
+    let value: f64 = 0.0
+    while current(r) >= '0' && current(r) <= '9' {
+        value = value * 10.0 + (current(r) - '0').to_f64()
+        r.at += 1
+    }
+    if r.at > start { .Some(value) } else { .None }
+}

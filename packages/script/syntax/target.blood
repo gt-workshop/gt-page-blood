@@ -1,0 +1,169 @@
+/// What a value can be assigned to: names, members, and patterns of them.
+namespace script.syntax
+
+/// Reads the name or pattern of a variable or a parameter.
+priv fn binding(mut p: Parser) -> u64 fails { Error } {
+    match p.token {
+        .BracketL => {
+            let start = p.start
+            next(mut p)?
+            let items = binding_list(mut p, .BracketR)?
+            finish(mut p, start, .ArrayPattern(move items))
+        }
+        .BraceL => object(mut p, true, mut no_doubts())?
+        _ => identifier(mut p)?
+    }
+}
+/// The same with an optional default.
+priv fn binding_with_default(mut p: Parser) -> u64 fails { Error } {
+    let start = p.start
+    let target = binding(mut p)?
+    default_for(mut p, start, target)?
+}
+/// Reads the default of `target`, if there is one.
+priv fn default_for(mut p: Parser, start: u64, target: u64) -> u64 fails { Error } {
+    if !eat(mut p, .Equals)? { return target }
+    let value = assignment(mut p, .Anywhere)?
+    finish(mut p, start, .Default { target, value })
+}
+priv fn rest_binding(mut p: Parser) -> u64 fails { Error } {
+    let start = p.start
+    next(mut p)?
+    let target = binding(mut p)?
+    finish(mut p, start, .Rest(target))
+}
+/// The bindings up to `close`. Only a list in brackets can leave some out.
+priv fn binding_list(mut p: Parser, close: Token) -> Vec<Option<u64>> fails { Error } {
+    let items: Vec<Option<u64>> = []
+    let is_first = true
+    while !eat(mut p, close)? {
+        if !is_first { expect(mut p, .Comma)? }
+        is_first = false
+        if close == .BracketR && p.token == .Comma {
+            items.push(.None)
+        } else if p.token == close {
+            next(mut p)?
+            break
+        } else if p.token == .Dots {
+            items.push(.Some(rest_binding(mut p)?))
+            if p.token == .Comma { fail wrong(p, p.start, "Comma is not permitted after the rest element") }
+            expect(mut p, close)?
+            break
+        } else {
+            items.push(.Some(binding_with_default(mut p)?))
+        }
+    }
+    items
+}
+
+/// Turns what was read as an expression into a target, as `[a, b]` in `[a, b] = c`.
+priv fn to_target(mut p: Parser, node: u64, is_binding: bool, doubts: Doubts) -> () fails { Error } {
+    let at = p.tree.start(node)
+    match p.tree.nodes[node] {
+        .Name(word) => if word == "await" && in_async(p) {
+            fail wrong(p, at, "Cannot use 'await' as identifier inside an async function")
+        }
+        .ObjectPattern(_) | .ArrayPattern(_) | .Default { .. } | .Rest(_) => {}
+        .Object(_) => {
+            check_pattern(p, doubts, true)?
+            let .Object(items) = replace(mut p, node, .Nothing) else { return }
+            for item in items {
+                to_target(mut p, item, is_binding, no_doubts())?
+                if p.tree.nodes[item] is .Rest(inner) && p.tree.nodes[inner] is .ArrayPattern(_) | .ObjectPattern(_) {
+                    fail wrong(p, p.tree.start(inner), "Unexpected token")
+                }
+            }
+            let _ = replace(mut p, node, .ObjectPattern(move items))
+        }
+        .Property { key, value, kind, .. } => {
+            if kind is .Get | .Set { fail wrong(p, p.tree.start(key), "Object pattern can't contain getter or setter") }
+            let inner = value
+            to_target(mut p, inner, is_binding, no_doubts())?
+        }
+        .Array(_) => {
+            check_pattern(p, doubts, true)?
+            let .Array(items) = replace(mut p, node, .Nothing) else { return }
+            for item in items { if item is .Some(i) { to_target(mut p, i, is_binding, no_doubts())? } }
+            let _ = replace(mut p, node, .ArrayPattern(move items))
+        }
+        .Spread(value) => {
+            let inner = value
+            p.tree.nodes[node] = .Rest(inner)
+            to_target(mut p, inner, is_binding, no_doubts())?
+            if p.tree.nodes[inner] is .Default { .. } {
+                fail wrong(p, p.tree.start(inner), "Rest elements cannot have a default value")
+            }
+        }
+        .Assign { op, target, value } => {
+            if op is .Some {
+                fail wrong(p, p.tree.end(target), "Only '=' operator can be used for specifying default value.")
+            }
+            let inner = target
+            p.tree.nodes[node] = .Default { target, value }
+            to_target(mut p, inner, is_binding, no_doubts())?
+        }
+        .Paren(value) => {
+            let inner = value
+            to_target(mut p, inner, is_binding, doubts)?
+        }
+        .Chain(_) => fail wrong(p, at, "Optional chaining cannot appear in left-hand side")
+        .Member { .. } if !is_binding => {}
+        _ => fail wrong(p, at, "Assigning to rvalue")
+    }
+}
+/// Puts a node in the place of another, and hands that back.
+priv fn replace(mut p: Parser, id: u64, move node: Node) -> Node { std.mem.replace(mut p.tree.nodes[id], move node) }
+
+/// Checks that `node` can be a target, and declares its names.
+priv fn check_target(mut p: Parser, node: u64, how: Binding) -> () fails { Error } {
+    match p.tree.nodes[node] {
+        .ObjectPattern(items) => for item in items.clone() { check_part(mut p, item, how)? }
+        .ArrayPattern(items) => for item in items.clone() { if item is .Some(i) { check_part(mut p, i, how)? } }
+        _ => check_simple_target(mut p, node, how)?
+    }
+}
+/// The same for a part of a pattern, and for a parameter.
+priv fn check_part(mut p: Parser, node: u64, how: Binding) -> () fails { Error } {
+    match p.tree.nodes[node] {
+        .Property { value: inner, .. } => {
+            let value = inner
+            check_part(mut p, value, how)?
+        }
+        .Default { target: inner, .. } | .Rest(inner) => {
+            let target = inner
+            check_target(mut p, target, how)?
+        }
+        _ => check_target(mut p, node, how)?
+    }
+}
+/// The same where no pattern can stand, such as on the left of `+=`.
+priv fn check_simple_target(mut p: Parser, node: u64, how: Binding) -> () fails { Error } {
+    let at = p.tree.start(node)
+    let is_binding = how != .Assigned
+    match p.tree.nodes[node] {
+        .Name(name) => {
+            let word = name.clone()
+            bind_name(mut p, word, at, how)?
+        }
+        .Member { .. } => if is_binding { fail wrong(p, at, "Binding member expression") }
+        .Paren(value) => {
+            if is_binding { fail wrong(p, at, "Binding parenthesized expression") }
+            let inner = value
+            check_simple_target(mut p, inner, how)?
+        }
+        .Chain(_) => fail wrong(p, at, "Optional chaining cannot appear in left-hand side")
+        _ => fail wrong(p, at, if is_binding { "Binding rvalue" } else { "Assigning to rvalue" })
+    }
+}
+priv fn bind_name(mut p: Parser, name: str, at: u64, how: Binding) -> () fails { Error } {
+    if is_reserved_binding(p, name) {
+        let verb = if how == .Assigned { "Assigning to" } else { "Binding" }
+        fail wrong(p, at, "$verb $name in strict mode")
+    }
+    if how is .Assigned | .Own { return }
+    if how == .Lexical && name == "let" { fail wrong(p, at, "let is disallowed as a lexically bound name") }
+    if how == .Param && (p.scopes[p.scopes.len() - 1].names.lookup(name) ?? 0) & AS_VAR != 0 {
+        fail wrong(p, at, "Argument name clash")
+    }
+    declare(mut p, name, how, at)?
+}

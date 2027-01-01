@@ -1,0 +1,200 @@
+/// Characters in brackets.
+namespace script.pattern
+
+/// Reads a class from the character after its bracket.
+priv fn class(mut r: Reader) -> Class fails { Error } {
+    let found = contents(mut r)?
+    if !eat(mut r, ']') { fail Error { message: "Unterminated character class" } }
+    check_negation(found)?
+    found
+}
+priv fn check_negation(c: Class) -> () fails { Error } {
+    if c.is_negated && c.has_texts { fail Error { message: "Negated character class may contain strings" } }
+}
+priv fn contents(mut r: Reader) -> Class fails { Error } {
+    let is_negated = eat(mut r, '^')
+    let found = if r.has_sets && current(r) != ']' { set(mut r)? } else { Class { items: ranges(mut r)? } }
+    found.is_negated = is_negated
+    found
+}
+priv fn one(c: u32) -> ClassItem { .Range { from: c, to: c } }
+priv fn range(from: u32, to: u32) -> ClassItem fails { Error } {
+    if from > to { fail Error { message: "Range out of order in character class" } }
+    .Range { from, to }
+}
+
+// Without the `v` flag.
+
+priv fn ranges(mut r: Reader) -> Vec<ClassItem> fails { Error } {
+    let items: Vec<ClassItem> = []
+    while !(current(r) is ']' | chars.END) {
+        let from = class_atom(mut r)?
+        // A sign in front of the bracket stands for itself.
+        if ahead(r, 0) != '-' || ahead(r, 1) is ']' | chars.END {
+            items.push(move from)
+            continue
+        }
+        r.at += 1
+        let to = class_atom(mut r)?
+        if from is .Range { from: first, .. } && to is .Range { from: last, .. } {
+            items.push(range(first, last)?)
+            continue
+        }
+        if r.is_unicode { fail Error { message: "Invalid character class" } }
+        items.push(move from)
+        items.push(one('-'))
+        items.push(move to)
+    }
+    items
+}
+priv fn class_atom(mut r: Reader) -> ClassItem fails { Error } {
+    let c = current(r)
+    r.at += if r.is_unicode { script.width(c) } else { 1 }
+    if c != '\\' { return one(c) }
+    let after = r.at
+    let escaped = current(r)
+    if escaped == chars.END { fail Error { message: "\\ at end of pattern" } }
+    if eat(mut r, 'b') { return one(8) }
+    if r.is_unicode && eat(mut r, '-') { return one('-') }
+    let letter = ahead(r, 1)
+    if !r.is_unicode && escaped == 'c' && (is_digit(letter) || letter == '_') {
+        r.at += 2
+        return one(letter % 32)
+    }
+    if class_escape(mut r)? is .Some(item) { return item.clone() }
+    if character_escape(mut r)? is .Some(code) { return one(code) }
+    if r.is_unicode {
+        let is_old = escaped == 'c' || script.syntax.digit(escaped) < 8
+        fail Error { message: if is_old { "Invalid class escape" } else { "Invalid escape" } }
+    }
+    r.at = after
+    one('\\')
+}
+
+// With the `v` flag.
+
+priv fn set(mut r: Reader) -> Class fails { Error } {
+    let found = Class { items: [] }
+    if set_range(mut r)? is .Some(first) {
+        found.items.push(first.clone())
+    } else {
+        let .Some(first) = operand(mut r)? else { fail Error { message: "Invalid character in character class" } }
+        found.has_texts = is_text(first)
+        found.items.push(move first)
+        found.operation = if follow(r, '&') { .Both } else if follow(r, '-') { .Without } else { .Union }
+        if found.operation != .Union {
+            operate(mut r, mut found)?
+            return found
+        }
+    }
+    loop {
+        if set_range(mut r)? is .Some(next) {
+            found.items.push(next.clone())
+            continue
+        }
+        let .Some(next) = operand(mut r)? else { return found }
+        if is_text(next) { found.has_texts = true }
+        found.items.push(move next)
+    }
+}
+/// Whether `c` stands there twice.
+priv fn follow(r: Reader, c: u32) -> bool { ahead(r, 0) == c && ahead(r, 1) == c }
+/// Reads the rest of `a&&b&&c` or `a--b--c`.
+priv fn operate(mut r: Reader, mut found: Class) -> () fails { Error } {
+    let sign: u32 = if found.operation == .Both { '&' } else { '-' }
+    while follow(r, sign) {
+        r.at += 2
+        let is_third = sign == '&' && current(r) == '&'
+        let next: Option<ClassItem> = if is_third { .None } else { operand(mut r)? }
+        let .Some(item) = next else { fail Error { message: "Invalid character in character class" } }
+        // What is in every part is a text only if every part has texts.
+        if sign == '&' && !is_text(item) { found.has_texts = false }
+        found.items.push(move item)
+    }
+}
+/// Whether an item can match a text that isn't one character.
+priv fn is_text(item: ClassItem) -> bool {
+    match item {
+        .Nested(inner) => inner.has_texts
+        .Texts(texts) => {
+            for text in texts { if text.len() != 1 { return true } }
+            false
+        }
+        _ => is_of_texts(item)
+    }
+}
+
+/// Reads `a-z`.
+priv fn set_range(mut r: Reader) -> Option<ClassItem> fails { Error } {
+    let start = r.at
+    if set_character(mut r)? is .Some(from) && eat(mut r, '-') {
+        if set_character(mut r)? is .Some(to) { return .Some(range(from, to)?) }
+    }
+    r.at = start
+    .None
+}
+/// Reads one item of a set that isn't a range.
+priv fn operand(mut r: Reader) -> Option<ClassItem> fails { Error } {
+    if set_character(mut r)? is .Some(c) { return .Some(one(c)) }
+    if texts(mut r)? is .Some(found) { return .Some(found.clone()) }
+    let start = r.at
+    if eat(mut r, '[') {
+        if r.depth >= MAX_DEPTH { fail Error { message: "Regular expression too large" } }
+        r.depth += 1
+        let inner = contents(mut r)?
+        r.depth -= 1
+        if eat(mut r, ']') {
+            check_negation(inner)?
+            return .Some(.Nested(move inner))
+        }
+    } else if eat(mut r, '\\') {
+        if class_escape(mut r)? is .Some(item) { return .Some(item.clone()) }
+    }
+    r.at = start
+    .None
+}
+priv fn set_character(mut r: Reader) -> Option<u32> fails { Error } {
+    let start = r.at
+    let c = current(r)
+    if eat(mut r, '\\') {
+        if character_escape(mut r)? is .Some(code) { return .Some(code) }
+        let escaped = current(r)
+        if is_punctuator(escaped) || escaped == 'b' {
+            r.at += 1
+            return .Some(if escaped == 'b' { 8 } else { escaped })
+        }
+        r.at = start
+        return .None
+    }
+    if c == chars.END || is_set_syntax(c) || is_double_punctuator(c) && c == ahead(r, 1) { return .None }
+    r.at += script.width(c)
+    .Some(c)
+}
+/// Reads `\q{abc|d}`.
+priv fn texts(mut r: Reader) -> Option<ClassItem> fails { Error } {
+    let start = r.at
+    if !(ahead(r, 0) == '\\' && ahead(r, 1) == 'q') { return .None }
+    r.at += 2
+    if !eat(mut r, '{') { fail Error { message: "Invalid escape" } }
+    let found: Vec<Vec<u32>> = []
+    loop {
+        let text: Vec<u32> = []
+        while set_character(mut r)? is .Some(c) { text.push(c) }
+        found.push(move text)
+        if !eat(mut r, '|') { break }
+    }
+    if eat(mut r, '}') { return .Some(.Texts(move found)) }
+    r.at = start
+    .None
+}
+
+/// Characters that need a backslash in a set.
+priv fn is_set_syntax(c: u32) -> bool { c is '(' | ')' | '-' | '/' | '[' | '\\' | ']' | '{' | '|' | '}' }
+/// Characters that can have a backslash in a set, besides those that can have one anywhere.
+priv fn is_punctuator(c: u32) -> bool {
+    c is '!' | '#' | '%' | '&' | ',' | '-' | ':' | ';' | '<' | '=' | '>' | '@' | '`' | '~'
+}
+/// Characters that can't stand there twice, because that may mean something one day.
+priv fn is_double_punctuator(c: u32) -> bool {
+    c is '!' | '#' | '$' | '%' | '&' | '*' | '+' | ',' | '.' | '^' | '`' | '~' || c >= ':' && c <= '@'
+}
