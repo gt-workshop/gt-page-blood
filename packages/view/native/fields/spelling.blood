@@ -1,0 +1,113 @@
+/// Wrong words in fields: when somebody looks for them, the line below them, and the system's menu, which corrects them.
+///
+/// ```blood
+/// for q in program.screen.spelling.take() { spelling.Checker.ask(window, q) }
+/// for a in spelling.Checker.answers(window) { let _ = program.screen.hear_spelling(a) }
+/// if program.screen.own_menu.take() is .Some(at) { .. }
+/// ```
+namespace view.native
+
+/// Whether the words in a field are looked at. Nobody looks at a password or at what nobody can change, and the program can say
+/// that it doesn't want it, for the field or for something around it.
+priv fn Screen.has_spelling(s: Screen, element: u32) -> bool {
+    let at = s.elements.node(element)
+    if at == view.NOWHERE || !is_text_field(s.tree, at) || rules_for(s.tree, at).is_fixed { return false }
+    if s.tree.attr(at, .Type) is .Some("password") { return false }
+    while at != view.NOWHERE {
+        if s.tree.attr(at, .Spellcheck) is .Some(wanted) { return wanted != "false" }
+        at = s.tree.nodes[at.to_u64()].parent
+    }
+    true
+}
+
+/// A field gets the focus.
+fn Screen.enter_words(mut s: Screen, element: u32, giver: Giver) needs { lines.Measure } {
+    let i = s.find_field(element) ?? return
+    s.controls.fields[i].proof.enter(!(giver is .Program))
+}
+/// The text of the field with the focus or its cursor is another one now.
+fn Screen.look_at_words(mut s: Screen) {
+    let i = s.controls.index_of(s.focus.at) ?? return
+    if s.has_spelling(s.focus.at) { s.controls.fields[i].look(s.now, mut s.spelling) }
+}
+/// Somebody has changed the text.
+fn Written.follow(mut w: Written, before: str) { w.proof.follow(before, w.field.text, w.field.is_typed) }
+priv fn Written.look(mut w: Written, now: f64, mut questions: spelling.Questions) {
+    w.proof.look(w.field.text, w.field.ends.head, now, mut questions)
+}
+/// When somebody has paused in the field with the focus, so that even the word at the cursor is done.
+fn Screen.next_look(s: Screen) -> Option<f64> { s.controls.fields[s.controls.index_of(s.focus.at)?].proof.due() }
+fn Screen.look_after_pause(mut s: Screen) {
+    let .Some(at) = s.next_look() else { return }
+    if at > s.now { return }
+    let i = s.controls.index_of(s.focus.at) ?? return
+    s.controls.fields[i].pause(mut s.spelling)
+}
+priv fn Written.pause(mut w: Written, mut questions: spelling.Questions) { w.proof.pause(w.field.text, w.field.ends.head, mut questions) }
+/// Takes an answer about a field, and says whether it was one.
+pub fn Screen.hear_spelling(mut s: Screen, a: spelling.Answer) -> bool {
+    for i in 0..s.controls.fields.len() {
+        if !s.controls.fields[i].proof.hear(a) { continue }
+        s.repaint()
+        return true
+    }
+    false
+}
+
+/// How far below the letters the line is at most.
+priv const BELOW: f64 = 8.0
+/// Draws the line below wrong words. The text of the field starts at a place of the window, and is seen in a part of it.
+fn underline_wrong(mut c: paint.Canvas, f: fields.Field, wrong: spelling.Marks, left: f64, top: f64, seen: paint.Rect, scale: f64) {
+    for word in wrong.all {
+        for s in spelling.stretches(f.shown, word) {
+            let at = top + s.baseline
+            if at > seen.y - BELOW && at < seen.bottom() { spelling.underline(mut c, left + s.left, left + s.right, at, scale) }
+        }
+    }
+}
+
+// The system's menu.
+
+/// A press for a menu that the program has none for. Nobody gets one in a field that can't be written in.
+fn Screen.want_own_menu(mut s: Screen, element: u32) {
+    let f = s.field(element) ?? return
+    if !f.rules.is_fixed { s.own_menu = .Some((s.mouse.x, s.mouse.y)) }
+}
+/// Selects what such a press is about: the wrong word there as a whole, or any other word. Shift moves the end of what is
+/// selected instead, as it always does.
+fn Written.press_for_menu(mut w: Written, x: f64, y: f64, has_shift: bool) {
+    if has_shift {
+        w.field.press(x, y, 1, true)
+        let _ = w.field.release(x, y)
+    }
+    let (at, e) = (w.field.spot_at(x, y).at, w.field.ends)
+    if e.is_range() && e.from() <= at && at <= e.to() { return }
+    if w.proof.marks.at(at) is .Some(word) {
+        let _ = w.field.select(word.from, word.to)
+    } else if !has_shift { w.field.select_word(x, y) }
+}
+/// The wrong word that is selected in the field with the focus. The menu has corrections for it.
+pub fn Screen.wrong_word(s: Screen) -> Option<str> {
+    let w: view Written = s.controls.fields[s.controls.index_of(s.focus.at)?]
+    let at = w.chosen()?
+    .Some(w.field.text[at.from..at.to].clone())
+}
+priv fn Written.chosen(w: Written) -> Option<spelling.Part> {
+    let e = w.field.ends
+    let found = w.proof.marks.between(spelling.Part { from: e.from(), to: e.to() })
+    if !e.is_range() || found.is_empty() { return .None }
+    if spelling.is_meant(w.field.text[found[0].from..found[0].to], w.field.selected()) { .Some(found[0]) } else { .None }
+}
+/// Puts a correction in the place of this word. False when there is none, and when the focus is elsewhere.
+pub fn Screen.correct(mut s: Screen, with: str) -> bool needs { lines.Measure } {
+    let i = s.controls.index_of(s.focus.at) ?? return false
+    let at = s.controls.fields[i].chosen() ?? return false
+    s.change_field(s.focus.at) { mut f =>
+        let _ = f.select(at.from, at.to)
+        f.paste(with, false)
+    }
+    true
+}
+/// The system's menu keeps to itself that somebody lets go of the button there, so the window hears of it from whoever has opened
+/// the menu.
+pub fn Screen.let_go(mut s: Screen) { if s.mouse.button is .Some(button) { s.release_mouse(button) } }
