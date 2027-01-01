@@ -2,11 +2,11 @@
  * Makes the installers.
  *
  *   node package.ts                     for this computer, in dist/downloads
- *   node package.ts --target=windows    for another: windows, linux-x64 or linux-arm64
+ *   node package.ts --target=windows    for another: mac-universal, windows, linux-x64 or linux-arm64
  *   node package.ts --release           signed for everybody’s Mac, in dist/release
  *
- * `--program=PATH` takes a program that was built before, for a system that
- * Blood can't build for on this computer.
+ * `--program=PATH` and `--resources=FOLDER` take what was built before, for a
+ * computer that can't build one of them: see `build.ts`.
  */
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -19,6 +19,7 @@ import { buildOtherInstallers } from './build/other-installers.ts';
 import { HERE, type Computer } from './build/program.ts';
 
 const TARGETS = new Map<string, Computer>([
+  ['mac-universal', 'darwin-universal'],
   ['windows', 'win32-x64'],
   ['linux-x64', 'linux-x64'],
   ['linux-arm64', 'linux-arm64'],
@@ -29,6 +30,7 @@ const { values } = parseArgs({
     target: { type: 'string' },
     release: { type: 'boolean', default: false },
     program: { type: 'string' },
+    resources: { type: 'string' },
   },
 });
 const computer = values.target ? TARGETS.get(values.target) : HERE;
@@ -42,7 +44,7 @@ if (values.release && !isMac)
 
 const downloads = join(dist, 'downloads');
 if (!isMac) {
-  const folder = await makeFolder(computer, values.program);
+  const folder = await makeFolder(computer, values);
   await buildOtherInstallers(folder, computer, downloads);
 } else if (values.release) {
   const signer = signerFrom(process.env);

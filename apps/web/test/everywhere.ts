@@ -24,9 +24,15 @@ after(() => Promise.all(browsers.map((one) => one.close())));
 
 /** Does it in all of them at once. Each page that `open` gives knows nothing of the others. */
 export async function everywhere(
-  act: (open: () => Promise<Page>, name: string) => Promise<void>
+  act: (
+    open: () => Promise<Page>,
+    name: string,
+    browser: Browser
+  ) => Promise<void>
 ) {
   await Promise.all(
-    browsers.map((one) => act(() => one.newPage(), one.browserType().name()))
+    browsers.map((one) =>
+      act(() => one.newPage(), one.browserType().name(), one)
+    )
   );
 }
