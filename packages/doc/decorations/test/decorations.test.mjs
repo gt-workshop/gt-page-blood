@@ -11,7 +11,8 @@ import { schema } from '../../test/original.mjs';
 import { builds, runs } from '../../test/ours.mjs';
 import { randomDocument, randomPosition, randomRange } from '../../test/random.mjs';
 import { ownEdit, randomEdit, randomNodePosition } from './edits.mjs';
-import { DecorationSet, original, randomLook } from './looks.mjs';
+import { original, randomLook } from './looks.mjs';
+import { DecorationSet } from './original.mjs';
 
 const root = fileURLToPath(new URL('../../../..', import.meta.url));
 async function build(...flags) {

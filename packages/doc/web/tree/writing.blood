@@ -1,0 +1,136 @@
+/// Text that somebody writes with an input method, as for Japanese. The browser stops them when anything changes the text in
+/// the page, so it stays there as it is, whatever the document would look like, until they are done.
+namespace doc.web
+
+priv struct Writing {
+    /// The text in the page.
+    text: js.Node
+    words: str
+    /// Where the words are in a node that holds text, or nothing when they are in a node inside of it.
+    pos: Option<u64>
+}
+
+/// What is being written in a node. `start` is where what is in the node starts.
+priv fn writing_in(v: View, t: Part, n: doc.Node, start: u64) -> Option<Writing> {
+    let p = pool()
+    let .Text { anchor, head } = v.selection() else { return .None }
+    let from = std.num.min(anchor, head)
+    let to = std.num.max(anchor, head)
+    if from < start || to > start + p.content(n).size() { return .None }
+    let text = v.written_text()?
+    if !t.dom().contains(text.parent()?) { return .None }
+    if !p.type_of(n).has_inline_content() { return .Some(Writing { text, words: "", pos: .None }) }
+    let pos = find_words(p, p.content(n), text.data(), from - start, to - start)?
+    .Some(Writing { text, words: text.data(), pos: .Some(pos) })
+}
+
+/// Finds words in the text of a node, where they overlap a range.
+priv fn find_words(p: doc.Pool, nodes: doc.Fragment, words: str, from: u64, to: u64) -> Option<u64> {
+    let i: u64 = 0
+    let pos: u64 = 0
+    while i < nodes.count() && pos <= to {
+        let child = p.at(nodes, i)
+        let start = pos
+        pos += p.size(child)
+        i += 1
+        if !p.type_of(child).is_text() { continue }
+        let text = p.text(child).to_owned()
+        while i < nodes.count() {
+            let next = p.at(nodes, i)
+            i += 1
+            pos += p.size(next)
+            if !p.type_of(next).is_text() { break }
+            text.push(p.text(next))
+        }
+        if pos < from { continue }
+        if find_in_text(text, words, start, pos, from, to) is .Some(found) { return .Some(start + found) }
+    }
+    .None
+}
+/// The same in one text, which starts at a position: first where the range ends, then before that, then from there on.
+/// `end` is where the next text can start.
+priv fn find_in_text(text: str, words: str, start: u64, end: u64, from: u64, to: u64) -> Option<u64> {
+    let size = words.len()
+    if end >= to && to >= start + size && is_at(text, to - start - size, words) {
+        return .Some(to - start - size)
+    }
+    if start < to {
+        let found = last_before(text, words, to - start - 1)
+        if found is .Some(i) && i + size + start >= from { return found }
+    }
+    if from == to && to >= start && is_at(text, to - start, words) { .Some(to - start) } else { .None }
+}
+priv fn is_at(text: str, i: u64, words: str) -> bool { js.expr("#0.startsWith(#2, #1)", pure: true) }
+priv fn last_before(text: str, words: str, i: u64) -> Option<u64> {
+    js.expr("((i) => i < 0 ? undefined : i)(#0.lastIndexOf(#1, #2))", pure: true)
+}
+
+/// Keeps a text in the page that nobody has a part for, with the elements around it. They become a part that takes the
+/// place of the words.
+priv fn protect(v: View, t: Part, inside: js.Node, w: Writing, pos: u64) {
+    if t.drawn(w.text) is .Some(_) { return }
+    let top = w.text
+    while top.parent() is .Some(around) && !around.same(inside) {
+        while top.before() is .Some(n) { n.remove() }
+        while top.next() is .Some(n) { n.remove() }
+        lead_to(top, .None)
+        top = around
+    }
+    let p = pool()
+    let size = w.words.len()
+    let made = new_part(.Composed, .Some(t), top, .None, .None, w.text, .None, p.no_marks(), 0, size)
+    v.add_written(made)
+    let children = replaced(list_children(t), pos, pos + size, .Some(made))
+    set_children(t, move children)
+}
+priv fn list_children(t: Part) -> Vec<Part> { [t.child(i) for i in 0..t.count()] }
+priv fn set_children(t: Part, move children: Vec<Part>) {
+    let given = js.Ref.of(move children)
+    t.use { mut k => k.children = given.take() }
+}
+
+/// Parts with another one in the place of what is between two positions, or with nothing there. Those that are only partly
+/// in between are cut.
+priv fn replaced(parts: Vec<Part>, from: u64, to: u64, by: Option<Part>) -> Vec<Part> {
+    let out: Vec<Part> = []
+    let is_placed = by is .None
+    let end: u64 = 0
+    for child in parts {
+        let start = end
+        let size = child.size()
+        end += size
+        if start >= to || end <= from {
+            out.push(child)
+            continue
+        }
+        if start < from { out.push(piece(child, 0, from - start)) }
+        if !is_placed && by is .Some(made) {
+            out.push(made)
+            is_placed = true
+        }
+        if end > to { out.push(piece(child, to - start, size)) }
+    }
+    out
+}
+/// A new part for a piece of a text, or of a mark.
+priv fn piece(t: Part, from: u64, to: u64) -> Part {
+    let p = pool()
+    let .Some(around) = t.parent() else { return t }
+    if t.sort() is .Mark {
+        let copy = t.use { mut k => draw_mark(around, k.marks, k.mark) }
+        let size = t.size()
+        let parts = list_children(t)
+        if to < size { parts = replaced(parts, to, size, .None) }
+        if from > 0 { parts = replaced(parts, 0, from, .None) }
+        for child in parts { child.use { mut k => k.parent = .Some(copy) } }
+        set_children(copy, move parts)
+        return copy
+    }
+    let .Some(n) = t.node() else { return t }
+    let part = p.cut_node(n, from, to)
+    let text = js.Node.new_text(p.text(part))
+    let made = add_part(.Text, around, part, text, .None, text, .None)
+    let outer = t.use { mut k => share(k.outer) }
+    made.use { mut k => k.outer = share(outer) }
+    made
+}
