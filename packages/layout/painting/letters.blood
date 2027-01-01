@@ -1,0 +1,83 @@
+/// Paints text: its lines, the boxes of the elements in them, and the lines under the letters.
+namespace layout
+
+fn Painter.paint_text(p: Painter, mut c: paint.Canvas, i: u32, t: Text, at: paint.Rect, seen: paint.Rect) {
+    if !seen.meets(paint.rect(at.x - REACH, at.y - REACH, std.num.max(at.w, t.lines.width) + 2.0 * REACH, at.h + 2.0 * REACH)) { return }
+    for n in 1..t.spans.len() { p.paint_span(mut c, i, t, n.to_u32(), at) }
+    for line in t.lines.lines {
+        if at.y + line.top - REACH > seen.bottom() || at.y + line.top + line.height + REACH < seen.y { continue }
+        for piece in t.lines.pieces_of(line) {
+            if piece.kind is .Box | .Tab { continue }
+            let s = p.span_style(i, t, piece.span)
+            if s.ink.is_hidden { continue }
+            let font = c.fonts.number(paint.Font.of(s.letters))
+            let baseline = paint.snap(at.y + line.baseline + piece.drop, p.window.scale)
+            let x = at.x + piece.left
+            c.text(t.lines.text_of(piece), x, baseline, piece.width, font, s.letters.size, s.ink.color)
+            p.paint_decorations(mut c, t, piece.span, paint.rect(x, baseline, piece.width, 0.0))
+        }
+    }
+}
+
+/// How an element in a text looks. The first one is the element around all of it.
+priv fn Painter.span_style(p: Painter, i: u32, t: Text, span: u32) -> view styles.Style {
+    if span == 0 { return p.style(p.plan.boxes[i.to_u64()].up) }
+    let Span { node, part } = t.spans[span.to_u64()]
+    let look = p.looks.look(p.scene, node)
+    if part is .Whole { look.style } else { look.part(part) ?? look.style }
+}
+
+/// Paints the background and the border of an element in a text, in each line that it is in.
+priv fn Painter.paint_span(p: Painter, mut c: paint.Canvas, i: u32, t: Text, span: u32, at: paint.Rect) {
+    let s = p.span_style(i, t, span)
+    let b = s.frame.border
+    let has_line = b.top > 0.0 || b.right > 0.0 || b.bottom > 0.0 || b.left > 0.0
+    let has_box = has_line || s.paint.background.a > 0.0 || !s.paint.shadows.is_empty()
+    if s.ink.is_hidden || !has_box && s.paint.outline.width <= 0.0 { return }
+    for r in t.lines.span_rects(span) {
+        let box = paint.rect(at.x + r.rect.left, at.y + r.rect.top, r.rect.width, r.rect.height)
+        if r.is_first && r.is_last {
+            c.dress(box, s, p.window.scale)
+        } else {
+            c.dress(box, part_of(s, r.is_first, r.is_last), p.window.scale)
+        }
+        c.outline(box, s, p.window.scale)
+    }
+}
+/// The style of a part of an element that goes on in another line. Only the first has a left side, and the last a right one.
+priv fn part_of(s: styles.Style, is_first: bool, is_last: bool) -> styles.Style {
+    let out = s.clone()
+    if !is_first {
+        out.frame.border.left = 0.0
+        out.paint.radius.top_left = styles.NO_LENGTH
+        out.paint.radius.bottom_left = styles.NO_LENGTH
+    }
+    if !is_last {
+        out.frame.border.right = 0.0
+        out.paint.radius.top_right = styles.NO_LENGTH
+        out.paint.radius.bottom_right = styles.NO_LENGTH
+    }
+    out
+}
+
+/// Paints the lines under and through a piece of text that the elements around it ask for. `at` is the piece on its baseline.
+priv fn Painter.paint_decorations(p: Painter, mut c: paint.Canvas, t: Text, span: u32, at: paint.Rect) {
+    let node = t.spans[span.to_u64()].node
+    while node != view.NOWHERE && !(p.tree.nodes[node.to_u64()].tag is .Document) {
+        let s = p.looks.look(p.scene, node).style
+        if s.paint.decoration.under || s.paint.decoration.through { decorate(mut c, s, t.lines.metrics_of(span), at, p.window.scale) }
+        if s.frame.display is .InlineBlock | .InlineFlex | .InlineGrid || s.frame.position is .Absolute | .Fixed { return }
+        node = p.tree.nodes[node.to_u64()].parent
+    }
+}
+/// The lines of one element, as Blink's `text_decoration_info.cc` has them. It counts in pixels of the screen.
+priv fn decorate(mut c: paint.Canvas, s: styles.Style, m: lines.Metrics, at: paint.Rect, scale: f64) {
+    let d = s.paint.decoration
+    let thick = std.num.max(s.letters.size * scale / 10.0, 1.0)
+    let under = if s.ink.underline is .Some(by) { std.f64.round(by * scale) } else { std.num.max(std.f64.ceil(thick / 2.0), 1.0) }
+    let through = m.ascent * 2.0 / 3.0 - thick / 2.0 - m.ascent
+    for (is_there, by) in [(d.under, under), (d.through, through)] {
+        if !is_there { continue }
+        c.fill(paint.rect(at.x, paint.snap(at.y + by / scale, scale), at.w, std.f64.round(thick) / scale), d.color)
+    }
+}
