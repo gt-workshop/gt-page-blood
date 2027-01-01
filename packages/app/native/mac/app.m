@@ -137,6 +137,7 @@ uint64_t gt_app_theme(uint8_t *name, size_t room) { return (void)name, (void)roo
 bool gt_app_is_dark(void) { return false; }
 // A Mac lets every app come to the front.
 void gt_app_let_front(void) {}
+void gt_app_take_token(const uint8_t *token, size_t size) { (void)token, (void)size; }
 
 // The menu bar. Each row has its depth, its keys, the Mac's own action and its label.
 

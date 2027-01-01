@@ -46,6 +46,7 @@ bool gt_app_bring_driver(const uint8_t *folder, size_t size) { return (void)fold
 void gt_app_forget_driver(void) {}
 // Only the program that somebody has just started may say who comes to the front.
 void gt_app_let_front(void) { AllowSetForegroundWindow(ASFW_ANY); }
+void gt_app_take_token(const uint8_t *token, size_t size) { (void)token, (void)size; }
 
 void gt_app_wake(void) { blood_win_wake_ui(); }
 // Our window shows by itself what there is to say about what is below the pointer. See `Screen.show_tips`.
