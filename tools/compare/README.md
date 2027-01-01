@@ -71,6 +71,24 @@ The menu above the window, updates and the offer to add a shortcut come from the
 
 These scenes can only be played with `--same` so far. The new version needs a program for tests that reaches the same servers.
 
+## Measuring
+
+```sh
+pnpm measure:app                                  # everything, about two minutes for each run
+pnpm measure:app typing                           # the parts whose name has that word
+pnpm measure:app --new http://localhost:9471      # a build of your own
+pnpm measure:app --list                           # which parts there are
+```
+
+Measures both versions in the same browser, one after the other, and says what each needed and how they compare: a first visit, also on a slow line, later visits, typing in documents of 500, 10,000 and 100,000 words, opening one of 100,000 words, and memory. `--runs 9` takes more runs than three. Measure a real build and not the development server, because that one may be building while you measure.
+
+- **Times** are what somebody sees on the clock, so other programs on the machine make them longer. **Work** is the time in which the processor really worked for the page, which is steadier. Both versions take turns, so a busy machine is as busy for one as for the other.
+- **A visit** ends when the first letter that somebody types is there. **A key** ends with the frame that shows its letter.
+- **The servers make no difference.** A small one in between serves both the way the website's host does: HTTP/2, brotli, and files that the browser keeps. Bytes are what then goes through the line.
+- **Memory** is what only the process of the page has, after it has been cleaned up.
+
+`--save` keeps what the original needed in [original.json](original.json). Those numbers stand in for it when it isn't running. They belong to the machine on which they were taken, which the file names.
+
 ## Changing the tool
 
 `node --test tools/compare/test/*.test.mjs` breaks the original in small ways, one at a time, and expects each mistake to be found in the right places and nowhere else. Then play all scenes with `--same` a few times.
