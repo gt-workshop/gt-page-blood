@@ -1,7 +1,7 @@
 // Pictures of all sizes and formats, shown in Chrome and scaled by ours. Each pixel has to have the same color. Some say
 // that the camera was held on its side, or that their colors are those of another screen.
 import { test } from 'node:test';
-import { Chance } from '../../../../../tools/bloodjs/test/chance.mjs';
+import { Chance } from '../../../../../tools/bloodjs/test/chance.mts';
 import {
   CHROME,
   playwright,

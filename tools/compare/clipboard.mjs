@@ -1,5 +1,8 @@
 // The clipboard of a browser. Each browser that runs without a window has one of its own, so scenes that are played
 // at the same time in several browsers don't disturb each other, or the clipboard of whoever runs them.
+/** The text that is there before a scene. It still is after somebody has copied or cut an empty selection. */
+export const NOTHING = '(nothing was copied)';
+
 const PAGE = `<!doctype html><title>Another program</title><div contenteditable>text</div>`;
 
 /** Opens a page that stands for another program, which copies and pastes without changing anything. */

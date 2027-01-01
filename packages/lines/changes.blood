@@ -12,11 +12,12 @@ struct Change { from: u64, to: u64, at: u64, width: i64, first_other: u64, end_o
 struct NewFonts { from: u64, to: u64, others: Vec<Other> }
 
 /// Whether the letters before a place are where they would be without those after it. Characters that take no room, such as
-/// a soft hyphen, don't keep the letters on both sides of them apart.
+/// a soft hyphen, don't keep the letters on both sides of them apart. Chrome never measures again between two fonts, although
+/// a letter of ours is closer to a wide space of another font.
 fn Content.is_safe(c: Content, item: Item, at: u64) -> bool needs { Measure } {
     if at >= item.to { return true }
     if c.is_tight(at) { return false }
-    if at <= item.run { return true }
+    if at <= item.run || c.changes_font(at) { return true }
     if c.looks_across(item, at) { return false }
     if item.is_leftward() && c.writing(c.writing_at(at), at).is_like_latin() { return c.is_apart(item, at) }
     if is_line_space(chars.before(c.text, at)) { return true }
@@ -26,7 +27,7 @@ fn Content.is_safe(c: Content, item: Item, at: u64) -> bool needs { Measure } {
         last -= chars.width(chars.before(c.text, last))
         if last <= item.run || c.steps[last] != 0 { break }
     }
-    let start = c.joined_from(item, last)
+    let start = c.changed_from(item, last)
     let own: Vec<i32> = []
     c.measure_part(item.span, item.is_leftward(), start, at, mut own)
     own[last - start] == c.steps[last]
@@ -38,12 +39,15 @@ priv fn Content.is_apart(c: Content, item: Item, at: u64) -> bool needs { Measur
     let first = at
     while first < item.to && c.steps[first] == 0 { first += chars.width(chars.at(c.text, first)) }
     if first == item.to { return true }
+    let end = if c.may_be_raised(item, first) { c.raised_until(first) } else { first + chars.width(chars.at(c.text, first)) }
     let own: Vec<i32> = []
-    c.measure_part(item.span, true, at, first + chars.width(chars.at(c.text, first)), mut own)
+    c.measure_part(item.span, true, at, end, mut own)
     own[first - at] == c.steps[first]
 }
-/// Where the letters start that change how the one at `at` is drawn. That is the letter itself, unless letters are joined.
-priv fn Content.joined_from(c: Content, item: Item, at: u64) -> u64 {
+/// Where the letters start that change how the one at `at` is drawn. That is the letter itself, unless letters are joined or
+/// raise a sign.
+priv fn Content.changed_from(c: Content, item: Item, at: u64) -> u64 {
+    if c.may_be_raised(item, at) { return c.raised_from(at) }
     let n = c.writing_at(at)
     if !c.writing(n, at).is_joined() { return at }
     let from = if n > 0 { std.num.max(item.run, c.writings[n - 1].to) } else { item.run }
@@ -134,6 +138,7 @@ fn Breaker.keep_changes(mut b: Breaker, c: Content) {
             let change = b.changes[(n - 1).to_u64()]
             let to = std.num.min(change.to, t.to)
             for i in change.from..to { b.kept.push((i, b.changed[change.at + i - change.from])) }
+            b.alone.push((change.from, change.to))
             b.keep_fonts(c, change, to)
         }
     }

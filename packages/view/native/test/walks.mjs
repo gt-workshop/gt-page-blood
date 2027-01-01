@@ -8,7 +8,16 @@
 // - A dialog that the program leaves there after Escape closes with the next Escape in Chrome, and stays in the window.
 // - Where the program takes back what somebody writes, an element around the field hears that it is gone again.
 import { randomFrom } from '../../../lines/native/test/paragraphs.mjs';
-import { ask, click, key, mouse, named, session, show } from './pages.mjs';
+import {
+  ask,
+  click,
+  key,
+  mouse,
+  named,
+  session,
+  show,
+  wait,
+} from './pages.mjs';
 
 const CSS = `
   #page { height: 500px; overflow: auto }
@@ -245,8 +254,22 @@ const WANTS = ['Focus', 'Focus', 'FocusStill', 'Press'];
 const isField = ({ tag, given }) =>
   tag === 'textarea' || (tag === 'input' && given[0][0] === 'value');
 
-/** A page, and `length` things that happen to it. */
-export function walk(seed, length = 40) {
+/** A page in which more has to scroll. Where it has no bar, nothing comes of a press beside everything. */
+const LOW = `
+  #page { height: 300px }
+  #page, dialog, [popover] { user-select: none }
+`;
+/** Where the bars that stay are of what scrolls: how far to the right, and how high they are at most. */
+const BARS = {
+  page: { x: 592, high: 300 },
+  dialog: { x: 310, high: 400 },
+  textarea: { x: 191, high: 90 },
+};
+
+/**
+ * A page, and `length` things that happen to it. With `bars`, those of everything that scrolls stay, and somebody uses them.
+ */
+export function walk(seed, { length = 40, bars = false } = {}) {
   const r = randomFrom(seed);
   const page = { count: 0, all: [], dialog: [], menu: [] };
   const fill = (list, least, most) => {
@@ -282,6 +305,25 @@ export function walk(seed, length = 40) {
     page.isAsking = false;
     return [key(name), draw(page)];
   };
+  /**
+   * Presses a bar somewhere, and perhaps goes on to other places before letting go. A field has the focus by then, because in
+   * Chrome it has no cursor after such a press. That also brings it into sight.
+   */
+  const pull = () => {
+    const around = page.isAsking ? ['page', 'dialog'] : ['page'];
+    const long = shown().filter(({ tag }) => tag === 'textarea');
+    const name = r.of([...around, ...long.map((one) => one.name)]);
+    const isField = !around.includes(name);
+    const { x, high } = BARS[isField ? 'textarea' : name];
+    const ys = Array.from({ length: r.of([1, 3]) }, () => r.below(high));
+    return [
+      isField ? [ask('Focus', name)] : [],
+      mouse('down', name, x, ys[0]),
+      ys.slice(1).map((y) => mouse('move', name, x, y)),
+      mouse('up', name, x, ys.at(-1)),
+      wait(400),
+    ].flat();
+  };
   const steps = [draw(page)];
   const act = () =>
     r.mostly([
@@ -305,7 +347,12 @@ export function walk(seed, length = 40) {
           }),
       ],
       [12, () => change(r, page)],
+      ...(bars ? [[20, pull]] : []),
     ])();
   while (steps.length < length) steps.push(...[act()].flat());
-  return session(steps, { css: CSS, name: `seed ${seed}` });
+  return session(steps, {
+    css: bars ? CSS + LOW : CSS,
+    name: `seed ${seed}`,
+    bars,
+  });
 }

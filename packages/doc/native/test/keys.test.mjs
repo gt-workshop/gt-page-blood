@@ -17,9 +17,9 @@ const STEPS = 30;
  * What somebody did to a document, and what Chrome had before each step. Where a key would do something odd, a program
  * selects something else instead.
  */
-async function record(browser, script, own) {
+async function record(browser, script, own, hasTables) {
   const c = new Chance(own);
-  const { page, devtools } = await open(browser, script, own, c);
+  const { page, devtools } = await open(browser, script, own, c, hasTables);
   const steps = [];
   for (let i = 0; i < STEPS; i++) {
     const step = await page.evaluate(() => globalThis.tests.look());
@@ -40,10 +40,13 @@ async function record(browser, script, own) {
   return steps;
 }
 
-test('keys at random', { timeout: 600_000 }, async () => {
-  const [script, browser] = await Promise.all([
-    bundle('person.mjs'),
-    start('chrome'),
-  ]);
-  playAgain(await sessionsOf((own) => record(browser, script, own)));
-});
+for (const where of ['', ' in tables'])
+  test(`keys at random${where}`, { timeout: 600_000 }, async () => {
+    const [script, browser] = await Promise.all([
+      bundle('person.mjs'),
+      start('chrome'),
+    ]);
+    playAgain(
+      await sessionsOf((own) => record(browser, script, own, Boolean(where)))
+    );
+  });

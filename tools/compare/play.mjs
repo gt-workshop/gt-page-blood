@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { openAccounts } from './app/accounts.mjs';
 import { COMPANION, isForHost } from './app/computer.mjs';
 import { capture } from './capture.mjs';
+import { NOTHING } from './clipboard.mjs';
 import { get } from './get.mjs';
 import { configure, unset } from './google.mjs';
 import { addInstallers } from './installers.mjs';
@@ -148,7 +149,7 @@ export async function play(
 
   try {
     // The scene before this one may have left something.
-    await clipboard.write({ text: '(nothing was copied)' });
+    await clipboard.write({ text: NOTHING });
     const { accounts, sites, surround } = openAccounts(scene);
     app = await make({
       sites,

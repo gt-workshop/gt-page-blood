@@ -1,0 +1,110 @@
+/// Scrolling in one movement instead of at once, as Chrome does it for a wheel with notches, for a press beside the piece of a
+/// bar and for keys. What comes while something still moves only changes where it goes: it stays as fast as it was.
+namespace view.native
+
+/// An element on its way.
+struct Glide {
+    element: u32
+    from: layout.Scroll
+    to: layout.Scroll
+    /// Where it was in the last picture. If it is somewhere else, somebody else scrolls it, and the movement is over.
+    seen: layout.Scroll
+    /// When it began, and how long it takes, in milliseconds.
+    start: f64
+    ms: f64
+    curve: styles.Ease
+}
+/// What makes something move. That decides how long it takes.
+@derive(Copy)
+enum Pace { Turn, Key }
+
+/// How far ahead of the time the first picture is, so that something moves at once.
+priv const LEAD: f64 = 1000.0 / 60.0
+/// A way that is shorter than this is none, and so is a movement that takes less than that.
+priv const CLOSEST: f64 = 0.01
+priv const SOONEST: f64 = 10.0
+
+/// How long so many pixels of the screen take, in milliseconds: from 200 for a few to 100 for very many.
+fn Pace.time_for(p: Pace, pixels: f64) -> f64 {
+    match p {
+        .Turn => std.num.clamp(14.0 - pixels.abs() / 60.0, 6.0, 12.0) * 1000.0 / 60.0
+        .Key => 150.0
+    }
+}
+/// The curve of a movement that begins so fast, where 1 is as fast as it is in the middle of its time if it were even.
+priv fn curve_from(speed: f64) -> styles.Ease { .Curve(0.42, 0.42 * std.num.clamp(speed, -1000.0, 1000.0), 0.58, 1.0) }
+
+/// How far one place is from another, in the direction in which that is more.
+priv fn way(from: layout.Scroll, to: layout.Scroll) -> f64 {
+    let (x, y) = (to.x - from.x, to.y - from.y)
+    if x.abs() > y.abs() { x } else { y }
+}
+/// How much of it is done at a time, from 0 to 1.
+priv fn Glide.done(g: Glide, now: f64) -> f64 { if now >= g.start + g.ms { 1.0 } else { std.num.max(now - g.start, 0.0) / g.ms } }
+/// Where it is then.
+fn Glide.at(g: Glide, now: f64) -> layout.Scroll {
+    let part = g.curve.after(g.done(now))
+    if part >= 1.0 { return g.to }
+    layout.Scroll { x: g.from.x + (g.to.x - g.from.x) * part, y: g.from.y + (g.to.y - g.from.y) * part }
+}
+/// The same movement to another place. `scale` is how many pixels of the screen a point has.
+fn Glide.turned(g: Glide, to: layout.Scroll, pace: Pace, now: f64, scale: f64) -> Glide {
+    let same = Glide { element: g.element, from: g.from, to, seen: g.seen, start: g.start, ms: g.ms, curve: g.curve }
+    if way(g.to, to).abs() * scale < CLOSEST { return move same }
+    // Nobody has seen anything of it yet.
+    if now <= g.start + LEAD { return Glide { ms: pace.time_for(way(g.from, to) * scale), ..move same } }
+    let from = g.at(now)
+    let far = way(from, to)
+    let speed = g.curve.speed(g.done(now)) * way(g.from, g.to) / g.ms
+    // Somebody who turns a bit more near the end would see it slow down and come back otherwise.
+    let bound = if far * speed > 0.0 { far / speed * 2.5 } else { std.f64.INFINITY }
+    let ms = std.num.min(pace.time_for(far * scale), bound)
+    if far.abs() * scale < CLOSEST || ms < SOONEST { return Glide { from: to, ms: 0.0, ..move same } }
+    Glide { from, start: now, ms, curve: curve_from(speed * ms / far), ..move same }
+}
+
+/// Where an element is once it doesn't move any more.
+fn Screen.goal_of(s: Screen, element: u32) -> layout.Scroll {
+    let at = (s.extent_of(element) ?? return .{}).at
+    if s.gliding.find({ g => g.element == element && g.seen == at }) is .Some(g) { g.to } else { at }
+}
+/// Scrolls an element to a place, in one movement if the system wants that.
+fn Screen.glide_to(mut s: Screen, element: u32, to: layout.Scroll, pace: Pace) {
+    let at = (s.extent_of(element) ?? return).at
+    let old = s.take_glide(element)
+    if !s.glides { return s.scroll_there(element, to) }
+    let next = if move old is .Some(g) && g.seen == at { g.turned(to, pace, s.now, s.window.scale) } else {
+        Glide {
+            element, from: at, to, seen: at, start: s.now - LEAD, ms: pace.time_for(way(at, to) * s.window.scale), curve: curve_from(0.0)
+        }
+    }
+    s.gliding.push(move next)
+    s.glide_on()
+}
+/// Whether something is on its way.
+fn Screen.is_gliding(s: Screen) -> bool { !s.gliding.is_empty() }
+/// Leaves an element where it is now.
+fn Screen.stop_gliding(mut s: Screen, element: u32) { let _ = s.take_glide(element) }
+priv fn Screen.take_glide(mut s: Screen, element: u32) -> Option<Glide> {
+    s.gliding.try_remove(s.gliding.find_index({ g => g.element == element })?)
+}
+
+/// Brings everything that is on its way to where it is now.
+fn Screen.glide_on(mut s: Screen) {
+    for g in move std.mem.take(mut s.gliding) {
+        let before = (s.extent_of(g.element) ?? continue).at
+        if before != g.seen { continue }
+        s.scroll_there(g.element, g.at(s.now))
+        s.repaint()
+        if s.now < g.start + g.ms { s.gliding.push(Glide { seen: (s.extent_of(g.element) ?? continue).at, ..move g }) }
+    }
+}
+/// What is in an element has moved without anybody scrolling it, because there is more or less above what can be seen. It goes
+/// on from there as far as it still had to go.
+fn Screen.take_along(mut s: Screen, element: u32, before: layout.Scroll) {
+    let g = s.take_glide(element) ?? return
+    if g.seen != before { return }
+    let now = s.scrolled(element)
+    let by = layout.Scroll { x: now.x - before.x, y: now.y - before.y }
+    s.gliding.push(Glide { from: g.from.and(by), to: g.to.and(by), seen: now, ..move g })
+}

@@ -1,19 +1,17 @@
 // Random numbers that a seed decides.
+import { Chance } from '../../../tools/bloodjs/test/chance.mts';
 import { seedOr } from '../../../tools/bloodjs/test/seeds.mts';
 
 export function random(seed) {
-  let state = (seed % 2147483646) + 1;
-  const next = () => (state = (state * 48271) % 2147483647) / 2147483647;
-  const below = (n) => Math.floor(next() * n);
+  const c = new Chance(seed);
   return {
-    below,
-    chance: (part) => next() < part,
-    pick: (list) => list[below(list.length)],
+    below: (n) => c.below(n),
+    chance: (share) => c.is(share),
+    pick: (list) => c.pick(list),
     /** Up to `most` of the list, where one can be there twice. */
     some: (list, most) =>
-      Array.from(
-        { length: list.length && below(most + 1) },
-        () => list[below(list.length)]
+      Array.from({ length: list.length && c.below(most + 1) }, () =>
+        c.pick(list)
       ),
   };
 }

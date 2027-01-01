@@ -7,7 +7,7 @@
 //   pnpm compare:engines iphone ipad            only with a finger, in Safari's engine
 //   pnpm compare:engines webkit 4711            one walk again, as long as nobody changes what walks are made of
 //
-// ../README.md says more.
+// README.md says more.
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
