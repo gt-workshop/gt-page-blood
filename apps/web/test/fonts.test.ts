@@ -18,6 +18,7 @@ import { charactersOf } from '../build/subset.ts';
 import { visit } from './visit.ts';
 
 const { origin } = await visit('page');
+const docs = await visit('docs');
 
 test('styles ask fonts only for what their first parts can do', () => {
   const asked = globSync('{page,docs}/static/{_,assets}/**/*.{css,html}', {
@@ -37,6 +38,33 @@ test('styles ask fonts only for what their first parts can do', () => {
     'tabular-nums',
   ]);
 });
+
+/** The characters in the `unicode-range` of a rule. */
+function rangeOf(rule: string) {
+  const [, range = ''] = /unicode-range:([^;}]*)/.exec(rule) ?? [];
+  return range.split(',').flatMap((one) => {
+    // `U+4??` stands for `U+400-4FF`.
+    const [start, end] = one.trim().slice(2).split('-');
+    const first = parseInt(start!.replaceAll('?', '0'), 16);
+    const last = parseInt(end ?? start!.replaceAll('?', 'F'), 16);
+    return Array.from({ length: last - first + 1 }, (_, i) => first + i);
+  });
+}
+
+for (const site of ['page', 'docs'])
+  test(`the rule for a whole font in ${site} names the letters that it has, and no others`, async () => {
+    const cwd = join(dist, site, 'static');
+    const styles = globSync('{_,assets}/**/*.{css,html}', { cwd })
+      .map((file) => readFileSync(join(cwd, file), 'utf8'))
+      .flatMap((css) => css.match(/@font-face\{[^}]*\}/g) ?? []);
+    const rules = new Set(styles.filter((one) => !one.includes('-latin-')));
+    assert.equal(rules.size, 3);
+    for (const rule of rules) {
+      const [, file] = /url\(\/fonts\/([^)]+)\)/.exec(rule)!;
+      const font = readFileSync(join(cwd, 'fonts', file!));
+      assert.deepEqual(rangeOf(rule), await charactersOf(font), file);
+    }
+  });
 
 const engines = [
   () => chromium.launch({ channel: 'chrome' }),
@@ -161,27 +189,37 @@ async function compare({ part, whole, all, texts, styles }: Compared) {
   return different;
 }
 
-/** The names of the fonts that a page has asked for. */
-function fontsOf(page: Page) {
+/** Lets fonts come late, as over a slow connection and never from a cache. Gives the names of those that a page asks for. */
+async function slowFonts(page: Page) {
   const asked: string[] = [];
-  page.on('request', (request) => {
-    const [, name] = /\/fonts\/(.+)\.woff2$/.exec(request.url()) ?? [];
-    if (name) asked.push(name.replace(/-latin-.{8}$/, '-latin'));
+  await page.route('**/fonts/*', async (route) => {
+    const [, name] = /([^/]+)\.woff2$/.exec(route.request().url())!;
+    asked.push(name!.replace(/-latin-.{8}$/, '-latin'));
+    await new Promise((done) => setTimeout(done, 200));
+    await route.continue();
   });
   return asked;
 }
 
-test('pages load only the first parts of fonts', () =>
+test('pages load only the first parts of fonts, and each once', () =>
   everywhere(async (open, engine) => {
-    const page = await open();
-    const asked = fontsOf(page);
-    for (const path of ['/', '/legal', '/legal/terms', '/connections'])
-      await page.goto(origin + path, { waitUntil: 'networkidle' });
-    assert.ok(asked.includes('KatagamiText-latin'), engine);
-    assert.ok(
-      asked.every((one) => one.endsWith('-latin')),
-      `${engine}: ${asked.join(', ')}`
-    );
+    for (const address of [
+      ...['/', '/legal/terms', '/connections'].map((path) => origin + path),
+      ...['/page/writing', '/grader/api'].map((path) => docs.origin + path),
+    ]) {
+      const page = await open();
+      const asked = await slowFonts(page);
+      await page.goto(address, { waitUntil: 'networkidle' });
+      const parts = ['KatagamiText', 'KatagamiText_Italic', 'KatagamiMono'].map(
+        (one) => `${one}-latin`
+      );
+      assert.ok(asked.includes(parts[0]!), `${engine} ${address}`);
+      assert.deepEqual(
+        asked.toSorted(),
+        parts.filter((one) => asked.includes(one)).toSorted(),
+        `${engine} ${address}`
+      );
+    }
   }));
 
 /** How wide texts are in a font, once it has loaded what they need. This runs in a browser. */
@@ -215,14 +253,20 @@ test('a text with other letters gets the whole font for all of its letters', () 
     const expected = await other.evaluate(measure, { font: 'whole', texts });
 
     const page = await open();
+    const asked = await slowFonts(page);
     await page.goto(`${origin}/`, { waitUntil: 'networkidle' });
-    const asked = fontsOf(page);
+    asked.length = 0;
     const font = 'Katagami Text';
     // The first part has the letters of a name, and no part of the font has the others.
     await page.evaluate(measure, { font, texts: ['Łódź', '你好', '😀 ✅ ⌚'] });
     assert.equal(asked.length, 0, `${engine}: ${asked.join(', ')}`);
     await page.evaluate(measure, { font, texts });
     assert.ok(asked.includes(whole), engine);
+    await page.waitForFunction(() =>
+      Array.from(document.styleSheets)
+        .flatMap(({ cssRules }) => Array.from(cssRules))
+        .every(({ cssText }) => !cssText.includes('KatagamiText-latin'))
+    );
     // A change of any style must not bring the first part back.
     await page.addStyleTag({ content: 'x-y { color: red }' });
     const seen = await page.evaluate(measure, { font, texts });
