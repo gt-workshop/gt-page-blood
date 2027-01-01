@@ -2,13 +2,12 @@
 import { few } from '../documents.mjs';
 import {
   AT,
+  begin,
   chip,
-  connect,
   file,
   grid,
   json,
   line,
-  link,
   refusal,
   run,
   tab,
@@ -33,18 +32,7 @@ const lines = [
   line('Nobody went out for a week.'),
 ];
 const rivers = file('river', 'Rivers', lines);
-/** A scene with a document that is open. */
-const scene = (name, play, { files = [rivers], ...more } = {}) => ({
-  name,
-  stored,
-  google: { files },
-  address: link(files[0].id),
-  async play(person) {
-    await connect(person);
-    await play(person);
-  },
-  ...more,
-});
+const scene = begin([rivers], stored);
 /** Writes after the third line, without letting more time pass. */
 async function write(person, text = ' Wet') {
   await person.clickText('stayed in.', { side: 'end' });

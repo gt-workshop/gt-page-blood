@@ -1,0 +1,91 @@
+/// What becomes of something on the clipboard at a place in a document, as `parseFromClipboard` in ProseMirror does it.
+namespace doc.html
+
+/// What is pasted.
+pub struct Pasted {
+    /// The HTML and the text on the clipboard, which are empty when there are none.
+    pub html: str
+    pub text: str
+    /// Whether only the text counts.
+    pub is_plain: bool = false
+    /// The browser that pastes. What it puts on the clipboard has its own spaces.
+    pub engine: Engine = .Chrome
+}
+@derive(Copy, Eq, Show)
+pub enum Engine { Chrome, Safari, Other }
+
+/// The slice to put at a place in a document, and nothing when the clipboard is empty. `parse` reads HTML as the content of
+/// a `body`, as [[parse]] does it. In a browser, `body.innerHTML` of a document that isn't shown does the same.
+pub fn paste(mut p: doc.Pool, what: Pasted, at: doc.ResolvedPos, parse: |str| -> Tree) -> Option<doc.Slice> {
+    if what.html.is_empty() && what.text.is_empty() { return .None }
+    let in_code = p.type_of(at.parent()).is_code()
+    if !what.text.is_empty() && (what.is_plain || in_code || what.html.is_empty()) {
+        let text = with_lines(what.text, "\n")
+        if in_code { return .Some(doc.Slice.closed(p.fragment([p.words(text)]))) }
+        let marks = at.marks(mut p)
+        return .Some(read_foreign(mut p, lines_as_tree(p, text, marks), ROOT, .Keep, at))
+    }
+    let source = source_of(what.html)
+    let t = parse(source.html)
+    let n: u64 = ROOT
+    for name in source.around { n = t.find_name(n, name) ?? n }
+    t.apply_sheets(n)
+    t.restore_spaces(n, what.engine)
+    let origin = t.origin_in(n) ?? { return .Some(read_foreign(mut p, move t, n, .Collapse, at)) }
+    for _ in 0..origin.wrappers { n = t.first_element(n) ?? { break } }
+    let s = read_slice(mut p, move t, n, Reading { space: .Keep }, without_last_break)
+    let closed = close_slice(mut p, s, origin.open_start, origin.open_end)
+    .Some(add_around(mut p, closed, origin.around))
+}
+/// What the first element in `n` that says so tells about where it was copied.
+priv fn Tree.origin_in(t: Tree, n: u64) -> Option<Origin> {
+    let at = t.following(n, n)
+    while at is .Some(i) {
+        if t.attribute(i, "data-pm-slice") is .Some(said) { return origin_of(said.to_owned()) }
+        at = t.following(i, n)
+    }
+    .None
+}
+
+/// Reads what wasn't copied from a document here.
+priv fn read_foreign(mut p: doc.Pool, move t: Tree, n: u64, space: Space, at: doc.ResolvedPos) -> doc.Slice {
+    let s = read_slice(mut p, move t, n, Reading { space }, without_last_break)
+    let content = fit_together(mut p, s.content, at)
+    // What is isolated stays whole.
+    let most = p.max_open(content, false)
+    close_slice(mut p, p.max_open(content, true), most.open_start, most.open_end)
+}
+/// A line break at the end of a block only keeps the block from being empty.
+priv fn without_last_break(t: Tree, n: u64) -> Option<Rule> {
+    if t.name(n) != "br" || t.next(n) is .Some(_) { return .None }
+    let parent = t.parent(n)?
+    if is_in_line(t.name(parent)) { .None } else { .Some(.Ignore) }
+}
+/// Elements that stand in a line of text.
+priv fn is_in_line(name: str) -> bool {
+    match name {
+        "a" | "abbr" | "acronym" | "b" | "cite" | "code" | "del" | "em" | "i" | "ins" | "kbd" | "label" | "output" | "q"
+        | "ruby" | "s" | "samp" | "span" | "strong" | "sub" | "sup" | "time" | "u" | "tt" | "var" => true
+        _ => false
+    }
+}
+
+/// A paragraph for each line of a text, with the marks that text gets here. Empty lines only separate others.
+priv fn lines_as_tree(p: doc.Pool, text: str, marks: doc.Marks) -> Tree {
+    let t = Tree.new("div")
+    let from: u64 = 0
+    loop {
+        let end = chars.skip(text, from, { c => c != '\n' && c != chars.END })
+        let at = t.add_element(ROOT, "p")
+        if end > from {
+            for i in 0..marks.count() {
+                let s = mark_shape(p.mark_at(marks, i))
+                at = t.add_element(at, s.tag)
+                for a in s.attributes { t.add_attribute(at, a.name, a.value) }
+            }
+            let _ = t.add_text(at, text[from..end])
+        }
+        if end == text.len() { break t }
+        from = chars.skip(text, end, { c => c == '\n' })
+    }
+}
