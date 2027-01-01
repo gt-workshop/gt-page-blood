@@ -44,7 +44,7 @@ pub fn play(next: fn(move str) -> str, reply: js.Fn<fn(str) -> str>) {
             if step.is_empty() { break }
             last = try { act(json.decode<Step>(step)?)? } catch {
                 json.Bad { at, wanted } => "a step has no $wanted at $at"
-                f => one("error", json.text("\$f".lower().replace("failure.", "")))
+                f => one("error", json.text("$f".lower().replace("failure.", "")))
             }
         }
     }

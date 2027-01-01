@@ -1,7 +1,6 @@
 // Somebody who looks at what ours shows and presses what they read, as `Screen` in react.mjs does with the original.
 
-/** They have the app, unless a test says something else. */
-globalThis.IS_APP = true;
+import './app.mjs';
 
 /** Their part of a program for `build`, which has to say what is on the screen: `fn shown(mut v: view.View<page.Msg>, s: page.State)`. */
 export const PERSON = String.raw`

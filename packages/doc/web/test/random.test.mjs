@@ -22,7 +22,10 @@ describe('random documents', { concurrency: true }, () => {
         await t.test(check, async () => {
           const page = await open(browser, script);
           const often = process.env.SEED ? 1 : OFTEN[name] * times;
-          const { wrong } = await page.evaluate(([check, seed, often]) => tests.run(check, seed, often), [check, seed, often]);
+          const { wrong } = await page.evaluate(
+            ([check, seed, often]) => window.tests.run(check, seed, often),
+            [check, seed, often]
+          );
           if (wrong) throw new Error(wrong);
         });
     });

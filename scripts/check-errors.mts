@@ -212,6 +212,55 @@ export function checkBloodErrors(file: string, text: string) {
   return errors;
 }
 
+/** A `texts.Problem` that Blood code writes down, from its first brace on. */
+const problem = /\bProblem (?=\{\s*happened: )/g;
+/** What is in a string. An expression in it, as in `${key("C")}`, can have strings of its own. */
+const content = /(?:[^"\\$]|\\.|\$(?!\{)|\$\{(?:[^{}"]|"[^"]*")*\})*/.source;
+const field = new RegExp(`(\\w+): "(${content})"`, 'g');
+const stringOrBrace = new RegExp(`"${content}"|[{}]`, 'g');
+
+/** What the app says in Blood is a `texts.Problem`, whose fields are those of an error catalog. */
+export function checkProblems(file: string, text: string) {
+  const errors: string[] = [];
+  for (const start of text.matchAll(problem)) {
+    const at = start.index + start[0].length;
+    const body = upToBrace(text, at);
+    const report = (offset: number, reason: string) => {
+      const before = text.slice(0, at + offset).split('\n');
+      errors.push(
+        `${file}:${before.length}:${before.at(-1)!.length + 1} ${reason}`
+      );
+    };
+    for (const { 2: value, index } of body.matchAll(field)) {
+      if (
+        !/\p{L}/u.test(value) ||
+        value !== value.trim() ||
+        !/[.!?]$/.test(value)
+      )
+        report(index, 'Write a complete sentence with final punctuation.');
+      else if (vague.some((pattern) => pattern.test(value)))
+        report(
+          index,
+          'Name the specific problem or recovery action without blaming the reader.'
+        );
+    }
+    // These can be there by name alone, or come from another problem.
+    if (!/\b(?:fix|otherwise)\b\s*[:,}]|\.\.\w/.test(body))
+      report(0, 'Give the reader a fix or otherwise.');
+  }
+  return errors;
+}
+
+/** The text from the brace at `start` to the one that closes it. Those in strings don't count. */
+function upToBrace(text: string, start: number) {
+  let depth = 0;
+  for (const { 0: found, index } of text.slice(start).matchAll(stringOrBrace)) {
+    if (found === '{') depth++;
+    if (found === '}' && !--depth) return text.slice(start, start + index + 1);
+  }
+  return text.slice(start);
+}
+
 if (import.meta.main) {
   const roots = process.argv.slice(2);
   if (!roots.length) throw new Error('Pass a source directory to check.');
@@ -219,10 +268,13 @@ if (import.meta.main) {
     const files = globSync('**/*.{ts,tsx,mts,cts,blood}', { cwd: root });
     if (!files.length) throw new Error(`No sources found in ${root}.`);
     for (const path of files) {
-      if (path.endsWith('.gen.ts')) continue;
+      if (/\.gen\.ts$|_tests\.blood$/.test(path)) continue;
       const file = join(root, path);
-      const check = path.endsWith('.blood') ? checkBloodErrors : checkErrors;
-      for (const error of check(file, readFileSync(file, 'utf8'))) {
+      const checks = path.endsWith('.blood')
+        ? [checkBloodErrors, checkProblems]
+        : [checkErrors];
+      const text = readFileSync(file, 'utf8');
+      for (const error of checks.flatMap((check) => check(file, text))) {
         console.error(error);
         process.exitCode = 1;
       }

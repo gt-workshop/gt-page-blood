@@ -133,7 +133,7 @@ export const scenes = [
     name: 'its script takes too long',
     stored,
     google,
-    sites: { [AT.signIn]: { waits: true } },
+    holds: [AT.signIn],
     async play(person) {
       await connect(person);
       await person.capture('waits');
@@ -410,7 +410,8 @@ export const scenes = [
     name: 'a mistake waits until another dialog is closed',
     stored,
     google,
-    sites: { [AT.picker]: { down: true, waits: true } },
+    sites: { [AT.picker]: { down: true } },
+    holds: [AT.picker],
     async play(person) {
       await choose(person, 'Open Google Doc');
       await person.click('button', 'Settings');

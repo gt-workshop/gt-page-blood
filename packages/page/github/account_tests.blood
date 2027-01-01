@@ -1,0 +1,105 @@
+namespace page.github
+
+priv fn ann() -> Vec<library.Document> { [page.page_with("a", "Ann", [("paragraph", "One.")]), page.page_with("b", "Bea", [])] }
+
+test "the code stays in sight above the editor until somebody has entered it" {
+    provide { page.Desk, library.Store.Brief(ann()) } { provide { AtGithub, github.Session.Of(github.APP) } {
+        let p = open_app()
+        p.s.ui = .{}
+        assert !p.sees("connection-feedback") && p.press("Connect GitHub")
+        assert p.reads("connection-feedback") == "Connecting to GitHubCancel"
+        p.work_with_github()
+        assert host.Seen.opened() == ["https://github.com/login/device"]
+        assert p.reads("connection-feedback") == "Enter this code on GitHubABCD-EFGHCancel"
+        // Nobody has entered it yet.
+        waits_for_code(mut p)
+        assert p.reads("device-code") == "ABCD-EFGH"
+        // The library closes, and the code stays.
+        p.tell(.Frame(.Toggle(.Library)))
+        assert !p.sees("library-connections") && p.sees("connection-feedback")
+        p.tell(.Frame(.Toggle(.Library)))
+        github.Hub.put(github.Site { is_entered: true })
+        waits_for_code(mut p)
+        assert !p.sees("connection-feedback") && p.html().contains("title=\"@test-writer\"") && p.html().contains("GitHub Settings")
+    } }
+}
+
+test "the code can be copied, and the button says so" {
+    provide { page.Desk, library.Store.Brief(ann()) } { provide { AtGithub, github.Session.Of(github.APP) } {
+        let p = open_app()
+        assert presses(mut p, "Connect GitHub") && presses(mut p, "Copy GitHub sign-in code")
+        assert host.Clipboard.read_text()? == "ABCD-EFGH" && p.html().contains("aria-label=\"GitHub sign-in code copied\"")
+        host.Board.refuse(true)
+        assert presses(mut p, "GitHub sign-in code copied")
+        assert p.reads("connection-feedback").contains("The sign-in code wasn’t copied. Select the code and copy it manually.")
+    } }
+}
+
+test "a sign-in ends with its button, and when somebody opens a document" {
+    provide { page.Desk, library.Store.Brief(ann()) } { provide { AtGithub, github.Session.Of(github.APP) } {
+        let p = open_app()
+        assert presses(mut p, "Connect GitHub") && presses(mut p, "Cancel")
+        assert !p.sees("connection-feedback") && !p.timers.any { t => t.0 == "github sign-in" }
+        assert presses(mut p, "Connect GitHub") && p.sees("connection-feedback")
+        p.tell(.Files(.Open("b")))
+        p.work_with_github()
+        assert !p.sees("connection-feedback") && !p.timers.any { t => t.0 == "github sign-in" }
+        // Somebody may enter the code now, but nobody waits for it.
+        github.Hub.put(github.Site { is_entered: true })
+        waits_for_code(mut p)
+        assert p.html().contains("Connect GitHub")
+    } }
+}
+
+test "a sign-in that failed can be tried again" {
+    provide { page.Desk, library.Store.Brief(ann()) } { provide { AtGithub, github.Session.Of(github.APP) } {
+        let p = open_app()
+        github.Hub.put(github.Site { turns: [host.Turn.new(.Post, "https://github.com/login/device/code", 500, "")] })
+        assert presses(mut p, "Connect GitHub")
+        assert p.html_of("connection-feedback").contains("role=\"alert\"") && !p.sees("device-code")
+        assert presses(mut p, "Try again") && p.reads("device-code") == "ABCD-EFGH"
+    } }
+}
+
+test "the account has a dialog, and signs out there" {
+    provide { page.Desk, library.Store.Brief(ann()) } { provide { AtGithub, github.Session.Of(github.APP) } {
+        put_repos()
+        let p = open_app()
+        assert signs_in(mut p)
+        p.tell(.Github(.Close))
+        assert !p.s.has_dialog() && presses(mut p, "GitHub Settings") && p.s.has_dialog()
+        assert p.html().contains("@test-writer")
+        // A document that opens closes it.
+        p.tell(.Files(.Open("b")))
+        assert !p.s.has_dialog()
+        assert presses(mut p, "GitHub Settings") && presses(mut p, "Disconnect GitHub")
+        assert !p.s.has_dialog() && p.html().contains("Connect GitHub") && host.Secrets.get("github")? is .None
+    } }
+}
+
+test "whoever was signed in when the app closed isn't any more" {
+    provide { page.Desk, library.Store.Brief(ann()) } { provide { AtGithub, github.Session.Of(github.APP) } {
+        host.Secrets.set("github", "private-token")?
+        let p = open_app()
+        assert host.Secrets.get("github")? is .None && p.html().contains("Connect GitHub") && p.s.problem.is_empty()
+    } }
+}
+
+test "safe mode has GitHub and none of the other accounts" {
+    provide { page.Desk, library.Store.Brief(ann()) } { provide { AtGithub, github.Session.Of(github.APP) } {
+        put_repos()
+        let p = page.Person { s: page.start(1280.0, true) }
+        page.connections.add(mut p.s, "build")
+        p.tell(.Start)
+        p.work_with_github()
+        assert p.reads("connection-button") == "Connect Google Docs | Connect GitHub"
+        assert signs_in(mut p) && p.reads("connection-button") == "Connect Google Docs | GitHub Settings"
+    } }
+}
+
+test "nothing of an account is there without the app" {
+    provide { page.Desk, library.Store.Brief(ann()) } {
+        let p = page.open_page(1280.0)
+        assert p.s.github is .None && p.errands.is_empty() && !p.html().contains("GitHub") && !is_open(p.s) && !has_dialog(p.s) && !is_at_work(p.s)
+    }
+}

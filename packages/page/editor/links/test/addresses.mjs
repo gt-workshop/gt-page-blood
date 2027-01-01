@@ -5,6 +5,7 @@ const HOSTS = [
   ...['a..com', 'a_b.com', 'x.c0', '127.0.0.1', '1.2.3', '[::1]', '[::1]:8080', '[::g]', 'example.org:8080', 'example.org:x'],
   ...['example.org:99999', 'user@example.org', 'u:p@example.org', 'a.b+c%d@example.org', '.a@example.org', 'a..b@example.org'],
   ...['a@b', '@example.org', 'a@b@example.org', 'readme.md', 'README.MDX', 'a.markdown', 'md', '.md', 'exämple.org', 'exa mple.org', ''],
+  ...['παράδειγμα.gr', '例え.テスト', 'ｅｘａｍｐｌｅ．org', 'faß.de', '☃.net', 'אבג.com', 'a.рф', 'user@例え.jp'],
   ...['a.museum', `a.${'x'.repeat(63)}`, `a.${'x'.repeat(64)}`, 'example.org.', 'a%20b.org', 'a%2Db.org', 'folder/file', '.', '..'],
 ];
 const REST = [
