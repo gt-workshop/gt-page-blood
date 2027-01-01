@@ -9,8 +9,8 @@ import { plain } from '../../../test/html.mjs';
 import { PERSON } from '../../../test/ours.mjs';
 
 /** What the work of the accounts needs from a computer, apart from requests. */
-const NEEDS = `host.Secrets, host.Settings, host.Files, host.Browser, host.Visits, crypto.Crypto, chatgpt.Signatures,
-        pangram.Memory, std.sys.Clock, std.sys.Random, std.tasks.Tasks`;
+const NEEDS = `host.Secrets, host.Settings, host.Accounts, host.Files, host.Browser, host.Visits, crypto.Crypto,
+        chatgpt.Signatures, pangram.Memory, std.sys.Clock, std.sys.Random, std.tasks.Tasks`;
 
 const { fast, folder } = await build(
   `
