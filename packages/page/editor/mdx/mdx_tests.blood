@@ -1,0 +1,105 @@
+namespace page.editor.mdx
+
+test "what someone asks for waits until the rest is loaded" {
+    provide { page.Desk, library.Store.Brief([with_line("<Note>")]) } {
+        let p = page.open_page(1280.0)
+        p.is_slow = true
+        select(mut p, 7, 7)
+        assert hit(mut p, "Enter") && p.s.editor.mdx.is_loading && p.work.len() == 1
+        // One load is enough for both.
+        assert hit(mut p, "Enter") && p.work.len() == 1 && shown(p) == "doc(paragraph(\"<Note>\"))"
+        p.is_slow = false
+        p.wait()
+        assert source_of(p) == "<Note>\n\n</Note>" && !p.s.editor.mdx.is_loading && !p.s.has_dialog()
+    }
+}
+
+test "a line stays as it is when something has changed meanwhile" {
+    for is_moved in [false, true] {
+        provide { page.Desk, library.Store.Brief([with_line("<Note>")]) } {
+            let p = page.open_page(1280.0)
+            p.is_slow = true
+            select(mut p, 7, 7)
+            assert hit(mut p, "Enter")
+            if is_moved { select(mut p, 6, 6) } else { type_in(mut p, "!") }
+            p.is_slow = false
+            p.wait()
+            assert !p.s.has_dialog()
+            std.test.assert_eq("", shown(p), if is_moved { "doc(paragraph(\"<Note>\"))" } else { "doc(paragraph(\"<Note>!\"))" })
+        }
+    }
+}
+
+test "a dialog says that the source editor couldn't be loaded, until it can" {
+    provide { page.Desk, library.Store.Brief([with_line("<Note>")]) } {
+        let p = page.open_page(1280.0)
+        p.is_offline = true
+        select(mut p, 7, 7)
+        assert hit(mut p, "Enter") && p.s.has_dialog()
+        assert p.html_of("dialog-heading").contains("The MDX editor didn’t load") && p.html().contains(LOAD_HELP)
+        // Another try shows that it is at work.
+        p.is_slow = true
+        assert p.submits() && p.reads("loading-shimmer") == "Loading" && !p.press("Loading")
+        p.wait()
+        assert !p.sees("loading-shimmer") && p.html().contains(LOAD_FAILED)
+        p.is_offline = false
+        p.is_slow = false
+        assert p.submits() && !p.html().contains(LOAD_FAILED) && p.html_of("dialog-heading").contains(INSERT)
+    }
+}
+
+test "nobody gets a dialog that they have given up" {
+    provide { page.Desk, library.Store.Brief([with_line("<Note>")]) } {
+        let p = page.open_page(1280.0)
+        p.is_offline = true
+        assert p.press("Insert JSX or edit MDX source") && p.s.has_dialog()
+        p.is_slow = true
+        assert p.submits() && p.press("Cancel") && !p.s.has_dialog()
+        p.is_offline = false
+        p.is_slow = false
+        p.wait()
+        assert !p.s.has_dialog()
+        assert p.press("Insert JSX or edit MDX source") && p.s.has_dialog()
+    }
+}
+
+/// A document from before, in which the source of components is in blocks of their own.
+priv fn old_draft() -> library.Document {
+    let content = json.parse(r#"{"type":"doc","attrs":{"format":"mdx"},"content":[
+        {"type":"mdx_block","attrs":{"html":false},"content":[{"type":"text","text":"<Note>\n\nHi\n\n</Note>"}]},
+        {"type":"paragraph","content":[{"type":"text","text":"End"}]}
+    ]}"#) ?? assert false
+    library.Document { id: "a", content, created_at: 0.0, updated_at: 0.0 }
+}
+
+test "the components of an old document aren't saved before the next edit, and there is nothing to undo" {
+    provide { page.Desk, library.Store.Brief([old_draft(), page.page_with("b", "", [])]) } {
+        let p = page.open_page(1280.0)
+        std.test.assert_eq("", shown(p), "doc(mdx_component(paragraph(\"Hi\")), paragraph(\"End\"))")
+        p.tell(.Nothing)
+        assert kept(p, "a").contains("mdx_block") && !p.s.editor.tools.can_undo
+        select(mut p, 10, 10)
+        type_in(mut p, "!")
+        p.tell(.Nothing)
+        assert !kept(p, "a").contains("mdx_block") && kept(p, "a").contains("mdx_component") && kept(p, "a").contains("End!")
+        assert p.press("Undo (⌘Z)") && shown(p) == "doc(mdx_component(paragraph(\"Hi\")), paragraph(\"End\"))"
+    }
+}
+
+test "an old document stays as it is when someone was faster, or when nothing can be loaded" {
+    for is_offline in [false, true] {
+        provide { page.Desk, library.Store.Brief([old_draft()]) } {
+            let p = page.open_page(1280.0)
+            // It opens once more, as if the rest hadn't been there.
+            p.s.editor = .{}
+            p.is_slow = true
+            p.is_offline = is_offline
+            p.tell(.Nothing)
+            assert p.work.len() == 1
+            if !is_offline { select(mut p, 1, 1); type_in(mut p, "x") }
+            p.is_slow = false
+            p.wait()
+            assert shown(p).contains("mdx_block") && !p.s.has_dialog()
+        }
+    }
+}
