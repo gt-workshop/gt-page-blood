@@ -1,0 +1,158 @@
+/// The bars that show how far something is scrolled, as Chrome has them on a Mac. A bar comes when its element is scrolled, and
+/// goes soon after that. While the mouse is on it, it stays and grows.
+namespace view.native
+
+pub struct Bars {
+    priv all: Vec<Shown> = []
+    /// What the button does that is down on one of them, and where a press beside a piece is still going.
+    priv hold: Option<Hold> = .None
+    priv ride: Option<Ride> = .None
+    /// How far the texts of fields are scrolled, to see when that changes.
+    priv tops: Map<u32, f64> = Map.new()
+    /// Whether nobody sees any, for pictures that are compared.
+    are_off: bool = false
+}
+
+@derive(Copy)
+priv struct Shown {
+    element: u32
+    is_across: bool
+    /// When the element was scrolled this way last, or the mouse has left the bar.
+    used: f64
+    is_below_mouse: bool = false
+    /// Since when it has grown.
+    grows: Option<f64> = .None
+}
+
+/// How long a bar stays, and how long it takes to go or to grow, in milliseconds.
+priv const STAYS: f64 = 500.0
+priv const TAKES: f64 = 250.0
+
+/// How much of a change is done after so many milliseconds.
+priv fn done_after(ms: f64) -> f64 { styles.Ease.EaseInOut.after(std.num.clamp(ms / TAKES, 0.0, 1.0)) }
+priv fn Shown.seen(b: Shown, now: f64) -> f64 { if b.is_below_mouse { 1.0 } else { 1.0 - done_after(now - b.used - STAYS) } }
+priv fn Shown.grown(b: Shown, now: f64) -> f64 { if b.grows is .Some(at) { done_after(now - at) } else { 0.0 } }
+/// Whether it looks different in the picture after the one of this time.
+priv fn Shown.moves(b: Shown, time: f64) -> bool {
+    let grows = if b.grows is .Some(at) { time < at + TAKES } else { false }
+    grows || !b.is_below_mouse && time >= b.used + STAYS
+}
+
+/// How somebody can scroll an element: the room in which its content is seen, how far that is scrolled, and how far it can be.
+priv struct Extent { box: u32, room: paint.Rect, at: layout.Scroll, most: layout.Scroll }
+fn Screen.extent_of(s: Screen, element: u32) -> Option<Extent> {
+    let p = s.layout.plan()
+    let box = s.box_scrolled(element)
+    if box == view.NOWHERE { return .None }
+    let f = p.style(s.looks, box).frame
+    let room = p.seen(box).within(f.border).snapped(s.window.scale)
+    if s.field(element) is .Some(field) {
+        return .Some(Extent { box, room, at: .{ x: field.left, y: field.top }, most: .{ x: field.most_left(), y: field.most_top() } })
+    }
+    if !(f.overflow_x is .Auto) && !(f.overflow_y is .Auto) { return .None }
+    let most = p.most_scroll(s.looks, box)
+    let (x, y) = (if f.overflow_x is .Auto { most.x } else { 0.0 }, if f.overflow_y is .Auto { most.y } else { 0.0 })
+    .Some(Extent { box, room, at: s.scrolled(element), most: .{ x, y } })
+}
+/// Scrolls an element to a place as far as it goes, and gives how far it is then.
+fn Screen.scroll_way(mut s: Screen, element: u32, is_across: bool, to: f64) {
+    let r = s.extent_of(element) ?? return
+    let next = if is_across { layout.Scroll { x: std.num.clamp(to, 0.0, r.most.x), ..r.at } } else { layout.Scroll { y: std.num.clamp(to, 0.0, r.most.y), ..r.at } }
+    if s.controls.index_of(element) is .Some(i) {
+        s.controls.fields[i].field.scroll_to(next.x, next.y)
+        s.repaint()
+    } else { s.set_scroll(element, next) }
+}
+
+/// Where a bar is now. None where there isn't more to see, or where the program wants no bar.
+fn Screen.bar_of(s: Screen, element: u32, is_across: bool) -> Option<layout.Bar> {
+    let r = s.extent_of(element)?
+    if s.layout.plan().style(s.looks, r.box).paint.hides_scroll_bar { return .None }
+    // A line that is longer than its field has none.
+    if s.field(element) is .Some(field) && (is_across || !field.rules.is_long) { return .None }
+    layout.bar_of(r.box, r.room, r.at, r.most, s.window.scale, is_across)
+}
+
+/// Shows the bar of an element that is scrolled this way.
+fn Screen.show_bar(mut s: Screen, element: u32, is_across: bool) {
+    if s.bars.are_off || s.bar_of(element, is_across) is .None { return }
+    if s.bars.find(element, is_across) is .Some(i) { s.bars.all[i].used = s.now } else { s.bars.all.push(Shown { element, is_across, used: s.now }) }
+}
+priv fn Bars.find(b: Bars, element: u32, is_across: bool) -> Option<u64> { b.all.find_index({ one => one.element == element && one.is_across == is_across }) }
+/// Shows those of everything that somebody could scroll with the fingers that rest on a trackpad now.
+fn Screen.show_bars_below(mut s: Screen) {
+    let at = s.mouse.over
+    while at != view.NOWHERE {
+        let (down, across) = (s.bar_of(at, false) is .Some(_), s.bar_of(at, true) is .Some(_))
+        if down { s.show_bar(at, false) }
+        if across { s.show_bar(at, true) }
+        if down || across { return s.repaint() }
+        at = s.around_scrolled(at)
+    }
+}
+/// Fields scroll by themselves, such as when somebody writes at their end.
+fn Screen.watch_fields(mut s: Screen) {
+    for i in 0..s.controls.fields.len() {
+        let (element, top) = (s.controls.fields[i].element, s.controls.fields[i].field.top)
+        let before = s.bars.tops.lookup(element)
+        if before == .Some(top) { continue }
+        let _ = s.bars.tops.put(element, top)
+        if before is .Some(_) { s.show_bar(element, false) }
+    }
+}
+
+/// The bars as they are painted now.
+fn Screen.bars_now(s: Screen) -> Vec<layout.Bar> {
+    let out: Vec<layout.Bar> = []
+    for one in s.bars.all {
+        if s.bar_of(one.element, one.is_across) is .Some(bar) { out.push(layout.Bar { seen: one.seen(s.now), grown: one.grown(s.now), ..bar }) }
+    }
+    out
+}
+
+/// Notes which bar the mouse is on, once the window knows what is below the mouse.
+fn Screen.follow_bars(mut s: Screen) {
+    let below = s.bar_below_mouse()
+    for i in 0..s.bars.all.len() {
+        let one = s.bars.all[i]
+        let is_held = s.bars.hold is .Some(h) && h.element == one.element && h.is_across == one.is_across
+        let is_below = is_held || below == .Some(i)
+        if is_below == one.is_below_mouse { continue }
+        s.bars.all[i].is_below_mouse = is_below
+        s.bars.all[i].used = s.now
+        if is_below && one.grows is .None { s.bars.all[i].grows = .Some(s.now) }
+        s.repaint()
+    }
+}
+/// The number of the bar that the mouse is on, if nothing is in front of it there.
+fn Screen.bar_below_mouse(s: Screen) -> Option<u64> {
+    if !s.mouse.is_here { return .None }
+    for i in 0..s.bars.all.len() {
+        let one = s.bars.all[i]
+        if one.element != s.mouse.over { continue }
+        if s.bar_of(one.element, one.is_across) is .Some(bar) && bar.strip.holds(s.mouse.x, s.mouse.y) { return .Some(i) }
+    }
+    .None
+}
+fn Screen.is_on_bar(s: Screen) -> bool { s.bars.all.any({ one => one.is_below_mouse }) }
+
+// Time.
+
+/// Whether a bar looks different in the next picture.
+fn Screen.bars_move(s: Screen) -> bool {
+    s.bars.ride is .Some(_) || s.bars.hold is .Some(h) && h.does is .Turn { .. } || s.bars.all.any({ one => one.moves(s.pictured) })
+}
+/// When the next one begins to go.
+fn Screen.next_fading(s: Screen) -> Option<f64> {
+    let next: Option<f64> = .None
+    for one in s.bars.all { if !one.is_below_mouse { next = .Some(std.num.min(next ?? one.used + STAYS, one.used + STAYS)) } }
+    next
+}
+/// Goes on with what bars do by themselves.
+fn Screen.move_bars(mut s: Screen) {
+    if s.bars.all.is_empty() && s.bars.hold is .None && s.bars.ride is .None { return }
+    s.ride_on()
+    s.repaint()
+    let now = s.now
+    s.bars.all.retain({ one => one.is_below_mouse || now < one.used + STAYS + TAKES })
+}
