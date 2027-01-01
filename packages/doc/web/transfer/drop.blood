@@ -1,0 +1,53 @@
+/// Dropping: something from the document itself, or from anywhere else.
+namespace doc.web
+
+pub fn View.on_drop(v: View, event: js.Event) {
+    let dragged = v.use { mut e => std.mem.replace(mut e.dragged, .None) }
+    let .Some(transfer) = event.dragged() else { return }
+    let .Some(hit) = v.pos_at_point(event.x(), event.y()) else { return }
+    let found: Option<doc.Slice> = if dragged is .Some(own) { .Some(own.use { mut k => k.slice }) } else {
+        v.slice_of(text_of(transfer), transfer.text("text/html"), false, hit.pos)
+    }
+    let .Some(slice) = found else { return }
+    event.prevent()
+    // With this key held, the document keeps what was dragged.
+    let keeps = if browser().mac { event.alt() } else { event.ctrl() }
+    let tr = v.tr()
+    if (try v.drop_in(mut tr, slice, hit.pos, if keeps { .None } else { dragged })) is .Ok(true) {
+        tr.ui_event = .Some(.Drop)
+        v.focus()
+        v.make(move tr)
+    }
+}
+/// Puts a slice near a position and selects it, after what is `moved` was taken from its old place. Says whether
+/// anything has changed.
+priv fn View.drop_in(
+    v: View, mut tr: doc.Transaction, slice: doc.Slice, near: u64, moved: Option<js.Ref<Dragged>>
+) -> bool fails { doc.ReplaceError } {
+    let p = pool()
+    let place = p.drop_point(v.doc(), near, slice) ?? near
+    if moved is .Some(dragged) {
+        if dragged.use({ mut k => k.node }) is .Some(n) { tr.delete_range(mut p, n.pos, n.pos + p.size(n.node))? } else {
+            tr.delete_selection(mut p)?
+        }
+    }
+    let pos = tr.mapping.map(place)
+    let before = tr.doc
+    let single = only_node(slice)
+    if single is .Some(n) { tr.replace_range_with(mut p, pos, pos, n)? } else { tr.replace_range(mut p, pos, pos, slice)? }
+    if p.eq(tr.doc, before) { return false }
+    let whole: Option<doc.Selection> = if single is .Some(n) && is_there(tr.doc, pos, n) { p.select_node(tr.doc, pos) } else { .None }
+    tr.set_selection(whole ?? p.selection_between(p.resolve(tr.doc, pos), p.resolve(tr.doc, end_of(tr, place))))
+    true
+}
+/// Whether a node like this one starts at a position.
+priv fn is_there(d: doc.Node, pos: u64, n: doc.Node) -> bool {
+    let p = pool()
+    p.resolve(d, pos).node_after(mut p) is .Some(there) && p.same_markup(there, n)
+}
+/// Where what the last step put in ends.
+priv fn end_of(tr: doc.Transaction, place: u64) -> u64 {
+    let last = tr.mapping.maps[tr.mapping.maps.len() - 1]
+    let count = last.changes.len()
+    if count == 0 { tr.mapping.map(place) } else { last.changes[count - 1].new_to }
+}
