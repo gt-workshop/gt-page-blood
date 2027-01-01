@@ -31,14 +31,17 @@ const line = (depth, tag, more = {}) => ({
   style: [],
   hears: [],
   behavior: 'None',
+  kept: false,
   ...more,
 });
 
 const TAGS = ['div', 'span', 'button', 'section', 'input', 'svg'];
 const KINDS = ['Click', 'KeyDown', 'Input'];
+const NAMES = Array.from({ length: 9 }, (_, i) => `name ${i}`);
 function randomLines(roll) {
   const lines = [];
   const keys = new Set();
+  const names = NAMES.filter(() => roll(4));
   const fill = (depth, count) => {
     for (let i = 0; i < count; i++) {
       const tag = TAGS[roll(TAGS.length)];
@@ -51,6 +54,7 @@ function randomLines(roll) {
       lines.push(
         line(depth, tag, {
           key: isNew ? key : '',
+          name: (!roll(3) && names.splice(roll(names.length), 1)[0]) || '',
           class: roll(2) ? `c${roll(3)}` : '',
           text: tag !== 'input' && roll(2) ? `t${roll(4)} <&"> ${own}` : '',
           raw: tag === 'svg',
@@ -61,6 +65,7 @@ function randomLines(roll) {
             .filter(() => !roll(4))
             .map((name) => [name, `s${roll(3)}`]),
           hears: KINDS.filter(() => !roll(3)),
+          kept: !roll(3),
         })
       );
       if (tag === 'input' && roll(2)) lines[at].given.push(['value', `${i}`]);
@@ -72,6 +77,16 @@ function randomLines(roll) {
   return lines;
 }
 
+/** The path to the node with each name, as numbers of children from the top. */
+const places = (program, page) =>
+  NAMES.map((name) => {
+    const path = [];
+    let node = trial.node(program, name);
+    for (; node && node !== page; node = node.parent)
+      path.unshift(node.parent ? node.parent.children.indexOf(node) : 'gone');
+    return path.join(' ');
+  });
+
 test('a page that changes is the same as a new one', () => {
   const roll = dice(7);
   const page = openPage();
@@ -80,8 +95,65 @@ test('a page that changes is the same as a new one', () => {
     const lines = randomLines(roll);
     trial.send(program, { $: 'Show', _0: structuredClone(lines) });
     const fresh = new Node('div');
-    trial.send(trial.start(fresh), { $: 'Show', _0: structuredClone(lines) });
+    const other = trial.start(fresh);
+    trial.send(other, { $: 'Show', _0: structuredClone(lines) });
     assert.equal(page.inside(true), fresh.inside(true), `round ${round}`);
+    assert.deepEqual(places(program, page), places(other, fresh));
+    assert.equal(trial.html({ lines, log: [] }), fresh.inside());
+  }
+});
+
+/** Where the element at this place ends, with all that is inside of it. */
+function endOf(lines, at) {
+  let end = at + 1;
+  while (end < lines.length && lines[end].depth > lines[at].depth) end++;
+  return end;
+}
+/** The same lines after a small change, such as a text, an element that moves or one that is gone. */
+function changed(lines, roll) {
+  const next = structuredClone(lines);
+  if (!next.length) return randomLines(roll);
+  const at = roll(next.length);
+  const line = next[at];
+  const what = roll(7);
+  if (what === 0) line.text = line.tag === 'input' ? '' : `t${roll(100)}`;
+  else if (what === 1) line.class = `c${roll(3)}`;
+  else if (what === 2) line.hears = KINDS.filter(() => !roll(3));
+  else if (what === 3) line.given = [['title', `v${roll(9)}`]];
+  else if (what === 4) next.splice(at, endOf(next, at) - at);
+  else if (what === 5) {
+    const other = next[roll(next.length)];
+    [line.name, other.name] = [other.name, line.name];
+  }
+  else {
+    // It goes before another one beside it.
+    const moved = next.splice(at, endOf(next, at) - at);
+    const beside = next.flatMap((other, i) =>
+      other.depth === line.depth && other.key !== line.key ? [i] : []
+    );
+    const from = at - 1 - next.slice(0, at).reverse().findIndex((other) => other.depth < line.depth);
+    const own = beside.filter((i) => i > from && !next.slice(from + 1, i).some((other) => other.depth < line.depth));
+    next.splice(own.length ? own[roll(own.length)] : at, 0, ...moved);
+  }
+  return next;
+}
+
+test('a page with elements that are kept is the same as a new one', () => {
+  const seed = Number(process.env.SEED) || Date.now() % 2147483648;
+  console.log(`SEED=${seed}`);
+  const roll = dice(seed);
+  const page = openPage();
+  const program = trial.start(page);
+  let lines = [];
+  for (let round = 0; round < 4000; round++) {
+    lines = roll(40) ? changed(lines, roll) : randomLines(roll);
+    trial.send(program, { $: 'Show', _0: structuredClone(lines) });
+    const plain = lines.map((line) => ({ ...line, kept: false }));
+    const fresh = new Node('div');
+    const other = trial.start(fresh);
+    trial.send(other, { $: 'Show', _0: plain });
+    assert.equal(page.inside(true), fresh.inside(true), `round ${round}`);
+    assert.deepEqual(places(program, page), places(other, fresh));
     assert.equal(trial.html({ lines, log: [] }), fresh.inside());
   }
 });
@@ -107,6 +179,30 @@ test('a listener belongs to its element wherever that moves', () => {
   node.dispatchEvent(event('click'));
   // The job that a click starts answers at once.
   assert.equal(heard(page), 'b click,late b');
+});
+
+test('only what has changed in an element that is kept is drawn again', () => {
+  const inner = (key, text) =>
+    line(1, 'button', { ...button(key), depth: 1, text, kept: true });
+  const list = (key, ...rows) => [line(0, 'div', { key, kept: true }), ...rows];
+  const first = list('first', inner('a', 'A'), inner('b', 'B'));
+  const second = list('second', inner('c', 'C'));
+  const { page, show } = open([...first, ...second, LOG]);
+  const nodes = ['a', 'b', 'c'].map((key) => page.find(key));
+  globalThis.drawn = {};
+  show([...second, ...first, LOG]);
+  assert.deepEqual(globalThis.drawn, {});
+  show([...second, ...list('first', inner('b', 'B'), inner('a', 'A!')), LOG]);
+  assert.deepEqual(globalThis.drawn, { first: 1, a: 1 });
+  assert.deepEqual(['a', 'b', 'c'].map((key) => page.find(key)), nodes);
+  // Whoever hears something only draws the innermost part that it happened in.
+  globalThis.drawn = {};
+  nodes[0].dispatchEvent(event('click'));
+  assert.equal(heard(page), 'a click,late a');
+  assert.deepEqual(globalThis.drawn, { a: 1 });
+  show([...second, LOG]);
+  for (const node of nodes) node.dispatchEvent(event('click'));
+  assert.equal(heard(page), 'a click,late a,c click,late c');
 });
 
 test('an element that is gone tells nothing', () => {
@@ -184,4 +280,17 @@ test('only what has to move does', () => {
   show([rows[99], ...rows.slice(0, 99)]);
   // The first row goes back in front, and the last one before it.
   assert.equal(Node.moves, 3);
+});
+
+test('of two that change places, the one in front moves behind the other', () => {
+  const { page, show } = open([button('a'), button('b'), LOG]);
+  const around = page.find('a').parent;
+  const moved = [];
+  around.insertBefore = (node, next) => {
+    moved.push(node.attributes.get('id'));
+    Node.prototype.insertBefore.call(around, node, next);
+  };
+  show([button('b'), button('a'), LOG]);
+  show([button('a'), button('b'), LOG]);
+  assert.deepEqual(moved, ['a', 'b']);
 });

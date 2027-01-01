@@ -1,13 +1,11 @@
 // A document in the original's editor and in ours, and what has to be the same about them.
 import assert from 'node:assert/strict';
-import { randomPosition } from '../../../doc/test/random.mjs';
 import { plain } from '../../test/html.mjs';
 import { history, loadEditor, schema, state } from './original.mjs';
 import { ours } from './ours.mjs';
 
 const json = (value) => JSON.parse(JSON.stringify(value));
-const { AllSelection, EditorState, NodeSelection, Selection, TextSelection } =
-  state;
+const { AllSelection, EditorState, NodeSelection } = state;
 
 /** How large the text at a position is without a size of its own, in pixels, and nothing for some. */
 const pixels = (pos) => [16, 24, undefined, 18.7][pos % 4];
@@ -126,27 +124,4 @@ export class Both {
     const style = this.controls().get('Text style').value;
     assert.equal(this.ours.editor.tools.style, String(style), shown);
   }
-}
-
-/** Something to select, often a cursor at an end of a block, or a few words. */
-export function randomSelection(c, document) {
-  if (c.is(0.05)) return new AllSelection(document);
-  const at = (pos) => document.resolve(pos);
-  if (c.is(0.1)) {
-    const places = [];
-    document.descendants(
-      (node, pos) => void (NodeSelection.isSelectable(node) && places.push(pos))
-    );
-    if (places.length) return NodeSelection.create(document, c.pick(places));
-  }
-  const near = Selection.near(at(randomPosition(c, document)), c.pick([-1, 1]));
-  const { $from, $to } = near;
-  if (!$from.parent.isTextblock || c.is(0.2)) return near;
-  const [start, end] = [$from.start(), $to.end()];
-  if (c.is(0.3)) return Selection.near(at(c.pick([start, end])));
-  if (c.is(0.3)) return TextSelection.between(at(start), at(end));
-  return TextSelection.between(
-    at(randomPosition(c, document)),
-    at(randomPosition(c, document))
-  );
 }

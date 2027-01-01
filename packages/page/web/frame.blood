@@ -1,0 +1,67 @@
+/// The work for rules and editors of somebody's own. This comes only for those who have some.
+namespace page.web
+
+/// Does this work with the services that it needs.
+priv fn own_work(move program: view.dom.Running<page.State, page.Msg, page.Job>) -> js.Fn<fn(js.Ref<page.own.Job>) -> ()> needs { highlight.Painter, std.tasks.Tasks } {
+    let line = js.Ref.of(Line {})
+    hear_select_all_for(program)
+    provide { library.web.SavedRules, library.web.Stored, rules.web.InWorker } {
+        js.on { job =>
+            match job.take() {
+                .Frame(ask) => do_for_frame(line, program, move ask)
+                other => {
+                    let work = js.Ref.of(move other)
+                    let _ = js.start { => program.send(page.own.perform(work.take())) }
+                }
+            }
+        }
+    }
+}
+
+// The editor in its frame.
+
+/// The page's end of the line to the frame that is there.
+priv struct Line { port: Option<Port> = .None }
+/// ts: MessagePort
+@derive(Copy)
+priv struct Port { priv raw: u32 }
+priv fn Port.post(p: Port, move message: json.Value) { js.expr("#0.postMessage(#1)") }
+priv fn Port.close(p: Port) { js.expr("#0.close()") }
+
+priv fn do_for_frame(line: js.Ref<Line>, move program: view.dom.Running<page.State, page.Msg, page.Job>, move ask: page.own.Ask) {
+    match move ask {
+        .Connect(number) => if program.node(page.own.FRAME) is .Some(frame) {
+            let port = connect(frame, js.on { message => program.send(.Own(.Frame(.Said { frame: number, said: read_said(message.clone()) ?? return }))) })
+            line.use { mut l => l.port = .Some(port) }
+        }
+        .Post(message) => if line.use({ mut l => l.port }) is .Some(port) { port.post(message) }
+        .Close => if line.use({ mut l => l.port.take() }) is .Some(port) { port.close() }
+    }
+}
+/// Gives a frame one end of a new line, and hears what it says at the other one. Nothing else goes to the frame itself,
+/// because it has no address that could be checked.
+priv fn connect(frame: js.Node, hear: js.Fn<fn(json.Value) -> ()>) -> Port {
+    js.expr(r#"((frame, hear) => {
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = ({ data }) => hear(data);
+    frame.contentWindow.postMessage('gt.page:connect', '*', [port2]);
+    return port1;
+  })(#0, #1)"#)
+}
+/// Reads what it says before the program hears of it, so that nothing in there can break that.
+priv fn read_said(move message: json.Value) -> Option<page.own.Said> {
+    match js.attempt({ => page.own.read(message) }) {
+        .Ok(said) => said
+        .Err(_) => .Some(page.own.unreadable())
+    }
+}
+
+/// Lets the editor in the frame select everything when somebody presses the key for it here.
+priv fn hear_select_all_for(move program: view.dom.Running<page.State, page.Msg, page.Job>) {
+    js.document().hear("keydown", false) { event =>
+        if program.look({ s => s.own.is_framed() }) && wants_everything(event) {
+            event.prevent()
+            program.send(.Own(.Frame(.SelectAll)))
+        }
+    }
+}

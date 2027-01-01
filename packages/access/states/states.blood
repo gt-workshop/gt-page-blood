@@ -1,0 +1,172 @@
+/// What changes about things while people use them.
+namespace access
+
+fn Page.state(p: Page, at: u32) -> State {
+    let f = p.facts[at.to_u64()]
+    if p.tag(at) is .Text { return .{} }
+    let role = f.role
+    let live = p.live(at)
+    State {
+        has_focus: p.now.focus == at
+        can_focus: f.can_focus
+        can_press: f.can_press
+        is_disabled: f.is_off
+        is_read_only: p.is_true(at, .AriaReadonly) || p.tag(at) is .Input | .Textarea && p.has(at, .Readonly)
+        is_required: p.tag(at) is .Input | .Select | .Textarea && p.has(at, .Required)
+        is_invalid: p.is_invalid(at)
+        is_busy: p.is_true(at, .AriaBusy)
+        is_modal: role is .Dialog | .AlertDialog && (at == p.front || p.is_true(at, .AriaModal))
+        has_lines: p.tag(at) is .Textarea || role.is_text_field() && p.is_true(at, .AriaMultiline)
+        is_password: p.tag(at) is .Input && p.says(at, .Type) == "password"
+        allows_several: p.tag(at) is .Select && p.has(at, .Multiple)
+        checked: p.checked(at)
+        expanded: p.expanded(at)
+        selected: p.selected(at)
+        current: p.current(at)
+        popup: p.popup(at)
+        lies: p.lies(at)
+        live
+        is_atomic: role is .Alert | .Status
+        suggests: p.suggests(at)
+    }
+}
+
+fn Page.checked(p: Page, at: u32) -> Checked {
+    let role = p.role(at)
+    let is_box = p.tag(at) is .Input && p.says(at, .Type) is "checkbox" | "radio"
+    if is_box { return if p.is_checked(at) { .Yes } else { .No } }
+    let (name, is_needed): (view.Attr, bool) = match role {
+        .Checkbox | .Radio | .Switch | .MenuItemCheckbox | .MenuItemRadio => (.AriaChecked, true)
+        .ToggleButton => (.AriaPressed, true)
+        .Choice | .TreeItem => (.AriaChecked, false)
+        _ => return .Never
+    }
+    match p.says(at, name) {
+        "mixed" => if role is .Radio | .Switch | .MenuItemRadio { .No } else { .Mixed }
+        "" | "undefined" => if is_needed { .No } else { .Never }
+        "false" => .No
+        _ => .Yes
+    }
+}
+
+fn Page.is_checked(p: Page, at: u32) -> bool { p.has(at, .Checked) && p.says(at, .Checked) != "false" }
+
+priv fn Page.expanded(p: Page, at: u32) -> Answer {
+    let role = p.role(at)
+    match role {
+        .Select => return .No
+        .Summary => return yes(p.has(p.parent(at), .Open))
+        .Button | .PopUpButton | .ToggleButton | .Checkbox | .ColumnHeader | .Combobox | .ComboboxButton => ()
+        .ComboboxGroup | .GridCell | .Link | .ListItem | .MenuItem | .MenuItemCheckbox | .MenuItemRadio => ()
+        .Row | .RowHeader | .Switch | .Tab | .TreeItem => ()
+        _ => return .Never
+    }
+    if p.answer(at, .AriaExpanded) is .Some(is_open) { return yes(is_open) }
+    if !p.has(at, .Popovertarget) { return .Never }
+    let target = p.by_id(p.says(at, .Popovertarget))
+    if target == view.NOWHERE || (target < at && at < p.end(target)) { return .Never }
+    yes(p.now.open.contains(target))
+}
+
+/// What an attribute says that is there to say yes or no. None where nobody said so.
+priv fn Page.answer(p: Page, at: u32, name: view.Attr) -> Option<bool> {
+    match p.says(at, name) { "" | "undefined" => .None, "false" => .Some(false), _ => .Some(true) }
+}
+
+priv fn yes(is_so: bool) -> Answer { if is_so { .Yes } else { .No } }
+
+priv fn Page.selected(p: Page, at: u32) -> Answer {
+    let role = p.role(at)
+    if role is .SelectOption {
+        if p.is_disabled_field(at) { return .Never }
+        let up = p.select_around(at)
+        return if up == view.NOWHERE { .Never } else { yes(p.chosen(up) == at) }
+    }
+    if !(role is .GridCell | .Choice | .Tab | .TreeItem) { return .Never }
+    if p.answer(at, .AriaSelected) is .Some(is_chosen) { return yes(is_chosen) }
+    if p.says_what_is_chosen(p.list_around(at)) { .Never } else { yes(p.has_the_focus_in_its_list(at)) }
+}
+
+/// The list, the tabs or the tree that an item belongs to.
+priv fn Page.list_around(p: Page, at: u32) -> u32 {
+    let up = p.parent(at)
+    while up != view.NOWHERE {
+        if p.role(up) is .ListBox | .TabList | .Tree | .Grid | .Menu | .MenuBar | .RadioGroup { return up }
+        up = p.parent(up)
+    }
+    up
+}
+
+priv fn Page.says_what_is_chosen(p: Page, list: u32) -> bool {
+    if list == view.NOWHERE { return false }
+    for i in list + 1..p.end(list) { if p.has(i, .AriaSelected) || p.has(i, .AriaChecked) { return true } }
+    false
+}
+
+/// Where a list doesn't say what is chosen, it's the item with the focus.
+priv fn Page.has_the_focus_in_its_list(p: Page, at: u32) -> bool {
+    if p.now.focus == at { return true }
+    if p.now.focus == view.NOWHERE { return false }
+    p.by_id(p.says(p.now.focus, .AriaActivedescendant)) == at && at != view.NOWHERE
+}
+
+priv fn Page.current(p: Page, at: u32) -> Current {
+    match p.says(at, .AriaCurrent) {
+        "" | "false" | "undefined" => .Not
+        "page" => .Page
+        "step" => .Step
+        "location" => .Location
+        "date" => .Date
+        "time" => .Time
+        _ => .Yes
+    }
+}
+
+/// What opens when it is pressed.
+fn Page.popup(p: Page, at: u32) -> Popup {
+    match p.says(at, .AriaHaspopup) {
+        "" => ()
+        "true" | "menu" => return .Menu
+        "listbox" => return .ListBox
+        "tree" => return .Tree
+        "grid" => return .Grid
+        "dialog" => return .Dialog
+        _ => return .Nothing
+    }
+    if p.tag(at) is .Select && !p.has(at, .Multiple) { return .Menu }
+    if p.says(at, .Role) == "combobox" { .ListBox } else { .Nothing }
+}
+
+priv fn Page.lies(p: Page, at: u32) -> Lies {
+    let usual: Lies = match p.role(at) {
+        .ListBox | .Menu | .Tree => .Upright
+        .MenuBar | .Separator | .Slider | .TabList | .Toolbar => .Across
+        .RadioGroup => .Unsaid
+        _ => return .Unsaid
+    }
+    match p.says(at, .AriaOrientation) { "vertical" => .Upright, "horizontal" => .Across, _ => usual }
+}
+
+/// Whether a change in it is told.
+priv fn Page.live(p: Page, at: u32) -> Live {
+    match p.says(at, .AriaLive) {
+        "polite" => return .Polite
+        "assertive" => return .Assertive
+        "off" => return .Silent
+        _ => ()
+    }
+    match p.role(at) {
+        .Alert => .Assertive
+        .Status | .Log => .Polite
+        _ => .Silent
+    }
+}
+
+priv fn Page.suggests(p: Page, at: u32) -> Suggests {
+    match p.says(at, .AriaAutocomplete) {
+        "list" => .List
+        "inline" => .Inline
+        "both" => .Both
+        _ => .Nothing
+    }
+}

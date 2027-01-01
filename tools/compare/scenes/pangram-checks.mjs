@@ -19,6 +19,7 @@ import {
 } from '../documents.mjs';
 import { json, refusal } from '../app/openai.mjs';
 import { AT, found, says } from '../app/pangram.mjs';
+import { inside, withEditor } from '../saved-editor.mjs';
 
 export const covers = [
   'library/pangram.ts',
@@ -223,6 +224,20 @@ export const scenes = [
     await person.clickText('line');
     await person.capture();
   }),
+  scene(
+    'in an editor of one’s own',
+    [TEXT],
+    async (person) => {
+      const { click, capture } = person;
+      await capture('at rest');
+      await settings(person);
+      await capture('the settings');
+      await person.press('Escape');
+      await click('button', 'Change the text', inside);
+      await capture('the text has changed');
+    },
+    { stored: { documents: library(notes(TEXT)), ...withEditor() } }
+  ),
   scene('the pointer over the flagged passage', [TEXT], async (person) => {
     await person.hoverText('line');
     await person.capture();

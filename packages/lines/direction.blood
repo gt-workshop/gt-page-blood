@@ -1,0 +1,271 @@
+/// Which way each part of a text is written, by annex 9 of Unicode. The names of the rules are those that it has there.
+namespace lines
+
+/// A part of a text that is written one way, from the left when its level is even, and from the right when it is odd. It
+/// starts where the one before it ends.
+@derive(Copy, Eq, Show)
+struct Run { to: u64, level: u8 }
+
+/// The deepest level that characters can ask for.
+priv const DEEPEST: u8 = 125
+const NOBODY: u32 = 0xffff_ffff
+
+/// The characters of a text, each with its number here.
+struct Signs {
+    /// Where each starts in the text, and after them where the text ends.
+    places: Vec<u64> = []
+    chars: Vec<u32> = []
+    /// What each is, and what it counts as after the rules that were applied so far.
+    were: Vec<Way> = []
+    ways: Vec<Way> = []
+    levels: Vec<u8> = []
+    /// Where an isolated part starts, the number of the character that ends it, and the other way round.
+    partners: Vec<u32> = []
+}
+
+/// Whether a text has anything that could be written from the right.
+fn has_leftward(text: str) -> bool {
+    chars.any(text, 0, text.len(), { c => c >= 0x590 && Way.of(c) is .R | .Al | .An | .Rle | .Rlo | .Rli })
+}
+
+/// The runs of a text in a paragraph of this level, which is 0 or 1.
+fn runs_of(text: str, base: u8) -> Vec<Run> {
+    let s = Signs.of(text)
+    let n = s.ways.len()
+    let first: u64 = 0
+    while first < n {
+        let end = first
+        while end < n && !(s.were[end] is .B) { end += 1 }
+        if end < n { end += 1 }
+        s.solve(first, end, base)
+        first = end
+    }
+    let runs: Vec<Run> = []
+    for i in 0..n {
+        let run = Run { to: s.places[i + 1], level: s.levels[i] }
+        let last = runs.len()
+        if last > 0 && runs[last - 1].level == run.level { runs[last - 1] = run } else { runs.push(run) }
+    }
+    runs
+}
+
+priv fn Signs.of(text: str) -> Signs {
+    let s = Signs {}
+    let i: u64 = 0
+    while i < text.len() {
+        let c = chars.at(text, i)
+        s.places.push(i)
+        s.chars.push(c)
+        s.were.push(Way.of(c))
+        i += chars.width(c)
+    }
+    s.places.push(i)
+    s.ways = s.were.clone()
+    s.levels = Vec.filled(s.ways.len(), 0)
+    s.partners = Vec.filled(s.ways.len(), NOBODY)
+    s
+}
+
+/// Gives the characters from `first` to `end`, which are one paragraph, their levels.
+priv fn Signs.solve(mut s: Signs, first: u64, end: u64, base: u8) {
+    s.pair_isolates(first, end)
+    s.nest(first, end, base)
+    s.solve_sequences(first, end, base)
+    // Characters that are left out of the rules go with those before them.
+    let level = base
+    for i in first..end { if is_left_out(s.were[i]) { s.levels[i] = level } else { level = s.levels[i] } }
+    // L1: tabs, line feeds and the spaces before them or at the end go with the paragraph.
+    let is_last = true
+    for k in first..end {
+        let i = first + end - 1 - k
+        let was = s.were[i]
+        if was is .S | .B { is_last = true } else if !(was is .Ws || is_isolate(was) || is_left_out(was)) { is_last = false }
+        if is_last { s.levels[i] = base }
+    }
+}
+
+fn is_isolate(w: Way) -> bool { w is .Lri | .Rli | .Fsi | .Pdi }
+priv fn starts_isolate(w: Way) -> bool { w is .Lri | .Rli | .Fsi }
+priv fn is_left_out(w: Way) -> bool { w is .Lre | .Lro | .Rle | .Rlo | .Pdf | .Bn }
+/// The direction that goes with a level.
+fn way_of_level(level: u8) -> Way { if level & 1 == 1 { .R } else { .L } }
+
+/// BD9: finds which character ends each isolated part.
+priv fn Signs.pair_isolates(mut s: Signs, first: u64, end: u64) {
+    let open: Vec<u64> = []
+    for i in first..end {
+        if starts_isolate(s.were[i]) { open.push(i) }
+        if !(s.were[i] is .Pdi) || open.is_empty() { continue }
+        let from = open[open.len() - 1]
+        open.truncate(open.len() - 1)
+        s.partners[from] = i.to_u32()
+        s.partners[i] = from.to_u32()
+    }
+}
+
+/// A part that a character has started.
+@derive(Copy)
+priv struct Nest {
+    level: u8
+    /// The direction that it gives all its characters, or `On`.
+    forced: Way = .On
+    is_isolate: bool = false
+}
+
+/// X1 to X8: the levels that characters ask for.
+priv fn Signs.nest(mut s: Signs, first: u64, end: u64, base: u8) {
+    let nests: Vec<Nest> = [Nest { level: base }]
+    // How many parts were started that are too deep, and how many isolated ones are open.
+    let deep_isolates: u64 = 0
+    let deep: u64 = 0
+    let isolates: u64 = 0
+    for i in first..end {
+        let was = s.were[i]
+        let top = nests[nests.len() - 1]
+        if was is .Pdi {
+            if deep_isolates > 0 { deep_isolates -= 1 } else if isolates > 0 {
+                deep = 0
+                while !nests[nests.len() - 1].is_isolate { nests.truncate(nests.len() - 1) }
+                nests.truncate(nests.len() - 1)
+                isolates -= 1
+            }
+            top = nests[nests.len() - 1]
+        }
+        s.levels[i] = if was is .B { base } else { top.level }
+        if !(top.forced is .On) && !is_left_out(was) && !(was is .B) { s.ways[i] = top.forced }
+        if was is .Pdf && deep_isolates == 0 {
+            if deep > 0 { deep -= 1 } else if !top.is_isolate && nests.len() > 1 { nests.truncate(nests.len() - 1) }
+        }
+        let is_isolated = starts_isolate(was)
+        if !is_isolated && !(was is .Lre | .Lro | .Rle | .Rlo) { continue }
+        let is_leftward = was is .Rle | .Rlo | .Rli || was is .Fsi && s.first_way(i + 1, std.num.min(s.partners[i].to_u64(), end)) is .R
+        let level = if is_leftward { (top.level + 1) | 1 } else { (top.level + 2) & 254 }
+        if level <= DEEPEST && deep_isolates == 0 && deep == 0 {
+            if is_isolated { isolates += 1 }
+            let forced = match was { .Lro => Way.L, .Rlo => Way.R, _ => Way.On }
+            nests.push(Nest { level, forced, is_isolate: is_isolated })
+        } else if is_isolated { deep_isolates += 1 } else if deep_isolates == 0 { deep += 1 }
+    }
+}
+/// P2 and P3: the direction of the first letter that isn't isolated.
+priv fn Signs.first_way(s: Signs, from: u64, to: u64) -> Way {
+    let i = from
+    while i < to {
+        if s.were[i] is .L { return .L }
+        if s.were[i] is .R | .Al { return .R }
+        if starts_isolate(s.were[i]) {
+            if s.partners[i] == NOBODY { break }
+            i = s.partners[i].to_u64()
+        }
+        i += 1
+    }
+    .L
+}
+
+/// X10: applies the other rules to each row of characters that have one level. An isolated part in between doesn't end it.
+priv fn Signs.solve_sequences(mut s: Signs, first: u64, end: u64, base: u8) {
+    let kept = [i.to_u32() for i in first..end if !is_left_out(s.were[i])]
+    // The place in `kept` of a character that starts a run of one level.
+    let starts: Vec<u32> = Vec.filled(end - first, NOBODY)
+    for k in 0..kept.len() {
+        if k == 0 || s.levels[kept[k].to_u64()] != s.levels[kept[k - 1].to_u64()] { starts[kept[k].to_u64() - first] = k.to_u32() }
+    }
+    // The levels change while this goes on, so those that were asked for are kept.
+    let asked = s.levels.clone()
+    for start in 0..kept.len() {
+        let i = kept[start].to_u64()
+        if starts[i - first] == NOBODY || s.were[i] is .Pdi && s.partners[i] != NOBODY { continue }
+        let level = asked[i]
+        let row: Vec<u32> = []
+        let k = start
+        loop {
+            while k < kept.len() && asked[kept[k].to_u64()] == level && (k == start || starts[kept[k].to_u64() - first] == NOBODY || row.is_empty()) {
+                row.push(kept[k])
+                k += 1
+            }
+            let last = row[row.len() - 1].to_u64()
+            if !starts_isolate(s.were[last]) || s.partners[last] == NOBODY { break }
+            k = starts[s.partners[last].to_u64() - first].to_u64()
+            row.push(kept[k])
+            k += 1
+        }
+        let before = if start == 0 { base } else { asked[kept[start - 1].to_u64()] }
+        let is_open = starts_isolate(s.were[row[row.len() - 1].to_u64()])
+        let after = if k == kept.len() || is_open { base } else { asked[kept[k].to_u64()] }
+        s.solve_row(row, level, way_of_level(std.num.max(before, level)), way_of_level(std.num.max(after, level)))
+    }
+}
+
+/// The other rules for a row, with the directions of what is before and after it.
+priv fn Signs.solve_row(mut s: Signs, row: Vec<u32>, level: u8, before: Way, after: Way) {
+    s.solve_numbers(row, before)
+    s.solve_brackets(row, level, before)
+    s.solve_neutrals(row, level, before, after)
+    for i in row {
+        let way = s.ways[i.to_u64()]
+        let more: u8 = if level & 1 == 1 { if way is .R { 0 } else { 1 } } else if way is .R { 1 } else if way is .L { 0 } else { 2 }
+        s.levels[i.to_u64()] = level + more
+    }
+}
+
+/// W1 to W7: numbers, the signs in them, and marks.
+priv fn Signs.solve_numbers(mut s: Signs, row: Vec<u32>, before: Way) {
+    let last = before
+    let strong = before
+    for n in row {
+        let i = n.to_u64()
+        let way = s.ways[i]
+        if way is .Nsm { way = if is_isolate(last) { .On } else { last } }
+        last = way
+        if way is .L | .R | .Al { strong = way }
+        s.ways[i] = if way is .En && strong is .Al { .An } else if way is .Al { .R } else { way }
+    }
+    for k in 1..row.len() {
+        if k + 1 == row.len() { break }
+        let way = s.ways[row[k].to_u64()]
+        let left = s.ways[row[k - 1].to_u64()]
+        if left != s.ways[row[k + 1].to_u64()] { continue }
+        if left is .En && way is .Es | .Cs || left is .An && way is .Cs { s.ways[row[k].to_u64()] = left }
+    }
+    let k: u64 = 0
+    while k < row.len() {
+        if !(s.ways[row[k].to_u64()] is .Et) {
+            k += 1
+            continue
+        }
+        let end = k
+        while end < row.len() && s.ways[row[end].to_u64()] is .Et { end += 1 }
+        let is_number = k > 0 && s.ways[row[k - 1].to_u64()] is .En || end < row.len() && s.ways[row[end].to_u64()] is .En
+        if is_number { for j in k..end { s.ways[row[j].to_u64()] = .En } }
+        k = end
+    }
+    strong = before
+    for n in row {
+        let i = n.to_u64()
+        let way = s.ways[i]
+        if way is .L | .R { strong = way }
+        if way is .Es | .Et | .Cs { s.ways[i] = .On } else if way is .En && strong is .L { s.ways[i] = .L }
+    }
+}
+
+/// N1 and N2: signs and spaces go with the letters on both sides when those have one direction, and with the paragraph
+/// when not.
+priv fn Signs.solve_neutrals(mut s: Signs, row: Vec<u32>, level: u8, before: Way, after: Way) {
+    let left = before
+    let k: u64 = 0
+    while k < row.len() {
+        let way = s.ways[row[k].to_u64()]
+        if !is_neutral(way) {
+            left = if way is .L { .L } else { .R }
+            k += 1
+            continue
+        }
+        let end = k
+        while end < row.len() && is_neutral(s.ways[row[end].to_u64()]) { end += 1 }
+        let right = if end == row.len() { after } else if s.ways[row[end].to_u64()] is .L { Way.L } else { Way.R }
+        let way = if left == right { left } else { way_of_level(level) }
+        for j in k..end { s.ways[row[j].to_u64()] = way }
+        k = end
+    }
+}
+priv fn is_neutral(w: Way) -> bool { w is .B | .S | .Ws | .On || is_isolate(w) }

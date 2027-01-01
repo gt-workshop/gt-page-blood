@@ -10,14 +10,19 @@ const version = process.versions.unicode;
 const folder = process.argv[2];
 const data = folder
   ? readFileSync(join(folder, 'emoji-data.txt'), 'utf8')
-  : await fetch(`https://www.unicode.org/Public/${version}.0/ucd/emoji/emoji-data.txt`).then((answer) => answer.text());
+  : await fetch(
+      `https://www.unicode.org/Public/${version}.0/ucd/emoji/emoji-data.txt`
+    ).then((answer) => answer.text());
 
 /** The characters with any of these properties, as the first and last of each run of them. */
 function runs(...names) {
   const all = new Set();
-  for (const [, from, to, name] of data.matchAll(/^(\w+)(?:\.\.(\w+))?\s*;\s*(\w+)/gm)) {
+  for (const [, from, to, name] of data.matchAll(
+    /^(\w+)(?:\.\.(\w+))?\s*;\s*(\w+)/gm
+  )) {
     if (!names.includes(name)) continue;
-    for (let c = parseInt(from, 16); c <= parseInt(to ?? from, 16); c++) all.add(c);
+    for (let c = parseInt(from, 16); c <= parseInt(to ?? from, 16); c++)
+      all.add(c);
   }
   const sorted = [...all].sort((a, b) => a - b);
   return sorted.flatMap((c, i) => [
@@ -30,7 +35,8 @@ function list(name, items) {
   const rows = [];
   for (const item of items.map((c) => `0x${c.toString(16)}`)) {
     const row = rows.at(-1);
-    if (row && row.length + item.length + 2 <= 120) rows[rows.length - 1] = `${row} ${item},`;
+    if (row && row.length + item.length + 2 <= 120)
+      rows[rows.length - 1] = `${row} ${item},`;
     else rows.push(`    ${item},`);
   }
   return `priv const ${name}: [u32; ${items.length}] = [\n${rows.join('\n')}\n]`;

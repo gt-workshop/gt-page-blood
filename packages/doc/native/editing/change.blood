@@ -1,0 +1,209 @@
+/// A change of some text, made as ProseMirror makes it. A browser changes its page first, and ProseMirror reads the text
+/// around the change from it again. Every end of a line in that text has become a space then, except in code.
+namespace doc.native
+
+/// Puts a text in the place of what is between two positions of a textblock, with the cursor behind it. With no text, it
+/// deletes that. Says whether nothing else has changed.
+priv fn change(mut tr: doc.Transaction, mut p: doc.Pool, from: u64, to: u64, text: str) -> bool fails { doc.ReplaceError } {
+    let r = reread(p, tr.doc, from, to, !text.is_empty())
+    if !has_line_end(p, tr.doc, r, from, to) {
+        if text.is_empty() { tr.delete(mut p, from, to)? } else { tr.insert_text_at(mut p, text, from, to)? }
+        return true
+    }
+    let at = p.resolve(tr.doc, from)
+    let start = at.start(at.depth)
+    let old = p.cut(p.content(at.parent()), r.from - start, r.to - start)
+    let read = Read { from: r.from, text: text.clone(), gone: from, back: to, cursor: from }
+    read.add_all(mut p, at, r)
+    let cursor = read.cursor
+    let now = p.fragment(move read.nodes)
+    let selected = tr.selection(p)
+    let c = find_change(p, old, now, r.from, selected.from()) ?? return true
+    c.cover(selected)
+    put(mut tr, mut p, c, old, now, r.from)?
+    tr.set_selection(doc.Selection.cursor_at(cursor))
+    false
+}
+/// Whether a change of a text changes more than that, which is when a line ends near it.
+priv fn changes_more(p: doc.Pool, d: doc.Node, from: u64, to: u64) -> bool {
+    has_line_end(p, d, reread(p, d, from, to, false), from, to)
+}
+
+/// What ProseMirror reads again for a change: the parts of the text that it touches, with everything that has the same
+/// first mark.
+@derive(Copy)
+priv struct Reread { from: u64 = 0, to: u64 = 0 }
+priv fn reread(p: doc.Pool, d: doc.Node, from: u64, to: u64, is_typed: bool) -> Reread {
+    let (start, end) = (p.resolve(d, from), p.resolve(d, to))
+    let around = start.parent()
+    if !start.same_parent(end) || !p.type_of(around).has_inline_content() { return Reread {} }
+    // In code, lines stay lines.
+    for up in 0..start.depth { if p.type_of(start.node(start.depth - up)) is .CodeBlock | .MdxBlock { return Reread {} } }
+    let count = p.count(around)
+    let first = start.index(start.depth)
+    let last = end.index_after(end.depth)
+    // Text goes to the end of what comes before the cursor.
+    if is_typed && start.text_offset() == 0 && first > 0 && p.type_of(p.child(around, first - 1)).is_text() { first -= 1 }
+    if last <= first {
+        // Where there is no text, it is something new between the others.
+        let is_in_next = first < count && p.type_of(p.child(around, first)).is_text()
+        last = if is_in_next { first + 1 } else { first }
+    }
+    // All of what has changed is read again, and what touches it on both sides.
+    for i in 0..2 {
+        while first > 0 && last > first && share_first_mark(p, around, first - 1) { first -= 1 }
+        while last > first && last < count && share_first_mark(p, around, last - 1) { last += 1 }
+        if i == 0 && first > 0 { first -= 1 }
+        if i == 0 && last < count { last += 1 }
+    }
+    let pos = start.start(start.depth)
+    for i in 0..first { pos += p.size(p.child(around, i)) }
+    let r = Reread { from: pos, to: pos }
+    for i in first..last { r.to += p.size(p.child(around, i)) }
+    r
+}
+/// Whether a child and the next one are in the same element for a mark.
+priv fn share_first_mark(p: doc.Pool, around: doc.Node, i: u64) -> bool {
+    let (a, b) = (p.marks(p.child(around, i)), p.marks(p.child(around, i + 1)))
+    a.count() > 0 && b.count() > 0 && p.mark_at(a, 0) == p.mark_at(b, 0)
+}
+/// Whether a line ends in a range, outside of what the change takes out.
+priv fn has_line_end(p: doc.Pool, d: doc.Node, r: Reread, from: u64, to: u64) -> bool {
+    let found = false
+    if r.to <= r.from { return false }
+    p.nodes_between(d, r.from, r.to) { n, pos, _, _ =>
+        if p.type_of(n).is_text() && !found {
+            let text = p.text(n)
+            let end = text.len()
+            let i = chars.skip(text, 0, isnt_line_end)
+            while i < end && !found {
+                if pos + i < from || pos + i >= to { found = true }
+                i = chars.skip(text, i + 1, isnt_line_end)
+            }
+        }
+        !found
+    }
+    found
+}
+priv fn isnt_line_end(c: u32) -> bool { c != 10 && c != 13 && c != chars.END }
+
+/// What a page has after a change, as far as it is read again.
+priv struct Read {
+    nodes: Vec<doc.Node> = []
+    /// Where it starts.
+    from: u64
+    text: str
+    /// What the text takes the place of.
+    gone: u64
+    back: u64
+    /// Where the cursor is after the text.
+    cursor: u64
+}
+/// Reads everything in a range of the textblock around a place.
+priv fn Read.add_all(mut r: Read, mut p: doc.Pool, at: doc.ResolvedPos, range: Reread) {
+    let around = at.parent()
+    let target = target_of(p, at, r.gone < r.back)
+    let pos = at.start(at.depth)
+    for i in 0..p.count(around) {
+        let n = p.child(around, i)
+        let end = pos + p.size(n)
+        if pos == r.gone && target is .None && !r.text.is_empty() && end > range.from {
+            r.nodes.push(p.words(r.text))
+            r.cursor = r.gone + r.text.len()
+        }
+        if pos >= range.from && end <= range.to { r.add(mut p, n, pos, target == .Some(i)) }
+        pos = end
+    }
+    if pos == r.gone && target is .None && !r.text.is_empty() {
+        r.nodes.push(p.words(r.text))
+        r.cursor = r.gone + r.text.len()
+    }
+}
+/// The child that takes up a text at a place: the first one of those that it replaces, or else the one before the cursor.
+priv fn target_of(p: doc.Pool, at: doc.ResolvedPos, replaces: bool) -> Option<u64> {
+    let index = at.index(at.depth)
+    let next = p.maybe_child(at.parent(), index) is .Some(n) && p.type_of(n).is_text()
+    if at.text_offset() > 0 || replaces && next { return .Some(index) }
+    if index > 0 && p.type_of(p.child(at.parent(), index - 1)).is_text() { return .Some(index - 1) }
+    if next { .Some(index) } else { .None }
+}
+priv fn Read.add(mut r: Read, mut p: doc.Pool, n: doc.Node, pos: u64, is_target: bool) {
+    let end = pos + p.size(n)
+    if !p.type_of(n).is_text() {
+        if pos < r.gone || end > r.back || r.gone == r.back { r.nodes.push(in_one_line(mut p, n)) }
+        return
+    }
+    let before = p.text(n)[..less(std.num.min(r.gone, end), pos)].clone()
+    let after = p.text(n)[less(std.num.min(r.back, end), pos)..].clone()
+    let now = without_line_ends(before)
+    if pos < r.gone { r.cursor -= before.len() - now.len() }
+    if is_target {
+        now.push(r.text)
+        r.cursor += r.text.len()
+    }
+    now.push(without_line_ends(after))
+    if !now.is_empty() { r.nodes.push(p.with_text(n, now)) }
+}
+priv fn less(a: u64, b: u64) -> u64 { if a > b { a - b } else { 0 } }
+/// A text with a space for every end of a line.
+priv fn without_line_ends(text: str) -> str { text.replace("\r\n", " ").replace("\n", " ").replace("\r", " ") }
+priv fn in_one_line(mut p: doc.Pool, n: doc.Node) -> doc.Node {
+    if p.type_of(n).is_text() {
+        let now = without_line_ends(p.text(n).to_owned())
+        return p.with_text(n, now)
+    }
+    if p.count(n) == 0 { return n }
+    let inside: Vec<doc.Node> = []
+    for i in 0..p.count(n) { inside.push(in_one_line(mut p, p.child(n, i))) }
+    let content = p.fragment(move inside)
+    p.with_content(n, content)
+}
+
+/// What is between the start and `old_end` in the document is between the start and `new_end` in the page.
+@derive(Copy)
+priv struct Change { start: u64, old_end: u64, new_end: u64 }
+
+/// The one difference between what was there and what is there now, which both start at a position. When it can be in
+/// several places, as one more `a` beside another, it is as close as possible to the cursor.
+priv fn find_change(p: doc.Pool, old: doc.Fragment, now: doc.Fragment, from: u64, cursor: u64) -> Option<Change> {
+    let start = from + p.find_diff_start(old, now)?
+    let end = p.find_diff_end(old, now)?
+    let (old_end, new_end) = (from + end.a, from + end.b)
+    // What was found from the start and what was found from the end overlap.
+    if old_end < start && old.size() < now.size() {
+        let size = new_end - old_end
+        if cursor <= start && cursor >= old_end { start = cursor }
+        return .Some(Change { start, old_end: start, new_end: start + size })
+    }
+    if new_end < start {
+        let size = old_end - new_end
+        if cursor <= start && cursor >= new_end { start = cursor }
+        return .Some(Change { start, old_end: start + size, new_end: start })
+    }
+    .Some(Change { start, old_end, new_end })
+}
+/// When a text has what it replaces at its start or its end, the change looks smaller than it is.
+priv fn Change.cover(mut c: Change, s: doc.Selection) {
+    let (from, to) = (s.from(), s.to())
+    if from == to || c.start != c.new_end { return }
+    if c.start > from && c.start <= from + 2 { c.start = from } else if c.old_end < to && c.old_end + 2 >= to {
+        c.new_end += to - c.old_end
+        c.old_end = to
+    }
+}
+/// Makes a change. Text gets the marks of the text around it, unless there is more than one.
+priv fn put(
+    mut tr: doc.Transaction, mut p: doc.Pool, c: Change, old: doc.Fragment, now: doc.Fragment, from: u64
+) -> () fails { doc.ReplaceError } {
+    if c.start >= c.new_end { return tr.delete(mut p, c.start, c.old_end)? }
+    let line = p.node_with(.Paragraph, now)
+    let (start, end) = (c.start - from, c.new_end - from)
+    let (a, b) = (p.resolve(line, start), p.resolve(line, end))
+    let last = b.index(b.depth) - if b.text_offset() > 0 { 0 } else { 1 }
+    if a.same_parent(b) && p.type_of(p.child(a.parent(), a.index(a.depth))).is_text() && a.index(a.depth) == last {
+        let text = p.text_between(line, start, end, doc.Gaps {})
+        return tr.insert_text_at(mut p, text, c.start, c.old_end)?
+    }
+    let slice = p.slice(line, start, end, false)
+    tr.replace(mut p, c.start, c.old_end, slice)?
+}

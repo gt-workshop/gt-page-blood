@@ -3,8 +3,9 @@
 // A scene says `chatgpt: { fixes: { really: '' } }`. Its `play` gets the same OpenAI as `chatgpt`, and does there what
 // the person does in the browser. Errors that have nothing to do with the account, such as a limit of requests, come
 // from a scene's `answer`.
-import { createHash, generateKeyPairSync, sign } from 'node:crypto';
+import { generateKeyPairSync, sign } from 'node:crypto';
 import { START } from '../time.mjs';
+import { SignIn } from './sign-in.mjs';
 
 const TOKEN = 'test-chatgpt-token';
 const REFRESH = 'test-chatgpt-refresh-token';
@@ -68,9 +69,8 @@ function identity(claims) {
   return `${text}.${signature.toString('base64url')}`;
 }
 
-export class OpenAI {
-  /** The app around the page, whose browser the person uses. */
-  host;
+export class OpenAI extends SignIn {
+  granted = { code: 'test-code', client_id: CLIENT };
   /** What the person lets GT Page do. */
   scope = SCOPES;
   #isOver = false;
@@ -94,6 +94,7 @@ export class OpenAI {
     fixes = {},
     kept,
   } = {}) {
+    super();
     Object.assign(this, { email, subject, models, main, fixes });
     this.files = kept ? this.#keep(kept) : {};
     this.sites = {
@@ -142,15 +143,6 @@ export class OpenAI {
     };
   }
 
-  /** The address to which the browser comes back. `result` is what OpenAI adds to it. */
-  back(result = { code: 'test-code', client_id: CLIENT }) {
-    const asked = new URL(this.host.opened.at(-1)).searchParams;
-    this.asked = asked;
-    const back = new URL(asked.get('redirect_uri'));
-    back.search = new URLSearchParams({ state: asked.get('state'), ...result });
-    return back.href;
-  }
-
   /**
    * The person signs in with the browser. `as` is somebody else, with `{ email, subject }`. Without `hasPlan` they
    * don't let GT Page use their plan, and `result` changes what the browser brings back.
@@ -158,13 +150,7 @@ export class OpenAI {
   allow({ as, hasPlan = true, result } = {}) {
     Object.assign(this, as);
     this.scope = hasPlan ? SCOPES : 'openid profile email offline_access';
-    const back = { code: 'test-code', client_id: CLIENT, ...result };
-    return this.host.browse(this.back(back));
-  }
-
-  /** The person cancels in the browser. */
-  deny() {
-    return this.host.browse(this.back({ error: 'access_denied' }));
+    return super.allow(result);
   }
 
   /** OpenAI doesn't accept the app's token any longer. */
@@ -182,11 +168,7 @@ export class OpenAI {
     const form = new URLSearchParams(body);
     const isNew = form.get('grant_type') === 'authorization_code';
     if (isNew) {
-      const challenge = createHash('sha256')
-        .update(form.get('code_verifier'))
-        .digest('base64url');
-      if (challenge !== this.asked.get('code_challenge'))
-        return refusal(400, 'invalid_grant');
+      if (!this.isSame(form)) return refusal(400, 'invalid_grant');
     } else if (this.#isOver || form.get('refresh_token') !== REFRESH)
       return refusal(400, 'invalid_grant');
     else this.#renewals++;
