@@ -1,0 +1,119 @@
+/// The list of the newest version: a YAML file beside the installers, as `electron-updater` reads it too.
+namespace updates
+
+/// A version, and the file that brings it to this computer.
+@derive(Eq, Show)
+pub struct Release { pub version: str, pub file: File }
+
+/// Only exactly this file counts, whoever sends it.
+@derive(Eq, Show)
+pub struct File {
+    pub name: str
+    pub size: u64
+    /// Its SHA-512 in Base64.
+    pub sha512: str
+}
+
+/// The app that wants to know, and where it runs.
+pub struct Here {
+    pub version: str
+    pub installer: site.Installer
+    /// The version of the system's kernel, such as `25.6.0` for macOS 26.
+    pub kernel: str = ""
+}
+
+/// The most bytes that an app can have. Nobody has to keep more than that.
+priv const LARGEST: f64 = 1073741824.0
+
+/// What the list of the newest version has for this app.
+pub fn read_list(text: str, here: Here) -> Found {
+    let .Ok(list) = (try fields_of_list(text)) else { return .Trouble }
+    let .Ok(release) = (try read_release(list, here.installer)) else { return .Trouble }
+    let needed = text_in(list, "minimumSystemVersion") ?? ""
+    if is_below(here.version, release.version) && !is_below(here.kernel, needed) { .Newer(release) } else { .Nothing }
+}
+
+/// This isn't a list of ours, so nothing in it counts.
+@derive(Copy)
+priv struct NotOurs { }
+
+/// Takes only the names and digests that our own packager writes. So a list can never send the app to another address, or
+/// give it another file.
+priv fn read_release(list: std.Map<str, yaml.Node>, installer: site.Installer) -> Release fails { NotOurs } {
+    let version = text_in(list, "version") ?? fail NotOurs {}
+    if numbers_of(version).len() != 3 || list.contains_str("packages") { fail NotOurs {} }
+    let .Some(files) = list.get_view_str("files") else { fail NotOurs {} }
+    let .List { items } = files.content else { fail NotOurs {} }
+    let found: Option<File> = .None
+    for item in items {
+        let file = read_file(fields(item)?)?
+        if !is_listed(file.name, installer) { fail NotOurs {} }
+        if file.name == installer.update() && found is .None { found = .Some(file) }
+    }
+    Release { version, file: found ?? fail NotOurs {} }
+}
+/// Whether a file belongs into the same list as the one for this installer.
+priv fn is_listed(name: str, installer: site.Installer) -> bool {
+    for other in site.INSTALLERS { if other.index() == installer.index() && other.update() == name { return true } }
+    false
+}
+priv fn read_file(item: std.Map<str, yaml.Node>) -> File fails { NotOurs } {
+    let (name, sha512) = (text_in(item, "url") ?? "", text_in(item, "sha512") ?? "")
+    let .Some(size) = item.get_view_str("size") else { fail NotOurs {} }
+    let .Scalar { value: .Number(bytes), .. } = size.content else { fail NotOurs {} }
+    if !is_sha512(sha512) || bytes.floor() != bytes || bytes < 1.0 || bytes > LARGEST { fail NotOurs {} }
+    File { name, size: bytes.to_u64(), sha512 }
+}
+/// Whether a text is 64 bytes in Base64.
+priv fn is_sha512(text: str) -> bool {
+    if text.len() != 88 || !text.ends_with("==") { return false }
+    for i in 0..86 { if !is_base64(text.byte(i)) { return false } }
+    true
+}
+priv fn is_base64(c: u8) -> bool { is_digit(c) || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '+' || c == '/' }
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+priv fn fields_of_list(text: str) -> std.Map<str, yaml.Node> fails { NotOurs } {
+    let documents = yaml.read(text)
+    if documents.len() != 1 || !documents[0].errors.is_empty() { fail NotOurs {} }
+    fields(documents[0].root)?
+}
+/// What a map has under each name. None may be there twice.
+priv fn fields(map: yaml.Node) -> std.Map<str, yaml.Node> fails { NotOurs } {
+    let .Map { pairs } = map.content else { fail NotOurs {} }
+    let out: std.Map<str, yaml.Node> = .new()
+    for pair in pairs {
+        let .Scalar { value: .Text(name), .. } = pair.key.content else { fail NotOurs {} }
+        let .Some(value) = pair.value else { fail NotOurs {} }
+        if out.contains_str(name) { fail NotOurs {} }
+        out.insert(name.clone(), value.clone())
+    }
+    out
+}
+priv fn text_in(map: std.Map<str, yaml.Node>, name: str) -> Option<str> {
+    let .Some(node) = map.get_view_str(name) else { return .None }
+    if node.content is .Scalar { value: .Text(text), .. } { .Some(text.clone()) } else { .None }
+}
+
+/// Whether the first version is older. One that isn't three plain numbers is neither older nor newer than another.
+priv fn is_below(version: str, other: str) -> bool {
+    let (a, b) = (numbers_of(version), numbers_of(other))
+    if a.len() != 3 || b.len() != 3 { return false }
+    for i in 0..3 { if a[i] != b[i] { return a[i] < b[i] } }
+    false
+}
+/// The numbers of a version such as `1.20.3`, or none at all when it has anything else in it.
+priv fn numbers_of(version: str) -> Vec<u64> {
+    let numbers: Vec<u64> = []
+    for part in version.split(".") {
+        let is_plain = part.len() > 0 && part.len() < 16 && (part.len() == 1 || part.byte(0) != '0')
+        let n: u64 = 0
+        for i in 0..part.len() {
+            if !is_plain || !is_digit(part.byte(i)) { return [] }
+            n = n * 10 + (part.byte(i) - '0').to_u64()
+        }
+        if !is_plain { return [] }
+        numbers.push(n)
+    }
+    numbers
+}

@@ -10,7 +10,10 @@ const source = readFileSync(join(SOURCE, 'editor/Page.tsx'), 'utf8');
 /** What the page's component keeps to itself. */
 function part(pattern) {
   const found = pattern.exec(source);
-  if (!found) throw new Error(`The page of the original has nothing like ${pattern} any more`);
+  if (!found)
+    throw new Error(
+      `The page of the original has nothing like ${pattern} any more`
+    );
   return found[1];
 }
 
@@ -35,7 +38,7 @@ export function pageOf(view, props) {
     window: () => ${part(/\n {8}\{(link && view [^}]*?<LinkPopover[\s\S]*?\n {8}\))\}/)},
   };
 }`,
-  { folder: 'editor', define: { navigator: 'globalThis.computer' } },
+  { folder: 'editor', define: { navigator: 'globalThis.computer' } }
 );
 export const { redo, undo } = theirs;
 
@@ -50,28 +53,48 @@ export class Page {
   constructor(doc, selection, { canEdit, canCopy, hasFiles, isFramed }) {
     const ask = (what) => void this.asks.push(what);
     const view = {
-      state: EditorState.create({ doc, selection: Selection.fromJSON(doc, selection), plugins: theirs.plugins }),
+      state: EditorState.create({
+        doc,
+        selection: Selection.fromJSON(doc, selection),
+        plugins: theirs.plugins,
+      }),
       editable: canEdit,
       dom: { querySelectorAll: () => this.headings() },
       updateState: (next) => void (view.state = next),
       dispatch: (tr) => this.rules.dispatch.call(view, tr.setTime(this.now)),
       hasFocus: () => this.hasFocus,
       focus: () => ask('focus document'),
-      domAtPos: () => ({ node: Object.assign(new Element(), { closest: () => null }) }),
+      domAtPos: () => ({
+        node: Object.assign(new Element(), { closest: () => null }),
+      }),
       posAtDOM: (link) => link.at,
     };
-    const linked = canEdit && canCopy ? undefined : { readOnly: !canEdit, canCopy };
-    const onOpenLink = hasFiles ? (href) => ask(`open file ${href}`) : undefined;
+    const linked =
+      canEdit && canCopy ? undefined : { readOnly: !canEdit, canCopy };
+    const onOpenLink = hasFiles
+      ? (href) => ask(`open file ${href}`)
+      : undefined;
     this.view = view;
-    this.rules = theirs.pageOf(view, { linked, onOpenLink, onChange() {}, panel: true });
-    const field = { focus: () => ask('focus field'), select: () => ask('select field') };
+    this.rules = theirs.pageOf(view, {
+      linked,
+      onOpenLink,
+      onChange() {},
+      panel: true,
+    });
+    const field = {
+      focus: () => ask('focus field'),
+      select: () => ask('select field'),
+    };
     // The effect that gives the field the focus looks at `editing` and `manualCopy`. The other one needs a real page.
-    const ways = { elementFor: () => field, measures: (needs) => needs.length === 2 };
+    const ways = {
+      elementFor: () => field,
+      measures: (needs) => needs.length === 2,
+    };
     this.screen = new Screen(() => this.rules.window() || null, ways);
     // What the browser does for the page, until another one is made.
     globalThis.window = { open: (href) => ask(`open ${href}`) };
     window.top = isFramed ? {} : window;
-    computer.clipboard.writeText = (text) => {
+    globalThis.computer.clipboard.writeText = (text) => {
       ask(`copy ${text}`);
       return new Promise((done, fail) => this.copies.push({ done, fail }));
     };
@@ -85,13 +108,16 @@ export class Page {
   headings() {
     const found = [];
     this.view.state.doc.descendants((node, pos) => {
-      if (node.type === schema.nodes.title || node.type === schema.nodes.heading)
+      if (
+        node.type === schema.nodes.title ||
+        node.type === schema.nodes.heading
+      )
         found.push(
           Object.assign(new Element(), {
             textContent: node.textContent,
             closest: () => null,
             scrollIntoView: () => this.asks.push(`go to ${pos}`),
-          }),
+          })
         );
       return !node.isTextblock;
     });

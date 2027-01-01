@@ -1,15 +1,42 @@
 # Working in the gt.page workspace
 
-Use the Node.js and pnpm versions pinned in the root and run `pnpm install --frozen-lockfile` there. Keep a single lockfile. Run `pnpm check` and `pnpm check:package` from the root before handing off workspace changes.
+Use the Node.js and pnpm versions pinned in the root and run `pnpm install --frozen-lockfile` there. Keep a single lockfile. Run [`pnpm check`](#checks) from the root before handing off workspace changes.
 
-- For the editor, read [the app instructions](apps/page/AGENTS.md). App-relative paths start at `apps/page`.
-- For the grader, core engine or English packages, read [the grading instructions](npm/grader/AGENTS.md). Grader-relative paths start at `npm/grader`.
-- Keep the editor on the grader's public exports. All four library packages must run without the editor, workspace links or external runtime dependencies.
-- Keep credentials, blind corpora, generated files and reports out of Git.
+## The product and the original
+
+- **The product** is what people get: [the websites](apps/web/README.md) in `apps/web`, [gt-grader](npm/grader/README.md) and its packages in `npm`, and the native app. Its code is in `packages`, in Blood.
+- **The original** in TypeScript is in `apps/page`, `apps/docs` and `apps/desktop`. Our tests and [tools/compare](tools/compare/README.md) read it to find out what is right, so don't change, move or delete anything there. A feature or a fix belongs in the product. The commands of the original start with `original:`, such as `pnpm original:preview`.
+- `apps/web` still takes the guides, stylesheets, fonts and pictures from the original.
+
+For the grader, core engine or English packages, read [the grading instructions](npm/grader/AGENTS.md). Grader-relative paths start at `npm/grader`. All four npm packages must run without the editor, workspace links or external runtime dependencies.
+
+Keep credentials, blind corpora, generated files and reports out of Git.
+
+## Checks
+
+`pnpm check` runs all that has to be right before a merge and stops at the first mistake. `pnpm check types unit` runs only these parts, and `pnpm check:changed` only what your changes since `origin/main` can break. Add `--list` to see what that is.
+
+| Part    | What it checks                                                                                                                          | Time   |
+| ------- | --------------------------------------------------------------------------------------------------------------------------------------- | ------ |
+| `types` | Types and ownership of all Blood code                                                                                                   | 30 s   |
+| `lint`  | Blood's advice, oxlint, the format of all files, and what messages say                                                                  | 20 s   |
+| `tools` | Tests of `scripts` and `tools`                                                                                                          | 5 s    |
+| `unit`  | Tests in Blood, which run natively                                                                                                      | 12 min |
+| `npm`   | `gt-grader`: types, tests, size, the quality of its findings, its packages, and its answers beside those of its last TypeScript version | 4 min  |
+| `web`   | The websites: lint, types, production builds and tests                                                                                  | 1 min  |
+| `js`    | Tests of the packages in JavaScript, many of them beside the original                                                                   | 11 min |
+
+These are times of an M3 Max that was busy with other work at a load of 100 to 200. Most of `unit` and `js` is computing, 5 and 13 minutes of it in all, so a free machine needs a fraction. The first run also builds our compiler and all test programs.
+
+Many tests in JavaScript try new random input each time. One that fails names its seed, and `SEED=123 pnpm alone google js` tries it again. If it fails on `main` too, it's a find rather than your mistake: say so and carry on.
+
+While you work on one package, `pnpm alone json` does all of that for this package by itself. `pnpm lint:fix packages/json` puts right what the linter and the formatter can.
+
+The same parts run [in GitHub's workflows](.github/workflows/check.yml). `pnpm compare:app` and `pnpm bench:app` are separate, because they need a built original.
 
 ## Blood
 
-The packages are being rewritten in [Blood](https://blood-lang.org), pinned in `workspace.blood`. Install it with `curl -fsSL https://blood-lang.org/install.sh | sh`. `pnpm check:blood` checks, lints and tests every Blood package, natively and as JavaScript, and `pnpm alone json` does it for one package by itself. Before you write Blood, read [the guide to our packages](packages/AGENTS.md), which says what each one holds, how the app fits together and how to work on it, and [Blood in short](packages/BLOOD.md).
+[Blood](https://blood-lang.org) is pinned in `workspace.blood`. Install it with `curl -fsSL https://blood-lang.org/install.sh | sh`. Before you write Blood, read [the guide to our packages](packages/AGENTS.md), which says what each one holds, how the app fits together and how to work on it, and [Blood in short](packages/BLOOD.md).
 
 - **One source of truth.** Logic is written once in Blood. Native apps link it, and [our compiler](tools/bloodjs/README.md) turns the same code into JavaScript for npm and the web.
 - **Layout.** `packages/` holds all Blood code, with what only JavaScript needs in `packages/js` and `packages/npm`. `npm/` holds what we publish to npm: the package files, tests, and a thin `src/` for the few types Blood can't express. `tools/` holds our own tools.
@@ -18,5 +45,5 @@ The packages are being rewritten in [Blood](https://blood-lang.org), pinned in `
 - **Visibility.** Mark what other packages use `pub` and the rest `priv`. A `priv` function or struct can be used from every file of its package. A `priv` method can't, so leave the mark off a method, or a struct with methods, that other files of the package call.
 - **Lint.** Lint advice fails the check. Fix it rather than excusing it.
 - **Text.** Step through text with `chars.at`, `chars.before` and `chars.width`. An offset counts UTF-8 bytes in native code and UTF-16 units in JavaScript, so never assume how wide a character is.
-- **Speed.** Measure with the original's benchmarks before and after a change to code that runs on every keystroke. Read what the compiler printed when JavaScript is slower than expected.
+- **Speed.** Measure with `pnpm bench:app`, `bench:sessions` or `bench:grader` before and after a change to code that runs on every keystroke. Read what the compiler printed when JavaScript is slower than expected.
 - **Tests.** Unit tests sit beside the code in `*_tests.blood`. Tests that compare a build with JavaScript or run it in a browser are `test/*.test.mjs`.

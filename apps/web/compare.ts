@@ -8,9 +8,10 @@
  *   node compare.ts page /legal          only addresses that start so
  *   node compare.ts docs --widths 1280   only this width
  *
- * The original has to run already: `pnpm build:web && pnpm preview` serves
- * gt.page, `pnpm build:docs && pnpm preview:docs` the docs. What differs ends
- * up in `dist/compare`.
+ * The original has to run already. In the root of the repository,
+ * `pnpm original:build:web && pnpm original:preview` serves its gt.page, and
+ * `pnpm original:build:docs && pnpm original:preview:docs` its docs. What
+ * differs ends up in `dist/compare`.
  */
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';

@@ -56,40 +56,48 @@ pub enum MenuStep {
     /// Opens a page in the browser.
     Visit(str)
 }
-/// What the menu of the open document has for GitHub, from the top. A website has no account, so that it can only show the
-/// file there.
-pub fn State.menu(s: State, d: library.Document, is_app: bool) -> Vec<MenuItem> {
+/// What the menu of the open document has for GitHub, from the top.
+pub fn State.menu(s: State, d: library.Document) -> Vec<MenuItem> {
     let out: Vec<MenuItem> = []
     let is_covered = s.workspace is .Some(w) && w.covers(d)
-    let page = source_of(d)
     let is_disabled = s.is_pushing()
-    if is_app {
-        if d.github_target is .Some(t) {
-            let label = if is_covered { REVIEW } else if s.login is .Some { OTHER_TARGET } else { CONNECT_GITHUB }
-            out.push(MenuItem { label, title: if is_covered { t.branch.clone() } else { INACTIVE }, is_disabled, does: .Go(if is_covered { .Review } else { .Resume }) })
-            if is_covered { out.push(MenuItem { label: REFRESH, is_disabled, does: .Go(.Refresh) }) }
-        } else {
-            if s.workspace is .Some { out.push(MenuItem { label: COPY_TO_GITHUB, is_disabled, does: .Go(.Copy) }) }
-            if page is .Some { out.push(MenuItem { label: if s.login is .Some { REVIEW_AND_COMMIT } else { CONNECT_GITHUB }, does: .Go(.Commit) }) }
-        }
+    let .Some(t) = d.github_target else {
+        if s.workspace is .Some { out.push(MenuItem { label: COPY_TO_GITHUB, is_disabled, does: .Go(.Copy) }) }
+        if source_of(d) is .Some { out.push(MenuItem { label: if s.login is .Some { REVIEW_AND_COMMIT } else { CONNECT_GITHUB }, does: .Go(.Commit) }) }
+        out.append_move(public_menu(d))
+        return out
     }
-    // A new branch has no page before the first push, and neither has a new file.
-    let is_there = d.github_source is .Some && !(is_covered && s.workspace is .Some(w) && w.base is .Some)
-    if page is .Some(own) && (d.github_target is .None || is_there) { out.push(MenuItem { label: VIEW_ON_GITHUB, does: .Visit(own.url) }) }
+    let label = if is_covered { REVIEW } else if s.login is .Some { OTHER_TARGET } else { CONNECT_GITHUB }
+    out.push(MenuItem { label, title: if is_covered { t.branch.clone() } else { INACTIVE }, is_disabled, does: .Go(if is_covered { .Review } else { .Resume }) })
+    if is_covered { out.push(MenuItem { label: REFRESH, is_disabled, does: .Go(.Refresh) }) }
+    // A new branch has no page before the first push.
+    if !(is_covered && s.workspace is .Some(w) && w.base is .Some) { out.append_move(public_menu(d)) }
     out
 }
+/// The same without an account, as on a website: the page of the file, if the document came from one. A new file has none
+/// before the first push.
+pub fn public_menu(d: library.Document) -> Vec<MenuItem> {
+    let is_there = d.github_target is .None || d.github_source is .Some
+    if is_there && source_of(d) is .Some(own) { [MenuItem { label: VIEW_ON_GITHUB, does: .Visit(own.url) }] } else { [] }
+}
 
-/// What opens when a link leads to a file that only an account may see, and the name of the button for that.
-pub fn State.account_step(s: State) -> (str, Action) { if s.login is .Some { (OPEN_FROM_GITHUB, .Open) } else { (CONNECT_GITHUB, .Link) } }
+/// The name of the button for [[Action.Link]], where a link leads to a file that only an account may see.
+pub fn State.link_help(s: State) -> str { if s.login is .Some { OPEN_FROM_GITHUB } else { CONNECT_GITHUB } }
 
-/// The way along a link in a document, or nothing when that isn't from GitHub.
-pub fn State.trail(s: State, d: library.Document, href: str, docs: [library.Entry]) -> Option<Trail> {
-    let trail = Trail.of(d, href, docs, s.login is .Some)?
-    if d.github_target is .Some(t) && s.workspace is .Some(w) && w.is_project && w.is_target(t) {
-        let files: Option<Vec<str>> = if s.files.listed is .Some(count) { .Some(s.files.paths.files[..count].to_vec()) } else { .None }
-        trail.project = .Some(Imported { workspace: w.clone(), path: t.path.clone(), files, drafts: w.drafts(docs) })
+/// The route of a link while `d` is open, or nothing when it isn't one to GitHub.
+pub fn State.route(s: State, l: library.Link, d: library.Document, docs: [library.Entry]) -> Option<Route> {
+    let route = Route.of(l, d, docs, s.login is .Some)?
+    match move route {
+        .Along(trail) => .Some(.Along(Trail { project: s.project_of(d, docs), ..trail }))
+        other => .Some(other)
     }
-    .Some(trail)
+}
+/// What is known about the repository that is open as a whole, if `d` is one of its files.
+priv fn State.project_of(s: State, d: library.Document, docs: [library.Entry]) -> Option<Imported> {
+    let (.Some(t), .Some(w)) = (d.github_target.clone(), s.workspace.clone()) else { return .None }
+    if !w.is_project || !w.is_target(t) { return .None }
+    let files: Option<Vec<str>> = if s.files.listed is .Some(count) { .Some(s.files.paths.files[..count].to_vec()) } else { .None }
+    .Some(Imported { path: t.path, files, drafts: w.drafts(docs), workspace: w })
 }
 
 pub const PUSH_STATUS: str = "GitHub push status"

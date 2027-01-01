@@ -6,7 +6,16 @@ import { nodesIn, randomElement, written } from './tree.mjs';
 
 const parser = DOMParser.fromSchema(schema);
 const jsx = { name: 'Note', open: '<Note>', close: '</Note>' };
-const ATTRIBUTES = { mdx_component: jsx, mdx_span: jsx, heading: { level: 2 }, image: { src: 'x' }, link: { href: '/a' }, font_size: { pt: 9 }, google_comment: { id: 'k' }, google_insert: { id: 'i' } };
+const ATTRIBUTES = {
+  mdx_component: jsx,
+  mdx_span: jsx,
+  heading: { level: 2 },
+  image: { src: 'x' },
+  link: { href: '/a' },
+  font_size: { pt: 9 },
+  google_comment: { id: 'k' },
+  google_insert: { id: 'i' },
+};
 
 /** A node of any type with what has to be in it, and sometimes more. */
 function randomNode(c, types) {
@@ -16,19 +25,34 @@ function randomNode(c, types) {
   const last = node.contentMatchAt(node.childCount);
   const more = c.some(() => {
     const next = last.edge(c.below(last.edgeCount)).type;
-    return next.isText ? schema.text('more') : next.createAndFill(ATTRIBUTES[next.name]);
+    return next.isText
+      ? schema.text('more')
+      : next.createAndFill(ATTRIBUTES[next.name]);
   });
-  return node.copy(node.content.append(type.create(ATTRIBUTES[type.name], more).content));
+  return node.copy(
+    node.content.append(type.create(ATTRIBUTES[type.name], more).content)
+  );
 }
 const ALL = Object.keys(schema.nodes).filter((name) => name !== 'text');
 const AROUND = ALL.filter((name) => !schema.nodes[name].isLeaf);
 
 /** What an element stands for, for the original and for our code. */
 function randomRule(c, node, nodes) {
-  const inner = nodes.filter((other) => other.nodeType === 1 && node.contains(other));
+  const inner = nodes.filter(
+    (other) => other.nodeType === 1 && node.contains(other)
+  );
   const inside = c.is(0.5) ? node : c.pick(inner);
   const number = nodes.indexOf(inside);
-  const way = c.pick(['ignore', 'skip', 'skipTo', 'close', 'mark', 'node', 'node', 'made']);
+  const way = c.pick([
+    'ignore',
+    'skip',
+    'skipTo',
+    'close',
+    'mark',
+    'node',
+    'node',
+    'made',
+  ]);
   if (way === 'ignore') return [{ ignore: true }, [way]];
   if (way === 'skip') return [{ skip: true }, [way]];
   if (way === 'skipTo') return [{ skip: inside }, [way, number]];
@@ -54,10 +78,16 @@ export function read(c, ask) {
   const root = randomElement(c, findsPlaces && ask.countsBytes);
   const nodes = nodesIn(root);
   const question = { ask: 'read', nodes: written(nodes), html: root.outerHTML };
-  const options = { preserveWhitespace: c.pick([undefined, undefined, false, true, 'full']) };
+  const options = {
+    preserveWhitespace: c.pick([undefined, undefined, false, true, 'full']),
+  };
   question.space = String(options.preserveWhitespace);
-  if (c.is(0.2)) question.from = options.from = c.below(root.childNodes.length + 1);
-  if (c.is(0.2)) question.to = options.to = (options.from ?? 0) + c.below(root.childNodes.length + 2 - (options.from ?? 0));
+  if (c.is(0.2))
+    question.from = options.from = c.below(root.childNodes.length + 1);
+  if (c.is(0.2))
+    question.to = options.to =
+      (options.from ?? 0) +
+      c.below(root.childNodes.length + 2 - (options.from ?? 0));
   question.slice = !findsPlaces && c.is(0.5);
   const rules = new Map();
   question.rules = nodes.map(() => []);
@@ -77,16 +107,31 @@ export function read(c, ask) {
   }
   if (c.is(0.3)) {
     const top = (options.topNode = question.top = randomNode(c, AROUND));
-    if (c.is(0.6)) options.topMatch = top.contentMatchAt((question.topAt = c.below(top.childCount + 1)));
+    if (c.is(0.6))
+      options.topMatch = top.contentMatchAt(
+        (question.topAt = c.below(top.childCount + 1))
+      );
   }
   question.topOpen = options.topOpen = c.is(0.2);
   const places = findsPlaces ? c.some(() => place(c, nodes), 1, 0.7) : [];
   options.findPositions = places.length ? places : undefined;
-  question.find = places.map(({ node, offset }) => [nodes.indexOf(node), offset]);
+  question.find = places.map(({ node, offset }) => [
+    nodes.indexOf(node),
+    offset,
+  ]);
   const node = parser.parse(root, options);
-  equal(ask(question), JSON.stringify([node, places.map((one) => one.pos ?? null)]), question);
+  equal(
+    ask(question),
+    JSON.stringify([node, places.map((one) => one.pos ?? null)]),
+    question
+  );
 }
 function place(c, nodes) {
   const node = c.pick(nodes);
-  return { node, offset: c.below((node.nodeType === 1 ? node.childNodes : node.nodeValue).length + 1) };
+  return {
+    node,
+    offset: c.below(
+      (node.nodeType === 1 ? node.childNodes : node.nodeValue).length + 1
+    ),
+  };
 }

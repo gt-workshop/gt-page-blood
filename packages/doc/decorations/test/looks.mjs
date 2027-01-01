@@ -2,7 +2,8 @@
 import { Decoration } from './original.mjs';
 
 const toDOM = () => undefined;
-const inline = (attributes) => (from, to, spec) => Decoration.inline(from, to, attributes(spec), spec);
+const inline = (attributes) => (from, to, spec) =>
+  Decoration.inline(from, to, attributes(spec), spec);
 
 /** How the app makes the decoration for a look. Its `number` is in the original's `spec`. */
 const MAKE = {
@@ -12,19 +13,27 @@ const MAKE = {
       ...(color && { style: `--mark:${color}` }),
       'data-issue': String(number),
     })),
-  Comment: ({ id }) => inline(() => ({ class: 'google-comment', 'data-comment': id })),
+  Comment: ({ id }) =>
+    inline(() => ({ class: 'google-comment', 'data-comment': id })),
   Incoming: () => inline(() => ({ class: 'google-incoming' })),
-  Token: ({ color }) => inline(() => ({ class: 'code-token', style: `--token:${color}` })),
-  SelectedImage: () => (from, to, spec) => Decoration.node(from, to, { class: 'image-in-selection' }, spec),
+  Token: ({ color }) =>
+    inline(() => ({ class: 'code-token', style: `--token:${color}` })),
+  SelectedImage: () => (from, to, spec) =>
+    Decoration.node(from, to, { class: 'image-in-selection' }, spec),
   Caret: () => (from, _, spec) => Decoration.widget(from, toDOM, spec),
 };
 const nameOf = (look) => look.$ ?? look;
 /** The original's decoration for a look. */
-export const original = (look, from, to, number) => MAKE[nameOf(look)](look)(from, to, { number, look });
+export const original = (look, from, to, number) =>
+  MAKE[nameOf(look)](look)(from, to, { number, look });
 
 const LOOKS = [
   () => ({ $: 'Issue', name: 'english.adverb', color: undefined }),
-  (c) => ({ $: 'Issue', name: 'review.passage', color: c.pick(['#f00', '#00f']) }),
+  (c) => ({
+    $: 'Issue',
+    name: 'review.passage',
+    color: c.pick(['#f00', '#00f']),
+  }),
   (c) => ({ $: 'Comment', id: c.pick(['1', '2']) }),
   () => 'Incoming',
   (c) => ({ $: 'Token', color: c.pick(['#111', '#222']) }),

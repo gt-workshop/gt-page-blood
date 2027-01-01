@@ -10,7 +10,7 @@ Read [the function contract](README.md) and [evaluation protocol](evals/README.m
 
 ## Implementation agents
 
-- Change `src/` and focused implementation tests only. Coordinate ownership of the core engine, English segmenter and writing rules. Preserve the synchronous `Grader` and `grade` exports, result shape, original UTF-16 offsets and the independent package builds.
+- Change the Blood code in `packages/grader` and focused implementation tests only. `packages/npm` gives it the shape of the npm packages, and `src/` adds the few types that Blood can't express. Read [the guide to our packages](../../packages/AGENTS.md) first. Coordinate ownership of the core engine, English segmenter and writing rules. Preserve the synchronous `Grader` and `grade` exports, result shape, original UTF-16 offsets and the independent package builds.
 - Keep the implementation deterministic, offline and dependency-free. No hidden state between calls, network access, model weights, runtime file access, evaluation imports or answers keyed to examples. Use general linguistic rules. Keep the evaluator, public labels and package settings fixed.
 - Run `pnpm eval --compare /path/to/incumbent.json`. Inspect both gains and regressions, including examples outside the target group. Report the revision, corpus hash, per-group results, minified bytes, throughput on the same machine and unresolved limitations.
 
@@ -26,4 +26,4 @@ Review the harness separately. Freeze a disjoint external corpus and its SHA-256
 
 ## Handoff
 
-Run `pnpm lint`, `pnpm typecheck`, `pnpm test`, `pnpm size` and `pnpm eval`. The coordinator checks the diff for role separation, verifies parity between the bundled grader and the core with the same language configuration, and records which candidate was tested. Keep private corpora, credentials, generated bundles, reports and downloaded reference code out of Git.
+Run `pnpm check:changed` from the workspace root. It includes lint, types, the tests in Blood and in JavaScript, size, `pnpm eval` and the packages as npm gets them. The coordinator checks the diff for role separation, verifies parity between the bundled grader and the core with the same language configuration, and records which candidate was tested. Keep private corpora, credentials, generated bundles, reports and downloaded reference code out of Git.
