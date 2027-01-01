@@ -27,6 +27,7 @@ const NOTHING = {
   lint: true,
   types: false,
   tools: false,
+  compiler: false,
   unit: [],
   web: false,
   app: false,
@@ -74,8 +75,11 @@ const CHANGES = {
     js: ['paint.native'],
   },
   'tools/bloodjs/README.md': { tools: true },
+  'tools/bloodjs/js/js_tests.blood': { tools: true, compiler: true },
+  'tools/bloodjs/test/build.mjs': { tools: true, js: true },
   'tools/bloodjs/js/emit.blood': {
     tools: true,
+    compiler: true,
     web: true,
     app: true,
     npm: true,
@@ -84,6 +88,7 @@ const CHANGES = {
   'package.lock': {
     types: true,
     tools: true,
+    compiler: true,
     unit: true,
     web: true,
     app: true,

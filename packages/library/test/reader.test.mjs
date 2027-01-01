@@ -15,7 +15,7 @@ const [ask, askNatively] = await both(
 @derive(json.Json)
 struct Seen { content: json.Value, name: str, format: Option<library.Format>, is_blank: bool, is_dirty: bool }
 
-/// Opens a document, and gives its page these contents one after another. Blocks that stay the same are the same nodes.
+/// Opens a document, and gives its page these contents one after another.
 pub fn answer(q: Vec<str>) -> str {
     let d = library.read_document(json.parse(q[0]) ?? return "1") ?? return "2"
     let contents = json.parse(q[1]) ?? return "3"
@@ -26,11 +26,7 @@ pub fn answer(q: Vec<str>) -> str {
     let out: Vec<Seen> = []
     for content in contents.items() {
         let blocks: Vec<doc.Node> = []
-        for block in (content.get("content") ?? json.null()).items() {
-            let text = block.write()
-            if known.get_cloned(text) is .None { known.insert(text.clone(), p.from_json(block) ?? return "4") }
-            if known.get_cloned(text) is .Some(node) { blocks.push(node) }
-        }
+        for block in content.items_at("content") { blocks.push(node_of(mut p, mut known, block) ?? return "4") }
         let kind = doc.Kind.from_json("doc", content.get("attrs") ?? json.null()) ?? return "5"
         let page = p.node(move kind, move blocks)
         reader.follow(p, page, mut e)
@@ -38,6 +34,20 @@ pub fn answer(q: Vec<str>) -> str {
         out.push(Seen { content: d.content, name: e.name.clone(), format: e.format, is_blank: e.is_blank, is_dirty: d.github_dirty ?? false })
     }
     json.encode(out)
+}
+/// Blocks that stay the same are the same nodes, also those that are inside of others.
+fn node_of(mut p: doc.Pool, mut known: Map<str, doc.Node>, block: json.Value) -> doc.Node fails { doc.Invalid } {
+    let text = block.write()
+    if known.get_cloned(text) is .Some(node) { return node }
+    let made = p.from_json(block)?
+    let t = p.type_of(made)
+    if !t.is_textblock() && !t.is_leaf() {
+        let inside: Vec<doc.Node> = []
+        for child in block.items_at("content") { inside.push(node_of(mut p, mut known, child)?) }
+        made = p.node(p.kind(made).to_owned(), move inside)
+    }
+    known.insert(move text, made)
+    made
 }
 `,
   ['library']

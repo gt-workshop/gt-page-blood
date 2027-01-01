@@ -31,8 +31,10 @@ pub struct Low {
     vars: Vec<Var> = []
     /// Locals that hold a `ref` cell: a `mut` borrow of a value JavaScript copies.
     cells: Set<u32> = Set.new()
-    /// Owned locals and borrows nothing changes, so a read of them can move.
+    /// Owned locals and borrows nothing changes.
     frozen: Vec<bool> = []
+    /// Those of them whose value also stays the same once it has moved on, so a read of a part can happen later.
+    steady: Vec<bool> = []
     /// `mut` parameters: what they point at belongs to the caller.
     lent: Set<u32> = Set.new()
     /// `mut` parameters given a whole new value: moving out of one must leave it usable.
@@ -45,10 +47,8 @@ pub struct Low {
     copies: Vec<u32> = []
     /// A component or a hook, whose callers lend it only what nothing changes.
     component: bool = false
-    /// Locals a hook's result went to, which locals took their value from which, and those
-    /// something changes in place.
+    /// Locals a hook's result went to, and those something changes in place.
     given: Set<u32> = Set.new()
-    taken: Vec<(u32, u32)> = []
     touched: Set<u32> = Set.new()
     /// The locals a value moves out of.
     taken_from: Vec<bool> = []
@@ -63,6 +63,9 @@ pub struct Low {
     through: Pause = .Never
     /// Whether the function being lowered cleans up when it is left at a `yield`.
     leavable: bool = false
+    /// Whether the call being lowered may say by its value that it failed, and the test that tells whether it did.
+    asks: bool = false
+    asked: Option<Js> = .None
     /// What `stop_code` lowered, by the first label of its graph and the copy.
     unwound: Map<(u32, u32), Unwound> = Map.new()
 }
@@ -85,6 +88,8 @@ pub struct Body {
     makers: Vec<Option<blood.cfg.OpId>>
     /// The temps whose value goes on to a place that keeps it.
     taken: Vec<bool>
+    /// Those that stay the same, so a read of a part can happen later.
+    steady: Vec<bool>
     /// `all`, `race` and the like, by the op that stands for each.
     groups: Map<u64, Group>
     arms_stop: bool
@@ -103,18 +108,18 @@ priv fn grouped(c: Low, m: Member, from: blood.cfg.Cfg) -> (Option<blood.cfg.Cfg
 }
 /// What lowering `cfg` needs to know first. `from` is the graph as the checker made it, and `cfg`
 /// the one `grouped` left.
-priv struct Frame { flow: Flow, temps: u32, labels: u32, makers: Vec<Option<blood.cfg.OpId>>, taken: Vec<bool>, arms_stop: bool, ways: Option<Ways> = .None, failure: Option<u32> }
+priv struct Frame { flow: Flow, temps: u32, labels: u32, makers: Vec<Option<blood.cfg.OpId>>, taken: Vec<bool>, steady: Vec<bool>, arms_stop: bool, ways: Option<Ways> = .None, failure: Option<u32> }
 priv fn frame_of(mut c: Low, m: Member, from: blood.cfg.Cfg, cfg: blood.cfg.Cfg, entry: blood.cfg.BlockId) -> Frame {
     let temps = c.vars.len().to_u32()
     for t in cfg.temps.rows { let v = c.fresh("", .Hidden); c.vars[v.to_u64()].scalar = is_scalar(cfg, t) }
     let labels = c.labels
     c.labels += cfg.blocks.rows.len().to_u32()
     let news = false
-    let taken = if c.w.shares.len() > 0 { taken_temps(mut c, m, cfg, mut news) } else { Vec.filled(cfg.temps.rows.len(), false) }
-    Frame { flow: flow_of(cfg, entry), temps, labels, makers: makers_of(cfg), taken, arms_stop: arms_stop(m, from, written_in(c, m)), failure: if (cfg.blocks.rows.any { b => b.term is .Raise { value, .. } && is_unit(cfg, cfg.temp_ty(value)) }) { .Some(c.fresh("failure", .Hidden)) } else { .None } }
+    let taken = if !shares_nothing(c.w.survey) { taken_temps(mut c, m, cfg, mut news) } else { Vec.filled(cfg.temps.rows.len(), false) }
+    Frame { flow: flow_of(cfg, entry), temps, labels, makers: makers_of(cfg), taken, steady: steady_temps(c, m, cfg), arms_stop: arms_stop(m, from, written_in(c, m)), failure: if (cfg.blocks.rows.any { b => b.term is .Raise { value, .. } && is_unit(cfg, cfg.temp_ty(value)) }) { .Some(c.fresh("failure", .Hidden)) } else { .None } }
 }
 priv fn body_of(cfg: blood.cfg.Cfg, move groups: Map<u64, Group>, move f: Frame) -> Body from { cfg } {
-    Body { cfg, flow: f.flow, temps: f.temps, labels: f.labels, makers: f.makers, taken: f.taken, groups, arms_stop: f.arms_stop, ways: f.ways, failure: f.failure }
+    Body { cfg, flow: f.flow, temps: f.temps, labels: f.labels, makers: f.makers, taken: f.taken, steady: f.steady, groups, arms_stop: f.arms_stop, ways: f.ways, failure: f.failure }
 }
 
 priv fn temp_var(g: Body, t: blood.cfg.TempId) -> u32 { g.temps + blood.Ordinal.index(t).to_u32() }
@@ -205,178 +210,8 @@ priv fn int_of(g: blood.cfg.Cfg, t: blood.TyId) -> Option<(bool, u8)> {
 /// The name of the runtime check for an integer type, `u32`.
 priv fn int_name(signed: bool, bits: u8) -> str { "${if signed { "i" } else { "u" }}$bits" }
 
-// What nothing changes.
-
-@derive(Copy)
-priv enum Source { Free, Same(u32), Unknown }
-
-/// Marks the locals nobody writes twice, lends as `mut`, or borrows from something that changes.
-priv fn find_frozen(mut c: Low, m: Member, root: blood.cfg.Cfg, params: u64) {
-    let n = root.locals.rows.len()
-    let writes: Vec<u32> = Vec.filled(n, 0)
-    let sources: Vec<(u32, u32)> = []
-    let ok: Vec<bool> = Vec.filled(n, true)
-    for i in 0..params {
-        writes[i] = 1
-        if root.locals.rows[i].binder is .Mut { ok[i] = false }
-    }
-    scan_locals(mut c, m, root, params, mut writes, mut sources, mut ok)
-    for i in 0..n { if writes[i] > 1 { ok[i] = false } }
-    loop {
-        let changed = false
-        for (local, from) in sources {
-            if ok[local.to_u64()] && !ok[from.to_u64()] {
-                ok[local.to_u64()] = false
-                changed = true
-            }
-        }
-        if !changed { break () }
-        continue
-    }
-    c.frozen = ok
-}
-/// Refuses to change what a hook gave: React hands the same object out again on the next render.
-pub fn check_given(c: Low) fails { Refused } {
-    let given = c.given.clone()
-    for _ in 0..c.taken.len() { for (to, from) in c.taken { if given.contains(from) { let _ = given.insert(to) } } }
-    for l in given.items_view() {
-        if !c.touched.contains(l) { continue }
-        let name = c.vars[l.to_u64()].name.clone()
-        fail Refused { text: "changes ${if name.is_empty() { "the result of a hook" } else { "`$name`, which a hook gave" }}, and React may give the same one again; change a `.clone()` of it" }
-    }
-}
-priv fn scan_locals(mut c: Low, m: Member, g: blood.cfg.Cfg, params: u64, mut writes: Vec<u32>, mut sources: Vec<(u32, u32)>, mut ok: Vec<bool>) {
-    let makers: Vec<Option<u64>> = Vec.filled(g.temps.rows.len(), .None)
-    for i in 0..g.ops.rows.len() {
-        if g.ops.rows[i] is .Read { dst, .. } { makers[blood.Ordinal.index(dst)] = .Some(i) }
-        if g.ops.rows[i] is .Intrinsic { dst, .. } { makers[blood.Ordinal.index(dst)] = .Some(i) }
-        if g.ops.rows[i] is .Call { dst, .. } { makers[blood.Ordinal.index(dst)] = .Some(i) }
-    }
-    for u in g.uses.rows {
-        if u.how is .Mut && g.places.rows[blood.Ordinal.index(u.place)].root is .Local { local } {
-            ok[blood.Ordinal.index(local)] = false
-            let _ = c.touched.insert(blood.Ordinal.index(local).to_u32())
-        }
-    }
-    for op in g.ops.rows {
-        let (place, from) = match op {
-            .Fill { dst, src } => (dst, if takes_whole(g, makers, src) { Source.Free } else { source_of_temp(m, g, makers, src) })
-            .Bind { local, site } => {
-                let k = blood.Ordinal.index(local)
-                writes[k] += 1
-                match source_of_place(m, g, makers, g.uses.rows[blood.Ordinal.index(site)].place) {
-                    .Free => ()
-                    .Same(l) => sources.push((k.to_u32(), l))
-                    .Unknown => ok[k] = false
-                }
-                continue
-            }
-            _ => continue
-        }
-        let row = g.places.rows[blood.Ordinal.index(place)]
-        let blood.cfg.Root.Local { local } = row.root else { continue }
-        let k = blood.Ordinal.index(local)
-        writes[k] += 1
-        if g.locals.rows[k].binder is .Mut && row.steps.len() == 0 { let _ = c.refilled.insert(k.to_u32()) }
-        if row.steps.len() > 0 { ok[k] = false }
-        if is_value(m, g, g.locals.rows[k].ty) { continue }
-        if row.steps.len() > 0 { let _ = c.touched.insert(k.to_u32()) }
-        if op is .Fill { src, .. } {
-            if source_of_temp(m, g, makers, src) is .Same(l) { c.taken.push((k.to_u32(), l)) }
-            if makers[blood.Ordinal.index(src)] is .Some(at) && g.ops.rows[at] is .Call { callee, .. } && fact_of(c.w.facts, callee_name(m, callee)).kind is .Hook | .Use { let _ = c.given.insert(k.to_u32()) }
-        }
-        match from {
-            .Free => ()
-            .Same(l) => sources.push((k.to_u32(), l))
-            .Unknown => ok[k] = false
-        }
-    }
-    for cl in g.closures.rows {
-        for p in cl.params {
-            writes[blood.Ordinal.index(p)] += 1
-            if g.locals.rows[blood.Ordinal.index(p)].binder is .Mut { ok[blood.Ordinal.index(p)] = false }
-        }
-        scan_locals(mut c, m, cl.body, 0, mut writes, mut sources, mut ok)
-    }
-}
-/// Whether the temp is all of an owned local, which nothing can reach under its old name again.
-priv fn takes_whole(g: blood.cfg.Cfg, makers: Vec<Option<u64>>, t: blood.cfg.TempId) -> bool {
-    let .Some(op) = makers[blood.Ordinal.index(t)] else { return false }
-    let .Read { site, .. } = g.ops.rows[op] else { return false }
-    let u = g.uses.rows[blood.Ordinal.index(site)]
-    let place = g.places.rows[blood.Ordinal.index(u.place)]
-    if !(u.how is .Value | .Move) || place.steps.len() > 0 { return false }
-    let .Local { local } = place.root else { return false }
-    // A parameter or a view is someone else's.
-    blood.Ordinal.index(local) >= g.header.param_count.to_u64() && !(g.types.nodes[blood.Ordinal.index(g.temp_ty(t))] is .View | .Mut | .Slice)
-}
-priv fn source_of_place(m: Member, g: blood.cfg.Cfg, makers: Vec<Option<u64>>, p: blood.cfg.PlaceId) -> Source {
-    match g.places.rows[blood.Ordinal.index(p)].root {
-        .Local { local } => .Same(blood.Ordinal.index(local).to_u32())
-        .Temp { temp } => source_of_temp(m, g, makers, temp)
-        .Arena => .Unknown
-    }
-}
-priv fn source_of_temp(m: Member, g: blood.cfg.Cfg, makers: Vec<Option<u64>>, t: blood.cfg.TempId) -> Source {
-    if is_value(m, g, g.temp_ty(t)) { return .Free }
-    let .Some(op) = makers[blood.Ordinal.index(t)] else { return .Free }
-    match g.ops.rows[op] {
-        .Read { site, .. } => {
-            let u = g.uses.rows[blood.Ordinal.index(site)]
-            if u.how is .Copy { .Free } else { source_of_place(m, g, makers, u.place) }
-        }
-        .Intrinsic { args, .. } => {
-            if args.len() == 0 { return .Free }
-            match args[0] {
-                .Site { site } => source_of_place(m, g, makers, g.uses.rows[blood.Ordinal.index(site)].place)
-                .Temp { temp } => source_of_temp(m, g, makers, temp)
-            }
-        }
-        // A call can hand back a borrow of its arguments, and only its type says so.
-        .Call { dst, args, .. } => {
-            if !(g.types.nodes[blood.Ordinal.index(g.temp_ty(dst))] is .View | .Slice | .Param) { return .Free }
-            let from: Source = .Free
-            for a in args {
-                let one = match a {
-                    .Site { site } => source_of_place(m, g, makers, g.uses.rows[blood.Ordinal.index(site)].place)
-                    .Temp { temp } => source_of_temp(m, g, makers, temp)
-                }
-                if one is .Free { continue }
-                if !(from is .Free) { return .Unknown }
-                from = one
-            }
-            from
-        }
-        _ => .Free
-    }
-}
-priv fn root_frozen(c: Low, m: Member, g: Body, root: blood.cfg.Root) -> bool {
-    match root {
-        .Local { local } => c.frozen[blood.Ordinal.index(local)]
-        .Temp { temp } => {
-            let .Some(op) = g.makers[blood.Ordinal.index(temp)] else { return true }
-            if is_value(m, g.cfg, g.cfg.temp_ty(temp)) { return true }
-            match g.cfg.ops.rows[blood.Ordinal.index(op)] {
-                .Read { site, .. } => {
-                    let u = g.cfg.uses.rows[blood.Ordinal.index(site)]
-                    u.how is .Copy || root_frozen(c, m, g, g.cfg.places.rows[blood.Ordinal.index(u.place)].root)
-                }
-                .Make => true
-                _ => false
-            }
-        }
-        .Arena => false
-    }
-}
-
 // Places.
 
-/// A field of a struct in JavaScript: camel case, unless the struct implements one of `js`'s case
-/// traits.
-priv fn struct_field(w: Whole, owner: str, name: str) -> str {
-    let style = w.cases.lookup(owner) ?? return js_field(name)
-    if style == "Camel" { js_field(name) } else { styled(style, name) }
-}
 priv fn field_name(c: Low, m: Member, g: blood.cfg.Cfg, t: blood.TyId, variant: Option<u32>, i: u64) -> str fails { Refused } {
     match type_sig(m, g, t)?.node {
         .Struct { fields, .. } => {
@@ -384,9 +219,9 @@ priv fn field_name(c: Low, m: Member, g: blood.cfg.Cfg, t: blood.TyId, variant: 
             if is_named(m, g, t, "std.Map") || is_named(m, g, t, "std.OrderedMap") {
                 return match fields[i].name { "keys" => "keyList", "values" => "valueList", "order" => "order", "map" | "table" => "table", _ => fail Refused { text: "reaches into the table of a `Map`" } }
             }
-            struct_field(c.w, type_name(m, g, t) ?? "", fields[i].name)
+            struct_field(c.w, type_name(m, g, t) ?? "", fields[i].name, i)
         }
-        .Enum { variants, .. } => js_field(variants[(variant ?? 0).to_u64()].fields[i].name)
+        .Enum { variants, .. } => variant_field(c.w, type_name(m, g, t) ?? "", variants[(variant ?? 0).to_u64()].fields[i].name, i)
         _ => fail Refused { text: "reads a field of a type that has none" }
     }
 }
@@ -419,7 +254,7 @@ priv fn is_for_generic(m: Member, g: blood.cfg.Cfg, sig: blood.Sig, field: u64, 
 /// The last step of a place, from the value of the one it is in.
 priv fn last_step(c: Low, m: Member, g: Body, id: blood.cfg.PlaceId, move from: Js, why: Reach) -> Js fails { Refused } {
     let row = g.cfg.places.rows[blood.Ordinal.index(id)]
-    let fixed = root_frozen(c, m, g, row.root)
+    let fixed = is_steady(c, m, g, row.root)
     let ty = g.cfg.places.rows[blood.Ordinal.index(row.up ?? fail Refused { text: "uses a place without a parent" })].ty
     // A part both copies hold is copied before it changes, and stays marked when it moves out.
     let by = match why {
@@ -545,11 +380,14 @@ priv fn arg_ty(g: Body, a: blood.cfg.Arg) -> blood.TyId {
 priv fn clone_of(c: Low, m: Member, g: Body, id: blood.cfg.PlaceId, move x: Js) -> Js {
     let row = g.cfg.places.rows[blood.Ordinal.index(id)]
     if is_value(m, g.cfg, row.ty) { return x }
-    let fixed = root_frozen(c, m, g, row.root)
+    let fixed = is_steady(c, m, g, row.root)
     let copy = copier(c, m, g.cfg, row.ty)
     if copy.op is .Rt && copy.text == "same" { return x }
     if copy.op is .Rt && !place_is_whole(c, m, g.cfg, g.makers, id) { return Js { op: .Call, fixed, kids: [js_named(.Rt, "share", []), x] } }
-    if ty_node(g.cfg, row.ty) is .Named { args, .. } && is_named(m, g.cfg, row.ty, "std.Vec") && args.len() == 1 && is_value(m, g.cfg, args[0]) { return Js { op: .Method, text: "slice", fixed, kids: [x] } }
+    if ty_node(g.cfg, row.ty) is .Named { args, .. } && args.all({ a => is_value(m, g.cfg, a) }) {
+        if is_named(m, g.cfg, row.ty, "std.Vec") { return Js { op: .Method, text: "slice", fixed, kids: [x] } }
+        if is_map(type_name(m, g.cfg, row.ty) ?? "") && !has_table(c.w, m, here(m, g.cfg, row.ty)) { return Js { op: .Raw, text: if args.len() == 1 { "new Set(#0)" } else { "new Map(#0)" }, id: LOOKS, fixed, kids: [x] } }
+    }
     Js { op: .Call, fixed, kids: [copy, x] }
 }
 
@@ -613,10 +451,11 @@ priv fn snake(name: str) -> str {
     }
     out
 }
-/// What stands for a variant in JavaScript: its name, unless the docs or an impl say otherwise.
+/// What stands for a variant in JavaScript: its name, unless the docs or an impl say otherwise, or nobody else sees it.
 priv fn variant_word(c: Low, m: Member, g: blood.cfg.Cfg, t: blood.TyId, variants: Vec<blood.SigVariant>, i: u64) -> Js {
     let of = type_name(m, g, t) ?? ""
     if c.w.literals.lookup("$of.${variants[i].name}") is .Some(code) { return js_lit(code) }
+    if c.w.unseen.contains(of) { return js_lit("$i") }
     let style = c.w.cases.lookup(of) ?? return js_text(variants[i].name)
     if style == NUMBERS { js_lit("$i") } else { js_text(styled(style, snake(variants[i].name))) }
 }
@@ -652,7 +491,7 @@ priv fn make_value(mut c: Low, m: Member, g: Body, dst: blood.cfg.TempId, shape:
                 let lent = lent_through_cells(m, g.cfg, sig, fields[i].ty, g.cfg.temp_ty(parts[i]))
                 if lent.contains(true) { values[i] = through_cells(mut c, lent, values[i].clone(), false, false) }
             }
-            js_node(.Obj, [Js { op: .Field, text: struct_field(c.w, type_name(m, g.cfg, ty) ?? "", fields[i].name), fixed: is_default(g, sig, fields[i], parts[i]), kids: [values[i].clone()] } for i in 0..values.len() if !(c.w.fast && is_absent(m, g, sig, fields[i], parts[i]))])
+            js_node(.Obj, [Js { op: .Field, text: struct_field(c.w, type_name(m, g.cfg, ty) ?? "", fields[i].name, i), fixed: is_default(g, sig, fields[i], parts[i]), kids: [values[i].clone()] } for i in 0..values.len() if !(c.w.fast && is_absent(m, g, sig, fields[i], parts[i]))])
         }
         .Enum { variant } => {
             if is_named(m, g.cfg, ty, "std.Option") {
@@ -668,15 +507,16 @@ priv fn make_value(mut c: Low, m: Member, g: Body, dst: blood.cfg.TempId, shape:
                 return values[0].clone()
             }
             let kids: Vec<Js> = [js_named(.Field, "$$", [word])]
-            for i in 0..values.len() { kids.push(js_named(.Field, js_field(v.fields[i].name), [values[i].clone()])) }
+            for i in 0..values.len() { kids.push(js_named(.Field, variant_field(c.w, type_name(m, g.cfg, ty) ?? "", v.fields[i].name, i), [values[i].clone()])) }
             js_node(.Obj, kids)
         }
     }
 }
 
 /// Whether the value in `on` is the case numbered `tag`.
-priv fn tag_test(c: Low, m: Member, g: Body, on: blood.cfg.TempId, ty: blood.TyId, tag: u64) -> Js fails { Refused } {
-    let x = temp_of(g, on)
+priv fn tag_test(c: Low, m: Member, g: Body, on: blood.cfg.TempId, ty: blood.TyId, tag: u64) -> Js fails { Refused } { is_variant(c, m, g, temp_of(g, on), ty, tag)? }
+/// The same for any value.
+priv fn is_variant(c: Low, m: Member, g: Body, move x: Js, ty: blood.TyId, tag: u64) -> Js fails { Refused } {
     match ty_node(g.cfg, ty) {
         .Bool => if tag == 1 { x } else { js_not(x) }
         .Int => js_named(.Bin, "===", [x, js_lit(literal(g.cfg, ty, tag))])
@@ -710,10 +550,11 @@ priv fn payload_kind(w: Whole, m: Member, sig: blood.Sig, at: u32, t: blood.TyId
                 "std.Vec" => "array"
                 "js.Fn" => "function"
                 "js.Text" => "string"
+                "std.Ordering" => "number"
                 _ => match of.node {
                     // A single hidden `raw` stands for whatever JavaScript gave.
                     .Struct { fields, .. } => if fields.len() == 1 && fields[0].name == "raw" { "" } else { "object" }
-                    .Enum { variants, .. } => if (variants.all { v => v.fields.len() == 0 }) { "string" } else { "" }
+                    .Enum { variants, .. } => if variants.any({ v => v.fields.len() > 0 }) { "" } else if w.cases.lookup(name) is .Some(style) && style == NUMBERS { "number" } else { "string" }
                     .Refined { base, .. } => payload_kind(w, m, of, row, base)
                     _ => ""
                 }
@@ -728,7 +569,7 @@ priv fn payload_fields(w: Whole, m: Member, sig: blood.Sig, at: u32, t: blood.Ty
     let .Some(row) = blood.sig_walk(m.env, at, slot, 0) else { return [] }
     let of = m.env.sig_view(row.to_u64())
     let .Struct { fields, .. } = of.node else { return [] }
-    [struct_field(w, row_label(m, .Some(row)) ?? "", f.name) for f in fields if !(sure && of.types.nodes[blood.Ordinal.index(f.ty)] is .Named { slot: s, .. } && (row_label(m, blood.sig_walk(m.env, row, s, 0)) ?? "") == "std.Option")]
+    [struct_field(w, row_label(m, .Some(row)) ?? "", fields[i].name, i) for i in 0..fields.len() if !(sure && of.types.nodes[blood.Ordinal.index(fields[i].ty)] is .Named { slot: s, .. } && (row_label(m, blood.sig_walk(m.env, row, s, 0)) ?? "") == "std.Option")]
 }
 /// Whether an untagged value is the variant numbered `tag`, which holds something: only its
 /// JavaScript type can tell.
@@ -808,7 +649,8 @@ priv fn lower_op(mut c: Low, m: Member, g: Body, id: blood.cfg.OpId, mut out: Ve
                 let _ = c.cells.insert(l)
                 out.push(js_set(l, cell))
             } else {
-                out.push(js_set(l, reach_place(c, m, g, u.place, if u.how is .Mut { .Change } else if c.taken_from[l.to_u64()] { .Take } else { .Look })?))
+                let part = reach_place(c, m, g, u.place, if u.how is .Mut { .Change } else if c.taken_from[l.to_u64()] { .Take } else { .Look })?
+                out.push(js_set(l, exclusive_part(c, m, g, local, site, part)))
             }
         }
         .Make { dst, shape, parts } => out.push(give(g, dst, make_value(mut c, m, g, dst, shape, parts)?))
@@ -920,7 +762,7 @@ priv fn is_small(g: Body, a: blood.cfg.Arg) -> bool {
     let blood.cfg.Op.Intrinsic { row, args, .. } = g.cfg.ops.rows[blood.Ordinal.index(op)] else { return false }
     match blood.Name.name(row) {
         "buf_len" | "slice_len" | "str_len" => true
-        "cast" => int_of(g.cfg, arg_ty(g, args[0])) is .Some((_, bits)) && bits < 64
+        "cast" => int_of(g.cfg, arg_ty(g, args[0])) is .Some((_, bits)) && (bits < 64 || is_small(g, args[0]))
         _ => false
     }
 }
@@ -947,12 +789,16 @@ priv fn pure_value(mut c: Low, m: Member, g: Body, dst: blood.cfg.TempId, scalar
         }
         .Unary { op } => match lane_of(g.cfg, ty) {
             .Some(lane) => { let x = c.fresh("lane", .Hidden); each_lane([js_var(x)], unary_value(g, lane, op, [js_var(x)], traps), v) }
-            .None => if has_short_numbers(c, m) && traps && op is .Neg { js_named(.Un, "-", v) } else { unary_value(g, ty, op, v, traps) }
+            .None => if has_short_numbers(c, m) && traps && op is .Neg { negative(g, ty, args[0], v) } else { unary_value(g, ty, op, v, traps) }
         }
         .Binary { op } => {
             let of = arg_ty(g, args[0])
-            if has_short_numbers(c, m) && traps && int_of(g.cfg, ty) is .Some && fast_binary(g, ty, op, v, known(g, args[1])) is .Some(x) { return x }
-            if lane_of(g.cfg, of) is .None && lane_of(g.cfg, arg_ty(g, args[1])) is .None { return binary_value(g, ty, op, v, [known(g, a) for a in args], for a in args { if !is_small(g, a) { break false } } else { true }, traps) }
+            if has_short_numbers(c, m) && (traps || op is .BitAnd | .BitOr | .BitXor) && int_of(g.cfg, ty) is .Some && fast_binary(g, ty, op, v, args) is .Some(x) { return x }
+            if lane_of(g.cfg, of) is .None && lane_of(g.cfg, arg_ty(g, args[1])) is .None {
+                let x = binary_value(g, ty, op, v, [known(g, a) for a in args], for a in args { if !is_small(g, a) { break false } } else { true }, traps)
+                if op is .Lt | .Le | .Gt | .Ge && int_of(g.cfg, of) is .Some { x.id = WHOLE }
+                return x
+            }
             let (x, y) = (c.fresh("a", .Hidden), c.fresh("b", .Hidden))
             each_lane([js_var(x), js_var(y)], binary_value(g, lane_of(g.cfg, ty) ?? ty, op, [js_var(x), js_var(y)], [.None, .None], false, traps), v)
         }
@@ -993,25 +839,62 @@ priv fn unary_value(g: Body, ty: blood.TyId, op: std.meta.UnOp, move v: Vec<Js>,
 priv fn has_short_numbers(c: Low, m: Member) -> bool {
     c.w.fast && !m.name.starts_with("std.rand.") && !(m.name is "std.rejection_skip" | "std.rt.add_sat_u64")
 }
+/// `-x` in a fast build, for a whole number. Zero stays 0, see `fast_binary`.
+priv fn negative(g: Body, ty: blood.TyId, of: blood.cfg.Arg, move v: Vec<Js>) -> Js {
+    if known(g, of) is .Some(x) && x != 0 { return js_named(.Un, "-", v) }
+    v.insert(0, js_lit("0")) ?? ()
+    if int_of(g.cfg, ty) is .Some((_, 64)) && !is_small(g, of) { exactly("sub", v) } else { js_named(.Bin, "-", v) }
+}
+priv fn without_minus_zero(move x: Js, long: bool) -> Js { js_named(.Bin, if long { "+" } else { "|" }, [x, js_lit("0")]) }
+/// An operation of the runtime on whole numbers of any size. It fits them, so it never stops a fast build.
+priv fn exactly(name: str, move v: Vec<Js>) -> Js {
+    let x = js_rt(name, v)
+    x.id = NEVER_STOPS
+    x
+}
 /// Integer arithmetic for a fast build: JavaScript's own operators, on numbers that are taken to stay
 /// in range. `by` is the right operand when it is a literal. `.None` for what has no short form.
-priv fn fast_binary(g: Body, ty: blood.TyId, op: std.meta.BinOp, v: Vec<Js>, by: Option<u64>) -> Option<Js> {
+///
+/// JavaScript has a zero with a sign, which an operation with negative numbers can give. A whole number is never that one,
+/// because a float made of it would be `-0.0`.
+///
+/// A length or an index is never past what a number holds exactly. A time in nanoseconds is, and those are signed: 64-bit
+/// integers with a sign, unless both are small, and those beside a literal that large go through the runtime.
+priv fn fast_binary(g: Body, ty: blood.TyId, op: std.meta.BinOp, v: Vec<Js>, args: Vec<blood.cfg.Arg>) -> Option<Js> {
     let (signed, bits) = int_of(g.cfg, ty)?
     let long = bits == 64
+    let by = known(g, args[1])
+    let small = for a in args { if !is_small(g, a) { break false } } else { true }
+    let large = args.any { a => known(g, a) is .Some(x) && x >= 1 << 53 }
+    if long && op is .BitAnd | .BitOr | .BitXor { return fast_bits(g, op, signed, v, args) }
+    if long && (signed && (!small || op is .Mul) || large) {
+        return .Some(exactly(match op { .Add => "add", .Sub => "sub", .Mul => "mul", .Div => "div", .Rem => "rem", _ => return .None }, v.clone()))
+    }
     match op {
-        .Add | .Sub | .Rem => .Some(js_named(.Bin, binary_text(op), v.clone()))
-        .Mul => .Some(js_named(.Bin, "*", v.clone()))
-        .Div => .Some(if long { js_pure(if signed { "Math.trunc(#0)" } else { "Math.floor(#0)" }, [js_named(.Bin, "/", v.clone())]) } else { js_named(.Bin, if signed { "|" } else { ">>>" }, [js_named(.Bin, "/", v.clone()), js_lit("0")]) })
-        // A shift by a known amount is a product, which stays exact past 32 bits.
-        .Shl if long => match by { .Some(n) if n < 53 => .Some(js_named(.Bin, "*", [v[0].clone(), js_lit("${1u64 << n}")])), _ => .None }
+        .Add | .Sub => .Some(js_named(.Bin, binary_text(op), v.clone()))
+        .Mul | .Rem => {
+            let x = js_named(.Bin, binary_text(op), v.clone())
+            .Some(if signed { without_minus_zero(x, long) } else { x })
+        }
+        .Div if long => {
+            let x = js_named(.Bin, "/", v.clone())
+            .Some(if signed { without_minus_zero(js_pure("Math.trunc(#0)", [x]), true) } else { js_pure("Math.floor(#0)", [x]) })
+        }
+        .Div => .Some(js_named(.Bin, if signed { "|" } else { ">>>" }, [js_named(.Bin, "/", v.clone()), js_lit("0")]))
+        // A shift by a known amount is a product, which stays exact past 32 bits. With a sign it may pass 2^53 from 22 on.
+        .Shl if long => match by { .Some(n) if n < 53 && (!signed || n < 22) => .Some(js_named(.Bin, "*", [v[0].clone(), js_lit("${1u64 << n}")])), _ => .None }
         .Shr if long => match by { .Some(n) if n < 53 => .Some(js_pure("Math.floor(#0)", [js_named(.Bin, "/", [v[0].clone(), js_lit("${1u64 << n}")])])), _ => .None }
         .Shl => .Some(wrapped(signed, bits, js_named(.Bin, "<<", v.clone())))
         .Shr => .Some(js_named(.Bin, if signed { ">>" } else { ">>>" }, v.clone()))
-        .BitAnd if long => .Some(js_rt("and", v.clone()))
-        .BitOr if long => .Some(js_rt("or", v.clone()))
-        .BitXor if long => .Some(js_rt("xor", v.clone()))
         _ => .None
     }
+}
+/// The bits of 64-bit integers. JavaScript's own operators look at the low 32 of them, and a mask below 2^31 has no others.
+priv fn fast_bits(g: Body, op: std.meta.BinOp, signed: bool, v: Vec<Js>, args: Vec<blood.cfg.Arg>) -> Option<Js> {
+    if op is .BitAnd && known(g, args[1]) is .Some(mask) && mask < 1 << 31 {
+        return .Some(js_named(.Bin, "&", [if is_small(g, args[0]) { v[0].clone() } else { js_rt("low", [v[0].clone()]) }, v[1].clone()]))
+    }
+    if signed { .None } else { .Some(js_rt(match op { .BitAnd => "and", .BitOr => "or", _ => "xor" }, v.clone())) }
 }
 /// `ty` is the type of the result, `fixed` what is known of each operand, and `small` when no 64-bit
 /// operand is near the end of what a number holds.

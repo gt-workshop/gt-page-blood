@@ -12,6 +12,13 @@ const AT_ONCE = Math.max(1, Math.floor(totalmem() / (12 * 2 ** 30)));
 /** Who still stands in line after this long has been forgotten there. */
 const STUCK_MS = 3 * 60 * 60 * 1000;
 
+/** Whether a command needs a turn. A shell can have such a one anywhere in its line. */
+export const needsTurn = (command) =>
+  command[0] === 'blood' ||
+  /\bblood (?:build|check|lint|run|test)\b|\bcheck-blood\.mjs\b|--test\b/.test(
+    command.join(' ')
+  );
+
 /**
  * Waits until it is this process's turn, which lasts until it ends. The line is a folder with a file for each that stands
  * in it, called after when it came and its number.

@@ -1,13 +1,25 @@
 /// Names that something can't have because of a binding that it is put into. The text of a binding makes names of its own,
 /// such as `stop` in `new Promise((stop) => #0.then(stop))`. A variable called `stop` in place of the `#0` would mean that
-/// one.
+/// one. And it uses what is there in every module, such as `location`, which has to stay what it is.
 namespace blood.js
+
+/// Adds what the bindings in `n` use that is there in every module. Nothing else in their own module can be called that.
+priv fn find_globals(n: Js, mut out: Set<str>) {
+    if n.op is .Raw {
+        let made: Vec<str> = []
+        let _ = own_names(n.text, 0, mut made)
+        for word in words_in(n.text) { if !made.contains(word) && !is_reserved(word) { let _ = out.insert(word.clone()) } }
+    }
+    if n.op is .Worker { let _ = out.insert("Worker"); let _ = out.insert("URL") }
+    for k in n.kids { find_globals(k, mut out) }
+}
 
 /// Adds these names for each variable, by its number, for each definition, by its name, and for each import, by its
 /// [[import_base]].
 priv fn find_unfit(n: Js, mut out: Map<str, Vec<str>>) {
     if n.op is .Raw {
-        let seen = own_names(n.text, n.kids.len())
+        let made: Vec<str> = []
+        let seen = own_names(n.text, n.kids.len(), mut made)
         for i in 0..n.kids.len() {
             let made: Vec<u32> = []
             if !seen[i].is_empty() { keep_from(n.kids[i], seen[i], mut made, mut out) }
@@ -44,8 +56,8 @@ priv struct Sight {
     operands: Vec<u64> = []
 }
 
-/// The names of the text's own that each operand can see.
-priv fn own_names(code: str, operands: u64) -> Vec<Vec<str>> {
+/// The names of the text's own that each operand can see. All of them go to `made`.
+priv fn own_names(code: str, operands: u64, mut made: Vec<str>) -> Vec<Vec<str>> {
     let out: Vec<Vec<str>> = [[] for _ in 0..operands]
     let open: Vec<Sight> = [Sight {}]
     // Where the last word or the last brackets began. An arrow takes what is there.
@@ -64,7 +76,11 @@ priv fn own_names(code: str, operands: u64) -> Vec<Vec<str>> {
             let stop = declares(code[i..end])
             // What the head of a `for` declares counts after it too.
             let at = if open[top].sign == '(' { top - 1 } else { top }
-            if stop != 0 { open[at].names.append_move(words_in(code[end..find_byte(code, end, stop)])) }
+            if stop != 0 {
+                let names = words_in(code[end..find_byte(code, end, stop)])
+                made.append_cloned(names)
+                open[at].names.append_move(names)
+            }
             before = i
             i = end
             continue
@@ -77,7 +93,11 @@ priv fn own_names(code: str, operands: u64) -> Vec<Vec<str>> {
             end_last(mut open, mut out)
         }
         if b == ',' || b == ';' { end_arrows(mut open, mut out) }
-        if b == '=' && next == '>' { open.push(Sight { sign: '>', names: words_in(code[before..i]) }) }
+        if b == '=' && next == '>' {
+            let names = words_in(code[before..i])
+            made.append_cloned(names)
+            open.push(Sight { sign: '>', names })
+        }
         i += 1
     }
     while open.len() > 0 { end_last(mut open, mut out) }
@@ -100,15 +120,21 @@ priv fn declares(word: str) -> u8 {
         _ => 0
     }
 }
-/// The words of a text that don't name a field, such as `url` in `url.href`.
+/// The words of a text that don't name a field, such as `url` in `{ link: url.href }`.
 priv fn words_in(code: str) -> Vec<str> {
     let out: Vec<str> = []
     let i: u64 = 0
     while i < code.len() {
         let b = code.byte(i)
-        if b == '"' || b == '\'' || b == '`' { i = past_quote(code, i) } else if begins_word(b) {
+        if b == '"' || b == '\'' { i = past_quote(code, i) } else if b == '`' {
+            let end = past_quote(code, i)
+            for at in i + 1..end { if code.byte(at - 1) == '$' && code.byte(at) == '{' { out.append_move(words_in(code[at + 1..find_byte(code, at, '}')])) } }
+            i = end
+        } else if b == '\\' { i += 2 } else if begins_word(b) {
             let end = word_end(code, i)
-            if i == 0 || code.byte(i - 1) != '.' || i > 1 && code.byte(i - 2) == '.' { out.push(code[i..end].clone()) }
+            let is_part = i > 0 && code.byte(i - 1) == '.' && !(i > 1 && code.byte(i - 2) == '.')
+            let is_key = end < code.len() && code.byte(end) == ':'
+            if !is_part && !is_key { out.push(code[i..end].clone()) }
             i = end
         } else { i += 1 }
     }

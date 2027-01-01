@@ -141,6 +141,7 @@ async function around(made: Made, head: Head): Promise<Page[]> {
 
 export const site: Site = {
   blood: [
+    'installers',
     'site',
     'site.node',
     'site.web',

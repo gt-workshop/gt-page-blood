@@ -57,7 +57,7 @@ function expected(a, b) {
     return [compare(x, y), -compare(y, x), compare(`\u00ad${x}`, `\u200b${y}`)];
   });
   const all = new Set([compare(a, b), ...answers].map(Math.sign));
-  return all.size === 1 ? ORDER[[...all][0] + 1] : undefined;
+  return all.size === 1 ? [...all][0] : undefined;
 }
 /** Compares pairs of names natively, and the first of them in both JavaScript builds too. */
 function sameOrder(pairs, inJavaScript = pairs.length) {
@@ -66,8 +66,8 @@ function sameOrder(pairs, inJavaScript = pairs.length) {
   pairs.forEach(([a, b], i) => {
     const note = `${JSON.stringify([a, b])}, seed ${seed}`;
     const order = expected(a, b);
-    if (!order) return unclear++;
-    assert.equal(answers[i], `Ordering.${order}`, `native, ${note}`);
+    if (order === undefined) return unclear++;
+    assert.equal(answers[i], `Ordering.${ORDER[order + 1]}`, `native, ${note}`);
     if (i >= inJavaScript) return;
     assert.equal(checked.compare(a, b), order, `checked, ${note}`);
     assert.equal(fast.compare(a, b), order, `fast, ${note}`);
