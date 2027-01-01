@@ -13,19 +13,29 @@ struct NewFonts { from: u64, to: u64, others: Vec<Other> }
 
 /// Whether the letters before a place are where they would be without those after it. Characters that take no room, such as
 /// a soft hyphen, don't keep the letters on both sides of them apart.
-priv fn Content.is_safe(c: Content, item: Item, at: u64) -> bool needs { Measure } {
+fn Content.is_safe(c: Content, item: Item, at: u64) -> bool needs { Measure } {
     if at >= item.to { return true }
     if c.is_tight(at) { return false }
-    if at <= item.from || is_line_space(chars.before(c.text, at)) { return true }
+    if at <= item.run || is_line_space(chars.before(c.text, at)) { return true }
     if c.is_inside(at) { return false }
-    let start = at
+    let last = at
     loop {
-        start -= chars.width(chars.before(c.text, start))
-        if start <= item.from || c.steps[start] != 0 { break }
+        last -= chars.width(chars.before(c.text, last))
+        if last <= item.run || c.steps[last] != 0 { break }
     }
+    let start = c.joined_from(item, last)
     let own: Vec<i32> = []
     c.measure_part(item.span, item.is_leftward(), start, at, mut own)
-    own[0] == c.steps[start]
+    own[last - start] == c.steps[last]
+}
+/// Where the letters start that change how the one at `at` is drawn. That is the letter itself, unless letters are joined.
+priv fn Content.joined_from(c: Content, item: Item, at: u64) -> u64 {
+    let n = c.writing_at(at)
+    if !c.writing(n, at).is_joined() { return at }
+    let from = if n > 0 { std.num.max(item.run, c.writings[n - 1].to) } else { item.run }
+    let i = at
+    while i > from && !is_line_space(chars.before(c.text, i)) { i -= chars.width(chars.before(c.text, i)) }
+    i
 }
 /// The first safe place from `at` on, and the last one until `at`.
 fn Content.safe_after(c: Content, item: Item, at: u64) -> u64 needs { Measure } {
@@ -135,7 +145,7 @@ fn Breaker.fonts_in(b: Breaker, c: Content, t: Taken) -> Vec<u32> {
     out
 }
 /// Puts all of that in its place when the lines are done. Until then, every line needs the steps of whole words.
-fn Content.change_steps(mut c: Content, kept: Vec<(u64, i32)>) {
+fn Content.change_steps(mut c: Content, kept: [(u64, i32)]) {
     for (i, step) in kept {
         if c.steps[i] == step { continue }
         c.altered.push((i, c.steps[i]))
@@ -161,9 +171,13 @@ fn Content.change_fonts(mut c: Content, parts: Vec<NewFonts>) needs { Measure } 
 fn Content.mend(mut c: Content) {
     if c.whole_others is .Some(others) { c.others = others.clone() }
     c.whole_others = .None
-    for n in 0..c.altered.len() {
-        let (i, step) = c.altered[c.altered.len() - 1 - n]
+    c.restore(0)
+}
+/// Puts back all steps that changed after the first `count` of them.
+fn Content.restore(mut c: Content, count: u64) {
+    while c.altered.len() > count {
+        let (i, step) = c.altered[c.altered.len() - 1]
         c.steps[i] = step
+        c.altered.truncate(c.altered.len() - 1)
     }
-    c.altered.clear()
 }

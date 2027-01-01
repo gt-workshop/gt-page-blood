@@ -5,16 +5,28 @@ priv fn notes() -> Vec<library.Document> { [page_with("a", "Winter", [("paragrap
 priv fn early() -> Person needs { library.Store, Desk } {
     let p = Person { s: start_early(1280.0, false), is_slow: true }
     p.tell(.Start)
-    assert p.work.len() == 2
-    // First the document that was open last, and then all.
-    for _ in 0..2 { if p.work.try_remove(0) is .Some((_, job)) { let msg = p.finish(move job); p.tell(move msg) } }
+    p.goes_on()
     assert p.work.len() == 1 && p.work[0].1 is .LoadRest
     p
 }
+/// Lets their browser do the work that it can do without the rest.
+priv fn Person.goes_on(mut p: Person) needs { library.Store, Desk } {
+    while p.work.find_index({ work => work.1.is_first() || work.1 is .Document(.Focus) }) is .Some(at) {
+        if p.work.try_remove(at) is .Some((_, job)) { let msg = p.finish(move job); p.tell(move msg) }
+    }
+}
+/// What is saved of the document that is open.
+priv fn Person.keeps(mut p: Person) -> str needs { library.Store, Desk } {
+    p.goes_on()
+    if (try library.Store.read(p.s.files.active)) is .Ok(.Some(document)) { document.content.write() } else { "" }
+}
 /// Types a text in the place of what is selected.
 priv fn Person.writes(mut p: Person, text: str) needs { library.Store, Desk } {
+    p.edits { now, mut pool => now.edit { tr => try tr.insert_text(mut pool, text) } }
+}
+priv fn Person.edits(mut p: Person, command: |doc.State, mut doc.Pool| -> Option<doc.Transaction>) needs { library.Store, Desk } {
     let c = view.Commands<Msg, Job>.none()
-    assert page.editor.carry_out(mut p.s, mut c) { now, mut pool => now.edit { tr => try tr.insert_text(mut pool, text) } }
+    assert page.editor.carry_out(mut p.s, mut c, command)
     p.carry_out(move c)
 }
 priv fn Person.is_graded(p: Person) -> bool { p.s.editor.writing.checks.report is .Some(_) }
@@ -34,12 +46,12 @@ test "the rest is loaded once the first document is here" {
 test "what someone asks of it before that happens once it is here" {
     provide { Desk, library.Store.Brief(notes()) } {
         let p = early()
-        assert p.press("New folder") && p.press("Settings") && !p.html().contains("<dialog")
+        assert p.press("Winter") && p.press("Rename") && p.press("Settings") && !p.html().contains("<dialog")
         // It is on its way, and nobody loads it twice.
         assert p.work.len() == 1 && p.timers.is_empty()
         p.is_slow = false
         p.wait()
-        assert p.s.files.dialog is .Some(.Folder(_)) && p.reads("about-links").contains("Terms")
+        assert p.s.files.dialog is .Some(.Rename(_)) && p.reads("about-links").contains("Terms")
     }
 }
 
@@ -55,6 +67,40 @@ test "what someone writes before that is saved, and graded after it" {
     }
 }
 
+test "whoever makes a document before that writes in it" {
+    provide { Desk, library.Store.Brief(notes()) } {
+        let p = early()
+        assert p.press("New document")
+        p.goes_on()
+        p.writes("Bread")
+        assert p.names() == "Bread Winter Untitled" && p.keeps().contains("Bread")
+        assert p.press("Winter · GT Page document") && p.press("Winter") && p.press("Duplicate")
+        p.goes_on()
+        p.writes("Much ")
+        assert p.names() == "Winter (copy) Bread Winter Untitled" && p.keeps().contains("Much ")
+        assert p.press("New folder") && p.types("Folder name", "Recipes") && p.submits() && p.reads("folder-toggle").contains("Recipes")
+        assert p.press("Recipes") && !p.s.files.closed.is_empty() && p.keys("folder Recipes", .{ key: "ArrowDown" })
+        assert p.asks().ends_with("focus file ${p.s.files.active}") && p.s.rest.parts is .None
+    }
+}
+
+test "what someone does to the text before that is in it at once" {
+    provide { Desk, library.Store.Brief(notes()) } {
+        let p = early()
+        assert p.press("Bulleted list") && p.has_list() && p.press("Undo (⌘Z)") && !p.has_list()
+        // The form for a link has the keys, and the text stays as it is.
+        p.edits { now, mut pool => .Some(now.select_all(pool)) }
+        if page.editor.press(mut p.s, .{ key: "k", meta: true }, { _ => false }, { _ => .None }) is .Some(msg) { p.tell(move msg) }
+        assert p.asks().ends_with("select link-address")
+        assert p.types("Link address", "example.com") && p.submits()
+        assert p.keeps().contains("\"href\":\"https://example.com\"") && p.keeps().contains("Snow.")
+        assert p.asks().ends_with("focus document")
+        // An address becomes a link by itself.
+        p.writes(" and gt.page ")
+        assert p.keeps().contains("\"href\":\"https://gt.page\"") && p.s.rest.parts is .None
+    }
+}
+
 /// Asks for the menu of the document at its fourth letter.
 priv fn Person.points(mut p: Person) needs { library.Store, Desk } {
     let hit = page.editor.menu.Hit { pos: 4, inside: .Some(0), side: 1 }
@@ -67,28 +113,27 @@ test "what someone wants of a document before that isn't done in another one" {
     for is_slow in [false, true] {
         provide { Desk, library.Store.Brief(notes()) } {
             let p = early()
-            if is_slow && library.files.read_markdown("idea.md", "An idea.") is .Some(document) { p.tell(.Files(.Add { document, path: "" })) }
+            if is_slow { p.tell(.Files(.Dialog(.Deleted { id: "a", other: .None }))) }
             p.points()
-            assert p.press("Bulleted list")
             if !is_slow { assert p.press("Untitled · GT Page document") }
             p.is_slow = false
             p.wait()
-            assert p.s.files.active != "a" && p.s.editor.menu.open is .None && !p.has_list()
+            assert p.s.files.active == "b" && p.s.editor.menu.open is .None
         }
     }
 }
 
 test "there is no menu for a place in a text that has changed before that" {
-    // Nothing changes, or someone types, or wants a list first, which has to wait too.
-    for change in ["", "type", "list"] {
+    // Nothing changes, or someone types, or has chosen a picture first, which has to wait too.
+    for change in ["", "type", "picture"] {
         provide { Desk, library.Store.Brief(notes()) } {
             let p = early()
-            if change == "list" { assert p.press("Bulleted list") }
+            if change == "picture" { p.tell(.Editor(.AddPicture { name: "boat.png", address: "data:image/png;base64,AA==" })) }
             p.points()
             if change == "type" { p.writes("Much ") }
             p.is_slow = false
             p.wait()
-            assert (p.s.editor.menu.open is .Some(_)) == change.is_empty() && p.has_list() == (change == "list")
+            assert (p.s.editor.menu.open is .Some(_)) == change.is_empty() && p.keeps().contains("boat.png") == (change == "picture")
         }
     }
 }
@@ -107,13 +152,13 @@ test "someone who asks for what couldn't be loaded reads why, and can ask again"
         let p = cut_off()
         // Nobody has asked for anything.
         assert !p.sees("warning") && !p.s.rest.is_loading
-        assert p.press("Winter") && p.press("Duplicate") && p.names() == "Winter Untitled"
+        assert p.press("Winter") && p.press("Copy as MDX")
         assert p.reads("warning") == "Part of GT Page didn’t load. Check your connection and try again. If that doesn’t work, reload GT Page. Dismiss"
         p.writes("Much ")
         assert !p.is_graded()
         // Nobody has to close the line once it isn't true any more.
         p.is_offline = false
-        assert p.press("Winter") && p.press("Duplicate") && p.names() == "Winter (copy) Winter Untitled" && !p.sees("warning")
+        assert p.press("Winter") && p.press("Copy as MDX") && p.reads("warning") == "MDX copied"
         p.ring("grade")
         assert p.is_graded()
     }
@@ -122,14 +167,14 @@ test "someone who asks for what couldn't be loaded reads why, and can ask again"
 test "a dialog that couldn't be loaded opens once it can be" {
     provide { Desk, library.Store.Brief(notes()) } {
         let p = cut_off()
-        assert p.press("New folder") && p.reads("dialog-heading") == "This dialog didn’t load" && p.s.has_dialog() && !p.sees("warning")
+        assert p.press("Winter") && p.press("Rename") && p.reads("dialog-heading") == "This dialog didn’t load" && p.s.has_dialog() && !p.sees("warning")
         assert p.submits() && p.reads("dialog-heading") == "This dialog didn’t load"
         p.is_slow = true
         assert p.submits() && p.reads("dark-button").starts_with("Loading")
         p.is_offline = false
         p.is_slow = false
         p.wait()
-        assert p.s.files.dialog is .Some(.Folder(_)) && p.reads("dialog-heading") == "New folder"
+        assert p.s.files.dialog is .Some(.Rename(_)) && p.reads("dialog-heading") == "Rename document"
     }
 }
 

@@ -58,6 +58,8 @@ priv struct Life {
     /// When each check began.
     begun: Vec<u64> = []
     runs: u32 = 0
+    /// Whether the person has disconnected, and that isn't over yet.
+    is_leaving: bool = false
     /// Whether the keychain sometimes refuses what it's asked for, and what it refuses now.
     can_lock: bool
     no_reading: bool = false
@@ -93,6 +95,7 @@ fn Life.step(mut l: Life) needs { Around } {
         21 | 22 | 23 | 24 => l.wait(l.picks([1u64, 100, 800, 2000, 2000, 2000, 2000, 60000, 300000, 600000]))
         25 => l.lock()
         26 => l.hear_too_late()
+        27 => l.reload()
         _ => if !l.world.jobs.is_empty() { l.finish(l.random.below(l.world.jobs.len())) }
     }
 }
@@ -152,6 +155,15 @@ fn Life.wait(mut l: Life, ms: u64) needs { Around } {
         l.look()
     }
 }
+/// The window is loaded again, except while that would lose a new account.
+fn Life.reload(mut l: Life) needs { Around } {
+    let s = l.world.state
+    if s.sign_in is .Some || s.line.any({ job => job is .Keep { .. } }) { return }
+    l.world.reload()
+    l.runs = 0
+    l.look()
+    l.open()
+}
 /// A check that nobody waits for any more changes nothing.
 fn Life.hear_too_late(mut l: Life) needs { Around } {
     let now = if l.world.state.watch.run is .Some(run) { run.id } else { 0 }
@@ -166,6 +178,11 @@ fn Life.look(mut l: Life) needs { Around } {
     let (s, now) = (l.world.state.clone(), std.sys.Clock.now())
     let at_account = [1u64 for j in l.world.jobs if kind_of(j.1) is "Keep" | "Undo" | "Unlock" | "Turn" | "SignOut"].len()
     assert at_account == (if s.is_at_account { 1 } else { 0 })
+    // Whoever has disconnected isn't connected any more, whatever became of the window. Only the keychain can prevent that.
+    if s.deed == .Some(.SignOut) { l.is_leaving = true } else if l.is_leaving && !s.earlier.is_leaving {
+        l.is_leaving = false
+        assert !s.is_connected || l.can_lock
+    }
     // Nothing waits for quiet in a document that isn't checked, or for the account on behalf of a check that is over.
     assert s.watch.is_on || !l.world.timers.any({ t => t.name == QUIET })
     for job in s.line { if job is .Unlock { run, .. } { assert s.watch.run is .Some(own) && own.id == run } }
@@ -198,7 +215,7 @@ fn Life.settle(mut l: Life) needs { Around, Sessions } fails { Trouble } {
     l.tell(.Cancel)
     let s = l.world.state
     assert l.world.jobs.is_empty() && l.world.timers.is_empty()
-    assert s.deed is .None && s.sign_in is .None && !s.is_at_account && !s.is_leaving && s.line.is_empty() && !s.button().is_busy
+    assert s.deed is .None && s.sign_in is .None && !s.is_at_account && !s.earlier.is_leaving && s.line.is_empty() && !s.button().is_busy
     assert !s.is_checking() && (s.marks() ?? CHECKING_MARKS).waiting is .None
     assert host.Seen.answers().len() == l.world.visits.to_u64()
     // What it says is what the computer keeps, and no session goes on without an account.
