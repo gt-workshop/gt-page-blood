@@ -77,6 +77,41 @@ pub fn merge(base: str, ours: str, theirs: str, before: str, is_uncertain: bool)
         .Neither => ""
     }
 }
+/// What is selected in a tab, and where a comment on it goes. A quote that isn't empty stands for the text that is there.
+pub fn select(text: str, tab: u64, from: u64, to: u64, quote: str) -> str {
+    let p = doc.Pool.new()
+    let t = match try google.read_document(mut p, parsed(text)) { .Ok(d) => d.tabs[tab].clone(), .Err(_) => return "" }
+    let (start, end) = (p.from_units(t.content, from), p.from_units(t.content, to))
+    let now = google.selected(p, t.content, start, end)
+    if !quote.is_empty() { now = .Some(google.Selected { quote: quote.clone(), from: start, to: end }) }
+    let .Some(s) = now else { return "" }
+    let o = json.object()
+    o.put("quote", json.text(s.quote))
+    if google.range_of(p, t, s) is .Some(range) { o.put("range", google.Range.to_json(range)) }
+    o.done().write()
+}
+
+/// The tab of each comment, and where all quotes are in each tab.
+pub fn find_quotes(text: str, comments: str) -> str {
+    let p = doc.Pool.new()
+    let tabs = match try google.read_document(mut p, parsed(text)) { .Ok(d) => d.tabs, .Err(_) => return "" }
+    let threads = [thread_of(v) for v in parsed(comments).items()]
+    let quotes = [google.Quote { id: t.post.id.clone(), quote: t.quote.clone() } for t in threads]
+    let found = google.comment_tabs(p, tabs, threads)
+    let o = json.object()
+    o.put("tabs", json.list([json.text("$id $tab") for (id, tab) in found.entries()]))
+    o.put("places", json.list([json.list([json.text(told(p, t, at)) for at in google.quote_places(p, t.content, quotes)]) for t in tabs]))
+    o.done().write()
+}
+fn told(p: doc.Pool, t: google.Tab, at: google.QuotePlace) -> str {
+    let (id, from, to) = (at.id.clone(), p.to_units(t.content, at.from), p.to_units(t.content, at.to))
+    "$id $from $to"
+}
+fn thread_of(v: json.Value) -> google.Thread {
+    let post = google.Post { id: text_in(v, "id"), author: "", is_mine: false, text: "", created: "" }
+    google.Thread { post, quote: text_in(v, "quote"), is_resolved: v.get("resolved") is .Some(r) && r.as_bool() == .Some(true), replies: [] }
+}
+fn text_in(v: json.Value, key: str) -> str { if v.get(key) is .Some(found) { found.as_str() ?? "" } else { "" } }
 fn node_of(mut p: doc.Pool, text: str) -> doc.Node { match try p.from_json(parsed(text)) { .Ok(n) => n, .Err(_) => p.node(.Title, []) } }
 `;
 

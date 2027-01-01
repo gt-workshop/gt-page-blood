@@ -1,5 +1,6 @@
 // Random edits, made with the original's editor.
 import { lists, schema, transform } from '../../doc/test/original.mjs';
+import { randomPosition } from '../../doc/test/random.mjs';
 
 const { marks, nodes } = schema;
 const TEXTS = ['a', 'b', ' ', 'word', 'two words', 'é', '🦊', '漢字', '\t', '', '.'];
@@ -13,11 +14,7 @@ function textblocks(doc) {
   return found;
 }
 /** A position in a block that isn't inside a character. */
-function place(c, { node, from }) {
-  const at = c.below(node.content.size + 1);
-  const { node: child, offset } = node.childAfter(at);
-  return from + (child?.isText && /^[\uDC00-\uDFFF]/.test(child.text.slice(at - offset)) && at > offset ? at - 1 : at);
-}
+const place = (c, { node, from }) => from + randomPosition(c, node);
 const range = (c, block) => [place(c, block), place(c, block)].sort((a, b) => a - b);
 
 const mark = (c) =>
