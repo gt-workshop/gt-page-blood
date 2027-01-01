@@ -1,6 +1,6 @@
 /** Bundles what runs in a browser, and what runs on the server. */
 import { readFileSync } from 'node:fs';
-import { basename, resolve } from 'node:path';
+import { basename, relative, resolve } from 'node:path';
 import {
   rolldown,
   type OutputAsset,
@@ -16,8 +16,15 @@ export const BROWSERS = ['chrome111', 'edge111', 'firefox114', 'safari16.4'];
 export type Bundle = {
   /** The files to serve, by address. */
   files: Map<string, string | Uint8Array>;
-  /** The address of each script, and of what it loads right away. */
-  scripts: Map<string, { address: string; loads: string[] }>;
+  scripts: Map<string, Script>;
+};
+
+export type Script = {
+  address: string;
+  /** The addresses of what it loads right away. */
+  loads: string[];
+  /** The modules in all of those, and how many bytes of each are left there before names are shortened. */
+  parts: Map<string, number>;
 };
 
 type Options = {
@@ -75,9 +82,15 @@ export async function bundle(
         (made) => made.type === 'chunk' && made.isEntry && made.name === name
       ) as OutputChunk;
       entry.imports.forEach(visit);
+      const parts = new Map<string, number>();
+      for (const file of [entry.fileName, ...loads])
+        for (const [id, part] of Object.entries(known.get(file)?.modules ?? {}))
+          if (part.renderedLength)
+            parts.set(relative(app, id), part.renderedLength);
       scripts.set(name, {
         address: '/' + entry.fileName,
         loads: Array.from(loads, (file) => '/' + file),
+        parts,
       });
     })
   );

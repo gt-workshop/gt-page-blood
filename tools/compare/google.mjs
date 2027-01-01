@@ -309,33 +309,52 @@ const script = (name) => ({
 /** The address of the editor with a document, or with one of its tabs. */
 export const link = (id, tabId) =>
   `/https://docs.google.com/document/d/${id}/edit${tabId ? `?tab=${tabId}` : ''}`;
-/** Signs in because a link needs it. */
-export const connect = ({ click }, options) =>
-  click('button', 'Connect Google Docs', { in: ['dialog'], ...options });
-
-/** Opens a document in the app by its link, which somebody pastes into the first of `few()`, and signs in for it. */
-export async function openInApp({ google, paste, wait, ...person }, id) {
-  await person.clickText('Dear Ada,');
-  await paste(`https://docs.google.com/document/d/${id}/edit`);
-  await connect(person);
+/** Signs in because a link needs it. The app asks for that in the person's browser. */
+export async function connect({ click, google, host, wait }, options) {
+  await click('button', 'Connect Google Docs', { in: ['dialog'], ...options });
+  if (!host) return;
   await google.allow();
   await wait(1000);
 }
 
+/** Pastes the address of a document into the first of `few()`, because the app has no address of its own. */
+async function pasteLink({ clickText, paste }, address) {
+  await clickText('Dear Ada,');
+  await paste(address.slice(1));
+}
+/** Opens a document in the app by its link, and signs in for it. */
+export async function openInApp(person, id) {
+  await pasteLink(person, link(id));
+  await connect(person);
+}
+
+/** A scene that begins with the address of a document, and with its link in a native window. */
+export const byLink = (scene) => ({
+  ...scene,
+  native: {
+    address: undefined,
+    async play(person) {
+      await pasteLink(person, scene.address);
+      await (scene.play ?? (({ capture }) => capture()))(person);
+    },
+  },
+});
+
 /** Makes scenes that begin with the first of some documents open: `scene(name, play, { files, … })`. */
 export const begin =
   (usual, stored) =>
-  (name, play, { files = usual, ...more } = {}) => ({
-    name,
-    stored,
-    google: { files },
-    address: link(files[0].id),
-    async play(person) {
-      await connect(person);
-      await play(person);
-    },
-    ...more,
-  });
+  (name, play, { files = usual, ...more } = {}) =>
+    byLink({
+      name,
+      stored,
+      google: { files },
+      address: link(files[0].id),
+      async play(person) {
+        await connect(person);
+        await play(person);
+      },
+      ...more,
+    });
 
 /** Where Google is, for scenes in which a part of it answers something else or nothing. */
 export const AT = {

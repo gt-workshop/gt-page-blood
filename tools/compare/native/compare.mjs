@@ -21,7 +21,7 @@ import { serveApp } from '../app/server.mjs';
 import { openKept } from '../kept.mjs';
 import { loadScenes } from '../scenes.mjs';
 import { buildProgram, places as ready } from './build.mjs';
-import { openBrowser, playInChrome } from './chrome.mjs';
+import { inWindow, openBrowser, playInChrome } from './chrome.mjs';
 import { makeHome } from './home.mjs';
 import { NotPlayed, person } from './person.mjs';
 import { comparePictures } from './pictures.mjs';
@@ -61,19 +61,31 @@ if (options.build) {
   await buildApp();
   process.exit();
 }
+/** Scenes leave elements out by selectors. */
+const classIn = (selector) => selector.trim().replace(/^\./, '');
 /** Classes of elements that don't count in this run. */
-const without = (options.without ?? []).flatMap((list) => list.split(','));
+const without = (options.without ?? [])
+  .flatMap((list) => list.split(','))
+  .map(classIn);
 
 /** What a scene needs that a native window doesn't have yet, or never will. */
 const WORLDS = [
-  ...['phone', 'google', 'system', 'media'],
+  ...['needs', 'phone', 'system', 'media'],
   ...['address', 'installers', 'scale'],
 ];
 /** What a scene says about the app that counts for a native window too. */
-const AROUND = ['files', 'hasBrowser', 'hasPort', 'isLocked'];
+const AROUND = [
+  ...['files', 'hasBrowser', 'hasPort', 'isLocked'],
+  ...['updates', 'shortcut'],
+];
+/** An address that the app has too: its safe mode. */
+const SAFE = '/?safe=1';
 function missing(scene) {
   const needs = WORLDS.find((name) => scene[name]);
-  if (needs) return needs;
+  if (needs === 'needs') return scene.needs;
+  if (needs && scene[needs] !== SAFE) return needs;
+  // The website signs in with a window of Google's, and the app with the person's browser.
+  if (scene.google && !scene.app && !scene.native) return 'Google’s own window';
   if (scene.clipboard === false) return 'clipboard';
   // The native app keeps files, and no browser counts how much room they have.
   const stored = typeof scene.stored === 'function' ? {} : scene.stored;
@@ -89,11 +101,13 @@ const plain = (text) =>
     .toLowerCase()
     .replaceAll(/-| ›/g, ' ')
     .replaceAll(/ +/g, ' ');
-const all = (await loadScenes()).filter(
-  ({ name, group }) =>
-    !words.length ||
-    words.some((word) => plain(`${group} ${name}`).includes(plain(word)))
-);
+const all = (await loadScenes())
+  .map(inWindow)
+  .filter(
+    ({ name, group }) =>
+      !words.length ||
+      words.some((word) => plain(`${group} ${name}`).includes(plain(word)))
+  );
 let scenes = all.filter((scene) => !missing(scene));
 if (options.list) {
   for (const scene of all)
@@ -159,6 +173,7 @@ async function playNatively(scene, folder) {
         home: folder,
         size: scene.size ?? [1280, 800],
         world: world.url,
+        isSafe: scene.address === SAFE,
       });
       windows.push(window);
       return window;
@@ -197,8 +212,8 @@ const inWords = (places) =>
 
 /** Both captures of one moment, compared. */
 function compareOne(scene, number, a, b) {
-  const { differs: why, without: own = '' } = scene.native ?? {};
-  const classes = [...without, ...own.split(',')].filter(Boolean);
+  const { differs: why, without: own = '' } = scene;
+  const classes = [...without, ...own.split(',').map(classIn)].filter(Boolean);
   const places = comparePlaces(a.places, b.places, classes);
   const pictures = comparePictures(a.picture, b.picture, {
     without: rectsOf(places.tree, classes),

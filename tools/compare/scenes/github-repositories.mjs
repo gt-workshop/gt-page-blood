@@ -414,16 +414,20 @@ export const scenes = [
     await click('button', 'Repository settings');
     await capture('of the repository');
   }),
-  scene('settings that can’t be kept', async (person) => {
-    await choose(person);
-    await person.page.evaluate(() => {
-      Storage.prototype.setItem = () => {
-        throw new DOMException('Full', 'QuotaExceededError');
-      };
-    });
-    await save(person);
-    await person.capture();
-  }),
+  scene(
+    'settings that can’t be kept',
+    async (person) => {
+      await choose(person);
+      await person.page.evaluate(() => {
+        Storage.prototype.setItem = () => {
+          throw new DOMException('Full', 'QuotaExceededError');
+        };
+      });
+      await save(person);
+      await person.capture();
+    },
+    { native: { needs: 'a browser’s storage, which can be full' } }
+  ),
   scene('the last repository comes back after a sign-in', async (person) => {
     const { click, press, capture, wait, github } = person;
     await settle(person);
