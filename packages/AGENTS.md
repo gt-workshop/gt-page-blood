@@ -11,7 +11,7 @@ Read the Blood section of [the root instructions](../AGENTS.md) first. This page
 | `texts`                                  | What people read: problems that say what to do next, numbers, dates, order of names |
 | `urls`                                   | Web addresses, read as browsers read them                                           |
 | `segments`                               | Where the characters, words and sentences of a text begin and end                   |
-| `host`, `host.web`                       | Services that a program asks of its machine: requests and settings                  |
+| `host`, `host.web`                       | Services of the machine: requests, settings, secrets, files, browser                |
 | `doc`                                    | The document: nodes, marks, the schema, changes, selections, history and commands   |
 | `markdown`                               | Markdown, GFM, front matter and MDX as a tree with positions                        |
 | `highlight`                              | Colors for code                                                                     |
