@@ -10,7 +10,7 @@ import type { Page } from 'playwright-core';
 import { dist } from '../build/folders.ts';
 import { charactersOf } from '../build/subset.ts';
 import { everywhere } from './everywhere.ts';
-import { visit } from './visit.ts';
+import { quiet, visit } from './visit.ts';
 
 const { origin } = await visit('page');
 const docs = await visit('docs');
@@ -188,11 +188,15 @@ test('pages load only the first parts of fonts, and each once', () =>
     ]) {
       const page = await open();
       const asked = await slowFonts(page);
-      await page.goto(address, { waitUntil: 'networkidle' });
+      await page.goto(address);
+      await quiet(page);
       const parts = ['KatagamiText', 'KatagamiText_Italic', 'KatagamiMono'].map(
         (one) => `${one}-latin`
       );
-      assert.ok(asked.includes(parts[0]!), `${engine} ${address}`);
+      assert.ok(
+        asked.includes(parts[0]!),
+        `${engine} ${address} asked for ${asked.join(', ') || 'no font'}`
+      );
       assert.deepEqual(
         asked.toSorted(),
         parts.filter((one) => asked.includes(one)).toSorted(),
@@ -230,7 +234,8 @@ test('light letters come from the whole font, and only those need it', () =>
   everywhere(async (open, engine) => {
     const page = await open();
     const asked = await slowFonts(page);
-    await page.goto(`${origin}/legal`, { waitUntil: 'networkidle' });
+    await page.goto(`${origin}/legal`);
+    await quiet(page);
     asked.length = 0;
     const widths = (font: string, weight: number) =>
       page.evaluate(measure, { font, weight, texts: ['Hamburg'] });
@@ -259,7 +264,8 @@ test('a text with other letters gets the whole font for all of its letters', () 
 
     const page = await open();
     const asked = await slowFonts(page);
-    await page.goto(`${origin}/`, { waitUntil: 'networkidle' });
+    await page.goto(`${origin}/`);
+    await quiet(page);
     asked.length = 0;
     // Some extensions add a stylesheet that the page can't read.
     const url = 'http://extension.test/styles.css';
@@ -332,8 +338,10 @@ test('whoever comes back sees a document with its fonts from the start', () =>
     const text = page.getByText('Ταξίδι, Привет and English');
     await slowFonts(page);
     // It takes a moment until the text is saved.
-    do await page.reload({ waitUntil: 'networkidle' });
-    while (!(await text.count()));
+    do {
+      await page.reload();
+      await quiet(page);
+    } while (!(await text.count()));
     const seen = await page.evaluate(
       () => (window as unknown as { seen: string[] }).seen
     );
