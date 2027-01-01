@@ -27,7 +27,7 @@ priv layer Servers: host.Net, host.Asked, host.Stock {
     fn requests() -> Vec<host.Request> { std.sync.Mutex.with(desk, |mut d: Desk| -> Vec<host.Request> { d.asked.clone() }) }
     fn put(move turn: host.Turn) { std.sync.Mutex.with(desk, |mut d: Desk| -> () { d.put(turn) }) }
 }
-priv struct Desk { turns: Vec<host.Turn>, asked: Vec<host.Request> = [] }
+struct Desk { turns: Vec<host.Turn>, asked: Vec<host.Request> = [] }
 fn Desk.answer(mut d: Desk, r: host.Request) -> Result<host.Response, host.NoAnswer> {
     d.asked.push(r.clone())
     for t in d.turns { if t.method == r.method && t.url == r.url { return t.answer.clone() } }
@@ -78,13 +78,19 @@ priv service Keys {
 priv struct Kept { secrets: Map<str, str>, reads: u32 = 0, no_reading: bool = false, no_writing: bool = false }
 priv layer Keychain: host.Secrets, Keys {
     let kept: std.sync.Mutex<Kept> = std.sync.Mutex.new(Kept { secrets: Map.new<str, str>() })
-    fn get(name: str) -> Option<str> fails { host.Locked } { std.sync.Mutex.with(kept, |mut k: Kept| -> Result<Option<str>, host.Locked> { k.read(name) })? }
-    fn get_quietly(name: str) -> Option<str> fails { host.Locked } { std.sync.Mutex.with(kept, |mut k: Kept| -> Result<Option<str>, host.Locked> { k.read(name) })? }
-    fn set(name: str, secret: str) fails { host.Locked } { std.sync.Mutex.with(kept, |mut k: Kept| -> Result<(), host.Locked> { k.write(name, .Some(secret.clone())) })? }
-    fn remove(name: str) fails { host.Locked } { std.sync.Mutex.with(kept, |mut k: Kept| -> Result<(), host.Locked> { k.write(name, .None) })? }
+    fn get(name: str) -> Option<str> fails { host.Locked } { read_in(kept, name)? }
+    fn get_quietly(name: str) -> Option<str> fails { host.Locked } { read_in(kept, name)? }
+    fn set(name: str, secret: str) fails { host.Locked } { write_in(kept, name, .Some(secret.clone()))? }
+    fn remove(name: str) fails { host.Locked } { write_in(kept, name, .None)? }
     fn lock(reading: bool, writing: bool) { std.sync.Mutex.with(kept, |mut k: Kept| -> () { k.no_reading = reading; k.no_writing = writing }) }
     fn reads() -> u32 { std.sync.Mutex.with(kept, |mut k: Kept| -> u32 { k.reads }) }
     fn all() -> Vec<str> { std.sync.Mutex.with(kept, |mut k: Kept| -> Vec<str> { k.secrets.values() }) }
+}
+priv fn read_in(kept: std.sync.Mutex<Kept>, name: str) -> Result<Option<str>, host.Locked> {
+    std.sync.Mutex.with(kept, |mut k: Kept| -> Result<Option<str>, host.Locked> { k.read(name) })
+}
+priv fn write_in(kept: std.sync.Mutex<Kept>, name: str, secret: Option<str>) -> Result<(), host.Locked> {
+    std.sync.Mutex.with(kept, |mut k: Kept| -> Result<(), host.Locked> { k.write(name, secret.clone()) })
 }
 fn Kept.read(mut k: Kept, name: str) -> Result<Option<str>, host.Locked> {
     k.reads += 1
@@ -103,6 +109,8 @@ struct World {
     timers: Vec<Timer> = []
     /// Kinds of jobs that nobody does until the test does.
     held: Vec<str> = []
+    /// How many visits there were. Each gets its number from that, as in `host.Visits`.
+    visits: u32 = 0
     /// What the next checks find. Pangram is asked for those after them.
     answers: Vec<Result<Vec<Passage>, Trouble>> = []
     /// What was sent to Pangram, and the token with it.
@@ -221,7 +229,8 @@ priv fn visit_from_page(more: str) -> host.Visit needs { Around } {
 fn World.visit(mut w: World, move v: host.Visit) needs { Around } {
     let .Some(i) = w.jobs.find_index({ j => j.1 is .Visit }) else { return }
     let _ = w.jobs.try_remove(i)
-    w.tell(.Done(.Visited(move v)))
+    w.visits += 1
+    w.tell(.Done(.Visited(host.Visit { id: w.visits, ..v })))
 }
 /// Signs in, and leaves the window after that with this choice.
 fn World.sign_in(mut w: World) needs { Around } {
@@ -261,6 +270,9 @@ fn World.error(w: World) -> str { w.state.button().error }
 fn World.passages(w: World) -> Vec<Passage> { (w.state.marks() ?? Marks {}).passages }
 fn World.texts(w: World) -> Vec<str> { [s.1.clone() for s in w.sent] }
 /// The pages that the tabs in the browser got.
-priv fn tabs() -> Vec<str> needs { Around } { [if page.status == 200 { page.body.split("\n")[0].clone() } else { "${page.status} ${page.body}" } for page in host.Seen.answers()] }
+priv fn tabs() -> Vec<str> needs { Around } { [said_by(page) for page in host.Seen.answers()] }
+priv fn said_by(page: host.Page) -> str {
+    if page.status == 200 { page.body.split("\n")[0].clone() } else { "${page.status} ${page.body}" }
+}
 /// The requests to one of the servers' addresses.
 priv fn asked_of(name: str) -> Vec<host.Request> needs { Around } { [r.clone() for r in host.Asked.requests() if r.url == "$OAUTH/$name"] }

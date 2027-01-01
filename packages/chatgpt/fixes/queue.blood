@@ -1,0 +1,141 @@
+/// The fixes of one document: which passages ChatGPT is asked about and when, what the checks say to its drafts, and what
+/// a person sees of that. No draft is shown before ChatGPT has approved exactly this edit and no check speaks against it.
+///
+/// ```blood
+/// q.report(report, mut saved, mut asks)
+/// if q.batch() is .Some(batch) { .. ask ChatGPT, and tell `q.answered(batch.id, replies, mut asks)` .. }
+/// ```
+namespace chatgpt
+
+pub struct Queue {
+    /// The marked passages by their key, in the order of the document, and the key for each mark.
+    groups: Map<str, Group> = Map.new()
+    marks: Map<u32, str> = Map.new()
+    /// What the last report said about the document, and how many there were.
+    rules: str = ""
+    version: Option<u32> = .None
+    reports: u32 = 0
+    /// Whether the document has changed since then. Nothing starts until the next report.
+    is_paused: bool = false
+    /// Whether it is too early to ask ChatGPT without a click.
+    is_early: bool = false
+    rhythm: Rhythm = .{}
+    run: Run = .Idle
+    runs: u32 = 0
+    /// Whether the last request was a review. Drafts and reviews take turns.
+    was_review: bool = false
+    /// Counts clicks and drafts, for their order.
+    turns: u64 = 0
+    /// The fixes that were shown since ChatGPT was turned on, by [[key_of]], in all documents. Undo can bring back a text
+    /// for which there was one, even if ChatGPT has decided otherwise since, when other words stood beside it.
+    shown: Map<str, Draft> = Map.new()
+}
+
+priv const QUIET: str = "chatgpt quiet"
+/// The most fixes that [[Queue.shown]] remembers.
+priv const MOST_SHOWN: u64 = 128
+
+pub fn Queue.new() -> Queue { Queue {} }
+/// Begins with another document. The numbers of requests go on, so that none is taken for an earlier one.
+pub fn Queue.turn_to_another(mut q: Queue) { q = Queue { runs: q.runs, shown: std.mem.take(mut q.shown) } }
+
+/// Takes in what the checks found. `saved` has the fixes of earlier days, which cost nothing.
+pub fn Queue.report(mut q: Queue, r: Report, mut saved: Cache, mut asks: Vec<Ask>) needs { std.sys.Clock } {
+    let is_edited = q.version is .Some(version) && version != r.version
+    let rules = r.rules.text()
+    let known = std.mem.take(mut q.groups)
+    if rules != q.rules {
+        known.clear()
+        q.run = .Idle
+    }
+    q.marks = Map.new()
+    q.rules = rules
+    q.version = .Some(r.version)
+    q.reports += 1
+    for m in r.marks { q.add(m, mut known) }
+    for i in 0..q.groups.len() { q.check_place(i) }
+    for i in 0..q.groups.len() { q.recall(i) }
+    for i in 0..q.groups.len() { q.look_up(i, mut saved) }
+    // A long document also comes in parts, so its size counts from the start. Who reads on doesn't pay suddenly either.
+    if r.size >= MANUAL_AT_SIZE || r.marks.len() >= MANUAL_AT_PASSAGES { q.groups.for_each_mut { _, g => g.is_manual = true } }
+    if !q.is_run_wanted() { q.run = .Idle }
+    q.is_paused = false
+    q.is_early = true
+    asks.push(.After { name: QUIET, ms: q.rhythm.wait(is_edited), msg: .Due(.Quiet) })
+    q.go_on(mut asks)
+}
+
+/// Adds a mark to its passage, with all that is known about that.
+priv fn Queue.add(mut q: Queue, m: Mark, mut known: Map<str, Group>) {
+    let key = m.passage.key()
+    q.marks.insert(m.id, key.clone())
+    if q.groups.modify(key, { g => g.places.push(Place.of(m)) }) { return }
+    let .Some(g) = known.remove(key) else { return q.groups.insert(key, Group.new(m)) }
+    g.move_to(m)
+    q.groups.insert(key, g)
+}
+/// The sentence around a fix can have changed where the passage doesn't show it. Then the checks have to agree again.
+priv fn Queue.check_place(mut q: Queue, i: u64) {
+    let g = q.groups.values_view()[i]
+    if !g.is_displaced() { return }
+    let .Some(.Fix(draft)) = g.end.clone() else { return }
+    let turn = q.next_turn()
+    q.groups.with_value_mut(i, { g => g.stage(draft, true, turn) })
+}
+/// Finds the fix that a new passage had before.
+priv fn Queue.recall(mut q: Queue, i: u64) {
+    let g = q.groups.values_view()[i]
+    if !g.earlier.is_empty() { return }
+    let .Some(draft) = q.shown.lookup(key_of(g.passage, q.rules)) else { return }
+    let turn = q.next_turn()
+    q.groups.with_value_mut(i, { own => own.stage(draft, true, turn) })
+}
+/// Finds out whether there was a decision about a new passage on an earlier day.
+priv fn Queue.look_up(mut q: Queue, i: u64, mut saved: Cache) needs { std.sys.Clock } {
+    let g = q.groups.values_view()[i]
+    if !g.earlier.is_empty() || g.draft is .Some { return }
+    let .Some(reply) = saved.get(key_of(g.passage, q.rules)) else { return }
+    let turn = q.next_turn()
+    q.groups.with_value_mut(i, { own => if reply is .Approved { draft } { own.stage(draft, true, turn) } else { own.finish(.Nothing) } })
+}
+/// Shows a fix that ChatGPT has approved and no check speaks against.
+fn Queue.show(mut q: Queue, key: str, draft: Draft) {
+    let .Some(g) = q.groups.get_view(key) else { return }
+    q.shown.insert(key_of(g.passage, q.rules), draft.clone())
+    if q.shown.len() > MOST_SHOWN { let _ = q.shown.remove(q.shown.keys_view()[0].clone()) }
+    let _ = q.groups.modify(key, { own => own.finish(.Fix(draft.clone())) })
+}
+fn Queue.next_turn(mut q: Queue) -> u64 {
+    q.turns += 1
+    q.turns
+}
+
+/// Somebody changed the document. What ChatGPT is asked goes on, since it can still fit.
+pub fn Queue.pause(mut q: Queue, mut asks: Vec<Ask>) {
+    q.is_paused = true
+    q.is_early = false
+    if q.run is .Trying { .. } { q.run = .Idle }
+    asks.push(.Forget(QUIET))
+}
+/// Nobody has typed for a while.
+pub fn Queue.calm_down(mut q: Queue, mut asks: Vec<Ask>) needs { std.sys.Clock } {
+    q.is_early = false
+    q.go_on(mut asks)
+}
+
+/// A person asks for the fix of a mark, or for another try. That counts for this passage alone.
+pub fn Queue.want(mut q: Queue, mark: u32, mut asks: Vec<Ask>) needs { std.sys.Clock } {
+    if q.is_paused || !(q.card(mark) is .Some(.Manual | .Failed(_))) { return }
+    let turn = q.next_turn()
+    q.groups.modify(q.marks.lookup(mark) ?? "", { g =>
+        g.end = .None
+        g.asked = .Some(turn)
+    })
+    q.go_on(mut asks)
+}
+
+/// What to show beside a mark of the last report.
+pub fn Queue.card(q: Queue, mark: u32) -> Option<Card> {
+    let g = q.groups.get_view(q.marks.get_view(mark)?)?
+    .Some(g.card())
+}

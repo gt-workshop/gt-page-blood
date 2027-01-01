@@ -1,59 +1,83 @@
-/// Remembers which choices a search has tried, once it takes long.
+/// Remembers what a search has tried in vain, once it takes long.
 ///
-/// A choice is an address in a program and a place in the text. What comes of it depends on nothing else, so one that
-/// didn't lead to a match never will. Without this some patterns take forever: `(?:a+;?)+b` fails only after it has split
-/// a row of `a` in every possible way.
+/// A state of a program is an address, a place in the text and a context. What comes of it depends on nothing else, so one
+/// that led nowhere never will. Without this some patterns take forever: `(?:a+;?)+b` fails only after it has split a row
+/// of `a` in every possible way.
 ///
-/// Some parts of a program know more than where they are: a group that can't be tried in another way, a test of what is
-/// around, and a loop that counts its turns. Their choices aren't remembered. All of a program is such a part if it looks at
-/// what its groups matched, or if a group calls another one. [[Pattern.compile]] writes down where these parts are.
+/// The context is a number for all else that matters. It is 0 at first, and changes where the program
+///
+/// - enters a group that isn't tried in another way, or a test of what is around. Each time that is a new context, and the
+///   one before comes back at the end;
+/// - calls a group, where it stands for all calls that the program is in;
+/// - takes another turn of a loop that counts;
+/// - passes an edge of a group that the pattern looks at later.
+///
+/// A mark on the stack stands for a state. When the program comes back to the mark, it has tried all that the state led to.
 namespace highlight.regex
 
-/// So many steps back a search takes before it starts to remember them.
+/// So many steps back a search takes before it starts to remember, and so many in all before it gives up. Oniguruma stops
+/// at ten million for each place.
 priv const EAGER: u32 = 4000
-/// And so many in all before it gives up. Oniguruma stops at ten million for each place.
 priv const PATIENCE: u32 = 2_000_000
 
-/// Makes room for the choices of a new search. The table has pairs of an address and a place, and after them how many.
+/// Gets ready to remember. The table has rows of an address, a place, a context and a value, and after them how many there
+/// are. The value is 1 for a state that led nowhere, and a context for what changed into it.
 priv fn forget_tried(mut tried: Vec<u32>) -> () {
     tried.clear()
-    for _ in 0..2 * 1024 + 1 { tried.push(0) }
+    for _ in 0..4 * 256 + 1 { tried.push(0) }
 }
 
-/// Whether the program at `start` was at this choice before. If not, it is now.
-priv fn was_tried(code: [u32], mut tried: Vec<u32>, start: u64, pc: u64, pos: u64) -> bool {
-    let list = code[start - 1].to_u64()
-    for i in 0..code[list].to_u64() {
-        if pc > code[list + 1 + 2 * i].to_u64() && pc < code[list + 2 + 2 * i].to_u64() { return false }
-    }
-    let at = slot(tried, pc.to_u32(), pos.to_u32())
-    if tried[at] != 0 { return true }
-    tried[at] = pc.to_u32()
-    tried[at + 1] = pos.to_u32()
+priv fn known_value(tried: [u32], pc: u32, pos: u32, context: u32) -> u32 { tried[row_of(tried, pc, pos, context) + 3] }
+
+priv fn remember(mut tried: Vec<u32>, pc: u32, pos: u32, context: u32, value: u32) -> () {
     let last = tried.len() - 1
-    tried[last] += 1
-    if 4 * tried[last].to_u64() > last { spread(mut tried) }
-    false
-}
-
-/// Where the table has a choice, or has room for it.
-priv fn slot(tried: [u32], pc: u32, pos: u32) -> u64 {
-    let size = tried.len() / 2
-    let at = ((pc & 0xffff) * 0x3d1 + (pos & 0xffff) * 31).to_u64() & size - 1
-    while tried[2 * at] != 0 && (tried[2 * at] != pc || tried[2 * at + 1] != pos) { at = at + 1 & size - 1 }
-    2 * at
-}
-
-/// Makes the table four times as large.
-priv fn spread(mut tried: Vec<u32>) -> () {
-    let old = std.mem.take(mut tried)
-    tried = Vec.filled(4 * (old.len() - 1) + 1, 0)
-    for i in 0..old.len() / 2 {
-        if old[2 * i] == 0 { continue }
-        let at = slot(tried, old[2 * i], old[2 * i + 1])
-        tried[at] = old[2 * i]
-        tried[at + 1] = old[2 * i + 1]
+    if 8 * tried[last].to_u64() > last {
+        let old = std.mem.take(mut tried)
+        tried = Vec.filled(4 * last + 1, 0)
+        for i in 0..last / 4 {
+            if old[4 * i] != 0 { put_row(mut tried, old[4 * i], old[4 * i + 1], old[4 * i + 2], old[4 * i + 3]) }
+        }
     }
+    put_row(mut tried, pc, pos, context, value)
+}
+priv fn put_row(mut tried: Vec<u32>, pc: u32, pos: u32, context: u32, value: u32) -> () {
+    let row = row_of(tried, pc, pos, context)
     let last = tried.len() - 1
-    tried[last] = old[old.len() - 1]
+    if tried[row] == 0 { tried[last] += 1 }
+    tried[row] = pc
+    tried[row + 1] = pos
+    tried[row + 2] = context
+    tried[row + 3] = value
+}
+
+/// Where the table has a row, or has room for it.
+priv fn row_of(tried: [u32], pc: u32, pos: u32, context: u32) -> u64 {
+    let size = tried.len() / 4
+    let at = ((pc & 0xffff) * 0x3d1 + (pos & 0xffff) * 31 + (context & 0xffff) * 0x1f35).to_u64() & size - 1
+    while tried[4 * at] != 0 && (tried[4 * at] != pc || tried[4 * at + 1] != pos || tried[4 * at + 2] != context) {
+        at = at + 1 & size - 1
+    }
+    4 * at
+}
+
+/// Starts a state if it hasn't led nowhere before.
+priv fn start_state(tried: [u32], mut stack: Vec<u32>, mut regs: Vec<u32>, pc: u32, pos: u32) -> bool {
+    if known_value(tried, pc, pos, regs[CONTEXT]) != 0 { return false }
+    push(mut stack, mut regs, pos, TRIED + pc)
+    true
+}
+
+/// Changes to a new context.
+priv fn new_context(mut stack: Vec<u32>, mut regs: Vec<u32>) -> () {
+    regs[CONTEXTS] += 1
+    let context = regs[CONTEXTS]
+    set_register(mut stack, mut regs, CONTEXT, context)
+}
+/// Changes to the context that comes of this one at an address. `pos` is the place if that matters, and otherwise 0.
+priv fn next_context(mut tried: Vec<u32>, mut stack: Vec<u32>, mut regs: Vec<u32>, pc: u32, pos: u32) -> () {
+    let before = regs[CONTEXT]
+    let known = known_value(tried, pc, pos, before)
+    if known != 0 { set_register(mut stack, mut regs, CONTEXT, known); return }
+    new_context(mut stack, mut regs)
+    remember(mut tried, pc, pos, before, regs[CONTEXT])
 }

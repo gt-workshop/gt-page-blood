@@ -1,0 +1,133 @@
+/// The blocks of a document that stand for those of a tree.
+namespace doc.markdown
+
+/// A text that becomes a document.
+struct Reader {
+    /// The text, with `\n` at the end of each line.
+    source: str
+    tree: markdown.Tree
+    /// Whether a picture that is alone in its paragraph is shown. Otherwise it stays source, as all others do.
+    has_images: bool = false
+}
+
+fn Reader.node(r: Reader, id: u32) -> view markdown.Node { r.tree.nodes[id.to_u64()] }
+/// The source of a node.
+fn Reader.raw(r: Reader, id: u32) -> str { r.source[r.node(id).from..r.node(id).to].clone() }
+
+fn Reader.document(r: Reader, mut p: doc.Pool) -> doc.Node { p.node(.Doc(.Mdx), r.blocks(mut p, 0)) }
+
+/// Whether any block shows that the text is meant as Markdown. Addresses alone don't, because GFM makes links of them in
+/// ordinary text.
+fn Reader.is_formatted(r: Reader) -> bool {
+    let at = r.node(0).child
+    while at != markdown.NOWHERE {
+        let found = match r.node(at).kind {
+            .Paragraph => r.has_format(at)
+            .Code { .. } => is_fence(r.raw(at))
+            .Html { .. } => false
+            _ => true
+        }
+        if found { return true }
+        at = r.node(at).next
+    }
+    false
+}
+priv fn Reader.has_format(r: Reader, paragraph: u32) -> bool {
+    let at = r.node(paragraph).child
+    while at != markdown.NOWHERE {
+        let n = r.node(at)
+        let found = match n.kind {
+            .Link { .. } => n.from != markdown.UNKNOWN && (r.source.byte(n.from) == '<' || r.source.byte(n.from) == '[')
+            .Text { .. } | .Html { .. } | .Break => false
+            _ => true
+        }
+        if found { return true }
+        at = n.next
+    }
+    false
+}
+/// Whether the source of code starts with a fence, rather than being indented.
+priv fn is_fence(raw: str) -> bool {
+    let i: u64 = 0
+    while i < raw.len() && raw.byte(i) == ' ' { i += 1 }
+    chars.has_at(raw, i, "```") || chars.has_at(raw, i, "~~~")
+}
+
+/// The blocks in a node, or an empty paragraph.
+priv fn Reader.blocks(r: Reader, mut p: doc.Pool, parent: u32) -> Vec<doc.Node> {
+    let out: Vec<doc.Node> = []
+    let at = r.node(parent).child
+    while at != markdown.NOWHERE {
+        out.push(r.block(mut p, at))
+        at = r.node(at).next
+    }
+    if out.is_empty() { out.push(p.node(.Paragraph, [])) }
+    out
+}
+
+fn Reader.block(r: Reader, mut p: doc.Pool, id: u32) -> doc.Node {
+    match r.node(id).kind {
+        .Paragraph => r.paragraph(mut p, id)
+        .FlowElement { .. } => r.component(mut p, id)
+        .Heading { depth } => p.node(.Heading(depth.to_u8()), r.line(mut p, id))
+        .ThematicBreak => p.node(.HorizontalRule, [])
+        .Blockquote => p.node(.Blockquote, r.blocks(mut p, id))
+        .List { ordered, start, .. } => p.node(if ordered { .OrderedList(start.to_f64()) } else { .BulletList }, r.items(mut p, id))
+        .Code { lang, meta, value } => {
+            let (info, text) = ((lang ?? "").clone(), value.clone())
+            if meta is .Some(more) { info.push(" $more") }
+            if text.is_empty() { p.node(.CodeBlock { info }, []) } else { text_block(mut p, .CodeBlock { info }, text) }
+        }
+        .Definition { url, .. } => {
+            // One that leads nowhere is shown as it is.
+            let kind: doc.Kind = if is_link(url) || is_safe_image(url) { .MdxBlock(false) } else { .Paragraph }
+            text_block(mut p, move kind, r.raw(id))
+        }
+        .Html { .. } => text_block(mut p, .MdxBlock(true), r.raw(id))
+        _ => text_block(mut p, .MdxBlock(false), r.raw(id))
+    }
+}
+/// A block with only this text in it.
+priv fn text_block(mut p: doc.Pool, move kind: doc.Kind, text: str) -> doc.Node { p.node(move kind, [p.words(text)]) }
+
+priv fn Reader.paragraph(r: Reader, mut p: doc.Pool, id: u32) -> doc.Node {
+    let first = r.node(id).child
+    if first != markdown.NOWHERE && r.node(first).next == markdown.NOWHERE {
+        match r.node(first).kind {
+            .TextElement { .. } => return r.component(mut p, first)
+            .Image { url, title, alt } => if r.has_images && is_safe_image(url) {
+                return p.node(.Image { src: url.clone(), alt: .Some(alt.clone()), title: title.clone() }, [])
+            }
+            _ => {}
+        }
+    }
+    p.node(.Paragraph, r.line(mut p, id))
+}
+
+priv fn Reader.items(r: Reader, mut p: doc.Pool, list: u32) -> Vec<doc.Node> {
+    let out: Vec<doc.Node> = []
+    let at = r.node(list).child
+    while at != markdown.NOWHERE {
+        out.push(r.item(mut p, at))
+        at = r.node(at).next
+    }
+    out
+}
+/// An item starts with a paragraph, which also has the box of a task.
+priv fn Reader.item(r: Reader, mut p: doc.Pool, id: u32) -> doc.Node {
+    let words: Vec<doc.Node> = []
+    if r.node(id).kind is .ListItem { checked: .Some(is_done), .. } {
+        words.push(p.text_node(if is_done { "[x] " } else { "[ ] " }, p.mark_set([.MdxInline(false)])))
+    }
+    let at = r.node(id).child
+    if at != markdown.NOWHERE && r.node(at).kind is .Paragraph {
+        r.inline(mut p, at, p.no_marks(), mut words)
+        at = r.node(at).next
+    }
+    let blocks: Vec<doc.Node> = [p.node(.Paragraph, move words)]
+    while at != markdown.NOWHERE {
+        blocks.push(r.block(mut p, at))
+        at = r.node(at).next
+    }
+    p.node(.ListItem, move blocks)
+}

@@ -1,0 +1,189 @@
+/// What becomes of drafts, and of the fixes from earlier.
+namespace chatgpt
+
+/// Somebody has asked ChatGPT about this passage on another day.
+fn Desk.keep(mut d: Desk, m: Mark, fix: Option<Draft>) needs { std.sys.Clock } {
+    d.saved.put(key_of(m.passage, d.editor.page.rules.text()), fix)
+}
+
+test "earlier decisions cost nothing, even in a long document" {
+    provide { std.sys.Clock.Test } {
+        let marks: Vec<Mark> = [quickly(), carefully(), adverb(2, "They ", "slowly", " ran."), adverb(3, "She ", "quietly", " sat.")]
+        for (size, last) in [(40000u64, "manual"), (100, "waiting")] {
+            let d = Desk.new()
+            d.editor.page.size = size
+            d.keep(marks[0], .Some(to("")))
+            d.keep(marks[1], .None)
+            d.keep(marks[2], .Some(to("quickly")))
+            d.report(marks.clone())
+            d.write(marks.clone())
+            // The checks don't like the third one any more.
+            assert d.card(0) == "We left." && d.card(1) == "nothing" && d.card(2) == last && d.card(3) == last
+            d.wait(15000)
+            assert d.asked() == (if size == 100 { ["quickly? english.adverb"] } else { [] })
+            d.reply(nothing())
+            assert d.asked() == (if size == 100 { ["quietly"] } else { [] })
+        }
+    }
+}
+
+test "what the editor tried in an older text doesn't count" {
+    provide { std.sys.Clock.Test } {
+        let d = Desk.new()
+        d.keep(quickly(), .Some(to("")))
+        d.editor.page.marks = [quickly()]
+        d.q.report(d.editor.page, mut d.saved, mut d.asks)
+        d.asks.clear()
+        let late = d.q.runs
+        d.write([adverb(0, "We ", "quickly", " ran.")])
+        d.q.tried(late, [.Some([])], mut d.asks)
+        assert d.card(0) == "waiting" && d.asks.is_empty()
+    }
+}
+
+test "a request that fails can't hide a fix from earlier" {
+    provide { std.sys.Clock.Test } {
+        let d = Desk.new()
+        d.keep(carefully(), .Some(to("")))
+        d.report([quickly()])
+        d.wait(900)
+        d.report([quickly(), carefully()])
+        d.fail_it()
+        assert d.card(0) == "failed" && d.card(1) == "He read."
+        d.wait(15000)
+        assert d.asked().is_empty()
+    }
+}
+
+test "a draft that repeats words beside it goes to another review" {
+    provide { std.sys.Clock.Test } {
+        let d = Desk.new()
+        let passage = Passage { check: "english.intensifier", text: "really", before: "I was ", after: " hurt by the resolution.", sentence: .None }
+        let m = Mark { id: 0, passage, paragraph: 0, at: 6 }
+        d.keep(m, .Some(quote("I was really hurt", "The resolution hurt me")))
+        d.report([m])
+        assert d.card(0) == "waiting"
+        d.wait(900)
+        assert d.asked() == ["The resolution hurt me?"]
+        d.reply([.Change { draft: quote("I was really hurt by the resolution.", "The resolution hurt me.") }])
+        assert d.asked() == ["The resolution hurt me.?"]
+        d.answer("")
+        assert d.card(0) == "The resolution hurt me."
+    }
+}
+
+test "a draft that comes back, or a refusal, ends the search" {
+    provide { std.sys.Clock.Test } {
+        let all: Vec<Vec<Vec<Reply>>> = [[nothing()], [rewrite(""), nothing()], [rewrite("slowly"), rewrite("carefully"), rewrite("slowly")]]
+        for replies in all {
+            let d = Desk.new()
+            d.report([quickly()])
+            d.wait(900)
+            for reply in replies {
+                assert !d.asked().is_empty() && d.card(0) != "nothing"
+                d.reply(reply)
+            }
+            assert d.asked().is_empty() && d.card(0) == "nothing"
+            d.wait(15000)
+            assert d.asked().is_empty()
+        }
+    }
+}
+
+test "a question without an answer can be asked again" {
+    provide { std.sys.Clock.Test } {
+        let d = Desk.new()
+        d.report([quickly(), carefully()])
+        d.wait(900)
+        d.reply(nothing())
+        assert d.card(0) == "nothing" && d.card(1) == "failed"
+        d.click(1)
+        assert d.asked() == ["carefully"]
+    }
+}
+
+/// The passage in a sentence that isn't all in it.
+priv fn in_sentence(n: i32) -> Mark { Mark { passage: Passage { sentence: .Some(n), ..quickly().passage }, ..quickly() } }
+
+test "a change elsewhere in the sentence makes a fix void" {
+    provide { std.sys.Clock.Test } {
+        let d = Desk.new()
+        d.report([in_sentence(1)])
+        d.wait(900)
+        d.answer("")
+        d.answer("")
+        assert d.card(0) == "We left."
+        d.write([in_sentence(2)])
+        assert d.card(0) == "waiting"
+        d.wait(15000)
+        assert d.asked() == ["quickly"]
+    }
+}
+
+test "other checks end a review, and try the next draft" {
+    provide { std.sys.Clock.Test } {
+        let d = Desk.new()
+        let draft: Vec<Reply> = [.Change { draft: quote("We quickly left.", "We were given the box.") }]
+        d.editor.page.rules.disabled = ["english.passive"]
+        d.report([quickly()])
+        d.wait(900)
+        d.reply(draft)
+        assert d.asked() == ["We were given the box.?"]
+        let old = d.q.batch_id() ?? 0
+        d.editor.page.rules.disabled = []
+        d.report([quickly()])
+        d.q.answered(old, .Ok([.Approved { draft: to("") }]), mut d.asks)
+        assert d.asked().is_empty() && d.card(0) == "waiting"
+        d.wait(900)
+        assert d.asked() == ["quickly"]
+        d.reply(draft)
+        assert d.asked() == ["We were given the box.? english.passive"]
+    }
+}
+
+test "a fix has to pass the checks again beside other words" {
+    provide { std.sys.Clock.Test } {
+        let d = Desk.new()
+        d.report([quickly()])
+        d.wait(900)
+        d.reply([.Change { draft: quote("We quickly left.", "We left") }])
+        d.answer("")
+        assert d.card(0) == "We left" && d.editor.tries.len() == 1
+        // In the next document it runs into the sentence after it, which becomes too long.
+        d.q.turn_to_another()
+        d.editor.bad = [("We left", "difficulty.veryHard")]
+        d.write([quickly()])
+        assert d.card(0) == "waiting" && d.editor.tries.len() == 2
+        d.wait(900)
+        assert d.asked() == ["We left? difficulty.veryHard"]
+        d.reply(nothing())
+        assert d.card(0) == "nothing"
+        // That says nothing about the first one.
+        d.q.turn_to_another()
+        d.editor.bad = []
+        d.write([quickly()])
+        assert d.card(0) == "We left" && d.asked().is_empty()
+        // Its paragraph changes behind the passage.
+        d.editor.bad = [("We left", "difficulty.veryHard")]
+        d.write([Mark { paragraph: 7, ..quickly() }])
+        assert d.card(0) == "waiting"
+    }
+}
+
+test "an approval for an older text has to pass the checks again" {
+    provide { std.sys.Clock.Test } {
+        for is_bad in [false, true] {
+            let d = Desk.new()
+            d.report([quickly()])
+            d.wait(900)
+            d.reply(rewrite(""))
+            if is_bad { d.editor.bad = [("We left", "difficulty.hard")] }
+            d.write([Mark { paragraph: 7, ..quickly() }])
+            assert d.asked() == ["?"] && d.editor.tries.len() == 1
+            d.answer("")
+            assert d.editor.tries.len() == 2 && d.card(0) == (if is_bad { "reviewing" } else { "We left." })
+            d.wait(5000)
+            assert d.asked() == (if is_bad { ["? difficulty.hard"] } else { [] })
+        }
+    }
+}

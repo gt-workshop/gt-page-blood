@@ -161,6 +161,7 @@ runs('commands', 3000, (ours, c) => {
   const e = new Editors(ours, original, select(c, original));
   for (let i = 0; i < 12 && !e.broken; i++) {
     e.now += c.pick([100, 1000]);
+    if (c.is(0.1)) e.keepOnly();
     if (c.is(0.1)) e.undo('undo');
     else if (c.is(0.1)) randomEdit(c, e) && e.apply('edit');
     else if (c.is(0.25)) {

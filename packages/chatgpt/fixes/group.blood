@@ -1,0 +1,88 @@
+/// A passage that is marked, wherever it stands in the document, and how far its fix is.
+namespace chatgpt
+
+/// Places with the same passage get the same fix.
+struct Group {
+    passage: Passage
+    /// Where it stands now, and where it stood in the report before.
+    places: Vec<Place>
+    earlier: Vec<Place> = []
+    /// Whether a person has to ask for the fix.
+    is_manual: bool = false
+    /// When they did, as a number that only goes up. It counts until the fix is there, through all its reviews.
+    asked: Option<u64> = .None
+    /// What ChatGPT did for it last, or does now.
+    progress: Option<Progress> = .None
+    /// A draft that nobody sees yet. It stays when a request fails.
+    draft: Option<Candidate> = .None
+    end: Option<End> = .None
+}
+@derive(Copy, Eq)
+struct Place { mark: u32, paragraph: u64, at: u64 }
+
+@derive(Copy, Eq)
+enum Progress { Drafting, Reviewing }
+
+/// What came of it.
+enum End { Fix(Draft), Nothing, Failed(Trouble) }
+
+struct Candidate {
+    draft: Draft
+    /// Each edit that there was for the passage, as the text before and after. None of them is worth a second review.
+    seen: Vec<(str, str)>
+    /// Whether ChatGPT approved it, but for another version of the document. Then only the checks have to agree.
+    is_approved: bool
+    /// Whether they were asked since the last report.
+    is_tried: bool = false
+    /// When it was written, as a number that only goes up.
+    turn: u64
+}
+
+fn Group.new(m: Mark) -> Group { Group { passage: m.passage.clone(), places: [Place.of(m)] } }
+fn Place.of(m: Mark) -> Place { Place { mark: m.id, paragraph: m.paragraph, at: m.at } }
+
+/// Begins again with the places of another report.
+fn Group.move_to(mut g: Group, m: Mark) {
+    g.earlier = std.mem.replace(mut g.places, [Place.of(m)])
+    if g.end is .Some { g.progress = .None }
+    if g.draft is .Some(c) { g.draft = .Some(Candidate { is_tried: false, ..c.clone() }) }
+}
+/// Whether a fix is at a place where it wasn't before, or in a paragraph that has changed.
+fn Group.is_displaced(g: Group) -> bool {
+    if !(g.end is .Some(.Fix(_))) { return false }
+    for i in 0..g.places.len() {
+        if i >= g.earlier.len() || g.places[i].paragraph != g.earlier[i].paragraph || g.places[i].at != g.earlier[i].at { return true }
+    }
+    false
+}
+
+/// Whether anything may be done for it now.
+fn Group.is_wanted(g: Group) -> bool { !g.is_manual || g.asked is .Some }
+
+/// The edit that the draft makes, unless it makes none.
+fn Group.edit(g: Group) -> Option<Edit> {
+    let .Some(c) = g.draft else { return .None }
+    if c.draft.replacement == (c.draft.original ?? g.passage.text) { .None } else { g.passage.edit(c.draft) }
+}
+
+fn Group.finish(mut g: Group, move end: End) {
+    g.asked = .None
+    g.draft = .None
+    g.end = .Some(end)
+}
+/// Ends it for now. The draft stays for another try.
+fn Group.give_up(mut g: Group, why: Trouble) {
+    g.asked = .None
+    if g.end is .None { g.end = .Some(.Failed(why)) }
+}
+
+/// Puts a draft where it waits for its review. An edit that was already refused ends the search, so that it can't go
+/// round in circles for the person's money.
+fn Group.stage(mut g: Group, draft: Draft, is_approved: bool, turn: u64) {
+    let change = ((draft.original ?? g.passage.text).clone(), draft.replacement.clone())
+    let seen: Vec<(str, str)> = if g.draft is .Some(c) { c.seen.clone() } else { [] }
+    if !is_approved && seen.contains(change) { return g.finish(.Nothing) }
+    seen.push(change)
+    g.end = .None
+    g.draft = .Some(Candidate { draft: draft.clone(), seen, is_approved, turn })
+}

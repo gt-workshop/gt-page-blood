@@ -1,0 +1,139 @@
+/// Opening, closing, choosing a tab and naming, from the original's examples.
+namespace google
+
+test "a link to a tab shows that one, and never another when it is gone" {
+    let g = play(["Hello"])
+    g.open("one", .Some("other"))
+    assert g.news() == "opened 1 true"
+    assert g.shows() == "r1 p(Second)"
+    g.open("two", .Some("missing"))
+    assert g.news() == "opened 1 MissingTab"
+    assert g.shows() == "r1 p(Second)"
+}
+
+test "a link that nobody wants any more can't replace the document" {
+    let g = play(["Hello"])
+    for steps in 0u64..2 {
+        g.s.open("two", .Some("other"), 5, mut g.out)
+        for _ in 0..steps { g.step() }
+        // Another attempt than the one that is under way.
+        g.s.cancel_opening(4)
+        g.s.cancel_opening(5)
+        g.settle()
+        assert g.news() == "opened 5 false"
+    }
+    assert g.asked() == "access, access, read two"
+    assert g.shows() == "r1 p(Hello)"
+    g.open("three", .None)
+    assert g.news() == "opened 1 true"
+}
+
+test "only the last of two attempts to open something counts" {
+    let g = play(["Hello"])
+    g.s.open("two", .None, 2, mut g.out)
+    g.s.open("three", .Some("other"), 3, mut g.out)
+    g.settle()
+    assert g.news() == "opened 2 false, opened 3 true"
+    assert g.asked() == "access, access, read three"
+    assert g.shows() == "r1 p(Second)"
+}
+
+test "a closed or replaced document ignores what was still on its way, also failures" {
+    let g = play(["Hello"])
+    g.start_refresh(false)
+    let late = g.hold()
+    g.open("two", .Some("other"))
+    g.refuses(move late, .Missing)
+    assert g.shows() == "r1 p(Second)"
+    g.start_refresh(true)
+    assert g.s.close(false)
+    g.settle()
+    assert g.shows() == "nothing"
+}
+
+test "looking for news can't stop a document from opening" {
+    let g = play(["Hello"])
+    g.s.open("two", .Some("other"), 2, mut g.out)
+    let opening = g.hold()
+    g.refresh(false)
+    g.refresh(true)
+    g.poll()
+    assert g.news() == "polled 7"
+    assert g.asked() == ""
+    g.does(move opening)
+    g.settle()
+    assert g.news() == "opened 2 true"
+    assert g.shows() == "r1 p(Second)"
+}
+
+test "an answer about another document isn't shown" {
+    let g = play(["Hello"])
+    g.other = .Some("{'documentId':'wrong','revisionId':'r1','tabs':[${tab_source("intro", line(1, "Private"), "")}]}")
+    g.open("two", .None)
+    assert g.news() == "opened 1 InvalidDocument"
+    assert g.shows() == "r1 p(Hello)"
+}
+
+test "only a document with a revision and the permission can be edited" {
+    let g = play(["Hello"])
+    g.access.can_edit = false
+    g.refresh(true)
+    g.edit("p(Hello!)")
+    assert g.shows() == "r1 p(Hello)"
+    g.access.can_edit = true
+    g.at = 0
+    g.refresh(true)
+    g.edit("p(Hello!)")
+    g.save()
+    assert g.shows() == "- p(Hello)"
+    assert g.is_idle()
+}
+
+test "a document with a draft isn't left until that is saved or thrown away" {
+    let g = play(["Hello"])
+    g.edit("p(Hello!)")
+    g.open("two", .None)
+    assert g.news() == "opened 1 false"
+    assert !g.s.select("other") && !g.s.close(false)
+    assert g.shows() == "r1 p(Hello!) draft"
+    g.s.discard()
+    assert g.shows() == "r1 p(Hello)"
+    assert !g.s.select("missing") && g.s.select("other") && g.s.close(false)
+    g.open("two", .None)
+    g.edit("p(Hello!)")
+    assert g.s.close(true)
+    assert g.shows() == "nothing"
+}
+
+priv fn Play.title(g: Play) -> str { if g.s.file is .Some(f) { f.document.title.clone() } else { "" } }
+test "a new name stays when a document comes that was read before it" {
+    let g = play(["Hello"])
+    assert g.s.select("other")
+    g.start_refresh(true)
+    g.step()
+    let late = g.hold()
+    g.s.rename("one", "New title", mut g.out)?
+    assert g.shows() == "r1 p(Second), saving"
+    g.settle()
+    g.does(move late)
+    assert g.news() == "renamed"
+    assert g.title() == "New title"
+    assert g.asked() == "access, rename one New title, read one"
+    assert g.shows() == "r1 p(Second)"
+}
+
+test "a name that isn't taken, or that nobody may give, leaves the old one" {
+    let g = play(["Hello"])
+    g.s.rename("one", "New", mut g.out)?
+    g.fail_with(.Unavailable)
+    assert g.news() == "renamed Unavailable"
+    assert g.title() == "Notes" && !g.s.is_saving
+    assert (try g.s.rename("other", "New", mut g.out)) is .Err(.Denied)
+    g.edit("p(Hello!)")
+    assert (try g.s.rename("one", "New", mut g.out)) is .Err(.Conflict)
+    g.s.discard()
+    g.access.can_rename = false
+    g.refresh(true)
+    assert (try g.s.rename("one", "New", mut g.out)) is .Err(.Denied)
+    assert g.is_idle()
+}

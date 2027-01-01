@@ -1,0 +1,117 @@
+/// Reading Markdown and MDX into a document.
+///
+/// What the editor can't show as rich text, such as a table, front matter or JavaScript, stays in the document as its
+/// source.
+namespace doc.markdown
+
+/// Front matter and GFM.
+priv const SYNTAX: markdown.Syntax = markdown.Syntax { matter: true, table: true, gfm: true }
+
+/// Reads a Markdown file. Braces and angle brackets can be ordinary text there, so it only counts as MDX when it has the
+/// tag of a component in it and can be read that way.
+pub fn read(mut p: doc.Pool, text: str) -> doc.Node {
+    let source = plain_lines(text)
+    let tree = component_tree(source, false) ?? markdown.parse(source, SYNTAX)
+    Reader { source, tree }.document(mut p)
+}
+
+/// Reads an MDX file.
+pub fn read_mdx(mut p: doc.Pool, text: str) -> doc.Node fails { markdown.Mistake } {
+    let source = plain_lines(text)
+    let tree = markdown.parse_mdx(source, SYNTAX)?
+    Reader { source, tree }.document(mut p)
+}
+
+/// Reads what someone wrote as the source of a document or of a component. It is MDX, and has pictures where [[write]]
+/// puts them for [[Form.Source]].
+pub fn read_source(mut p: doc.Pool, text: str) -> doc.Node fails { markdown.Mistake } {
+    let source = plain_lines(text)
+    let tree = markdown.parse_mdx(source, SYNTAX)?
+    Reader { source, tree, has_images: true }.document(mut p)
+}
+
+/// Reads text that someone pastes, or gives nothing when it looks like ordinary text.
+pub fn read_pasted(mut p: doc.Pool, text: str) -> Option<doc.Node> {
+    let source = plain_lines(text)
+    let tree = component_tree(source, true) ?? markdown.parse(source, SYNTAX)
+    let r = Reader { source, tree }
+    if r.is_formatted() { .Some(r.document(mut p)) } else { .None }
+}
+
+/// A text with only `\n` at the ends of its lines, and without a byte order mark.
+priv fn plain_lines(text: str) -> str {
+    let start: u64 = if chars.at(text, 0) == 0xfeff { chars.width(0xfeff) } else { 0 }
+    let source = text[start..].clone()
+    if source.contains("\r") { source.replace("\r\n", "\n").replace("\r", "\n") } else { source }
+}
+
+/// The tree of a text that has components in it, or nothing when there are none. In pasted text modules and fragments
+/// count too.
+priv fn component_tree(source: str, is_pasted: bool) -> Option<markdown.Tree> {
+    let can_be = has_component(source) || is_pasted && (source.contains("<>") || has_module(source))
+    if !can_be { return .None }
+    // An example of code or an address can look like a tag.
+    let tree = markdown.parse_mdx(source, SYNTAX) catch { markdown.Mistake { .. } => return .None }
+    if has_mdx(tree, 0, is_pasted) { .Some(tree) } else { .None }
+}
+/// Whether a component is anywhere in a node, also in a quote, a list or HTML.
+priv fn has_mdx(tree: markdown.Tree, id: u32, is_pasted: bool) -> bool {
+    let n = tree.nodes[id.to_u64()]
+    let is_found = match n.kind {
+        .Esm { .. } => is_pasted
+        .FlowElement { name, .. } => is_component(name, is_pasted)
+        .TextElement { name, .. } => is_component(name, is_pasted)
+        _ => false
+    }
+    if is_found { return true }
+    let at = n.child
+    while at != markdown.NOWHERE {
+        if has_mdx(tree, at, is_pasted) { return true }
+        at = tree.nodes[at.to_u64()].next
+    }
+    false
+}
+priv fn is_component(name: Option<str>, is_pasted: bool) -> bool {
+    if name is .Some(n) { n.byte(0) >= 'A' && n.byte(0) <= 'Z' } else { is_pasted }
+}
+
+/// Whether there is something like the tag of a component, such as `<Note>`.
+priv fn has_component(text: str) -> bool {
+    let at: u64 = 0
+    loop {
+        let i = (std.text.find_from(text, "<", at) ?? { break false }) + 1
+        at = i
+        if i == text.len() || !(text.byte(i) >= 'A' && text.byte(i) <= 'Z') { continue }
+        while i < text.len() && is_in_name(text.byte(i).to_u32()) { i += 1 }
+        let c = chars.at(text, i)
+        if i < text.len() && (c == '/' || c == '>' || chars.is_space(c)) { break true }
+    }
+}
+priv fn is_in_name(c: u32) -> bool { is_word(c) || c == '.' || c == ':' || c == '-' }
+
+/// Whether a line starts like a module, with `import` or `export`.
+priv fn has_module(text: str) -> bool {
+    let i: u64 = 0
+    while i < text.len() {
+        if is_module_at(text, i) { return true }
+        i = after_line(text, i)
+    }
+    false
+}
+/// Whether `import` or `export` and a space are at a place.
+priv fn is_module_at(text: str, i: u64) -> bool {
+    if !chars.has_at(text, i, "import") && !chars.has_at(text, i, "export") { return false }
+    i + 6 < text.len() && chars.is_space(chars.at(text, i + 6))
+}
+/// Where the next line starts. Lines end where a `^` in JavaScript sees their end.
+priv fn after_line(text: str, from: u64) -> u64 {
+    let i = from
+    while i < text.len() {
+        let c = chars.at(text, i)
+        i += chars.width(c)
+        if is_line_end(c) { break }
+    }
+    i
+}
+@inline
+priv fn is_line_end(c: u32) -> bool { c == '\n' || c == '\r' || c == 0x2028 || c == 0x2029 }

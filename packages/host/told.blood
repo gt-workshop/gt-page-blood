@@ -53,7 +53,14 @@ pub layer Net.Stocked(move turns: Vec<Turn>): Net, Asked, Stock {
     fn requests() -> Vec<Request> { std.sync.Mutex.with(shelf, |mut t: Talk| -> Vec<Request> { t.asked.clone() }) }
     fn put(move turn: Turn) { std.sync.Mutex.with(shelf, |mut t: Talk| -> () { t.put(turn.clone()) }) }
 }
-/// What a server of [[Net.Stocked]] answers.
+/// The same without any answers at first. Unlike that one, it can be in a group of layers.
+pub layer Net.Bare: Net, Asked, Stock {
+    let shelf: std.sync.Mutex<Talk> = new_talk([])
+    fn send(move request: Request) -> Response fails { NoAnswer } { std.sync.Mutex.with(shelf, |mut t: Talk| -> Result<Response, NoAnswer> { t.find(request.clone()) })? }
+    fn requests() -> Vec<Request> { std.sync.Mutex.with(shelf, |mut t: Talk| -> Vec<Request> { t.asked.clone() }) }
+    fn put(move turn: Turn) { std.sync.Mutex.with(shelf, |mut t: Talk| -> () { t.put(turn.clone()) }) }
+}
+/// What a server of [[Net.Stocked]] or [[Net.Bare]] answers.
 pub service Stock {
     /// Gives a request this answer from now on, in place of all it had.
     fn put(move turn: Turn)
@@ -101,6 +108,33 @@ pub layer Secrets.Brief: Secrets {
     fn remove(name: str) fails { Locked } { std.sync.Mutex.with(kept, |mut m: Map<str, str>| -> () { let _ = m.remove(name) }) }
 }
 
+/// The same, where a test can play a person who doesn't unlock them.
+pub layer Secrets.Guarded: Secrets, Guard {
+    let kept: std.sync.Mutex<Vault> = std.sync.Mutex.new(Vault {})
+    fn get(name: str) -> Option<str> fails { Locked } { std.sync.Mutex.with(kept, |mut v: Vault| -> Result<Option<str>, Locked> { v.read(name) })? }
+    fn set(name: str, secret: str) fails { Locked } { std.sync.Mutex.with(kept, |mut v: Vault| -> Result<(), Locked> { v.write(name, .Some(secret.clone())) })? }
+    fn remove(name: str) fails { Locked } { std.sync.Mutex.with(kept, |mut v: Vault| -> Result<(), Locked> { v.write(name, .None) })? }
+    fn lock(reading: bool, writing: bool) { std.sync.Mutex.with(kept, |mut v: Vault| -> () { v.no_reading = reading; v.no_writing = writing }) }
+    fn reads() -> u32 { std.sync.Mutex.with(kept, |mut v: Vault| -> u32 { v.reads }) }
+}
+/// What the person of [[Secrets.Guarded]] does.
+pub service Guard {
+    /// From now on the system refuses whoever reads a secret, or whoever changes one.
+    fn lock(reading: bool, writing: bool)
+    /// How often anybody has read one.
+    fn reads() -> u32
+}
+struct Vault { secrets: Map<str, str> = Map.new(), reads: u32 = 0, no_reading: bool = false, no_writing: bool = false }
+fn Vault.read(mut v: Vault, name: str) -> Result<Option<str>, Locked> {
+    v.reads += 1
+    if v.no_reading { .Err(Locked { detail: "The person said no" }) } else { .Ok(v.secrets.get_cloned(name)) }
+}
+fn Vault.write(mut v: Vault, name: str, secret: Option<str>) -> Result<(), Locked> {
+    if v.no_writing { return .Err(Locked { detail: "The person said no" }) }
+    if secret is .Some(text) { v.secrets.insert(name.clone(), text.clone()) } else { let _ = v.secrets.remove(name) }
+    .Ok(())
+}
+
 /// A person who signs in: for the page that the program opens, `back` says which visit comes of it, such as one to the
 /// address in the page's `redirect_uri`.
 ///
@@ -119,7 +153,17 @@ pub layer Browser.Told(back: fn(move str) -> Visit): Browser, Visits, Seen {
     fn opened() -> Vec<str> { std.sync.Mutex.with(seen, |mut s: Sights| -> Vec<str> { s.opened.clone() }) }
     fn answers() -> Vec<Page> { std.sync.Mutex.with(seen, |mut s: Sights| -> Vec<Page> { s.answers.clone() }) }
 }
-/// What the person of [[Browser.Told]] saw.
+/// The same for a test that makes the visits itself. This one can be in a group of layers.
+pub layer Browser.Bare: Browser, Visits, Seen {
+    let seen: std.sync.Mutex<Sights> = std.sync.Mutex.new(Sights {})
+    fn open(url: str) fails { NoBrowser } { std.sync.Mutex.with(seen, |mut s: Sights| -> () { s.opened.push(url.clone()) }) }
+    fn listen() fails { Occupied } {}
+    fn next(_paths: Vec<str>) -> Visit { Visit { id: 0, path: "" } }
+    fn answer(_visit: u32, move page: Page) { std.sync.Mutex.with(seen, |mut s: Sights| -> () { s.answers.push(page.clone()) }) }
+    fn opened() -> Vec<str> { std.sync.Mutex.with(seen, |mut s: Sights| -> Vec<str> { s.opened.clone() }) }
+    fn answers() -> Vec<Page> { std.sync.Mutex.with(seen, |mut s: Sights| -> Vec<Page> { s.answers.clone() }) }
+}
+/// What the person of [[Browser.Told]] or [[Browser.Bare]] saw.
 pub service Seen {
     /// The pages that were opened.
     fn opened() -> Vec<str>

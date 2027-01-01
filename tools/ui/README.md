@@ -1,0 +1,31 @@
+# Our changes to `ui`
+
+GT Page's window is drawn with `ui`, Blood's own library for windows. Two things in it have to be different for our design, and only on the Mac:
+
+- `colors.patch`: colors mix as browsers mix them, as sRGB numbers and not as light. Letters keep the coverage that the system gives them, and nothing is dithered. Without it everything translucent is too light or too dark, as are thin letters.
+- `fonts.patch`: a font's path can ask for a weight and for letter spacing in ems, as in `window.font(slot, "/fonts/Text.woff2#wght=550,track=-0.03", 0)`. Blood's `ui` only knows the weights that a font has names for, and letter spacing only on Android.
+
+`pnpm alone` puts them on when a package uses `ui`, so build and test what is seen in a window with it:
+
+```sh
+pnpm alone view.native
+pnpm alone page.native blood build page.native.main -o /tmp/gtpage
+```
+
+Everywhere else, as in `pnpm check:blood` and in a fresh checkout, Blood's own `ui` from `package.lock` is enough: the patches leave its functions and types alone.
+
+The system compiles the changed shaders when a window opens for the first time on a machine, which takes about 0.2 seconds, and keeps the result. Xcode can compile them beforehand for an app that is given to others: `mac/shaders_metallib.inc` in `ui` says how it finds the result.
+
+## After an update of Blood
+
+When a new version has changed the same places, the script stops and names the patch. To renew it:
+
+```sh
+node tools/ui/ui.mjs /tmp/ui          # stops at the patch that doesn't fit
+cd /tmp/ui                            # make its changes by hand, each is marked with "GT Page"
+git diff > .../gt-page/tools/ui/colors.patch
+```
+
+The folder has a Git commit for Blood's own version and for each patch that went in.
+
+Blood and `ui` are under the [MIT license](https://github.com/anomalyco/blood/blob/main/LICENSE).

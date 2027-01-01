@@ -1,0 +1,188 @@
+/// The work on fixes, of which one piece goes on at a time: trying drafts in the document, or asking ChatGPT.
+namespace chatgpt
+
+enum Run {
+    Idle
+    /// The editor tries the drafts of these passages. `is_free` says that ChatGPT isn't asked afterwards.
+    Trying { id: u32, keys: Vec<str>, is_free: bool }
+    Asking(Batch)
+}
+
+/// What ChatGPT is asked at once.
+pub struct Batch {
+    /// Tells it from all others of the document.
+    pub id: u32
+    pub questions: Vec<Question>
+    priv keys: Vec<str>
+    /// The report that it is about.
+    priv report: u32
+}
+
+/// What ChatGPT should be asked now, until [[Queue.answered]] hears about it. When it has gone or is another one, nobody
+/// needs the answer any more.
+pub fn Queue.batch(q: Queue) -> Option<Batch> { if q.run is .Asking(b) { .Some(b.clone()) } else { .None } }
+pub fn Queue.batch_id(q: Queue) -> Option<u32> { if q.run is .Asking(b) { .Some(b.id) } else { .None } }
+
+/// Whether what goes on is still about something that is wanted. What the editor tries is about an old document.
+fn Queue.is_run_wanted(q: Queue) -> bool {
+    let .Asking(b) = q.run else { return false }
+    b.keys.any { key => q.groups.get_view(key) is .Some(g) && g.is_wanted() }
+}
+
+/// Starts what can be done now, unless something goes on already.
+fn Queue.go_on(mut q: Queue, mut asks: Vec<Ask>) needs { std.sys.Clock } {
+    while q.run is .Idle && !q.is_paused {
+        // Nobody has to wait or pay for drafts that were approved before.
+        let approved = [key.clone() for key in q.groups.keys_view() if q.has_approved(key)]
+        if !approved.is_empty() {
+            q.try_drafts(approved, true, mut asks)
+            continue
+        }
+        let .Some((keys, is_review)) = q.next_batch() else { return }
+        if is_review { q.try_drafts(keys, false, mut asks) } else { q.ask_for_drafts(move keys) }
+    }
+}
+priv fn Queue.has_approved(q: Queue, key: str) -> bool {
+    q.groups.get_view(key) is .Some(g) && g.end is .None && g.draft is .Some(c) && c.is_approved && !c.is_tried
+}
+
+/// The passages for the next request, and whether it's a review: the one that a person asked for first, or else as many
+/// as fit that need no click.
+priv fn Queue.next_batch(q: Queue) -> Option<(Vec<str>, bool)> {
+    let first: Option<u64> = .None
+    let all = q.groups.values_view()
+    for i in 0..all.len() { if all[i].asked is .Some(turn) && (first is .None || first is .Some(f) && turn < (all[f].asked ?? 0)) { first = .Some(i) } }
+    if first is .Some(i) { return .Some(([q.groups.keys_view()[i].clone()], all[i].draft is .Some)) }
+    if q.is_early { return .None }
+    for is_review in [!q.was_review, q.was_review] {
+        let keys = q.waiting(is_review)
+        if !keys.is_empty() { return .Some((keys, is_review)) }
+    }
+    .None
+}
+/// The next passages that wait for a draft or for a review. The draft that was written last is reviewed last, so that
+/// the others get their turn.
+priv fn Queue.waiting(q: Queue, is_review: bool) -> Vec<str> {
+    let found: Vec<(u64, str)> = []
+    for i in 0..q.groups.len() {
+        let g = q.groups.values_view()[i]
+        if g.is_manual || g.end is .Some || g.draft is .Some != is_review { continue }
+        found.push((if g.draft is .Some(c) { c.turn } else { i }, q.groups.keys_view()[i].clone()))
+    }
+    if is_review { found.sort_by_key({ f => f.0 }) }
+    [found[i].1.clone() for i in 0..std.num.min(found.len(), BATCH)]
+}
+
+priv fn Queue.ask_for_drafts(mut q: Queue, move keys: Vec<str>) needs { std.sys.Clock } {
+    let questions: Vec<Question> = []
+    for key in keys { if q.groups.get_view(key) is .Some(g) { questions.push(Question { passage: g.passage.clone(), review: .None }) } }
+    q.ask(move keys, move questions, false)
+}
+priv fn Queue.ask(mut q: Queue, move keys: Vec<str>, move questions: Vec<Question>, is_review: bool) needs { std.sys.Clock } {
+    let progress: Progress = if is_review { .Reviewing } else { .Drafting }
+    for key in keys { q.groups.modify(key, { g => g.progress = .Some(progress) }) }
+    q.was_review = is_review
+    q.rhythm.sent()
+    q.runs += 1
+    q.run = .Asking(Batch { id: q.runs, questions, keys, report: q.reports })
+}
+
+/// Lets the editor try drafts at every mark that they are for.
+priv fn Queue.try_drafts(mut q: Queue, keys: Vec<str>, is_free: bool, mut asks: Vec<Ask>) {
+    let trials: Vec<Trial> = []
+    let left: Vec<str> = []
+    for key in keys {
+        let .Some(g) = q.groups.get_view(key) else { continue }
+        if g.edit() is .Some(edit) {
+            for p in g.places { trials.push(Trial { mark: p.mark, edit: edit.clone() }) }
+            left.push(key.clone())
+            continue
+        }
+        q.groups.modify(key, { own => own.finish(.Nothing) })
+    }
+    if left.is_empty() { return }
+    q.runs += 1
+    q.run = .Trying { id: q.runs, keys: left, is_free }
+    asks.push(.Try { id: q.runs, trials })
+}
+
+/// Hears what came of each trial. A later report makes it worth nothing.
+pub fn Queue.tried(mut q: Queue, id: u32, found: Vec<Option<Vec<str>>>, mut asks: Vec<Ask>) needs { std.sys.Clock } {
+    let .Trying { id: own, keys, is_free } = q.run.clone() else { return }
+    if own != id { return }
+    q.run = .Idle
+    let at: u64 = 0
+    let left: Vec<str> = []
+    let questions: Vec<Question> = []
+    for key in keys {
+        let .Some(g) = q.groups.get_view(key) else { continue }
+        let end = at + g.places.len()
+        let problems = all_problems(found, at, end)
+        at = end
+        if q.judge(key, problems, is_free) is .Some(question) {
+            left.push(key.clone())
+            questions.push(question)
+        }
+    }
+    if !questions.is_empty() { q.ask(move left, move questions, true) }
+    q.go_on(mut asks)
+}
+/// The checks that speak against a draft at any of its marks, or nothing when it doesn't fit one of them.
+priv fn all_problems(found: Vec<Option<Vec<str>>>, from: u64, to: u64) -> Option<Vec<str>> {
+    let out: Vec<str> = []
+    for i in from..to {
+        let .Some(.Some(checks)) = found.get_cloned(i) else { return .None }
+        for check in checks { if !out.contains(check) { out.push(check.clone()) } }
+    }
+    .Some(out)
+}
+/// Decides what the checks mean for a draft, and gives the question to ask about it, if there is one.
+priv fn Queue.judge(mut q: Queue, key: str, problems: Option<Vec<str>>, is_free: bool) -> Option<Question> {
+    let g = q.groups.lookup(key)?
+    let .Some(c) = g.draft else { return .None }
+    let .Some(all) = problems else {
+        q.groups.modify(key, { own => own.finish(.Nothing) })
+        return .None
+    }
+    let is_clean = all.is_empty() && g.edit() is .Some(edit) && !edit.copies_context
+    if c.is_approved && is_clean {
+        q.show(key, c.draft)
+        return .None
+    }
+    if !is_free { return .Some(Question { passage: g.passage.clone(), review: .Some(Review { draft: c.draft.clone(), problems: all.clone() }) }) }
+    // ChatGPT has to look at it again when it is its turn.
+    q.groups.modify(key, { own => own.draft = .Some(Candidate { is_tried: true, ..c.clone() }) })
+    .None
+}
+
+/// Hears what ChatGPT answered to a batch.
+pub fn Queue.answered(mut q: Queue, id: u32, replies: Result<Vec<Reply>, Trouble>, mut asks: Vec<Ask>) needs { std.sys.Clock } {
+    let .Asking(b) = q.run.clone() else { return }
+    if b.id != id { return }
+    q.run = .Idle
+    match replies {
+        .Ok(all) => for i in 0..b.keys.len() { q.take(b.keys[i], all.get_cloned(i), b.report == q.reports) }
+        .Err(why) => q.give_up(why, b.keys)
+    }
+    q.go_on(mut asks)
+}
+priv fn Queue.take(mut q: Queue, key: str, reply: Option<Reply>, is_current: bool) {
+    // In a document that has changed meanwhile, the checks have to agree once more.
+    if is_current && reply is .Some(.Approved { draft }) { return q.show(key, draft) }
+    let turn = q.next_turn()
+    let _ = q.groups.modify(key, { g =>
+        match reply {
+            .None => g.give_up(.NoFix)
+            .Some(.Nothing { .. }) => g.finish(.Nothing)
+            .Some(.Change { draft }) => g.stage(draft, false, turn)
+            .Some(.Approved { draft }) => g.stage(draft, true, turn)
+        }
+    })
+}
+/// A request failed. To send no more of them, everything that waits for one fails with it.
+priv fn Queue.give_up(mut q: Queue, why: Trouble, keys: Vec<str>) {
+    q.groups.for_each_mut { key, g =>
+        let is_approved = g.draft is .Some(c) && c.is_approved
+        if g.is_wanted() && (!is_approved || keys.contains(key)) { g.give_up(why) }
+    }
+}

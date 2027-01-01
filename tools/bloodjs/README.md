@@ -13,7 +13,7 @@ It is the official compiler at a pinned commit with one more backend laid over i
 - `js/` is the backend, the namespace `blood.js`. It lowers checked Blood to JavaScript syntax trees, tidies them (`tidy.blood`, `shorten.blood`) and prints one ES module per namespace with its declarations (`types.blood`). `runtime.blood` and `fast.blood` hold the small runtime it writes beside them.
 - `driver/` is the `blood build --emit js` command.
 - `upstream.patch` changes the few official files that need to know about the command.
-- `bloodjs` fetches the commit, adds all of this and caches the build by the hash of its sources. Edit a file and run it again to rebuild.
+- `bloodjs` fetches the commit, adds all of this and caches the build by the hash of its sources. Edit a file and run it again to rebuild. Several can start at once: one builds and the others wait for it.
 
 ## Checked and fast builds
 
@@ -32,6 +32,26 @@ pub fn open(text: str) -> Doc needs { std.tasks.Tasks } { js.later { => markdown
 This prints `(await import("./markdown.js")).parse(text)`, and a bundler puts that code in a file of its own. `js.try_later` also fails with a `js.Error` when the code can't be loaded. Natively, where all code is there, both just run the block.
 
 The program is split by definition, not by namespace. Where a page uses `markdown.title` at once and the rest later, `markdown.js` holds `title` and `markdown-later.js` the rest. Everything `pub` in the namespace you build is an export and stays in its module, so build the function that a page starts with: `bloodjs build page.main`. The build prints a `note:` for a block that has nothing to load and says what uses its code at once.
+
+## Workers
+
+`js.Worker` runs a function in a thread of its own, so that a page never waits for it. The two share nothing: each message is copied.
+
+```blood
+// The worker's side, in `page.colors`. What it keeps from one message to the next is in its variables.
+pub fn serve(page: js.Port<Job, Colors>) needs { std.tasks.Tasks } {
+    let known = Known.new()
+    while true { page.post(known.colors(page.next())) }
+}
+
+// The page's side.
+let worker = js.Worker.start(page.colors.serve)?
+let colors = worker.ask(job)?
+```
+
+`start` takes the name of a function and prints `new Worker(new URL("./page.colors.serve.worker.js", import.meta.url), { type: "module" })`. The build writes that file beside the module, and it loads only what the function needs. A page loads none of that, as long as you build what the page starts with.
+
+Vite finds such a worker by itself. Give it `worker: { format: 'es' }` when the worker loads code later or uses Wasm. esbuild and rolldown leave the address as it is, so give them the `.worker.js` files as entries too and keep both in one folder.
 
 ## Types
 
