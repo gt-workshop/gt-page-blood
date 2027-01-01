@@ -1,0 +1,434 @@
+import {
+  code,
+  component,
+  few,
+  h,
+  library,
+  mdx,
+  p,
+  source,
+  span,
+} from '../documents.mjs';
+
+export const covers = [
+  'src/editor/jsxView.ts',
+  'src/editor/MdxControls.tsx',
+  'src/editor/MdxDocControls.tsx',
+  'src/editor/mdxDocs.ts',
+  'src/editor/mdxProps.ts',
+  'src/editor/reveal.ts',
+  'src/editor/mdx.css',
+  'src/editor/mdxDocs.css',
+];
+
+const guide = (...blocks) =>
+  library({ title: 'guide.mdx', importFormat: 'mdx', content: mdx(...blocks) });
+const note = () =>
+  guide(
+    p('Before it.'),
+    component('Note', 'kind="river" wide', p('Mind the gap.'), p('Twice.')),
+    p('After it.')
+  );
+const menu = ['button', 'Component actions'];
+
+export const scenes = [
+  {
+    name: 'of an unknown kind',
+    stored: { documents: note() },
+    async play({ hoverText, clickText, hover, capture }) {
+      await capture('at rest');
+      await hoverText('Mind the gap.');
+      await capture('the mouse is over it');
+      await hover('button', 'Edit JSX source');
+      await capture('the mouse is over a button');
+      await clickText('Mind the gap.');
+      await capture('the caret is in it');
+    },
+  },
+  {
+    name: 'is selected and deleted',
+    stored: { documents: note() },
+    async play({ click, clickText, press, capture }) {
+      await click('button', 'Select or drag component');
+      await capture('with its handle');
+      await press('Backspace');
+      await capture('deleted');
+      await press('Mod+z');
+      await clickText('Twice.');
+      await press('Escape');
+      await capture('with Escape');
+      await press('Escape');
+      await capture('another Escape changes nothing');
+    },
+  },
+  {
+    name: 'is dragged with its handle',
+    stored: { documents: note() },
+    async play({ drag, drop, capture }) {
+      await drag(
+        ['button', 'Select or drag component'],
+        { text: 'After it.', side: 'end' },
+        { drop: false }
+      );
+      await capture('on its way');
+      await drop();
+      await capture('moved');
+    },
+  },
+  {
+    name: 'the menu of a component',
+    stored: { documents: note() },
+    async play({ click, press, capture }) {
+      await click(...menu);
+      await capture('open');
+      await press('ArrowDown', { times: 2 });
+      await capture('the second row');
+      await press('Escape');
+      await capture('closed');
+      await click(...menu);
+      await click('button', 'Delete');
+      await capture('deleted');
+    },
+  },
+  {
+    name: 'text is written in it',
+    stored: { documents: note() },
+    async play({ clickText, press, type, capture }) {
+      await clickText('Twice.', { side: 'end' });
+      await press('Enter');
+      await type('Thrice.');
+      await capture('a new paragraph');
+      await press('Enter');
+      await press('Enter');
+      await capture('Enter does not leave it');
+      await clickText('Mind', { side: 'start' });
+      await press('Mod+ArrowLeft');
+      await press('Backspace');
+      await capture('Backspace at its start');
+    },
+  },
+  {
+    name: 'callouts of every kind',
+    size: [1280, 1000],
+    stored: {
+      documents: guide(
+        ...['info', 'warn', 'warning', 'error', 'success', 'tip', 'other'].map(
+          (type) =>
+            component(
+              'Callout',
+              `type="${type}" title="The ${type} one"`,
+              p(`What a ${type} says.`)
+            )
+        ),
+        component('Callout', '', p('Without a title and a kind.')),
+        component('Callout', 'title="Only a title"', p()),
+        component('Callout', 'title={title}', p('A title that is code.'))
+      ),
+    },
+  },
+  {
+    name: 'a callout is renamed',
+    stored: {
+      documents: guide(
+        component('Callout', 'type="tip" title="Mind"', p('The gap.'))
+      ),
+    },
+    async play({ hoverText, click, type, press, capture }) {
+      await hoverText('The gap.');
+      await click(...menu);
+      await capture('its menu');
+      await click('button', 'Rename');
+      await capture('asks for the name');
+      await type('Mind & "watch"');
+      await press('Enter');
+      await capture('renamed');
+      await press('Mod+z');
+      await capture('undone');
+    },
+  },
+  {
+    name: 'a name is not changed after all',
+    stored: {
+      documents: guide(
+        component('Callout', 'type="tip" title="Mind"', p('The gap.'))
+      ),
+    },
+    async play({ click, clickText, type, press, capture }) {
+      const rename = async () => {
+        await click(...menu);
+        await click('button', 'Rename');
+      };
+      await rename();
+      await type('Other');
+      await press('Escape');
+      await capture('with Escape');
+      await rename();
+      await press('Backspace');
+      await press('Enter');
+      await capture('an empty name');
+      await rename();
+      await type('Other');
+      await clickText('The gap.');
+      await capture('with a click beside it');
+    },
+  },
+  {
+    name: 'accordions open and close',
+    stored: {
+      documents: guide(
+        component(
+          'Accordions',
+          '',
+          component('Accordion', 'title="Closed"', p('Behind the first.')),
+          component(
+            'Accordion',
+            'title="Open" defaultOpen',
+            p('Behind the second.')
+          ),
+          component('Accordion', 'title="With a list"', p('It was very cold.'))
+        ),
+        p('The end.')
+      ),
+    },
+    async play({ click, find, press, capture }) {
+      await capture('at rest');
+      await click('button', 'Closed');
+      await capture('opened');
+      await find('button', 'Open').focus();
+      await press('Enter');
+      await capture('closed with the keyboard');
+      await click('button', /^Intensifiers “very”/);
+      await capture('a note opens the one that it is in');
+    },
+  },
+  {
+    name: 'files and folders',
+    stored: {
+      documents: guide(
+        component(
+          'Files',
+          '',
+          component(
+            'Folder',
+            'name="docs" defaultOpen',
+            component('File', 'name="index.mdx"'),
+            component('Folder', 'name="deep"', component('File', 'name="a.md"'))
+          ),
+          component('File', 'name="package.json"')
+        )
+      ),
+    },
+    async play({ click, type, press, capture }) {
+      await capture('at rest');
+      await click('button', 'deep');
+      await capture('a folder opens');
+      await click('button', 'package.json');
+      await capture('the menu of a file');
+      await click('button', 'Rename');
+      await type('package.yaml');
+      await press('Enter');
+      await capture('renamed');
+      await click('button', 'docs');
+      await capture('a folder closes');
+    },
+  },
+  {
+    name: 'cards',
+    stored: {
+      documents: guide(
+        component(
+          'Cards',
+          '',
+          component(
+            'Card',
+            'title="A website" href="https://example.com/a" description="What it is about."'
+          ),
+          component('Card', 'title="A file" href="./other.mdx"', p('Inside.')),
+          component('Card', 'title="No link"')
+        ),
+        component('Card', 'title="On its own" description="Alone."')
+      ),
+    },
+    async play({ click, type, press, hover, capture }) {
+      await capture('at rest');
+      await hover('link', 'A website');
+      await capture('the mouse is over a link');
+      await click('link', 'A website');
+      await capture('opens a window');
+      await click('button', 'What it is about.');
+      await capture('a description is edited');
+      await type('Rivers.');
+      await press('Enter');
+      await capture('changed');
+    },
+  },
+  {
+    name: 'a video',
+    sites: { 'https://example.com/river.mp4': { down: true } },
+    stored: {
+      documents: guide(
+        component('Video', 'src="https://example.com/river.mp4"'),
+        component('Video', 'src="./river.mp4"'),
+        p('The end.')
+      ),
+    },
+    async play({ click, capture }) {
+      await capture('at rest');
+      await click('button', 'Play video from example.com');
+      await capture('does not play');
+    },
+  },
+  {
+    name: 'within a line',
+    stored: {
+      documents: guide(
+        p('Press ', span('Kbd', '', 'Esc'), ' or ', span('Kbd', 'wide', 'F5')),
+        h(2, 'With ', span('Badge', 'color="red"', 'new'), ' in it')
+      ),
+    },
+    async play({ clickText, type, press, capture }) {
+      await capture('at rest');
+      await clickText('Esc', { side: 'end' });
+      await type('ape');
+      await capture('written in');
+      await press('Escape');
+      await capture('selected with Escape');
+    },
+  },
+  {
+    name: 'in each other',
+    stored: {
+      documents: guide(
+        component(
+          'Outer',
+          '',
+          p('Outside.'),
+          component(
+            'Inner',
+            'deep',
+            p('Inside.'),
+            code('js', 'let river;'),
+            component('Empty', '')
+          )
+        ),
+        component('', '', p('In a fragment.'))
+      ),
+    },
+    async play({ clickText, press, capture }) {
+      await capture('at rest');
+      await clickText('Inside.');
+      await press('Escape');
+      await capture('the inner one is selected');
+    },
+  },
+  {
+    name: 'familiar names with other contents',
+    stored: {
+      documents: guide(
+        component('Cards', '', p('Only text.')),
+        component('Files', '', component('Note', '', p('No file.'))),
+        component('Accordion', '', p('Without a title.')),
+        component('Callout', '{...props}', p('With a spread.')),
+        component('Folder', 'name={name}', p('A name that is code.'))
+      ),
+    },
+  },
+  {
+    name: 'source in an older draft',
+    stored: {
+      documents: guide(
+        p('Before it.'),
+        source('<Note kind="old">\n  Mind the **gap**.\n</Note>'),
+        source('<Broken'),
+        source('{river.height}'),
+        source("export const river = 'high';"),
+        p('After it.')
+      ),
+    },
+  },
+  {
+    name: 'typed with a slash or a tag',
+    stored: { documents: guide(p('Text.')) },
+    async play({ clickText, press, type, capture }) {
+      await clickText('Text.', { side: 'end' });
+      await press('Enter');
+      await type('<Note kind="new">');
+      await press('Enter');
+      await capture('a component');
+      await press('Mod+z');
+      await capture('undone');
+      await press('Mod+a');
+      await type('/tabs');
+      await press('Enter');
+      await capture('tabs');
+    },
+  },
+  {
+    name: 'typed in a document without components',
+    stored: { documents: few() },
+    async play({ clickText, press, type, capture }) {
+      await clickText('stayed in.', { side: 'end' });
+      await press('Enter');
+      await type('<River />');
+      await press('Enter');
+      await capture('becomes an MDX document');
+      await type('a <b>');
+      await press('Enter');
+      await capture('a line with other text stays text');
+    },
+  },
+  {
+    name: 'dark',
+    theme: 'dark',
+    stored: {
+      documents: guide(
+        component('Callout', 'type="warn" title="Mind"', p('The gap.')),
+        component('Note', 'kind="river"', p('The gap.')),
+        component(
+          'Cards',
+          '',
+          component('Card', 'title="One" href="https://example.com"')
+        ),
+        p('Press ', span('Kbd', '', 'Esc'), '.')
+      ),
+    },
+  },
+  {
+    name: 'on a phone',
+    phone: true,
+    stored: {
+      documents: guide(
+        component('Note', 'kind="river" wide', p('Mind the gap.')),
+        component(
+          'Cards',
+          '',
+          component('Card', 'title="One" description="A card."'),
+          component('Card', 'title="Two"')
+        )
+      ),
+    },
+    async play({ tap, capture }) {
+      await capture('at rest');
+      await tap('button', 'Component actions', { nth: 0 });
+      await capture('its menu');
+    },
+  },
+  {
+    name: 'their editor does not load',
+    stored: {
+      documents: library(
+        { title: 'Plain', content: [p('Text.')] },
+        {
+          title: 'guide.mdx',
+          importFormat: 'mdx',
+          content: mdx(component('Note', '', p('Mind the gap.'))),
+        }
+      ),
+    },
+    async play({ connect, click, capture }) {
+      await connect(false);
+      await click('button', 'guide.mdx · MDX');
+      await capture();
+    },
+  },
+];

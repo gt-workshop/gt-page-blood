@@ -148,16 +148,19 @@ function report(scene, [original, other]) {
       said.push(`  ${'difference'.padEnd(14)}${path}.difference.png`);
     }
   }
-  for (const [side, { failure }] of [
+  const failures = [
     ['original', original],
     ['new', other],
-  ])
-    if (failure)
-      said.push(
-        '',
-        `${scene.group} › ${scene.name}`,
-        `  The ${side} version stopped: ${why(failure)}`
-      );
+  ].flatMap(([side, { failure }]) => (failure ? [[side, why(failure)]] : []));
+  const [first, second] = failures;
+  if (first) {
+    said.push('', `${scene.group} › ${scene.name}`);
+    if (first[1] === second?.[1])
+      said.push(`  Both versions stopped: ${first[1]}`);
+    else
+      for (const [side, reason] of failures)
+        said.push(`  The ${side} version stopped: ${reason}`);
+  }
   return {
     said,
     different,
