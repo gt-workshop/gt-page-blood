@@ -205,25 +205,30 @@ static void take_over(Window *w, void *bus) {
   if (!w->watch || !name) return give_up(w);
   gt_access_joined(w->box, (const uint8_t *)name, strlen(name), (const uint8_t *)program, strlen(program));
 }
-// So much is read or written at most before the window has its turn again. The library does a few thousand bytes at once.
-enum { MOST_ROUNDS = 64 };
+// Reads and writes this often at most, and for so many milliseconds, before the window has its turn again. Whoever asks something often
+// asks the next thing as soon as they have the answer, and would wait for a frame with each of them. So that is waited for, but not for
+// long.
+enum { MOST_ROUNDS = 64, MOST = 8, NEXT = 1 };
 static void carry(Window *w, int patience) {
   int32_t left = 0, top = 0;
-  bool has_news = true, has_corner = false;
-  for (int i = 0; i < MOST_ROUNDS && (has_news || dbus_connection_has_messages_to_send(w->bus)); i++) {
-    has_news = false;
+  bool is_asked = false;
+  int64_t end = milliseconds() + patience + MOST;
+  for (int i = 0; i < MOST_ROUNDS && milliseconds() < end; i++) {
+    bool has_news = false;
     dbus_connection_read_write(w->bus, patience);
-    patience = 0;
     for (void *message; (message = dbus_connection_pop_message(w->bus)); dbus_message_unref(message)) {
       char *bytes = NULL;
       int size = 0;
       has_news = true;
       if (!dbus_message_marshal(message, &bytes, &size)) continue;
-      if (!has_corner) find_corner(&left, &top);
-      has_corner = true;
+      if (!is_asked) find_corner(&left, &top);
+      is_asked = true;
       w->known = gt_access_heard(w->box, (const uint8_t *)bytes, (size_t)size, left, top) | (w->known & (LEFT_KEY | KEPT_KEY));
       dbus_free(bytes);
     }
+    bool has_answers = dbus_connection_has_messages_to_send(w->bus);
+    if (!has_news && !has_answers && (patience || !is_asked)) break;
+    patience = has_answers ? 0 : NEXT;
   }
   if (!dbus_connection_get_is_connected(w->bus)) return give_up(w);
   bool waits = dbus_connection_has_messages_to_send(w->bus);
