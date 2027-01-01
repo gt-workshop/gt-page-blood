@@ -10,7 +10,7 @@ node --test 'tools/bloodjs/test/*.test.mjs'                     # programs built
 
 It is the official compiler at a pinned commit with one more backend laid over it:
 
-- `js/` is the backend, the namespace `blood.js`. It lowers checked Blood to JavaScript syntax trees, tidies them (`tidy.blood`, `shorten.blood`) and prints one ES module per namespace with its declarations (`types.blood`). `runtime.blood` and `fast.blood` hold the small runtime it writes beside them.
+- `js/` is the backend, the namespace `blood.js`. It lowers checked Blood to JavaScript syntax trees, tidies them (`tidy.blood`, `shorten.blood`) and prints one ES module per namespace with its declarations (`types.blood`). `runtime.blood` and `fast.blood` hold the small runtime it writes beside them. A new function there needs a line in `acts.blood`, which says whether a call may go when nobody uses its value.
 - `driver/` is the `blood build --emit js` command.
 - `upstream.patch` changes the few official files that need to know about the command.
 - `bloodjs` fetches the commit, adds all of this and caches the build by the hash of its sources. Edit a file and run it again to rebuild. Several can start at once: one builds and the others wait for it.

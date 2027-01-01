@@ -1,0 +1,145 @@
+/// What happens to the app as a whole: its window opens, closes or starts over, and a new version takes its place. Nothing
+/// here knows the system. [[Shell.on]] says what has to be done.
+namespace app.native
+
+@derive(Copy)
+pub struct Shell {
+    /// Whether the app stays when its window has closed, as on a Mac.
+    priv stays: bool
+    /// Whether every window opens in safe mode, because the app was started in it. That leaves out the accounts and the
+    /// editors that someone added.
+    priv opens_safely: bool = false
+    /// Whether the window is in safe mode now.
+    priv is_safe: bool = false
+    pub zoom: Zoom = Zoom {}
+    priv has_window: bool = false
+    /// What comes next if the document can be left.
+    priv wish: Option<Wish> = .None
+    /// A new version waits for the window to close.
+    priv is_installing: bool = false
+}
+@derive(Copy, Eq)
+priv enum Wish { Close, Quit, StartOver { is_safe: bool } }
+
+@derive(Copy)
+pub enum Event {
+    /// The app has started.
+    Started
+    /// Somebody chose something in a menu. To start the app again, or to click it in the Dock, is like [[Choice.Show]].
+    Chose(Choice)
+    /// Somebody wants to close the window by itself, or the whole app.
+    Closing { is_app: bool }
+    /// Answers [[Act.Ask]]: whether the document can be left.
+    Asked { can_leave: bool }
+    /// The page wants to start over.
+    Reload
+    /// What the updater does, and whether it waits for the window to close.
+    Updating { is_installing: bool }
+    /// Answers [[Act.Replace]].
+    Replaced { is_done: bool }
+    /// There can't be a window.
+    Broken
+}
+
+/// What has to be done, in this order.
+@derive(Copy, Eq, Show)
+pub enum Act {
+    Open { is_safe: bool, zoom: f64 }
+    Show
+    /// Finds out whether the document can be left. Somebody has to be asked only if something isn't saved.
+    Ask
+    /// Starts over in the same window.
+    StartOver { is_safe: bool }
+    Close
+    /// Says that the window stays open, to an updater that waits for it.
+    Stay
+    Zoom(f64)
+    FullScreen
+    Minimize
+    Maximize
+    /// Tells the page about a choice that is its own.
+    Tell(Choice)
+    /// Puts the new version in the place of this one.
+    Replace
+    End
+}
+
+/// Whether something can be chosen now.
+pub fn Shell.allows(s: Shell, c: Choice) -> bool { c is (.Show | .Quit | .LookForUpdates) || s.has_window }
+
+pub fn Shell.on(mut s: Shell, e: Event) -> Vec<Act> {
+    match e {
+        .Started => [s.open()]
+        .Chose(choice) => s.follow(choice)
+        .Closing { is_app } => s.leave(if is_app { .Quit } else { .Close })
+        .Asked { can_leave } => s.decide(can_leave)
+        .Reload => s.leave(.StartOver { is_safe: s.is_safe })
+        .Updating { is_installing } => {
+            let has_begun = is_installing && !s.is_installing
+            s.is_installing = is_installing
+            if has_begun { s.leave(.Close) } else { [] }
+        }
+        .Replaced { is_done } => {
+            s.is_installing = false
+            // The window says what went wrong.
+            [if is_done { .End } else { s.open() }]
+        }
+        .Broken => {
+            s.has_window = false
+            if s.stays { [] } else { [.End] }
+        }
+    }
+}
+
+priv fn Shell.follow(mut s: Shell, choice: Choice) -> Vec<Act> {
+    if !s.allows(choice) { return [] }
+    match choice {
+        .Show => if s.is_installing { [] } else { [s.show()] }
+        .Close => s.leave(.Close)
+        .Quit => s.leave(.Quit)
+        .Reload => s.leave(.StartOver { is_safe: s.is_safe })
+        .ReloadSafely => s.leave(.StartOver { is_safe: true })
+        .ReloadFully => s.leave(.StartOver { is_safe: false })
+        .ActualSize => s.resize(Zoom {})
+        .ZoomIn => s.resize(s.zoom.larger())
+        .ZoomOut => s.resize(s.zoom.smaller())
+        .FullScreen => [.FullScreen]
+        .Minimize => [.Minimize]
+        .Maximize => [.Maximize]
+        .LookForUpdates => if s.is_installing { [] } else { [s.show(), .Tell(choice)] }
+        .New | .Import | .Undo | .Redo | .Cut | .Copy | .Paste | .PastePlain | .Delete | .SelectAll => [.Tell(choice)]
+    }
+}
+priv fn Shell.show(mut s: Shell) -> Act { if s.has_window { .Show } else { s.open() } }
+priv fn Shell.open(mut s: Shell) -> Act {
+    s.has_window = true
+    s.is_safe = s.opens_safely
+    .Open { is_safe: s.is_safe, zoom: s.zoom.factor() }
+}
+priv fn Shell.resize(mut s: Shell, zoom: Zoom) -> Vec<Act> {
+    s.zoom = zoom
+    [.Zoom(zoom.factor())]
+}
+
+/// Begins to leave the document.
+priv fn Shell.leave(mut s: Shell, wish: Wish) -> Vec<Act> {
+    if !s.has_window { return s.close(wish) }
+    s.wish = .Some(wish)
+    [.Ask]
+}
+priv fn Shell.decide(mut s: Shell, can_leave: bool) -> Vec<Act> {
+    let wish = s.wish.take() ?? return []
+    if !can_leave { return if s.is_installing { [.Stay] } else { [] } }
+    if wish is .StartOver { is_safe } {
+        s.is_safe = is_safe
+        return [.StartOver { is_safe }]
+    }
+    s.close(wish)
+}
+/// Closes the window if there is one, and the app unless it stays without a window.
+priv fn Shell.close(mut s: Shell, wish: Wish) -> Vec<Act> {
+    let acts: Vec<Act> = if s.has_window { [.Close] } else { [] }
+    s.has_window = false
+    if s.is_installing { acts.push(.Replace) } else if wish == .Quit || !s.stays { acts.push(.End) }
+    acts
+}

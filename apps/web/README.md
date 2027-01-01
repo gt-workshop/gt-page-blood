@@ -2,6 +2,8 @@
 
 This app builds [gt.page](https://gt.page/) and its docs out of the Blood packages, with [our compiler](../../tools/bloodjs/README.md). Every page is HTML that is written once, when the site is built. A page that does something loads a small script.
 
+These commands work in this folder. In the root, `pnpm check web` checks this app, and `pnpm dev`, `pnpm build:web` and `pnpm preview` are the same as here.
+
 ```sh
 pnpm dev                 # gt.page at http://localhost:9463, built again after every change
 pnpm build               # gt.page for the web, in dist/page

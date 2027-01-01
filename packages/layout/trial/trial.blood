@@ -1,0 +1,119 @@
+/// Gives the elements in some files their places, prints them, and paints the screens.
+///
+/// The arguments are the folder with the files of the app, `paint` if somebody wants pictures, and the files that
+/// [[styles.screens.Screen]] reads. What comes out is beside each of them: a file with `.places` at the end that has a line
+/// for each box, with the number of its element, and one for each line of each text. The picture ends with `.png`.
+namespace layout.trial
+
+/// The fonts of GT Page, in the order of their numbers.
+priv const FAMILIES: [str; 2] = ["Katagami Text", "Katagami Mono"]
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemEnv, std.sys.SystemStdio, std.sys.SystemFs } {
+        let args = std.os.args()
+        let folder = args[0].clone()
+        let files: Vec<lines.native.File> = [
+            lines.native.File { family: 0, path: "$folder/fonts/KatagamiText-s.p.0pcx5ymlqbm5x.woff2" }
+            lines.native.File { family: 0, is_italic: true, path: "$folder/fonts/KatagamiText_Italic-s.p.2k9c1o9it6lv2.woff2" }
+            lines.native.File { family: 1, path: "$folder/fonts/KatagamiMono-s.3ab16mv8-q1q8.woff2" }
+        ]
+        let paints = args[1] == "paint"
+        provide { lines.native.CoreText, lines.native.Fonts(files), ui.WindowHost } {
+            for n in (if paints { 2u64 } else { 1 })..args.len() {
+                if run(args[n], folder, paints) is .Some(problem) { std.sys.Stdio.eprintln("${args[n]}: $problem") }
+            }
+        }
+    }
+    0
+}
+
+priv fn run(path: str, folder: str, paints: bool) -> Option<str> needs { std.sys.Fs, std.sys.Stdio, lines.Measure, ui.WindowHost } {
+    let s = styles.screens.Screen.read(path) ?? return .Some("can't be read")
+    let sheet = styles.read(s.files) catch { styles.Refused { problems } => return .Some("${problems[0].file}:${problems[0].line}: ${problems[0].what}") }
+    let fonts = [f.clone() for f in sheet.fonts]
+    let looks = styles.Page.new(move sheet)
+    let scene = styles.Scene.new()
+    let all = layout.Layout.new([name.clone() for name in FAMILIES])
+    for node in s.scrolled.keys_view() { all.set_scroll(node, layout.Scroll { y: s.scrolled.lookup(node) ?? 0.0 }) }
+    for node in s.guests.keys_view() { all.set_guest(node, s.guests.lookup(node) ?? 0.0) }
+    let times: Vec<u64> = []
+    for _ in 0..3 {
+        let began = std.perf.now_ns()
+        looks.show(mut scene, s.tree, s.now.clone(), s.window)
+        all.run(mut looks, mut scene, s.tree, s.now, s.window)
+        times.push((std.perf.now_ns() - began) / 1000)
+    }
+    let p = all.plan()
+    let out = "time\t${times[0]}\t${times[1]}\t${times[2]}\t${p.boxes.len()}\n"
+    for i in 0..p.boxes.len() {
+        let b = p.boxes[i]
+        out.push("box\t$i\t${b.node}\t${b.up}\t${name_of(b)}\t${b.at.x}\t${b.at.y}\t${b.at.w}\t${b.at.h}\t${b.carrier}\n")
+        if p.inside_of(i.to_u32()) is .Some(all) { out.push("inside\t${b.node}\t${all.x}\t${all.y}\n") }
+        if b.holds is .Text(n) { write_lines(p.texts[n.to_u64()], b.at, mut out) }
+    }
+    std.sys.write_text("$path.places", out) ?? return .Some("can't write")
+    if !paints { return .None }
+    let c = paint.Canvas.new()
+    let open = [node for node in s.now.open]
+    let p = layout.Painter { plan: p, looks, scene, tree: s.tree, window: s.window, open }
+    let began = std.perf.now_ns()
+    p.paint(mut c) { mut c, hole => write_field(mut c, s.tree, looks.look(scene, hole.node), hole, s.window.scale) }
+    std.sys.Stdio.eprintln("${(std.perf.now_ns() - began) / 1000} µs for ${c.marks.len()} marks")
+    let window = paint.native.open(paint.native.Opening {
+        title: "Trial", width: s.window.width, height: s.window.height, fonts, folder: folder.clone(), is_hidden: true
+    }) ?? return .Some("there is no window")
+    window.show(c)
+    let _ = window.ui.screenshot("$path.png")
+    window.close()
+    .None
+}
+
+priv fn style_in(look: styles.Look, is_empty: bool) -> view styles.Style {
+    if is_empty { look.part(.Placeholder) ?? look.style } else { look.style }
+}
+/// Writes what a field holds, or its placeholder.
+priv fn write_field(mut c: paint.Canvas, t: view.Tree, look: styles.Look, hole: layout.Hole, scale: f64) needs { lines.Measure } {
+    if t.nodes[hole.node.to_u64()].foreign { return }
+    let value = t.attr(hole.node, .Value) ?? ""
+    let text = if value.is_empty() { t.attr(hole.node, .Placeholder) ?? "" } else { value }
+    let s = style_in(look, value.is_empty())
+    let has_lines = t.nodes[hole.node.to_u64()].tag is .Textarea
+    let letters = layout.Families { names: [name.clone() for name in FAMILIES] }.look(s.letters)
+    if !has_lines { letters.wraps = false }
+    let l = lines.Layout.new(lines.Paragraph.of(text, letters, lines.Rules { scale }), hole.at.w)
+    let top = if has_lines { hole.at.y } else { hole.at.y + (hole.at.h - l.height) / 2.0 }
+    let font = c.fonts.number(paint.Font.of(s.letters))
+    c.begin_clip(hole.at, .{})
+    for line in l.lines {
+        let baseline = paint.snap(top + line.baseline, scale)
+        for p in l.pieces_of(line) { c.text(l.text_of(p), hole.at.x + p.left, baseline, p.width, font, s.letters.size, s.ink.color) }
+    }
+    c.end_clip()
+}
+
+priv fn name_of(b: layout.Box) -> str {
+    let kind = match b.holds {
+        .Blocks => "blocks"
+        .Row => "row"
+        .Column => "column"
+        .Grid => "grid"
+        .Text(_) => "text"
+        .Thing(_) => "thing"
+        .Guest(_) => "guest"
+    }
+    match b.piece {
+        .Whole => "$kind whole"
+        .Part(part) => "$kind $part"
+        .Bare => "$kind bare"
+    }
+}
+
+/// Every line of each text node, and the boxes of the elements that stand in lines.
+priv fn write_lines(t: layout.Text, at: paint.Rect, mut out: str) {
+    for r in t.runs {
+        for a in t.lines.rects(r.from, r.to) { out.push("line\t${r.node}\t${at.x + a.left}\t${at.y + a.top}\t${a.width}\t${a.height}\n") }
+    }
+    for n in 1..t.spans.len() {
+        for a in t.rects_of(n.to_u32(), at) { out.push("span\t${t.spans[n].node}\t${a.x}\t${a.y}\t${a.w}\t${a.h}\n") }
+    }
+}

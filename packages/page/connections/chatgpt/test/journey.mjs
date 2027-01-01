@@ -82,7 +82,9 @@ export class Journey {
     if (this.isLocked()) {
       const others = controls.filter(({ press }) => press !== t.another);
       return [
-        ...[...times(4, 'permit'), 'lock', 'restart'],
+        ...times(4, 'permit'),
+        'lock',
+        'restart',
         ...(isInDialog ? [...others, 'leave'] : others),
       ];
     }
@@ -92,7 +94,7 @@ export class Journey {
       return [...controls, ...controls, ...ways];
     }
     const always = [
-      ...['edit', 'wait', 'want', 'open', 'restart', 'dismiss'],
+      ...'edit wait want open restart dismiss'.split(' '),
       ...times(openai.waiting.length ? 12 : 0, 'answer'),
       ...times(this.isTyping ? 8 : 0, 'check'),
       ...controls,

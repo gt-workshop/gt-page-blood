@@ -1,10 +1,11 @@
 // Ours as somebody has it on their computer, with what a shell of the app does: it runs the jobs and the timers.
 import { build } from '../../../../../tools/bloodjs/test/build.mjs';
+import { marks } from '../../../../grading/test/marks.mjs';
+import { steps } from '../../../../grading/test/steps.mjs';
 import { Ours } from '../../../../pangram/test/ours.mjs';
 import { call } from '../../../../pangram/test/servers.mjs';
 import { plain } from '../../../test/html.mjs';
 import { PERSON } from '../../../test/ours.mjs';
-import { page, place } from './theirs.mjs';
 
 /** What the work of the accounts needs from a computer, apart from requests. */
 const NEEDS = `host.Secrets, host.Settings, host.Files, host.Browser, host.Visits, crypto.Crypto, chatgpt.Signatures,
@@ -19,12 +20,32 @@ pub fn open(build: str) -> page.State needs { host.Settings } {
     s.files.is_ready = true
     s
 }
+/// Puts a document into the library.
+pub fn add(mut s: page.State, move id: str, content: str) -> () fails { json.Bad } {
+    s.files.shelf.add(library.Entry.of(.{ id, content: json.parse(content)?, created_at: 0.0, updated_at: 0.0 }), "")
+}
+pub fn set_can_copy(mut s: page.State, can_copy: bool) { s.editor.can_copy = can_copy }
+/// The edit of the document that these steps make.
+pub fn edit(mut s: page.State, steps: str) -> page.Msg fails { json.Bad } {
+    let was = std.mem.take(mut s.editor.open)
+    let .Some(o) = move was else { return .Nothing }
+    let tr = o.now.tr()
+    for own in json.decode<Vec<json.Value>>(steps)? {
+        let step = step_in(own, mut o.pool, tr.doc)?
+        tr.step(mut o.pool, step) ?? fail json.Bad { wanted: "a step that fits" }
+    }
+    s.editor.open = .Some(move o)
+    .Editor(.Edit(move tr))
+}
+
 pub fn on(mut s: page.State, now: u64, move msg: page.Msg) -> view.Commands<page.Msg, page.Job> {
     let c = view.Commands<page.Msg, page.Job>.none()
     s.now = now
     page.on(mut s, move msg, mut c)
     c
 }
+pub fn analyzer() -> grading.Analyzer { grading.Analyzer.new() }
+pub fn grade(mut a: grading.Analyzer, move job: grading.Job) -> page.Msg { page.editor.writing.graded(a.perform(move job)) }
 /// Does a job until somebody stops it.
 pub fn perform(job: js.Ref<page.connections.Job>, signal: js.Signal) -> page.Msg
     needs { ${NEEDS} } {
@@ -41,29 +62,31 @@ fn stopped(signal: js.Signal) -> page.Msg needs { std.tasks.Tasks } {
     signal.wait()
     .Nothing
 }
-pub fn marks(s: page.State) -> Option<pangram.Marks> { if s.pangram is .Some(own) { own.marks() } else { .None } }
-pub fn is_checking(s: page.State) -> bool { s.pangram is .Some(own) && own.is_checking() }
-pub fn advice(c: Option<pangram.Confidence>) -> str { pangram.advice(c) }
 
 fn shown(mut v: view.View<page.Msg>, s: page.State) {
     if s.pangram is .Some(own) { page.connections.pangram.button(mut v, own, s.files.is_ready) }
+    page.editor.notes.draw(mut v, s)
     page.connections.setups(mut v, s)
     page.connections.dialogs(mut v, s)
 }
-${PERSON}`,
+pub fn marks(s: page.State) -> Vec<Mark> {
+    if s.editor.open is .Some(o) { marks_in(s.editor.writing.checks, o.pool, o.now.doc) } else { [] }
+}
+${PERSON}${steps}${marks}`,
   [
-    ...['chatgpt', 'crypto', 'github', 'host', 'host.web', 'js', 'library'],
-    ...['page', 'pangram', 'view'],
+    ...['chatgpt', 'crypto', 'doc', 'doc.decorations', 'github', 'grading'],
+    ...['host', 'host.web', 'js', 'json', 'library', 'page', 'pangram', 'view'],
   ],
   { onlyFast: true }
 );
-
-const pangram = (own) => ({ $: 'Pangram', _0: own });
 
 export class OurComputer extends Ours {
   #clock;
   #running = new Map();
   #visits = 0;
+  #analyzer = fast.analyzer();
+  /** The documents that are in the library. */
+  #library = new Set();
   static async make(clock, line, keychain, bytes) {
     const ours = await super.make(fast, folder, keychain, {
       clock: clock.service,
@@ -76,9 +99,8 @@ export class OurComputer extends Ours {
   start(build) {
     this.state = call(fast.open, [`active:${build}`], this.services);
     this.#running.clear();
+    this.#library.clear();
     this.timers = new Map();
-    this.isRead = false;
-    this.shown = undefined;
   }
 
   tell(msg) {
@@ -90,7 +112,7 @@ export class OurComputer extends Ours {
         waiting.shift()
       );
       for (const command of now) this.#obey(command, waiting);
-      for (const job of work) this.#begin(job);
+      for (const job of work) this.#begin(job, waiting);
       waiting.push(...late);
     }
   }
@@ -104,10 +126,12 @@ export class OurComputer extends Ours {
         setTimeout(() => this.tell(msg), ms)
       );
   }
-  #begin({ $, _0, name = $ === 'Run' ? undefined : _0, job = _0 }) {
+  #begin({ $, _0, name = $ === 'Run' ? undefined : _0, job = _0 }, waiting) {
     this.#running.get(name)?.abort();
     this.#running.delete(name);
-    if ($ === 'Stop' || job.$ !== 'Account') return;
+    if ($ === 'Stop') return;
+    if (job.$ === 'Grade') waiting.push(fast.grade(this.#analyzer, job._0));
+    if (job.$ !== 'Account') return;
     const stopper = new AbortController();
     if (name) this.#running.set(name, stopper);
     // The browser comes back when the person says so.
@@ -130,7 +154,8 @@ export class OurComputer extends Ours {
       body: '',
     };
     this.#running.delete('pangram visit');
-    this.tell(pangram({ $: 'Done', _0: { $: 'Visited', _0: visit } }));
+    const _0 = { $: 'Done', _0: { $: 'Visited', _0: visit } };
+    this.tell({ $: 'Pangram', _0 });
   }
   press(name) {
     const msg =
@@ -141,61 +166,13 @@ export class OurComputer extends Ours {
     return !!msg;
   }
   open({ key, doc, canCopy }) {
-    const isOther = key !== this.shown;
-    this.shown = key;
-    this.tell(pangram({ $: 'Open', document: key, canCopy }));
-    if (isOther) this.#read(doc, 0);
-    else if (this.isRead) this.#say();
+    if (!this.#library.has(key)) fast.add(this.state, key, JSON.stringify(doc));
+    this.#library.add(key);
+    fast.setCanCopy(this.state, canCopy);
+    this.tell({ $: 'Files', _0: { $: 'Open', _0: key } });
   }
-  edit({ doc, before }) {
-    this.tell(pangram('Edit'));
-    const isLarge = Math.abs(doc.content.size - before.content.size) >= 32;
-    this.#read(doc, isLarge ? 0 : doc.content.size <= 50_000 ? 60 : 130);
-  }
-  /** Reads the text when the original does. */
-  #read(doc, ms) {
-    clearTimeout(this.reading);
-    this.isRead = false;
-    this.doc = doc;
-    this.reading = setTimeout(() => {
-      this.isRead = true;
-      this.snapshot = page.project(doc);
-      this.#say();
-    }, ms);
-  }
-  #say() {
-    const { text, opaque } = this.snapshot;
-    const gaps = opaque.map(({ start, end }) => ({ from: start, to: end }));
-    this.tell(pangram({ $: 'Read', text, gaps }));
-  }
+  edit = ({ steps }) => this.tell(fast.edit(this.state, JSON.stringify(steps)));
 
   html = () => plain(fast.html(this.state));
-  controls = () => fast.controls(this.state);
-  /** What the editor shows of the check, where it is in the document. */
-  marks() {
-    const marks = this.isRead && fast.marks(this.state);
-    if (!marks) return undefined;
-    const find = (places) =>
-      page.externalFindings(
-        this.snapshot,
-        page.rule,
-        places.map(({ from, to, confidence }) => ({
-          type: page.rule.id,
-          start: from,
-          end: to,
-          advice: fast.advice(confidence),
-        }))
-      );
-    // Nothing is said in an empty document.
-    const isChecking =
-      fast.isChecking(this.state) && !!this.doc.textContent.trim();
-    return {
-      // As the editor puts them among the other notes.
-      passages: find(marks.passages).sort(
-        (a, b) => a.from - b.from || b.to - a.to
-      ),
-      waiting: isChecking ? find(marks.waiting ?? []).map(place) : [],
-      isChecking,
-    };
-  }
+  marks = () => fast.marks(this.state);
 }

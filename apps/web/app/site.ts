@@ -28,7 +28,7 @@ export const site: Site = {
     IS_APP: true,
   }),
   async pages(made) {
-    const { title, font, early } = headOf(made);
+    const { title, font, early } = await headOf(made);
     return [
       {
         path: '/',

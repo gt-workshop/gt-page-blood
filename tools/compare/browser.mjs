@@ -1,10 +1,10 @@
-// The browser that plays the scenes. It is the one that the desktop app's tests use, so nothing else is installed.
+// The browser that plays the scenes. It is the one of the website's tests, so nothing else is installed.
 import { createRequire } from 'node:module';
 import { COMPANION } from './app/computer.mjs';
 import { openClipboard } from './clipboard.mjs';
 
 const { chromium } = createRequire(
-  new URL('../../apps/desktop/package.json', import.meta.url)
+  new URL('../../apps/web/package.json', import.meta.url)
 )('playwright-core');
 
 /**

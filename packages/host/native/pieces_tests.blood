@@ -1,37 +1,55 @@
 namespace host.native
 
-/// Everything that came from a page of a server, and how many pieces that were.
-priv fn all_of(request: host.Request) -> (Vec<u8>, u64) needs { System, std.sys.Threads } fails { host.NoAnswer } {
+/// Everything that came from a page of a server.
+priv fn all_of(request: host.Request) -> Vec<u8> needs { System, std.sys.Threads } fails { host.NoAnswer } {
     let came: Vec<u8> = []
-    let count: u64 = 0
     fetch(request, { piece =>
         came.push_bytes(piece)
-        count += 1
         true
     })?
-    (came, count)
+    came
+}
+/// Answers a request with these bytes up to a cut, and with the rest once somebody has read something of that. Gives the
+/// request, and whether anybody has.
+priv fn Stub.answer_in_two(s: Stub, bytes: Vec<u8>, cut: u64, is_read: std.sync.WaitFlag) -> (str, bool) needs { std.sys.Net } {
+    let told = try {
+        let fd = s.accept()?
+        defer std.sys.Net.close_quiet(move fd)
+        let request = hear(fd)?
+        std.sys.Net.send(fd, bytes[0..cut])?
+        let was_read = is_read.wait_timeout(5000000000)
+        std.sys.Net.send(fd, bytes[cut..bytes.len()])?
+        (request, was_read)
+    }
+    told.ok() ?? ("", false)
 }
 
 test "a large file comes in pieces" {
     provide { Machine, System } {
         let server = Stub.open()?
         defer server.close()
+        let is_read = std.sync.WaitFlag.new()
+        defer is_read.close()
         // Not text, and with all bytes.
         let file = Vec.zeroed_u8(3000000)
         for i in 0..file.len() { file[i] = ((i * 7 + i / 251) % 256).to_u8() }
         scope {
             let asked = fork {
-                let requests = server.answer([pointer(302, "/there?a=1")])
-                requests.append_move(server.answer([answer("200 OK", file)]))
-                requests.append_move(server.answer([answer("200 OK", [])]))
-                requests
+                let _ = server.answer([pointer(302, "/there?a=1")])
+                let told = server.answer_in_two(answer("200 OK", file), file.len() / 2, is_read)
+                let _ = server.answer([answer("200 OK", [])])
+                told
             }
             errdefer asked.cancel()
-            let (came, count) = all_of(server.request("/here").header("Cache-Control", "no-cache"))?
-            assert came == file && count > 1
-            assert all_of(server.request("/empty"))?.0.is_empty()
-            let requests = asked.join_ok()
-            assert requests[1].starts_with("GET /there?a=1 ") && requests[1].contains("\r\nCache-Control: no-cache\r\n")
+            let came: Vec<u8> = []
+            fetch(server.request("/here").header("Cache-Control", "no-cache"), { piece =>
+                came.push_bytes(piece)
+                is_read.notify_all()
+                true
+            })?
+            assert came == file && all_of(server.request("/empty"))?.is_empty()
+            let (request, was_read) = asked.join_ok()
+            assert was_read && request.starts_with("GET /there?a=1 ") && request.contains("\r\nCache-Control: no-cache\r\n")
         }
     }
 }
@@ -40,28 +58,19 @@ test "the first piece is there before the last one" {
     provide { Machine, System } {
         let server = Stub.open()?
         defer server.close()
-        let has_first = std.sync.WaitFlag.new()
-        defer has_first.close()
+        let is_read = std.sync.WaitFlag.new()
+        defer is_read.close()
+        let bytes = answer("200 OK", raw("onetwo"))
         scope {
-            let end = fork {
-                try {
-                    let fd = server.accept()?
-                    defer std.sys.Net.close_quiet(move fd)
-                    let _ = hear(fd)?
-                    say(fd, "HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\none")?
-                    let is_heard = has_first.wait_timeout(5000000000)
-                    say(fd, "two")?
-                    "$is_heard"
-                } catch { std.sys.IoError { .. } => "broken" }
-            }
+            let end = fork { server.answer_in_two(bytes, bytes.len() - 3, is_read).1 }
             errdefer end.cancel()
             let seen: Vec<str> = []
             fetch(server.request("/"), { piece =>
                 seen.push(std.text.from_utf8_lossy(piece))
-                has_first.notify_all()
+                is_read.notify_all()
                 true
             })?
-            assert end.join_ok() == "true" && seen == ["one", "two"]
+            assert end.join_ok() && seen == ["one", "two"]
         }
     }
 }

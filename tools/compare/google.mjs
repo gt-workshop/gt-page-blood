@@ -313,6 +313,15 @@ export const link = (id, tabId) =>
 export const connect = ({ click }, options) =>
   click('button', 'Connect Google Docs', { in: ['dialog'], ...options });
 
+/** Opens a document in the app by its link, which somebody pastes into the first of `few()`, and signs in for it. */
+export async function openInApp({ google, paste, wait, ...person }, id) {
+  await person.clickText('Dear Ada,');
+  await paste(`https://docs.google.com/document/d/${id}/edit`);
+  await connect(person);
+  await google.allow();
+  await wait(1000);
+}
+
 /** Makes scenes that begin with the first of some documents open: `scene(name, play, { files, … })`. */
 export const begin =
   (usual, stored) =>
@@ -360,6 +369,11 @@ export function configure(text) {
     'VITE_GOOGLE_CLIENT_ID:`test-client`,VITE_GOOGLE_API_KEY:`test-key`,VITE_GOOGLE_APP_ID:`1234`,';
   const configured = text.replaceAll(/(?<={)(?=BASE_URL:`)/g, () => settings);
   return configured === text ? undefined : configured;
+}
+/** Takes the settings out of the new version, which was built with them, for a scene in which Google doesn't know it. */
+export function unset(text) {
+  const changed = text.replaceAll(/(["'`])test-client\1/g, '``');
+  return changed === text ? undefined : changed;
 }
 
 /** What the person gives the editor when they sign in. */

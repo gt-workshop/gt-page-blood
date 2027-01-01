@@ -19,7 +19,7 @@ struct Reader {
 
 /// Reads the children of an element from one index up to another.
 fn Reader.add_all(
-    mut r: Reader, mut p: doc.Pool, n: u64, marks: doc.Marks, from: u64, to: Option<u64>, rule: |Tree, u64| -> Option<Rule>
+    mut r: Reader, mut p: doc.Pool, n: u64, marks: doc.Marks, from: u64, to: Option<u64>, ask: |Tree, u64| -> Known
 ) {
     let index = from
     let at = r.tree.child(n, from)
@@ -27,7 +27,7 @@ fn Reader.add_all(
         r.find_at(mut p, n, index)
         match r.tree.sort(child) {
             .Text => r.add_text(mut p, r.tree.text(child).to_owned(), .Some(child), marks)
-            .Element => r.add_element(mut p, child, marks, rule)
+            .Element => r.add_element(mut p, child, marks, ask)
             .Comment => ()
         }
         at = r.tree.next(child)
@@ -37,35 +37,34 @@ fn Reader.add_all(
 }
 
 fn Reader.add_element(
-    mut r: Reader, mut p: doc.Pool, n: u64, marks: doc.Marks, rule: |Tree, u64| -> Option<Rule>
+    mut r: Reader, mut p: doc.Pool, n: u64, marks: doc.Marks, ask: |Tree, u64| -> Known
 ) {
-    let style = r.tree.style(n)
-    let keeps_spaces = r.keeps_spaces
-    if r.tree.name(n) == "pre" || style.keeps_spaces() { r.keeps_spaces = true }
     if is_list(r.tree.name(n)) { r.tree.fix_list(n) }
-    let given = rule(r.tree, n)
-    let what = if given is .None { rule_for(r.tree, n, style) } else { given }
-    let all = marks_with(mut p, marks, style)
+    let Known { rule, looks } = ask(r.tree, n)
+    let keeps_spaces = r.keeps_spaces
+    if r.tree.name(n) == "pre" || looks.keeps_spaces { r.keeps_spaces = true }
+    let what = if rule is .None { rule_for(r.tree, n, looks) } else { rule }
+    let all = marks_with(mut p, marks, looks)
     let top = r.open
     match what {
         .None => {
             if is_hidden(r.tree.name(n)) { r.leave_out(mut p, n, marks) } else {
-                r.add_inside(mut p, n, n, top, marks, all, rule)
+                r.add_inside(mut p, n, n, top, marks, all, ask)
             }
         }
         .Some(.Ignore) => r.leave_out(mut p, n, marks)
-        .Some(.Skip) => r.add_inside(mut p, n, n, top, marks, marks, rule)
-        .Some(.SkipTo(other)) => r.add_inside(mut p, n, other, top, marks, marks, rule)
+        .Some(.Skip) => r.add_inside(mut p, n, n, top, marks, marks, ask)
+        .Some(.SkipTo(other)) => r.add_inside(mut p, n, other, top, marks, marks, ask)
         .Some(.CloseParent) => {
             if r.open > 0 { r.open -= 1 }
-            r.add_inside(mut p, n, n, top, marks, all, rule)
+            r.add_inside(mut p, n, n, top, marks, all, ask)
         }
         .Some(.Mark(mark, inside)) => {
             all = p.add_mark(all, mark)
-            r.add_content(mut p, n, inside, all, rule)
+            r.add_content(mut p, n, inside, all, ask)
         }
-        .Some(.Node(kind, inside)) => r.add_node(mut p, n, kind, .None, inside, all, rule)
-        .Some(.Made(kind, content)) => r.add_node(mut p, n, kind, .Some(content), n, all, rule)
+        .Some(.Node(kind, inside)) => r.add_node(mut p, n, kind, .None, inside, all, ask)
+        .Some(.Made(kind, content)) => r.add_node(mut p, n, kind, .Some(content), n, all, ask)
     }
     r.keeps_spaces = keeps_spaces
 }
@@ -79,11 +78,11 @@ priv fn Reader.leave_out(mut r: Reader, mut p: doc.Pool, n: u64, marks: doc.Mark
 /// those around the element, and `top` is the level that was open there.
 priv fn Reader.add_inside(
     mut r: Reader, mut p: doc.Pool, n: u64, inside: u64, top: u64, marks: doc.Marks, all: doc.Marks
-    rule: |Tree, u64| -> Option<Rule>
+    ask: |Tree, u64| -> Known
 ) {
     if !is_block(r.tree.name(n)) {
         if r.tree.first(inside) is .None { r.add_break(mut p, inside, marks) } else {
-            r.add_all(mut p, inside, all, 0, .None, rule)
+            r.add_all(mut p, inside, all, 0, .None, ask)
         }
         return
     }
@@ -96,14 +95,14 @@ priv fn Reader.add_inside(
     let id = r.levels[outside].id
     let needs_block = r.needs_block
     if r.levels[outside].kind is .None { r.needs_block = true }
-    r.add_all(mut p, inside, all, 0, .None, rule)
+    r.add_all(mut p, inside, all, 0, .None, ask)
     let _ = r.back_to(id)
     r.needs_block = needs_block
 }
 /// Makes a node of an element, from what is in another one inside it or with content that is there already.
 priv fn Reader.add_node(
     mut r: Reader, mut p: doc.Pool, n: u64, kind: doc.Kind, content: Option<doc.Fragment>, inside: u64, marks: doc.Marks
-    rule: |Tree, u64| -> Option<Rule>
+    ask: |Tree, u64| -> Known
 ) {
     let t = kind.r#type()
     if t.is_leaf() {
@@ -119,16 +118,16 @@ priv fn Reader.add_node(
         r.find_inside(mut p, n)
         for i in 0..nodes.count() { let _ = r.add_leaf(mut p, p.at(nodes, i), inner, false) }
     } else {
-        r.add_content(mut p, n, inside, inner, rule)
+        r.add_content(mut p, n, inside, inner, ask)
     }
     if is_made && r.back_to(id) { r.open -= 1 }
 }
 /// Reads what is in an element as the content of another one around it.
 priv fn Reader.add_content(
-    mut r: Reader, mut p: doc.Pool, n: u64, inside: u64, marks: doc.Marks, rule: |Tree, u64| -> Option<Rule>
+    mut r: Reader, mut p: doc.Pool, n: u64, inside: u64, marks: doc.Marks, ask: |Tree, u64| -> Known
 ) {
     r.find_around(mut p, n, inside, true)
-    r.add_all(mut p, inside, marks, 0, .None, rule)
+    r.add_all(mut p, inside, marks, 0, .None, ask)
     r.find_around(mut p, n, inside, false)
 }
 

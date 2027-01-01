@@ -1,0 +1,113 @@
+/// Plays what somebody did in Chrome once more, and says where the view does something else.
+namespace doc.native.trial
+
+/// Takes a session as JSON: what Chrome had before each step and what was done then. Gives nothing when all is the same.
+pub fn play(question: str) -> str {
+    let said: Option<str> = try played(question)
+    said ?? "it can't be read"
+}
+priv fn played(question: str) -> str fails { json.Bad, doc.Invalid } {
+    let p = doc.Pool.new()
+    let steps = json.parse(question)?.items()
+    let first = state_of(mut p, steps[0])?
+    let now = doc.State { doc: first.doc, selection: first.selection, stored_marks: first.stored_marks }
+    let hands = doc.native.Hands.new(p, shown(now))
+    let said = ""
+    for i in 0..steps.len() {
+        let step = steps[i]
+        let theirs = state_of(mut p, step)?
+        let difference = compare(p, now, theirs)
+        if !difference.is_empty() { return "step $i, after $said: $difference" }
+        if step.get("set") is .Some(s) {
+            let before = shown(now)
+            now.selection = selection_of(p, now.doc, s)
+            now.stored_marks = .None
+            hands.follow(p, before, shown(now))
+            said = "selecting ${write_selection(p, now.doc, now.selection)}"
+        }
+        let .Some(k) = step.get("key") else { continue }
+        let press = press_of(k)
+        said = describe(press)
+        let told = told_of(p, now.doc, step)
+        do_key(mut p, mut now, mut hands, mut told, press, i * 1000)
+    }
+    ""
+}
+/// What GT Page and its view do for a key.
+priv fn do_key(
+    mut p: doc.Pool, mut now: doc.State, mut hands: doc.native.Hands, mut told: Told, press: doc.KeyPress, at: u64
+) {
+    let before = shown(now)
+    if move own_command(now, mut p, press) is .Some(tr) {
+        now.apply(mut p, mut tr, at)
+        hands.follow(p, before, shown(now))
+        return
+    }
+    let outcome = hands.press(mut told, mut p, before, press)
+    let is_text = chars.count(press.key) == 1 && !press.ctrl && !press.meta && !press.alt
+    if outcome is .Nothing && is_text { outcome = doc.native.write(mut p, before, press.key) }
+    let .Edit(tr) = move outcome else { return }
+    now.apply(mut p, mut tr, at)
+    hands.follow(p, before, shown(now))
+}
+priv fn shown(s: doc.State) -> doc.native.Shown {
+    doc.native.Shown { doc: s.doc, selection: s.selection, stored_marks: s.stored_marks }
+}
+
+@derive(Copy)
+priv struct Read { doc: doc.Node, selection: doc.Selection, stored_marks: Option<doc.Marks> }
+priv fn state_of(mut p: doc.Pool, v: json.Value) -> Read fails { doc.Invalid } {
+    let d = p.from_json(v.get("doc") ?? json.null())?
+    let marks: Option<doc.Marks> = .None
+    if v.get("marks") is .Some(m) && m.is_list() { marks = .Some(p.marks_from_json(m)?) }
+    Read { doc: d, selection: selection_of(p, d, v.get("selection") ?? json.null()), stored_marks: marks }
+}
+priv fn selection_of(p: doc.Pool, d: doc.Node, v: json.Value) -> doc.Selection {
+    let anchor = pos_of(p, d, v, "anchor")
+    match word(v, "type") {
+        "node" => p.select_node(d, anchor) ?? p.select_all(d)
+        "all" => p.select_all(d)
+        _ => .Text { anchor, head: pos_of(p, d, v, "head") }
+    }
+}
+priv fn press_of(v: json.Value) -> doc.KeyPress {
+    doc.KeyPress {
+        key: word(v, "key"), code: number(v, "code").to_u32()
+        shift: is_on(v, "shift"), ctrl: is_on(v, "ctrl"), alt: is_on(v, "alt"), meta: is_on(v, "meta")
+    }
+}
+priv fn word(v: json.Value, name: str) -> str {
+    let .Some(x) = v.get(name) else { return "" }
+    x.as_str() ?? ""
+}
+pub fn is_on(v: json.Value, name: str) -> bool { v.get(name) is .Some(x) && x.as_bool() == .Some(true) }
+
+// Words for a person.
+
+priv fn compare(p: doc.Pool, ours: doc.State, theirs: Read) -> str {
+    if !p.eq(ours.doc, theirs.doc) {
+        return "the document is\n  ${p.to_json(ours.doc).write()}\nand not\n  ${p.to_json(theirs.doc).write()}"
+    }
+    if ours.selection != theirs.selection {
+        let (a, b) = (write_selection(p, ours.doc, ours.selection), write_selection(p, theirs.doc, theirs.selection))
+        return "$a is selected and not $b"
+    }
+    let (a, b) = (write_marks(p, ours.stored_marks), write_marks(p, theirs.stored_marks))
+    if a != b { "the marks for the next text are $a and not $b" } else { "" }
+}
+priv fn write_marks(p: doc.Pool, marks: Option<doc.Marks>) -> str {
+    if marks is .Some(m) { p.marks_to_json(m).write() } else { "none" }
+}
+priv fn write_selection(p: doc.Pool, d: doc.Node, s: doc.Selection) -> str {
+    let kind = match s { .Text { .. } => "text", .Node { .. } => "node", .All { .. } => "all" }
+    "$kind ${p.to_units(d, s.anchor())}-${p.to_units(d, s.head())}"
+}
+priv fn describe(k: doc.KeyPress) -> str {
+    let out = ""
+    if k.ctrl { out.push("Control+") }
+    if k.alt { out.push("Alt+") }
+    if k.shift { out.push("Shift+") }
+    if k.meta { out.push("Meta+") }
+    out.push(k.key)
+    out
+}

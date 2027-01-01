@@ -1,11 +1,23 @@
 /// Keeps a part of a page the same as a tree, and changes only what differs from the tree before.
 namespace view.dom
 
-/// What the page has for one node of the tree. Its listeners share it, so they know which node they belong to now.
+/// A part of the page with a tree of its own: all that the program shows, or an element that is kept.
+priv struct Part {
+    tree: view.Tree = .{}
+    /// One for each node of the tree.
+    slots: Vec<js.Ref<Slot>> = []
+    /// What draws it, unless that is the program.
+    kept: Option<view.Kept> = .None
+}
+
+/// What the page has for one node of a tree. Its listeners share it, so they know which node they belong to now.
 priv struct Slot {
     node: js.Node
-    /// Its place in the tree, or `NOWHERE` once it is gone.
+    /// The part whose tree has the node, and its place there, or `NOWHERE` once it is gone.
+    part: js.Ref<Part>
     at: u32
+    /// The part with the tree of an element that is kept.
+    inside: Option<js.Ref<Part>> = .None
     /// What it already tells about.
     hears: Vec<view.Event.Kind> = []
     behavior: view.Behavior = .None
@@ -25,9 +37,9 @@ priv struct Happened {
 
 priv struct Shown {
     root: js.Node
-    tree: view.Tree = .{}
-    /// One for each node of the tree.
-    slots: Vec<js.Ref<Slot>> = []
+    all: js.Ref<Part>
+    /// The nodes that have a name. Looking for one is part of showing a document, and has to be quick in any list.
+    names: js.Ref<Map<str, js.Ref<Slot>>>
     /// Elements that belong to somebody else, by the names with which the tree fills them.
     lent: Map<str, js.Node>
     /// Hears what happens to the nodes.
@@ -37,20 +49,26 @@ priv struct Shown {
 }
 
 /// The page's node for the element with this name.
-priv fn named(s: Shown, name: str) -> Option<js.Node> {
-    for i in 0..s.slots.len() { if s.tree.nodes[i].name == name { return .Some(node_at(s, i.to_u32())) } }
-    .None
+priv fn named(s: Shown, name: str) -> Option<js.Node> { .Some(node_of(slot_named(s, name)?)) }
+priv fn slot_named(s: Shown, name: str) -> Option<js.Ref<Slot>> { s.names.use { mut names => names.lookup(name) } }
+priv fn give_name(s: Shown, name: str, slot: js.Ref<Slot>) { if !name.is_empty() { s.names.use { mut names => names.insert(name.clone(), slot) } } }
+/// Takes a name away from a node, unless another one has it by now.
+priv fn take_name(s: Shown, name: str, slot: js.Ref<Slot>) {
+    if name.is_empty() { return }
+    s.names.use { mut names => if names.lookup(name) is .Some(own) && own.same(slot) { let _ = names.remove(name) } }
 }
+priv fn node_of(slot: js.Ref<Slot>) -> js.Node { slot.use { mut slot => slot.node } }
+priv fn part_in(slot: js.Ref<Slot>) -> Option<js.Ref<Part>> { slot.use { mut slot => slot.inside } }
 
 /// Takes another element for what the tree draws under this name.
 priv fn lend(mut s: Shown, name: str, node: js.Node) {
     s.lent.insert(name.clone(), node)
-    let at = s.tree.nodes.find_index { n => n.tag == .Inside && n.name == name } ?? return
-    s.slots[at].use { mut slot => slot.node = node }
-    for i in parts_of(s.tree, at.to_u32()) { node.insert(node_at(s, i), .None) }
+    let slot = slot_named(s, name) ?? return
+    let (part, at) = slot.use { mut slot => slot.node = node; (slot.part, slot.at) }
+    part.use { mut p => for i in children_of(p.tree, at) { node.insert(node_of(p.slots[i.to_u64()]), .None) } }
 }
 /// The nodes that are right inside of another one.
-priv fn parts_of(t: view.Tree, at: u32) -> Vec<u32> {
+priv fn children_of(t: view.Tree, at: u32) -> Vec<u32> {
     let parts: Vec<u32> = []
     let i = at + 1
     while i < t.nodes[at.to_u64()].end {
@@ -61,82 +79,122 @@ priv fn parts_of(t: view.Tree, at: u32) -> Vec<u32> {
 }
 
 /// Makes the page show `next`.
-priv fn show(mut s: Shown, move next: view.Tree) {
-    let old = std.mem.replace(mut s.tree, move next)
-    let old_slots = std.mem.take(mut s.slots)
-    let work = Work { old: move old, old_slots: move old_slots }
-    let end = s.tree.nodes.len().to_u32()
+priv fn show(s: Shown, move next: view.Tree) {
+    let work = Work {}
     let had_focus = js.focused()
-    children(mut s, mut work, s.root, 0, work.old.nodes.len().to_u32(), 0, end)
+    redraw(s, mut work, s.all, s.root, move next)
     // A browser takes the focus from an element that moves.
     if had_focus is .Some(node) && node.is_connected() && !node.is_focused() { node.focus_still() }
     behave(s, work)
     if work.wants_focus is .Some(node) { node.focus() }
 }
 
+/// What is left to do once the page shows everything else.
 priv struct Work {
-    old: view.Tree
-    old_slots: Vec<js.Ref<Slot>>
     wants_focus: Option<js.Node> = .None
     /// The nodes whose behavior starts, the inner ones first.
-    starts: Vec<u32> = []
+    starts: Vec<js.Ref<Slot>> = []
     /// Those whose behavior has changed, with what it was.
-    changes: Vec<(u32, view.Behavior)> = []
+    changes: Vec<(js.Ref<Slot>, view.Behavior)> = []
 }
 
 /// Lets the nodes behave as the tree says now. A row can only be brought into sight once the dialog around it is open.
 priv fn behave(s: Shown, w: Work) {
-    for at in w.starts { if !is_last(s, at) { start_behavior(s, at) } }
-    for (at, was) in w.changes { if !is_last(s, at) { change_behavior(s, at, was) } }
-    for at in w.starts { if is_last(s, at) { start_behavior(s, at) } }
-    for (at, was) in w.changes { if is_last(s, at) { change_behavior(s, at, was) } }
+    for slot in w.starts { if !is_last(slot) { start_behavior(s, slot) } }
+    for (slot, was) in w.changes { if !is_last(slot) { change_behavior(s, slot, was) } }
+    for slot in w.starts { if is_last(slot) { start_behavior(s, slot) } }
+    for (slot, was) in w.changes { if is_last(slot) { change_behavior(s, slot, was) } }
 }
 
-priv fn is_last(s: Shown, at: u32) -> bool { s.tree.nodes[at.to_u64()].behavior is .Chosen(_) }
+priv fn is_last(slot: js.Ref<Slot>) -> bool { slot.use { mut slot => slot.behavior is .Chosen(_) } }
 
-priv fn alike(a: view.Node, b: view.Node) -> bool { a.tag == b.tag && a.key == b.key }
+/// A part of the page on its way from one tree to the next.
+priv struct Turn {
+    part: js.Ref<Part>
+    old: view.Tree = .{}
+    old_slots: Vec<js.Ref<Slot>> = []
+    tree: view.Tree
+    slots: Vec<js.Ref<Slot>> = []
+}
+priv fn Turn.finish(mut t: Turn) {
+    t.part.use { mut p =>
+        p.tree = std.mem.take(mut t.tree)
+        p.slots = std.mem.take(mut t.slots)
+    }
+}
+
+/// Makes a part of the page show another tree, whose elements are in `parent`.
+priv fn redraw(s: Shown, mut w: Work, part: js.Ref<Part>, parent: js.Node, move next: view.Tree) {
+    let (old, old_slots) = part.use { mut p => (std.mem.take(mut p.tree), std.mem.take(mut p.slots)) }
+    let t = Turn { part, old, old_slots, tree: move next }
+    let (was_end, end) = (t.old.nodes.len().to_u32(), t.tree.nodes.len().to_u32())
+    children(s, mut w, mut t, parent, 0, was_end, 0, end)
+    t.finish()
+}
+
+/// Makes the element of a part that is kept.
+priv fn create_kept(s: Shown, mut w: Work, mut t: Turn, at: u32, kept: view.Kept) -> js.Node {
+    let n = t.tree.nodes[at.to_u64()]
+    let part = js.Ref.of(Part { kept: .Some(kept) })
+    let own = Turn { part, tree: kept.draw(n.tag, n.class) }
+    let node = create(s, mut w, mut own, 0)
+    own.finish()
+    t.slots.push(js.Ref.of(Slot { node, part: t.part, at, inside: .Some(part) }))
+    node
+}
+/// Draws such a part again, unless it looks the same as before.
+priv fn change_kept(s: Shown, mut w: Work, slot: js.Ref<Slot>, old: view.Node, n: view.Node) {
+    if old.kept is .Some(was) && n.kept is .Some(kept) && part_in(slot) is .Some(part) {
+        if kept.is_like(was) && n.class == old.class { return }
+        part.use { mut p => p.kept = .Some(kept) }
+        // The element stays, because it has the same tag as before.
+        redraw(s, mut w, part, node_of(slot), kept.draw(n.tag, n.class))
+    }
+}
+
+priv fn alike(a: view.Node, b: view.Node) -> bool { a.tag == b.tag && a.key == b.key && (a.kept is .Some(_)) == (b.kept is .Some(_)) }
 
 /// Whether a node of this kind has a place among the elements around it.
 priv fn is_placed(t: view.Tag) -> bool { !(t is .Window | .Document | .Inside) }
 
 /// Makes the children of `parent` the same as the nodes from `at` up to `end`, which were those from `was` up to
 /// `was_end` before.
-priv fn children(mut s: Shown, mut w: Work, parent: js.Node, was: u32, was_end: u32, at: u32, end: u32) {
+priv fn children(s: Shown, mut w: Work, mut t: Turn, parent: js.Node, was: u32, was_end: u32, at: u32, end: u32) {
     let i = was
     let j = at
-    while i < was_end && j < end && alike(w.old.nodes[i.to_u64()], s.tree.nodes[j.to_u64()]) {
-        change(mut s, mut w, i, j)
-        i = w.old.next(i)
-        j = s.tree.next(j)
+    while i < was_end && j < end && alike(t.old.nodes[i.to_u64()], t.tree.nodes[j.to_u64()]) {
+        change(s, mut w, mut t, i, j)
+        i = t.old.next(i)
+        j = t.tree.next(j)
     }
     if j >= end {
         while i < was_end {
-            leave(w, i)
-            i = w.old.next(i)
+            leave(s, t, i)
+            i = t.old.next(i)
         }
         return
     }
     if i >= was_end {
         while j < end {
-            let node = create(mut s, mut w, j)
-            if is_placed(s.tree.nodes[j.to_u64()].tag) { parent.insert(node, .None) }
-            j = s.tree.next(j)
+            let node = create(s, mut w, mut t, j)
+            if is_placed(t.tree.nodes[j.to_u64()].tag) { parent.insert(node, .None) }
+            j = t.tree.next(j)
         }
         return
     }
-    rearrange(mut s, mut w, parent, i, was_end, j, end)
+    rearrange(s, mut w, mut t, parent, i, was_end, j, end)
 }
 
 /// The same for children of which some are new, gone or somewhere else.
-priv fn rearrange(mut s: Shown, mut w: Work, parent: js.Node, was: u32, was_end: u32, at: u32, end: u32) {
+priv fn rearrange(s: Shown, mut w: Work, mut t: Turn, parent: js.Node, was: u32, was_end: u32, at: u32, end: u32) {
     let before: Vec<u32> = []
     let keyed = Map.new<str, u64>()
     let i = was
     while i < was_end {
-        let key = w.old.nodes[i.to_u64()].key
+        let key = t.old.nodes[i.to_u64()].key
         if !key.is_empty() { keyed.insert(key.clone(), before.len()) }
         before.push(i)
-        i = w.old.next(i)
+        i = t.old.next(i)
     }
     let used: Vec<bool> = [false for _ in before]
     // Where each child was among those of before, or `NOWHERE` for a new one.
@@ -145,28 +203,28 @@ priv fn rearrange(mut s: Shown, mut w: Work, parent: js.Node, was: u32, was_end:
     let free: u64 = 0
     let j = at
     while j < end {
-        let n = s.tree.nodes[j.to_u64()]
+        let n = t.tree.nodes[j.to_u64()]
         let found = if n.key.is_empty() {
-            while free < before.len() && (used[free] || !w.old.nodes[before[free].to_u64()].key.is_empty()) { free += 1 }
-            for k in free..before.len() { if !used[k] && alike(w.old.nodes[before[k].to_u64()], n) { break k } } else { before.len() }
+            while free < before.len() && (used[free] || !t.old.nodes[before[free].to_u64()].key.is_empty()) { free += 1 }
+            for k in free..before.len() { if !used[k] && alike(t.old.nodes[before[k].to_u64()], n) { break k } } else { before.len() }
         } else {
             let k = keyed.lookup(n.key) ?? before.len()
-            if k < before.len() && alike(w.old.nodes[before[k].to_u64()], n) { k } else { before.len() }
+            if k < before.len() && alike(t.old.nodes[before[k].to_u64()], n) { k } else { before.len() }
         }
         let placed = is_placed(n.tag)
         if found < before.len() {
             used[found] = true
-            change(mut s, mut w, before[found], j)
+            change(s, mut w, mut t, before[found], j)
         } else {
-            let _ = create(mut s, mut w, j)
+            let _ = create(s, mut w, mut t, j)
         }
         if placed {
             came.push(if found < before.len() { found.to_u32() } else { view.NOWHERE })
-            nodes.push(node_at(s, j))
+            nodes.push(node_of(t.slots[j.to_u64()]))
         }
-        j = s.tree.next(j)
+        j = t.tree.next(j)
     }
-    for k in 0..before.len() { if !used[k] { leave(w, before[k]) } }
+    for k in 0..before.len() { if !used[k] { leave(s, t, before[k]) } }
     let stays = longest_rise(came)
     let next: Option<js.Node> = .None
     let k = nodes.len()
@@ -177,54 +235,67 @@ priv fn rearrange(mut s: Shown, mut w: Work, parent: js.Node, was: u32, was_end:
     }
 }
 
-priv fn node_at(s: Shown, at: u32) -> js.Node { s.slots[at.to_u64()].use { mut slot => slot.node } }
-
-/// Which of these numbers can stay where they are when the others move, so that they go up. `NOWHERE` never stays.
+/// Which of these numbers can stay where they are when the others move, so that they go up. `NOWHERE` never stays. Of two
+/// that change places, the one that is in front now does.
 priv fn longest_rise(numbers: [u32]) -> Vec<bool> {
-    // For each length, where the shortest climb of that length ends. And for each number, the one before it.
-    let ends: Vec<u64> = []
-    let from: Vec<u64> = []
-    for i in 0..numbers.len() {
-        from.push(0)
+    // How long the longest climb is that begins at each number. And for each length, the highest number that begins one.
+    let lengths: Vec<u64> = [0 for _ in numbers]
+    let begins: Vec<u32> = []
+    let i = numbers.len()
+    while i > 0 {
+        i -= 1
         if numbers[i] == view.NOWHERE { continue }
         let low: u64 = 0
-        let high = ends.len()
+        let high = begins.len()
         while low < high {
             let middle = (low + high) / 2
-            if numbers[ends[middle]] < numbers[i] { low = middle + 1 } else { high = middle }
+            if begins[middle] > numbers[i] { low = middle + 1 } else { high = middle }
         }
-        if low > 0 { from[i] = ends[low - 1] }
-        if low == ends.len() { ends.push(i) } else { ends[low] = i }
+        if low == begins.len() { begins.push(numbers[i]) } else { begins[low] = numbers[i] }
+        lengths[i] = low + 1
     }
-    let stays: Vec<bool> = [false for _ in numbers]
-    let left = ends.len()
-    let at = if left > 0 { ends[left - 1] } else { 0 }
-    while left > 0 {
-        stays[at] = true
-        at = from[at]
-        left -= 1
+    let left = begins.len()
+    let least: u32 = 0
+    let stays: Vec<bool> = []
+    for i in 0..numbers.len() {
+        let is_next = left > 0 && lengths[i] == left && numbers[i] >= least
+        if is_next {
+            least = numbers[i]
+            left -= 1
+        }
+        stays.push(is_next)
     }
     stays
 }
 
 /// Takes a node off the page with everything inside. Their listeners are told nothing, even if the page then says that
 /// one of them lost the focus.
-priv fn leave(w: Work, at: u32) {
-    for i in at..w.old.nodes[at.to_u64()].end {
-        let stops = w.old_slots[i.to_u64()].use { mut slot =>
+priv fn leave(s: Shown, t: Turn, at: u32) {
+    forget(s, t.old, t.old_slots, at, t.old.nodes[at.to_u64()].end)
+    if is_placed(t.old.nodes[at.to_u64()].tag) { node_of(t.old_slots[at.to_u64()]).remove() }
+}
+/// Ends what goes on in the nodes from `at` up to `end`.
+priv fn forget(s: Shown, tree: view.Tree, slots: [js.Ref<Slot>], at: u32, end: u32) {
+    for i in at..end {
+        take_name(s, tree.nodes[i.to_u64()].name, slots[i.to_u64()])
+        let (stops, inside) = slots[i.to_u64()].use { mut slot =>
             slot.at = view.NOWHERE
-            std.mem.take(mut slot.stops)
+            (std.mem.take(mut slot.stops), slot.inside)
         }
         for stop in stops { stop.call() }
         // Its element stays, because it isn't ours.
-        if w.old.nodes[i.to_u64()].tag == .Inside { for part in parts_of(w.old, i) { w.old_slots[part.to_u64()].use { mut slot => slot.node.remove() } } }
+        if tree.nodes[i.to_u64()].tag == .Inside { for child in children_of(tree, i) { node_of(slots[child.to_u64()]).remove() } }
+        if inside is .Some(part) {
+            let (own, own_slots) = part.use { mut p => (std.mem.take(mut p.tree), std.mem.take(mut p.slots)) }
+            forget(s, own, own_slots, 0, own.nodes.len().to_u32())
+        }
     }
-    if is_placed(w.old.nodes[at.to_u64()].tag) { w.old_slots[at.to_u64()].use { mut slot => slot.node.remove() } }
 }
 
 /// Makes the page's node for the node at `at`, with everything inside.
-priv fn create(mut s: Shown, mut w: Work, at: u32) -> js.Node {
-    let n = s.tree.nodes[at.to_u64()]
+priv fn create(s: Shown, mut w: Work, mut t: Turn, at: u32) -> js.Node {
+    let n = t.tree.nodes[at.to_u64()]
+    if n.kept is .Some(kept) { return create_kept(s, mut w, mut t, at, kept) }
     let node = match n.tag {
         .Text => js.Node.new_text(n.text)
         .Window => js.window()
@@ -233,31 +304,38 @@ priv fn create(mut s: Shown, mut w: Work, at: u32) -> js.Node {
         .Svg => js.Node.new_in(js.SVG, "svg")
         _ => js.Node.new(tag_name(n.tag))
     }
-    s.slots.push(js.Ref.of(Slot { node, at }))
+    let slot = js.Ref.of(Slot { node, part: t.part, at })
+    t.slots.push(slot)
     if n.tag == .Text { return node }
+    give_name(s, n.name, slot)
     if !n.class.is_empty() { node.set_attribute("class", n.class) }
-    for i in n.given_from..n.given_to { give(node, n.tag, s.tree.given[i.to_u64()]) }
-    listen(s, at)
-    if n.raw { node.set_html(n.text) } else { children(mut s, mut w, node, 0, 0, at + 1, n.end) }
-    settle(s, node, at)
+    for i in n.given_from..n.given_to { give(node, n.tag, t.tree.given[i.to_u64()]) }
+    listen(s, t.tree, slot, n)
+    if n.raw { node.set_html(n.text) } else { children(s, mut w, mut t, node, 0, 0, at + 1, n.end) }
+    settle(t.tree, node, at)
     if n.focus { w.wants_focus = .Some(node) }
     if !(n.behavior is .None) {
-        s.slots[at.to_u64()].use { mut slot => slot.behavior = n.behavior.clone() }
-        w.starts.push(at)
+        slot.use { mut slot => slot.behavior = n.behavior.clone() }
+        w.starts.push(slot)
     }
     node
 }
 
 /// Changes the page's node for `was` to what the node at `at` says.
-priv fn change(mut s: Shown, mut w: Work, was: u32, at: u32) {
-    let slot = w.old_slots[was.to_u64()]
-    s.slots.push(slot)
+priv fn change(s: Shown, mut w: Work, mut t: Turn, was: u32, at: u32) {
+    let slot = t.old_slots[was.to_u64()]
+    t.slots.push(slot)
     let node = slot.use { mut slot => slot.at = at; slot.node }
-    let old = w.old.nodes[was.to_u64()]
-    let n = s.tree.nodes[at.to_u64()]
+    let old = t.old.nodes[was.to_u64()]
+    let n = t.tree.nodes[at.to_u64()]
     if n.tag == .Text {
         if n.text != old.text { node.set_data(n.text) }
         return
+    }
+    if n.kept is .Some(_) { return change_kept(s, mut w, slot, old, n) }
+    if n.name != old.name {
+        take_name(s, old.name, slot)
+        give_name(s, n.name, slot)
     }
     let behaves = n.behavior != old.behavior
     if behaves {
@@ -265,26 +343,26 @@ priv fn change(mut s: Shown, mut w: Work, was: u32, at: u32) {
         slot.use { mut slot => slot.behavior = n.behavior.clone() }
     }
     if n.class != old.class { if n.class.is_empty() { node.remove_attribute("class") } else { node.set_attribute("class", n.class) } }
-    change_given(s, w.old, node, old, n)
-    listen(s, at)
+    change_given(t.tree, t.old, node, old, n)
+    listen(s, t.tree, slot, n)
     if n.raw {
         if !old.raw || n.text != old.text { node.set_html(n.text) }
     } else if !n.foreign {
         if old.raw { node.set_html("") }
-        children(mut s, mut w, node, was + 1, old.end, at + 1, n.end)
+        children(s, mut w, mut t, node, was + 1, old.end, at + 1, n.end)
     }
-    settle(s, node, at)
+    settle(t.tree, node, at)
     if n.focus && !old.focus { w.wants_focus = .Some(node) }
-    if behaves { w.changes.push((at, old.behavior.clone())) }
+    if behaves { w.changes.push((slot, old.behavior.clone())) }
 }
 
-priv fn change_given(s: Shown, was: view.Tree, node: js.Node, old: view.Node, n: view.Node) {
+priv fn change_given(tree: view.Tree, was: view.Tree, node: js.Node, old: view.Node, n: view.Node) {
     let count = n.given_to - n.given_from
     let kept: u32 = 0
     // Most elements are given the same things as before, in the same order.
     while kept < count && old.given_from + kept < old.given_to {
         let a = was.given[(old.given_from + kept).to_u64()]
-        let b = s.tree.given[(n.given_from + kept).to_u64()]
+        let b = tree.given[(n.given_from + kept).to_u64()]
         if a.name != b.name || a.property != b.property { break }
         if a.value != b.value { give(node, n.tag, b) }
         kept += 1
@@ -292,13 +370,13 @@ priv fn change_given(s: Shown, was: view.Tree, node: js.Node, old: view.Node, n:
     for i in old.given_from + kept..old.given_to {
         let a = was.given[i.to_u64()]
         let stays = for j in n.given_from + kept..n.given_to {
-            let b = s.tree.given[j.to_u64()]
+            let b = tree.given[j.to_u64()]
             if a.name == b.name && a.property == b.property { break true }
         } else { false }
         if !stays { take_away(node, n.tag, a) }
     }
     for j in n.given_from + kept..n.given_to {
-        let b = s.tree.given[j.to_u64()]
+        let b = tree.given[j.to_u64()]
         let same = for i in old.given_from + kept..old.given_to {
             let a = was.given[i.to_u64()]
             if a.name == b.name && a.property == b.property { break a.value == b.value }
@@ -335,10 +413,10 @@ priv fn give_page(g: view.Given) { if g.name == .Title { js.set_title(g.value) }
 
 /// What a field holds is the program's to say, whatever someone typed or pressed. A `select` can only hold what is
 /// among its options.
-priv fn settle(s: Shown, node: js.Node, at: u32) {
-    let n = s.tree.nodes[at.to_u64()]
+priv fn settle(tree: view.Tree, node: js.Node, at: u32) {
+    let n = tree.nodes[at.to_u64()]
     for i in n.given_from..n.given_to {
-        let g = s.tree.given[i.to_u64()]
+        let g = tree.given[i.to_u64()]
         if g.name == .Value {
             if node.value() != g.value { node.set_value(g.value) }
             // As in HTML, where its text is inside of it.
@@ -351,12 +429,9 @@ priv fn settle(s: Shown, node: js.Node, at: u32) {
 }
 
 /// Adds the listeners that the page's node doesn't have yet. One that isn't needed any more stays and tells nobody.
-priv fn listen(s: Shown, at: u32) {
-    let n = s.tree.nodes[at.to_u64()]
-    if n.hears_from == n.hears_to { return }
-    let slot = s.slots[at.to_u64()]
+priv fn listen(s: Shown, tree: view.Tree, slot: js.Ref<Slot>, n: view.Node) {
     for i in n.hears_from..n.hears_to {
-        let kind = s.tree.hears[i.to_u64()]
+        let kind = tree.hears[i.to_u64()]
         // Behaviors tell of these.
         if kind is .Dismiss | .Drag { continue }
         let is_new = slot.use { mut slot =>
@@ -369,7 +444,7 @@ priv fn listen(s: Shown, at: u32) {
 }
 
 priv fn attach(slot: js.Ref<Slot>, kind: view.Event.Kind, tell: js.Fn<fn(Happened) -> ()>) {
-    let node = slot.use { mut slot => slot.node }
+    let node = node_of(slot)
     node.hear(event_name(kind), kind == .KeyDownFirst || kind == .FocusIn, { event => tell.send(Happened { slot, kind, event: .Some(event) }) })
     // The browser stops watching once the node is gone.
     if kind == .Scroll { let _ = js.watch_sizes([node], js.on_done { => tell.send(Happened { slot, kind, event: .None }) }) }

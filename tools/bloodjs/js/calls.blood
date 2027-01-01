@@ -197,10 +197,10 @@ priv const FAST: [(str, str); 47] = [
     ("std.Vec.append_move", "$$.appendTo(#0, #1)"), ("std.Vec.append_copy", "$$.appendTo(#0, #1)"),
     ("std.slice.any", "#0.some(#1)"), ("std.slice.all", "#0.every(#1)"),
 ]
-/// The functions of `NATIVE` and `FAST` that change what they are given, or something else.
+/// The functions of `NATIVE` and `FAST` that change nothing, apart from a `mut` argument, and run no function of the program.
 priv fn only_computes(name: str, code: str) -> bool {
     if code.starts_with("+") || code.starts_with("=") || code.contains(" = #") || code == "undefined" { return false }
-    name.starts_with("std.text.") && name != "std.text.next_char_at" || name.starts_with("std.f64.") || name.starts_with("std.f32.") || name.starts_with("std.num.")
+    name.starts_with("std.text.") && name != "std.text.next_char_at" && name != "std.text.trim_bytes" || name.starts_with("std.f64.") || name.starts_with("std.f32.") || name.starts_with("std.num.")
         || ["std.Vec.any", "std.Vec.all", "std.Vec.contains", "std.Vec.view_of", "std.Vec.is_empty", "std.slice.is_empty", "std.Vec.get_view", "std.slice.get", "std.slice.first", "std.slice.last", "std.slice.any", "std.slice.all", "std.Map.len", "std.Map.is_empty", "std.Map.contains", "std.Map.contains_str", "std.Map.get_view", "std.Map.get_view_str", "std.Set.len", "std.Set.is_empty", "std.Set.contains", "std.Set.contains_str", "std.Map.keys_view", "std.Map.values_view", "std.Set.items_view"].any({ n => n == name })
 }
 priv fn is_text(g: blood.cfg.Cfg, t: blood.TyId) -> bool {
@@ -584,7 +584,7 @@ priv fn call_named(mut c: Low, m: Member, g: Body, dst: blood.cfg.TempId, name: 
         out.push(give(g, dst, js_call(js_named(.Def, name, []), [pass(mut c, m, g, args[0], false)?])))
         return
     }
-    let blood.SigNode.Fn { params, .. } = sig.node else { fail Refused { text: "calls `$name`, which is not a function" } }
+    let blood.SigNode.Fn { params, fails: failures, .. } = sig.node else { fail Refused { text: "calls `$name`, which is not a function" } }
     if mark_named(name) is .Some { fail Refused { text: "calls `$name` as a part of other code; give it a function of its own, with literal text" } }
     let fact = fact_of(c.w.facts, name).to_owned()
     for i in 0..args.len() {
@@ -655,7 +655,7 @@ priv fn call_named(mut c: Low, m: Member, g: Body, dst: blood.cfg.TempId, name: 
         let acts = own && code.starts_with("!")
         let runs = args.any({ a => ty_node(g.cfg, arg_ty(g, a)) is .Closure })
         let plain = args.all({ a => is_value(m, g.cfg, arg_ty(g, a)) || is_text(g.cfg, arg_ty(g, a)) })
-        let id: u32 = if !c.w.fast || !quiet || acts || runs || !own && !only_computes(name, code) { 0 } else if plain { PURE } else { LOOKS }
+        let id: u32 = if !c.w.fast || !quiet || acts || runs || !own && !only_computes(name, code) { 0 } else if failures.len() > 0 { MAY_FAIL } else if plain { PURE } else { LOOKS }
         let text = without_same(with_signal(c.signal, if acts { code[1..code.len()].clone() } else { code }, mut values), values)
         let raw = Js { op: .Raw, text, id, fixed: quiet, kids: values }
         out.push(give(g, dst, paused(c, pause, raw)))
@@ -718,7 +718,7 @@ priv fn bound_call(mut c: Low, m: Member, g: Body, name: str, b: Binding, sig: b
                         code.push(text[i..end])
                         i = end
                     }
-                    Js { op: .Raw, text: code, id: if fact_of(c.w.facts, name).kind is .Hook { 1 } else { 0 }, fixed: true, kids: own }
+                    Js { op: .Raw, text: code, id: if fact_of(c.w.facts, name).kind is .Hook { HOOKED } else { 0 }, fixed: true, kids: own }
                 }
                 _ => {
                     // `write_deps` fills in what the callback reads, so nobody writes the list.
@@ -924,7 +924,7 @@ priv fn lower_intrinsic(mut c: Low, m: Member, g: Body, dst: blood.cfg.TempId, n
             match (int_of(g.cfg, from), int_of(g.cfg, ty)) {
                 (.Some((fs, fb)), .Some((ts, tb))) => {
                     let widens = tb >= fb && (fs == ts || !fs && tb > fb)
-                    if widens || c.w.fast && tb == 64 { v[0].clone() } else if c.w.fast { wrapped(ts, tb, v[0].clone()) } else { js_rt("cast", [v[0].clone(), js_named(.Rt, int_name(ts, tb), [])]) }
+                    if widens || has_short_numbers(c, m) && tb == 64 { v[0].clone() } else if has_short_numbers(c, m) { wrapped(ts, tb, v[0].clone()) } else { js_rt("cast", [v[0].clone(), js_named(.Rt, int_name(ts, tb), [])]) }
                 }
                 (.None, .Some((ts, tb))) => js_rt("saturate", [v[0].clone(), js_named(.Rt, int_name(ts, tb), [])])
                 _ => if ty_node(g.cfg, ty) is .Float { bits: 32 } { js_rt("fround", v) } else { v[0].clone() }
@@ -946,6 +946,10 @@ priv fn lower_intrinsic(mut c: Low, m: Member, g: Body, dst: blood.cfg.TempId, n
         "atomic_compare_exchange" => js_rt("exchange", [v[0].clone(), v[1].clone(), v[2].clone()])
         "atomic_fetch_add" | "atomic_fetch_sub" | "atomic_fetch_and" | "atomic_fetch_or" => js_rt("fetchAnd", [v[0].clone(), js_text(match name { "atomic_fetch_add" => "+", "atomic_fetch_sub" => "-", "atomic_fetch_and" => "&", _ => "|" }), v[1].clone(), number_name(g.cfg, ty)?])
         "atomic_fence" => js_lit("undefined")
+        // What Blood writes where a `provide` ends: whoever holds the layer's shared state last gives it back. JavaScript
+        // does that by itself, so here nobody is the last one.
+        "atomic_fetch_sub_at" | "atomic_load_at" | "align_of" if !m.ns.starts_with("std") => js_lit("0")
+        "cell_load_at" | "rt_free_guarded" if !m.ns.starts_with("std") => js_lit("undefined")
         "f64_sqrt" => js_named(.Raw, "Math.sqrt(#0)", v)
         "f64_abs" | "f32_abs" => js_named(.Raw, "Math.abs(#0)", v)
         "f64_floor" | "f32_floor" => js_named(.Raw, "Math.floor(#0)", v)

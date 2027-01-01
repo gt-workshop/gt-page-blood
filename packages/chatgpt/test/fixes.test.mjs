@@ -164,7 +164,9 @@ test('the same models can be chosen', () => {
         let wanted = 'none';
         try {
           wanted = defaultModel(models, family);
-        } catch {}
+        } catch {
+          // This account has none of that family.
+        }
         assert.equal(automatic(ours, family), wanted, note);
       }
     }

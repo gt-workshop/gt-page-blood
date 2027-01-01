@@ -85,14 +85,14 @@ const sides = [
   {
     name: 'original',
     url: options.original,
-    start: 'pnpm original:build:web && pnpm original:preview',
     app,
+    start: 'pnpm original:build:web && pnpm original:preview',
   },
   {
     name: 'new',
     url: options.same ? options.original : options.new,
-    start: 'pnpm dev',
     app: ours,
+    start: 'pnpm dev',
   },
 ];
 const isForWeb = scenes.some((scene) => !scene.app);

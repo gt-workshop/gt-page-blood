@@ -1,0 +1,156 @@
+/// The documents and folders of the library, and where each of them is in the list.
+namespace page.files.shelf
+
+/// Only the functions here can change it. So nobody has to look through all documents to find one, and whoever works out
+/// something from the list knows by `version` when to do that again.
+pub struct Shelf {
+    /// The documents, in the order that all folders share.
+    priv entries: Vec<library.Entry> = []
+    /// The folders in the order in which they are saved, and the numbers of these by name.
+    priv folders: Vec<library.Folder> = []
+    priv by_name: Vec<u64> = []
+    /// The place of each document, by its identifier, and the number of each folder, by its path.
+    priv places: Map<str, u64> = Map.new()
+    priv numbers: Map<str, u64> = Map.new()
+    /// The number of the folder that each document is in. The top comes after the last folder.
+    priv homes: Vec<u64> = []
+    /// What is right in each folder, and at the top.
+    priv inside: Vec<Inside> = []
+    /// Counts the changes that someone can see in the list.
+    priv version: u32 = 0
+}
+/// The folders right in a folder, as people sort them, and its documents, by their numbers.
+priv struct Inside { folders: Vec<u64> = [], documents: Vec<u64> = [] }
+
+/// What the list shows of a document.
+@derive(Eq)
+pub struct Look { pub name: str, pub format: Option<library.Format>, pub is_blank: bool, pub is_from_github: bool }
+
+pub fn Look.of(e: library.Entry) -> Look {
+    Look { name: e.name.clone(), format: e.format, is_blank: e.is_blank, is_from_github: library.is_from_github(e.document) }
+}
+
+pub fn Shelf.new() -> Shelf { Shelf {} }
+
+// Finding something.
+
+pub fn Shelf.place_of(s: Shelf, id: str) -> Option<u64> { s.places.lookup(id) }
+/// The path of the folder that a document is in, or nothing at the top.
+pub fn Shelf.folder_of(s: Shelf, id: str) -> str {
+    let place = s.places.lookup(id) ?? return ""
+    let home = s.homes[place]
+    if home < s.folders.len() { s.folders[home].path.clone() } else { "" }
+}
+/// The documents right in a folder, by their places in the list of all.
+pub fn Shelf.places_in(s: Shelf, path: str) -> Vec<u64> {
+    let home = s.number_of(path) ?? return []
+    [i for i in s.inside[home].documents]
+}
+/// The folders right in another one, as people sort them.
+pub fn Shelf.folders_in(s: Shelf, path: str) -> Vec<u64> {
+    let home = s.number_of(path) ?? return []
+    [i for i in s.inside[home].folders]
+}
+/// Nothing is in a shelf that nobody has put something in.
+priv fn Shelf.number_of(s: Shelf, path: str) -> Option<u64> {
+    if s.inside.is_empty() { .None } else if path.is_empty() { .Some(s.folders.len()) } else { s.numbers.lookup(path) }
+}
+
+// Changing documents.
+
+/// Takes what was saved.
+pub fn Shelf.fill(mut s: Shelf, move entries: Vec<library.Entry>, move folders: Vec<library.Folder>) {
+    s.entries = move entries
+    s.folders = move folders
+    s.sort_folders()
+}
+/// Changes a document, which keeps its identifier. The list often shows the same of it as before, such as while someone
+/// types.
+pub fn Shelf.edit(mut s: Shelf, at: u64, change: |mut library.Entry| -> ()) {
+    let was = Look.of(s.entries[at])
+    change(mut s.entries[at])
+    if Look.of(s.entries[at]) != was { s.version += 1 }
+}
+/// Puts a document in the place of the one that had its identifier.
+pub fn Shelf.put(mut s: Shelf, move entry: library.Entry) {
+    let at = s.place_of(entry.document.id) ?? return
+    s.entries[at] = move entry
+    s.version += 1
+}
+/// Puts a new document on top of the others, and into a folder.
+pub fn Shelf.add(mut s: Shelf, move entry: library.Entry, path: str) {
+    if !path.is_empty() { library.move_to_folder(mut s.folders, entry.document.id, path) }
+    s.entries.insert(0, move entry) ?? ()
+    s.find_all()
+}
+/// Takes a document away.
+pub fn Shelf.remove(mut s: Shelf, id: str) {
+    library.move_to_folder(mut s.folders, id, "")
+    s.entries.retain { e => e.document.id != id }
+    s.find_all()
+}
+/// Moves a document to another place among all.
+pub fn Shelf.move_to(mut s: Shelf, id: str, to: u64) {
+    library.move_entry(mut s.entries, id, to)
+    s.find_all()
+}
+/// Puts a document into a folder, or at the top.
+pub fn Shelf.move_to_folder(mut s: Shelf, id: str, path: str) {
+    library.move_to_folder(mut s.folders, id, path)
+    s.find_all()
+}
+
+// Changing folders.
+
+pub fn Shelf.add_folder(mut s: Shelf, path: str) {
+    s.save_by_name()
+    s.folders.push(library.Folder { path: path.clone() })
+    s.sort_folders()
+}
+/// Gives a folder another name or another place.
+pub fn Shelf.rename_folder(mut s: Shelf, path: str, next: str) {
+    s.save_by_name()
+    library.rename_folder(mut s.folders, path, next)
+    s.sort_folders()
+}
+pub fn Shelf.remove_folder(mut s: Shelf, path: str) {
+    s.folders.retain { folder => folder.path != path }
+    s.sort_folders()
+}
+/// The folders are saved by name once someone has added one or given one another name.
+priv fn Shelf.save_by_name(mut s: Shelf) { s.folders = [s.folders[i].clone() for i in s.by_name] }
+
+// Working out what follows.
+
+/// Has to come after a folder appeared, went or got another name.
+priv fn Shelf.sort_folders(mut s: Shelf) {
+    let paths = [folder.path.clone() for folder in s.folders]
+    let order: Vec<u64> = [i for i in 0..paths.len()]
+    order.sort_by { a, b => texts.compare(paths[a], paths[b]) }
+    s.by_name = move order
+    s.find_all()
+}
+/// Finds out where everything is. Has to come after every change but one to a single document.
+priv fn Shelf.find_all(mut s: Shelf) {
+    let top = s.folders.len()
+    let places: Map<str, u64> = Map.new()
+    for i in 0..s.entries.len() { places.insert(s.entries[i].document.id.clone(), i) }
+    let numbers: Map<str, u64> = Map.new()
+    for i in 0..top { numbers.insert(s.folders[i].path.clone(), i) }
+    let homes: Vec<u64> = [top for _ in s.entries]
+    let inside: Vec<Inside> = [Inside {} for _ in 0..=top]
+    for i in 0..top {
+        for id in s.folders[i].files { if places.lookup(id) is .Some(place) && homes[place] == top { homes[place] = i } }
+    }
+    for i in s.by_name {
+        let around = library.parent_folder(s.folders[i].path)
+        let home = if around.is_empty() { top } else { numbers.lookup(around) ?? continue }
+        inside[home].folders.push(i)
+    }
+    for i in 0..homes.len() { inside[homes[i]].documents.push(i) }
+    s.places = move places
+    s.numbers = move numbers
+    s.homes = move homes
+    s.inside = move inside
+    s.version += 1
+}

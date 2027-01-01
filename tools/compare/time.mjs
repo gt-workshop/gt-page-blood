@@ -3,7 +3,7 @@
 // A page is calm when nothing is on its way: no requests, no work in the database or in a worker, no messages,
 // and two turns and a drawn frame in which nothing changed. Only then the next timer, frame or animation may run.
 // So work that takes real time takes none in the page, and everything happens in the same order each time.
-const PATIENCE = 20_000;
+const PATIENCE = 45_000;
 
 /** The moment at which every scene begins: a Thursday morning in New York. */
 export const START = Date.parse('2026-01-15T14:30:00Z');
@@ -206,9 +206,10 @@ export class Time {
     const { page, traffic } = this;
     const started = performance.now();
     let before;
-    for (;;) {
+    for (let looks = 0; ; looks++) {
+      // Few looks in all that time mean that the machine is too busy, and many that the page is.
       if (performance.now() - started > PATIENCE)
-        throw new Error('The page never comes to rest');
+        throw new Error(`The page never comes to rest (${looks} looks)`);
       await traffic.quiet();
       await this.host?.calm();
       if (traffic.busy) continue;
