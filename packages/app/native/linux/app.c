@@ -87,6 +87,9 @@ void gt_app_front(uint64_t window) { blood_ui_set_visible(window, 1); }
 bool gt_app_is_seen(uint64_t window) { return (void)window, true; }
 // Only videos ask for that, and nobody plays them here yet.
 bool gt_app_fills_screen(uint64_t window) { return (void)window, false; }
+// A desktop has its own way to show a keyboard, if it has one.
+void gt_app_keyboard(uint64_t window, bool comes) { (void)window, (void)comes; }
+double gt_app_covered(uint64_t window) { return (void)window, 0; }
 // Whether the computer has a connection: an address on something else than itself.
 bool gt_app_is_online(void) {
   struct ifaddrs *all;
