@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { after } from 'node:test';
+import { setTimeout as later } from 'node:timers/promises';
 import type { Page } from 'playwright-core';
 import { dist } from '../build/folders.ts';
 import { Built, serve } from '../serve/server.ts';
@@ -37,12 +38,34 @@ export const linked = (page: string) =>
     (found) => found[1]!
   );
 
+/** The addresses that a page has asked for and that have no end yet. */
+async function waitsFor(page: Page) {
+  const asked = await page.requests();
+  const open = asked.map(async (one) => {
+    // A body is there once all of it has come. `finished` stays open for requests that nobody has listened to.
+    const body = one.response().then((answer) => answer?.body());
+    const ended = body.then(
+      () => [],
+      () => []
+    );
+    return Promise.race([ended, later(3000, [one.url()])]);
+  });
+  return (await Promise.all(open)).flat();
+}
+
 /**
  * Waits until a page that has loaded asks for nothing more. `waitUntil:
  * 'networkidle'` alone doesn't wait for the page: the network is quiet as well
- * before a busy browser has read it.
+ * before a busy browser has read it. When it never gets quiet, the error says
+ * what the page still waits for.
  */
-export const quiet = (page: Page) => page.waitForLoadState('networkidle');
+export const quiet = (page: Page) =>
+  page.waitForLoadState('networkidle').catch(async (error: Error) => {
+    const engine = page.context().browser()?.browserType().name();
+    const open = (await waitsFor(page)).join(', ') || 'nothing';
+    error.message += ` In ${engine}, ${page.url()} waits for ${open}.`;
+    throw error;
+  });
 
 export async function visit(name: string) {
   const built = new Built(join(dist, name));
