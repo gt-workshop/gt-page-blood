@@ -89,6 +89,7 @@ export function electron(chromium, scale, hasBars) {
         forcedColors: media.forcedColors ?? 'none',
       });
       await page.setViewportSize(viewport);
+      page.blurWindow = () => own.program.send('blur');
       context.newPage = async () => page;
       context.close = async () => {
         await browser.close();
