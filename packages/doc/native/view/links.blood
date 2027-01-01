@@ -1,0 +1,104 @@
+/// The links of a document that can only be read. As on a page they can have the focus, and Tab goes from one to the next.
+///
+/// ```blood
+/// if view.go_to_link(pool, mut screen, tab) { .. }                       // Tab
+/// if view.start_from(pool, screen, at.x, at.y) { screen.press_inside() } // a button goes down
+/// if view.focused_link() is .Some(pos) { .. }                            // Enter
+/// ```
+namespace doc.native
+
+/// Where Tab has gone last, or where somebody has pressed since.
+@derive(Copy, Eq, Show)
+struct Halt { from: u64, to: u64, is_link: bool = false }
+
+/// Goes to the next link, or back to the one before. What can't be seen comes to the middle, as Chrome does it. False when
+/// there is no other link.
+pub fn View.go_to_link(
+    mut v: View, p: doc.Pool, mut screen: view.native.Screen, tab: view.native.Tab
+) -> bool needs { lines.Measure, std.sys.Fs } {
+    let (all, end) = (v.shown.doc, p.content(v.shown.doc).size())
+    screen.note_stops(link_beside(p, all, 0, 0, false) is .Some(_))
+    let edge = if tab.is_back { end } else { 0 }
+    let from = if tab.goes_on && v.halt is .Some(h) { if tab.is_back { h.from } else { h.to } } else { edge }
+    let next = link_beside(p, all, 0, from, tab.is_back) ?? return false
+    v.halt = .Some(next)
+    v.reveal(p, mut screen, next.from, next.to, .Browser(.Center))
+    true
+}
+/// Lets Tab go on from where somebody has pressed. Says whether that is a link, which has the focus then.
+pub fn View.start_from(mut v: View, p: doc.Pool, screen: view.native.Screen, x: f64, y: f64) -> bool {
+    let path = v.elements_at(screen, x, y)
+    let link = v.closest(path) { tree, node => is_link(tree, node) }
+    if link is .Some(e) {
+        v.halt = link_beside(p, v.shown.doc, 0, v.start_of(e), false)
+        return v.halt is .Some(_)
+    }
+    // Beside the text it goes on from the start of what is there.
+    let is_on_line = v.paper.is_on_line(v.x, v.y, lines.Pixel.at(x, y, screen.window.scale))
+    let block = if path.is_empty() { 0 } else { path[path.len() - 1].pos }
+    let pos = if is_on_line && v.hit(p, screen, x, y) is .Some(hit) { hit.pos } else { block }
+    v.halt = .Some(Halt { from: pos, to: pos })
+    false
+}
+/// The position of the link that has the focus, as long as the window says that one has it.
+pub fn View.focused_link(v: View) -> Option<u64> { if v.halt is .Some(h) && h.is_link { .Some(h.from) } else { .None } }
+/// Its element, as [[View.elements_at]] gives others. There is none while nobody sees it.
+fn View.link_in_focus(v: View) -> Vec<doc.native.paper.Element> {
+    let path = v.paper.elements_behind(v.focused_link() ?? return [])
+    let link = v.closest(path) { tree, node => is_link(tree, node) }
+    if link is .Some(e) { [e] } else { [] }
+}
+/// Without an address, it isn't one in a browser.
+priv fn is_link(tree: view.Tree, node: u32) -> bool { tree.nodes[node.to_u64()].tag is .A && tree.attr(node, .Href) is .Some(_) }
+
+/// The same place after a change. One that is gone leaves the place where it was.
+fn Halt.followed(h: Halt, p: doc.Pool, before: doc.Node, after: doc.Node) -> Halt {
+    if before == after { return h }
+    let (a, b) = (p.content(before), p.content(after))
+    let start = p.find_diff_start(a, b) ?? return h
+    if h.to <= start { return h }
+    let end = p.find_diff_end(a, b) ?? return h
+    if h.from >= end.a { return Halt { from: h.from - end.a + end.b, to: h.to - end.a + end.b, ..h } }
+    // Somebody has written in it.
+    let now = link_beside(p, after, 0, h.from, false) ?? h
+    let is_same = h.is_link && now.from == h.from && link_at(p, before, h.from) == link_at(p, after, h.from)
+    if is_same { now } else { Halt { from: start, to: start } }
+}
+priv fn link_at(p: doc.Pool, d: doc.Node, pos: u64) -> Option<view doc.Mark> { p.find_mark(p.marks(p.node_at(d, pos)?), .Link) }
+
+/// The first link that starts at a position or after it, or the last one that ends there or before it. What is in `n` starts
+/// at `start`.
+priv fn link_beside(p: doc.Pool, n: doc.Node, start: u64, at: u64, is_back: bool) -> Option<Halt> {
+    if p.type_of(n).is_textblock() {
+        let all = [one for one in links_in(p, n, start) if if is_back { one.to <= at } else { one.from >= at }]
+        return if all.is_empty() { .None } else { .Some(all[if is_back { all.len() - 1 } else { 0 }]) }
+    }
+    let content = p.content(n)
+    let (pos, count) = (if is_back { start + content.size() } else { start }, content.count())
+    for i in 0..count {
+        let child = p.at(content, if is_back { count - 1 - i } else { i })
+        let size = p.size(child)
+        let from = if is_back { pos - size } else { pos }
+        let can_be_in = if is_back { from < at } else { from + size > at }
+        if can_be_in && link_beside(p, child, from + 1, at, is_back) is .Some(found) { return .Some(found) }
+        pos = if is_back { from } else { from + size }
+    }
+    .None
+}
+priv fn is_same_link(p: doc.Pool, a: doc.Marks, b: doc.Marks) -> bool { p.find_mark(a, .Link) is .Some(link) && p.has_mark(b, link) }
+/// The links in a line. What is beside each other with the same one is a single element, whatever else it looks like.
+priv fn links_in(p: doc.Pool, line: doc.Node, start: u64) -> Vec<Halt> {
+    let (out, content): (Vec<Halt>, doc.Fragment) = ([], p.content(line))
+    let pos = start
+    let before: Option<doc.Marks> = .None
+    for i in 0..content.count() {
+        let n = p.at(content, i)
+        let (from, marks) = (pos, p.marks(n))
+        pos += p.size(n)
+        let goes_on = before is .Some(one) && is_same_link(p, one, marks)
+        before = if p.find_mark(marks, .Link) is .Some(.Link { href, .. }) && doc.is_safe_link(href) { .Some(marks) } else { .None }
+        if before is .None { continue }
+        if goes_on { out[out.len() - 1].to = pos } else { out.push(Halt { from, to: pos, is_link: true }) }
+    }
+    out
+}
