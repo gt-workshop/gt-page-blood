@@ -1,10 +1,8 @@
 // Editors as somebody had them made with an older GT Page, put together by the original's own compiler: see
 // apps/page/src/remix.
-import { execFile } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
+import { readdirSync, readFileSync } from 'node:fs';
 import { compile } from '../../apps/page/src/remix/compiler.ts';
+import { original } from './original.mjs';
 
 const app = new URL('../../apps/page/', import.meta.url);
 
@@ -25,15 +23,9 @@ function sources() {
   ]);
 }
 
-/** What the editor is made with, which a build of the original puts there. */
-async function libraries() {
-  const file = new URL('public/vendor.js', app);
-  if (!existsSync(file))
-    await promisify(execFile)(process.execPath, ['scripts/vendor.mjs'], {
-      cwd: fileURLToPath(app),
-    });
-  return readFileSync(file, 'utf8');
-}
+/** What the editor is made with. */
+const libraries = async () =>
+  (await fetch(new URL('/vendor.js', original.url))).text();
 let made;
 /** The compiler asks the page for them. Only one scene at a time waits for that. */
 async function make(files) {

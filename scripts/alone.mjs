@@ -154,6 +154,8 @@ for (const path of globSync('packages/**/*', { cwd: stage })) {
 for (const dir of ['tools/bloodjs', 'tools/ui'])
   for (const [path, data] of isAll ? working(dir) : committed(dir))
     put(path, data, path.endsWith('/bloodjs') ? 0o755 : undefined);
+// Some tests compare a page with the original's as this does.
+for (const [path, data] of working('tools/compare')) put(path, data);
 for (const path of [
   ...['blood-lint.json', '.oxlintrc.json', '.oxfmtrc.json'],
   ...['scripts/check-blood.mjs', 'scripts/lint.mjs'],
