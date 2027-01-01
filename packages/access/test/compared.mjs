@@ -36,6 +36,7 @@ const ROLES = {
   List: 'list 111',
   ListBox: 'listbox 112',
   ListItem: 'listitem 115',
+  ListMarker: 'ListMarker 116',
   Main: 'main 118',
   Mark: 'mark 119',
   Menu: 'menu 122',
@@ -92,7 +93,7 @@ const hasLevel = isOne('Heading', 'ListItem', 'TreeItem');
 const hasNumber = isOne('Slider', 'Separator', 'Progress');
 
 /** What Chrome's protocol says for what we know about a thing. */
-function told(t) {
+export function told(t) {
   const s = t.states;
   const says = (name, state, words) => state && { [name]: words[state] };
   const [now, least, most] = (s.range ?? '').split(',').map(Number);
@@ -138,7 +139,7 @@ const PLAIN = new Set(
 );
 
 /** What Chrome says for a page, by the numbers of its nodes, and only about those that are in `ids`. */
-function theirs({ nodes }, ids) {
+export function said({ nodes }, ids) {
   const known = new Set(ids);
   const byId = new Map(nodes.map((node) => [node.nodeId, node]));
   const out = new Map();
@@ -152,6 +153,7 @@ function theirs({ nodes }, ids) {
     const more = {};
     const ties = {};
     for (const { name: what, value: is } of properties ?? []) {
+      if (UNSAID.has(what)) continue;
       if (is.relatedNodes)
         ties[what] = is.relatedNodes.map((n) => n.backendDOMNodeId);
       else more[what] = is.value;
@@ -207,26 +209,28 @@ const UNSAID = new Set([
   'relevant',
   'valuetext',
   'actions',
-  'ties',
-  'url',
 ]);
 
-/** Every difference as `[what, where, ours, Chrome's]`, for a page that `written` has given `ids`. */
-export function differences(seen, ids, ours) {
-  const chrome = theirs(seen, ids);
+/**
+ * Every difference between what Chrome has `said` and our things: `what` it is, `at` which of the `ids`, and what each side
+ * says. The one of our things at a place is that of Chrome with the number there.
+ */
+export function differences(chrome, ids, ours) {
   const found = [];
-  ids.forEach((id, i) => {
-    const [t, c] = [ours.things.get(i), chrome.get(id)];
+  ids.forEach((id, at) => {
+    const [t, c] = [ours.things.get(at), chrome.get(id)];
+    const add = (what, own, right) =>
+      found.push({ what, at, ours: own, chrome: right });
     if (!t && !c) return;
     if (!t || !c) {
-      found.push([t ? 'too many' : 'missing', id, t?.role, c?.role]);
+      add(t ? 'too many' : 'missing', t?.role, c?.role);
       return;
     }
     const mine = {
       ...told(t),
       parent: t.parent < 0 ? undefined : ids[t.parent],
     };
-    const unheard = new Set(UNSAID);
+    const unheard = new Set(['ties']);
     // The protocol stops at a label without words, and what the system hears goes on to the words in a button.
     const isLabelled = !c.name && c.ties.labelledby;
     if (isLabelled)
@@ -236,15 +240,14 @@ export function differences(seen, ids, ours) {
     for (const what of new Set([...Object.keys(mine), ...Object.keys(c)])) {
       if (unheard.has(what) || what in TIES) continue;
       if (mine[what] !== c[what])
-        found.push([`${what} of ${t.role}`, id, mine[what], c[what]]);
+        add(`${what} of ${t.role}`, mine[what], c[what]);
     }
     for (const [what, why] of Object.entries(TIES)) {
       if (unheard.has(what)) continue;
-      const to = ours.ties.filter((tie) => tie.from === i && tie.why === why);
+      const to = ours.ties.filter((tie) => tie.from === at && tie.why === why);
       const mineTo = to.map((tie) => ids[tie.to]).join();
       const theirsTo = (c.ties[what] ?? []).filter(Boolean).join();
-      if (mineTo !== theirsTo)
-        found.push([`${what} of ${t.role}`, id, mineTo, theirsTo]);
+      if (mineTo !== theirsTo) add(`${what} of ${t.role}`, mineTo, theirsTo);
     }
   });
   return found;

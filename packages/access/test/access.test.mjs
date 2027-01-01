@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { seedsOr } from '../../../tools/bloodjs/test/seeds.mts';
 import { openChrome } from './chrome.mjs';
-import { differences } from './compared.mjs';
+import { differences, said } from './compared.mjs';
 import { reader } from './ours.mjs';
 import { madeUp } from './pages.mjs';
 import { written } from './written.mjs';
@@ -20,9 +20,13 @@ test('random pages', { timeout: 600_000 }, async (t) => {
   let things = 0;
   const problems = pages.flatMap(({ seed, html }, i) => {
     things += ours[i].things.size;
-    const found = differences(seen[i], both[i].ids, ours[i]);
+    const { ids } = both[i];
+    const found = differences(said(seen[i], ids), ids, ours[i]).map(
+      ({ what, at, ...sides }) =>
+        `${what} at ${ids[at]}: ${JSON.stringify(sides)}`
+    );
     return found.length
-      ? [`SEED=${seed} ${html}\n  ${found.map(String).join('\n  ')}`]
+      ? [`SEED=${seed} ${html}\n  ${found.join('\n  ')}`]
       : [];
   });
   t.diagnostic(`${things} things in ${pages.length} pages`);

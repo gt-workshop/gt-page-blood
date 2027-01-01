@@ -166,12 +166,15 @@ gh workflow run compare-native.yml --ref BRANCH -f scenes="sidebar looks"  # tho
 
 The page of the run has the table, what differs most often, and a link to the pictures. For each thing that differs, “Only this” says in how many moments there is nothing else, so these would look the same without it. “Hardly differ” counts the moments in which everything is at its place and fewer than 100 pixels are different, which nobody would notice. They still count as different. As long as much still differs, that alone doesn't make a run fail: it does when scenes weren't played, or when the program ended by itself.
 
+With `--heard`, and with `-f heard=true` on GitHub, somebody uses a screen reader in both, and what they hear is compared instead of what they see: every thing with its role, its name, its states and what is around it. Chrome says that over its protocol, and the window says what it has told the system, see [readers.blood](../../packages/page/native/trial/readers.blood). Each moment that differs has both as text, where one thing is a line.
+
 The world outside is the same as in scenes of the app: the same servers with the same accounts, and the same made-up keychain, browser, menu and updates. [native/world.mjs](native/world.mjs) is a small server on this computer that stands for all of it. The window sends its real requests there, and asks it for what a computer does, so nothing ever leaves the machine. [world.blood](../../packages/page/native/trial/world.blood) has the questions, and [app.blood](../../packages/page/native/trial/app.blood) connects the accounts and the app around the page with it. An answer that a scene holds back keeps the window from being calm, so the server also says which questions it lets wait.
 
 | Option                                   | What it does                                                            |
 | ---------------------------------------- | ----------------------------------------------------------------------- |
 | `--full`, `--keep`, `--pages`, `--fresh` | The same as above                                                       |
 | `--results DIR`                          | Where everything goes, otherwise into `~/.cache/gt-page/compare-native` |
+| `--heard`                                | Compares what a screen reader hears, instead of what somebody sees      |
 | `--without scroll-page,notes`            | Leaves elements with these classes out, with all that is in them        |
 | `--program PATH --resources DIR`         | Plays with a program that is there already, and the files that it reads |
 | `--build`, `--built`                     | Only builds what a run needs, or takes what is there already            |

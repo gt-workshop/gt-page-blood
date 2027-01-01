@@ -22,11 +22,13 @@ import { openKept } from '../kept.mjs';
 import { loadScenes } from '../scenes.mjs';
 import { buildProgram, places as ready } from './build.mjs';
 import { inWindow, openBrowser, playInChrome } from './chrome.mjs';
+import { compareHeard, inWords as heardInWords, listen } from './heard.mjs';
 import { makeHome } from './home.mjs';
 import { NotPlayed, person } from './person.mjs';
 import { comparePictures } from './pictures.mjs';
 import { below, called, comparePlaces, rectsOf } from './places.mjs';
 import {
+  callsOf,
   FEW,
   groupTable,
   numbersOf,
@@ -51,6 +53,7 @@ const { values: options, positionals: words } = parseArgs({
     part: { type: 'string' },
     build: { type: 'boolean' },
     built: { type: 'boolean' },
+    heard: { type: 'boolean' },
     without: { type: 'string', multiple: true },
     program: { type: 'string' },
     resources: { type: 'string' },
@@ -156,7 +159,10 @@ const source = (name) =>
   readFileSync(new URL(`${name}.mjs`, import.meta.url), 'utf8');
 const kept = await openKept(
   app.url,
-  { native: source('chrome') + source('read') },
+  {
+    native: source('chrome') + source('read'),
+    heard: options.heard && source('heard'),
+  },
   options.fresh
 );
 
@@ -178,11 +184,17 @@ async function playNatively(scene, folder) {
         size: scene.size ?? [1280, 800],
         world: world.url,
         isSafe: address === SAFE,
+        isHeard: options.heard,
       });
       windows.push(window);
       return window;
     },
     async keep(name = scene.name, window) {
+      if (options.heard) {
+        const { heard } = await window.ask({ heard: true });
+        captures.push({ name, heard });
+        return;
+      }
       const path = join(folder, `${captures.length}.png`);
       const { places, message } = await window.ask({
         places: true,
@@ -218,8 +230,33 @@ const inWords = (places) =>
     })
     .join('');
 
-/** Both captures of one moment, compared. */
-function compareOne(scene, number, a, b) {
+/** Where the files of one moment are. */
+const pathOf = (scene, number, { name }) =>
+  [file(scene.group), file(scene.name), `${number}-${file(name)}`].join('/');
+
+/** What a screen reader hears at one moment, compared. */
+function compareSounds(scene, number, a, b) {
+  const { said, count, moved } = compareHeard(a, b.heard);
+  const path = pathOf(scene, number, a);
+  const isSame = !said.length;
+  if (!isSame || options.keep) {
+    const keep = (kind, content) =>
+      writeFileSync(join(results, `${path}.${kind}`), content);
+    mkdirSync(dirname(join(results, path)), { recursive: true });
+    const [original, native] = heardInWords(a, b.heard);
+    keep('differences.txt', `${said.join('\n')}\n`);
+    keep('original.txt', original);
+    keep('native.txt', native);
+  }
+  return {
+    ...{ group: scene.group, scene: scene.name, moment: a.name },
+    ...{ isSame, why: scene.differs, path },
+    ...{ said, count, moved, share: 0, areas: [] },
+  };
+}
+
+/** What somebody sees at one moment, compared. */
+function compareLooks(scene, number, a, b) {
   const { differs: why, without: own = '' } = scene;
   const classes = [...without, ...own.split(',').map(classIn)].filter(Boolean);
   const places = comparePlaces(a.places, b.places, classes);
@@ -231,11 +268,7 @@ function compareOne(scene, number, a, b) {
   const pictures = comparePictures(a.picture, b.picture, {
     without: rectsOf(places.tree, classes),
   });
-  const path = [
-    file(scene.group),
-    file(scene.name),
-    `${number}-${file(a.name)}`,
-  ].join('/');
+  const path = pathOf(scene, number, a);
   const isSame = !places.said.length && !pictures.areas.length;
   if (!isSame || options.keep) {
     const keep = (kind, content) =>
@@ -265,6 +298,7 @@ function compareOne(scene, number, a, b) {
     }),
   };
 }
+const compareOne = options.heard ? compareSounds : compareLooks;
 /** Says what differs, if it isn't on purpose. */
 function tell(one) {
   if (one.isSame || (one.why && !options.full)) return;
@@ -279,7 +313,10 @@ function tell(one) {
   const lines = [
     ...some(places, 'places'),
     ...some(pixels, 'areas'),
-    join(results, `${one.path}.difference.png`),
+    join(
+      results,
+      `${one.path}.${options.heard ? 'differences.txt' : 'difference.png'}`
+    ),
   ];
   console.log(
     `\n${title(one)}\n${lines.map((line) => `  ${line}`).join('\n')}`
@@ -293,7 +330,10 @@ async function compareScene(scene, browser, number) {
   const folder = join(home, String(number));
   let original = kept?.find(scene);
   if (!original) {
-    original = await playInChrome(scene, app, await browser());
+    original = await playInChrome(
+      ...[scene, app, await browser()],
+      options.heard && listen
+    );
     kept?.keep(scene, original);
   }
   const native = await playNatively(scene, folder);
@@ -350,13 +390,17 @@ mkdirSync(results, { recursive: true });
 writeFileSync(
   join(results, 'results.json'),
   JSON.stringify(
-    { part: options.part, scenes: scenes.length, seconds, moments, stopped },
+    {
+      ...{ part: options.part, isHeard: options.heard },
+      ...{ scenes: scenes.length, seconds, moments, stopped },
+    },
     undefined,
     1
   )
 );
 const total = numbersOf(moments, stopped);
-const { head, rows } = groupTable(moments, stopped);
+const calls = callsOf(options.heard);
+const { head, rows } = groupTable(moments, stopped, calls);
 const wide = Math.max(...[head, ...rows].map(([group]) => group.length));
 const inColumns = ([group, ...numbers]) =>
   [
@@ -367,12 +411,14 @@ const inColumns = ([group, ...numbers]) =>
     .trimEnd();
 console.log(`\n${[head, ...rows].map(inColumns).join('\n')}`);
 console.log(
-  `\n${total.same} of ${total.moments} moments look the same, in ${scenes.length} scenes and ${seconds} s.` +
+  `\n${total.same} of ${total.moments} moments ${calls.same.toLowerCase()}, in ${scenes.length} scenes and ${seconds} s.` +
     (total.slight
       ? `\n${total.slight} more hardly differ: nothing is elsewhere, and fewer than ${FEW} pixels are different.`
       : '') +
-    `\n${total.count} boxes and texts, of which ${total.moved} are elsewhere.` +
-    `\nPixels that differ: ${total.middle.toFixed(3)}% in the middle, ${total.most.toFixed(3)}% at most.`
+    `\n${total.count} ${calls.things.toLowerCase()}, of which ${total.moved} are ${calls.others.toLowerCase()}.` +
+    (options.heard
+      ? ''
+      : `\nPixels that differ: ${total.middle.toFixed(3)}% in the middle, ${total.most.toFixed(3)}% at most.`)
 );
 for (const [why, those] of reasons(stopped.filter((one) => one.isUnplayed)))
   console.log(`${those.length} scenes stopped early: ${why}`);

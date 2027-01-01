@@ -19,13 +19,17 @@ const VERSIONS = ['apps/page', 'npm/grader'].map(
 export class NativeWindow {
   #waiting = [];
 
-  /** `home` is the folder with what belongs to the person, see ./home.mjs, and `world` the address of a ./world.mjs. */
-  constructor({ program, resources, home, size, world = '', isSafe }) {
+  /**
+   * `home` is the folder with what belongs to the person, see ./home.mjs, and `world` the address of a ./world.mjs. If it
+   * `isHeard`, the person uses a screen reader.
+   */
+  constructor({ program, resources, home, size, world = '', isSafe, isHeard }) {
     this.child = spawn(
       program,
       [
         ...[resources, home, ...size.map(String), ...VERSIONS, world],
         ...(isSafe ? ['--safe'] : []),
+        ...(isHeard ? ['--heard'] : []),
       ],
       { env: { ...process.env, TZ: 'America/New_York' } }
     );

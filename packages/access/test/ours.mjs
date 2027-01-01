@@ -34,6 +34,28 @@ export function reader(program) {
   };
 }
 
+/** What the words in a line of `access.trial.pages` say about a thing. */
+export function thing(words) {
+  const [role, from, name, description, value, , keys, address] = words;
+  const [level, states] = words.slice(8);
+  return {
+    role,
+    from,
+    name: plain(name),
+    description: plain(description),
+    value: plain(value),
+    keys: plain(keys),
+    address: plain(address),
+    level: +level,
+    states: Object.fromEntries(
+      states
+        .split(' ')
+        .filter(Boolean)
+        .map((one) => one.split('='))
+        .map(([state, how = true]) => [state, how])
+    ),
+  };
+}
 function answers(text) {
   const all = [];
   for (const line of text.split('\n')) {
@@ -41,26 +63,8 @@ function answers(text) {
     if (what === 'page') all.push({ things: new Map(), ties: [] });
     if (what === 'tie')
       all.at(-1).ties.push({ from: +w[0], to: +w[1], why: w[2] });
-    if (what !== 'thing') continue;
-    const [node, parent, role, from, name, description, value, , keys] = w;
-    all.at(-1).things.set(+node, {
-      parent: +parent,
-      role,
-      from,
-      name: plain(name),
-      description: plain(description),
-      value: plain(value),
-      keys: plain(keys),
-      address: plain(w[9]),
-      level: +w[10],
-      states: Object.fromEntries(
-        w[11]
-          .split(' ')
-          .filter(Boolean)
-          .map((one) => one.split('='))
-          .map(([state, how = true]) => [state, how])
-      ),
-    });
+    if (what === 'thing')
+      all.at(-1).things.set(+w[0], { ...thing(w.slice(2)), parent: +w[1] });
   }
   return all;
 }

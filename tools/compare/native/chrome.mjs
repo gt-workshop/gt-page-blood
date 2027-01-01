@@ -105,18 +105,20 @@ function takeMessage() {
 /** A scene as it is for a window: with what it says about that in `native`. */
 export const inWindow = (scene) => ({ ...scene, ...scene.native });
 
-/** Plays a scene. Gives its captures, each with a name, a picture and the places of everything, and why it ended early. */
-export async function playInChrome(scene, app, opened) {
+/** What somebody sees of a page: a picture, the places of everything, and the message beside a field. */
+const see = async (page) => ({
+  picture: await page.takePicture(),
+  places: await page.evaluate(read),
+  message: await page.evaluate(takeMessage),
+});
+
+/** Plays a scene. Gives its captures, each with a name and what `take` finds in the page, and why it ended early. */
+export async function playInChrome(scene, app, opened, take = see) {
   const captures = [];
   const act = async (person) => {
     const capture = async (name = scene.name) => {
       await person.wait(0);
-      captures.push({
-        name,
-        picture: await person.page.takePicture(),
-        places: await person.page.evaluate(read),
-        message: await person.page.evaluate(takeMessage),
-      });
+      captures.push({ name, ...(await take(person.page)) });
     };
     if (scene.play) await scene.play({ ...person, capture });
     else await capture();
