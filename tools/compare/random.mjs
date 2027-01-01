@@ -22,7 +22,7 @@ import {
 } from './documents.mjs';
 
 /** Makes the same choices for the same number. */
-class Dice {
+export class Dice {
   #state;
   constructor(number) {
     this.#state = number;
