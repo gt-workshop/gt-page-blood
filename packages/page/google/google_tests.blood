@@ -2,10 +2,10 @@
 namespace page.google
 
 /// Google and the account of a person. They take the place of the empty internet of [[page.Desk]].
-priv layer Around = { Ada, Drive }
+pub layer Around = { Ada, Drive }
 
 /// Gives GT Page access at once, and always chooses the same document.
-priv layer Ada: google.SignIn needs { std.sys.Clock } {
+pub layer Ada: google.SignIn needs { std.sys.Clock } {
     fn prepare() fails { google.Trouble } { }
     fn ask(move task: google.Task) -> google.Grant {
         let file: Option<str> = if task.pick { .Some(task.only ?? "plan") } else { .None }
@@ -15,35 +15,39 @@ priv layer Ada: google.SignIn needs { std.sys.Clock } {
 }
 
 /// A Google that has one document, which nobody has commented on.
-priv layer Drive: host.Net {
+pub layer Drive: host.Net {
     fn send(move request: host.Request) -> host.Response fails { host.NoAnswer } {
         let site = request.url.split("?")[0]
         let text = if site.ends_with("/comments") { "{'comments':[]}" }
             else if site.starts_with("https://www.googleapis.com/drive/v3/files/") { "{'mimeType':'application/vnd.google-apps.document','version':'1','capabilities':{$ALL}}" }
             else if request.url.ends_with("?fields=revisionId") { "{'revisionId':'r1'}" }
-            else { "{'documentId':'plan','title':'Plan','revisionId':'r1','tabs':[{'tabProperties':{'tabId':'t.0','title':'Tab 1'},'documentTab':{'body':{'content':[$TEXT]}}}]}" }
+            else { "{'documentId':'plan','title':'Plan','revisionId':'r1','tabs':[$FIRST,$SECOND]}" }
         host.Response { status: 200, body: text.replace("'", "\"") }
     }
 }
 priv const ALL: str = "'canEdit':true,'canModifyContent':true,'canCopy':true,'canDownload':true,'canComment':true,'canRename':true"
+priv const FIRST: str = "{'tabProperties':{'tabId':'t.0','title':'Tab 1'},'documentTab':{'body':{'content':[$TEXT]}}}"
+priv const SECOND: str = "{'tabProperties':{'tabId':'t.1','title':'Tab 2'},'documentTab':{'body':{'content':[$TEXT]}}}"
 priv const TEXT: str = "{'startIndex':1,'endIndex':13,'paragraph':{'elements':[{'startIndex':1,'endIndex':13,'textRun':{'content':'River plans\\n'}}]}}"
 
+/// Whether Google's window is open, or the person's browser in the app.
+priv fn is_asked(p: page.Person) -> bool { p.for_google.any { work => work.0 == "google sign-in" } }
 /// Presses a button, and lets Google answer all that comes of it.
-priv fn presses(mut p: page.Person, label: str) -> bool needs { google.SignIn, page.Desk, library.Store } {
+pub fn presses(mut p: page.Person, label: str) -> bool needs { google.SignIn, page.Desk, library.Store } {
     let is_there = p.press(label)
     work(mut p)
     is_there
 }
-priv fn work(mut p: page.Person) needs { google.SignIn, page.Desk, library.Store } {
+pub fn work(mut p: page.Person) needs { google.SignIn, page.Desk, library.Store } {
     while p.for_google.try_remove(0) is .Some((_, .Docs(job))) { p.tell(perform(move job)) }
 }
 
 test "somebody signs in, chooses a document, and it opens" {
     provide { page.Desk, library.Store.Brief([page.page_with("a", "Notes", [("paragraph", "One")])]) } { provide { Around } {
         let p = page.open_page(1280.0)
-        assert p.press(google.CONNECT) && p.for_google.len() == 1 && p.html().contains("Finish in browser")
+        assert p.press(google.CONNECT) && is_asked(p) && p.html().contains("Finish in browser")
         // The × ends it.
-        assert p.press(google.CANCEL_SIGN_IN) && p.for_google.is_empty() && !p.s.google.is_busy()
+        assert p.press(google.CANCEL_SIGN_IN) && !is_asked(p) && !p.s.google.is_busy()
         assert presses(mut p, google.CONNECT) && p.s.google.docs.is_connected() && !p.s.google.is_open()
         assert p.press(google.SETTINGS) && p.s.has_dialog() && p.submits()
         work(mut p)
@@ -52,13 +56,26 @@ test "somebody signs in, chooses a document, and it opens" {
     } }
 }
 
+test "nothing of a document stays once it is closed, also while the library is" {
+    provide { page.Desk, library.Store.Brief([page.page_with("a", "Notes", [])]) } { provide { Around } {
+        let p = page.open_page(1280.0)
+        assert presses(mut p, google.CONNECT) && p.press(google.SETTINGS) && p.submits()
+        work(mut p)
+        assert p.s.google.is_open() && p.press("Toggle library")
+        p.tell(.Files(.Open("a")))
+        work(mut p)
+        assert !p.s.google.is_open() && p.s.editor.open is .Some(o) && o.id == "a"
+    } }
+}
+
 test "somebody hears that this part can't be loaded, and tries again" {
     provide { page.Desk, library.Store.Brief([]) } {
-        let p = page.open_page(1280.0)
-        p.is_offline = true
+        let p = page.Person { s: page.start(1280.0, false), is_offline: true }
+        p.tell(.Start)
+        assert !p.sees("google-feedback")
         assert p.press(google.CONNECT) && p.reads("google-feedback") == google.NOT_LOADED.text() && !p.s.google.is_busy()
         assert p.press(page.ui.DISMISS) && !p.sees("google-feedback")
         p.is_offline = false
-        assert p.press(google.CONNECT) && p.for_google.len() == 1
+        assert p.press(google.CONNECT) && is_asked(p)
     }
 }

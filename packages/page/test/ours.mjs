@@ -10,15 +10,13 @@ fn tree_of(s: page.State) -> view.Tree { view.draw<page.Msg>({ mut v => shown(mu
 /// What can be pressed, by the names that a screen reader says.
 pub fn controls(s: page.State) -> Vec<str> {
     let t = tree_of(s)
-    let (from, end) = in_front(t)
-    [name_of(t, at) for at in from..end if press_of(t, at) is .Some(_)]
+    [name_of(t, at) for at in in_front(t) if press_of(t, at) is .Some(_)]
 }
 /// What GT Page hears when someone presses this. Without an answer it can't be pressed.
 pub fn press(s: page.State, name: str) -> Option<page.Msg> {
     let t = tree_of(s)
-    let (from, end) = in_front(t)
     let answer: Option<page.Msg> = .None
-    for at in from..end {
+    for at in in_front(t) {
         if press_of(t, at) is .Some((listener, event)) && name_of(t, at) == name { answer = .Some(told(s, listener, event)) }
     }
     answer
@@ -26,15 +24,13 @@ pub fn press(s: page.State, name: str) -> Option<page.Msg> {
 /// The fields that someone can write in, by their names.
 pub fn fields(s: page.State) -> Vec<str> {
     let t = tree_of(s)
-    let (from, end) = in_front(t)
-    [name_of(t, at) for at in from..end if can_write(t, at)]
+    [name_of(t, at) for at in in_front(t) if can_write(t, at)]
 }
 /// What GT Page hears when someone writes this in a field, in place of what it says.
 pub fn write(s: page.State, name: str, text: str) -> Option<page.Msg> {
     let t = tree_of(s)
-    let (from, end) = in_front(t)
     let answer: Option<page.Msg> = .None
-    for at in from..end {
+    for at in in_front(t) {
         if can_write(t, at) && name_of(t, at) == name && listener_of(t, at, .Input) is .Some(i) { answer = .Some(told(s, i, .Value(text.clone()))) }
     }
     answer
@@ -42,23 +38,43 @@ pub fn write(s: page.State, name: str, text: str) -> Option<page.Msg> {
 /// The same when they press Escape in the dialog that is open.
 pub fn dismiss(s: page.State) -> Option<page.Msg> {
     let t = tree_of(s)
-    let listener = listener_of(t, in_front(t).0, .Dismiss) ?? return .None
+    let listener = listener_of(t, dialog_of(t) ?? return .None, .Dismiss) ?? return .None
     .Some(told(s, listener, .Plain))
+}
+/// What it hears before that when a menu is open, unless someone presses the button of the menu itself.
+pub fn leave(s: page.State, name: str) -> Option<page.Msg> {
+    let t = tree_of(s)
+    for at in in_front(t) {
+        if t.nodes[at].tag != .Div || t.attr(at.to_u32(), .Popover) is .Some(_) { continue }
+        if listener_of(t, at, .Dismiss) is .Some(i) && name_of(t, at + 1) != name { return .Some(told(s, i, .Plain)) }
+    }
+    .None
 }
 /// The same when they press a key, such as Escape, while this has the focus.
 pub fn press_key(s: page.State, name: str, key: str) -> Option<page.Msg> {
     let t = tree_of(s)
-    let (from, end) = in_front(t)
     let answer: Option<page.Msg> = .None
-    for at in from..end {
+    for at in in_front(t) {
         if listener_of(t, at, .KeyDown) is .Some(i) && name_of(t, at) == name { answer = .Some(told(s, i, .Key(view.Key { key: key.clone() }))) }
     }
     answer
 }
-/// The elements that someone can reach. Nothing behind a dialog is.
-fn in_front(t: view.Tree) -> (u64, u64) {
-    let found = (0u64, t.nodes.len())
-    for at in 0..t.nodes.len() { if t.nodes[at].tag == .Dialog { found = (at, t.nodes[at].end.to_u64()) } }
+/// The elements that someone can reach. Nothing behind a dialog is, and nothing that is inert.
+fn in_front(t: view.Tree) -> Vec<u64> {
+    let (at, end) = if dialog_of(t) is .Some(d) { (d, t.nodes[d].end.to_u64()) } else { (0u64, t.nodes.len()) }
+    let out: Vec<u64> = []
+    while at < end {
+        if t.attr(at.to_u32(), .Inert) is .Some(_) { at = t.nodes[at].end.to_u64() } else {
+            out.push(at)
+            at += 1
+        }
+    }
+    out
+}
+/// The dialog in front of everything else.
+fn dialog_of(t: view.Tree) -> Option<u64> {
+    let found: Option<u64> = .None
+    for at in 0..t.nodes.len() { if t.nodes[at].tag == .Dialog { found = .Some(at) } }
     found
 }
 fn told(s: page.State, listener: u32, event: view.Event) -> page.Msg {

@@ -9,6 +9,7 @@ import {
 } from '../../../apps/desktop/src/githubDevice.ts';
 import { appOrigin } from '../../../apps/page/src/library/platform.ts';
 import { build } from '../../../tools/bloodjs/test/build.mjs';
+import { AT } from './clock.mjs';
 import { random, seed } from './random.mjs';
 import { contents, paths, Server } from './server.mjs';
 
@@ -49,14 +50,7 @@ pub fn play(next: fn(move str) -> str, reply: js.Fn<fn(str) -> str>) {
         }
     }
 }
-/// The time of \`Date.now\`, which the test sets.
-priv fn time() -> f64 { js.expr("Date.now()") }
-priv layer At: std.sys.Clock {
-    fn now() -> u64 { time().to_u64() * 1000000 }
-    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: time().to_i64() * 1000000 } }
-    fn zone_offset(_t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0 }
-    fn sleep(_d: std.time.Duration) {}
-}
+${AT}
 @derive(json.Json)
 struct Asked { method: str, url: str, headers: Vec<Vec<str>>, body: str, redirect: str }
 @derive(json.Json)

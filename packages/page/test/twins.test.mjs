@@ -9,22 +9,23 @@ console.log(`SEED=${seed}`);
 const play = twins(
   `namespace page
 
-/// One of the random lives in \`random_tests.blood\`, with all that is so after each step. With "any" characters besides
-/// plain ASCII.
-pub fn play(mut r: std.rand.Rng, steps: u64, given: str) needs { twins.Out, Desk, library.Store } {
+/// One of the random lives in the folder \`lives\`, with all that is so after each step. With "any" characters besides plain
+/// ASCII.
+pub fn play(mut r: std.rand.Rng, steps: u64, given: str)
+    needs { twins.Out, Machine, github.Session, github.Hub, library.Store } {
     let was: Vec<(str, str)> = []
     twins.Out.step("open GT Page")
-    provide { Crayons, Dice(r.next()) } {
-        let l = born(r.clone(), given == "any", .Some(Ears { told, asked }))
+    let l = born(r.clone(), given == "any", .Some(Ears { told, asked }))
+    tell_all(mut l, mut was)
+    for _ in 0..steps {
+        l.step { doing => twins.Out.step(doing) }
         tell_all(mut l, mut was)
-        for _ in 0..steps {
-            l.step { doing => twins.Out.step(doing) }
-            tell_all(mut l, mut was)
-            if l.problem() is .Some(problem) { twins.Out.say("problem", problem) }
-        }
+        if l.problem() is .Some(problem) { twins.Out.say("problem", problem) }
     }
     for request in host.Asked.requests() { twins.Out.say("request", "$request") }
     for document in library.Store.list() ?? [] { twins.Out.say("saved", "$document") }
+    for file in host.Saved.files() { twins.Out.say("file", "$file") }
+    twins.Out.say("github", "\${github.Hub.site()}")
 }
 fn told(msg: Msg) -> str { "$msg" }
 fn asked(c: view.Commands<Msg, Job>) -> str { "$c" }
@@ -46,37 +47,46 @@ fn tell_all(mut l: Life, mut was: Vec<(str, str)>) needs { twins.Out, host.Windo
 fn names_of<T>(work: Vec<(str, T)>) -> str { std.text.join([name.clone() for (name, _) in work], ", ") }`,
   [],
   {
-    layers: 'Desk, library.Store.Brief([])',
+    layers: [
+      'Machine, github.Session.Brief, library.Store.Brief([])',
+      'Crayons, Dice(seed), Internet(seed), view.Files.Told(FILE_TEXTS.clone()), library.Downloads.Straight, library.files.Pictures.Fetched',
+    ],
     tests: [
       'page/person_tests.blood',
-      'page/random_tests.blood',
-      'page/paper_tests.blood',
-      'page/samples_tests.blood',
+      'page/connections/person_tests.blood',
+      'page/lives',
     ],
     // What reads Markdown is a function that the website loads.
     shown: { 'page.editor.clipboard.Reader': '' },
   }
 );
 
-// What is different on purpose as soon as a text isn't plain ASCII. Positions in a document are bytes natively and units of
-// UTF-16 in JavaScript, and so a grade doesn't always take over as much of the last one. What lies at all these positions
-// is compared anyway: the page, the document and what is selected. Where a text gets too long, only JavaScript can cut a
-// character in two.
-const alike = (line) =>
-  (/^(state|hears|asked) /.test(line)
-    ? line
+// What is different on purpose. An editor that somebody has made for themselves hears `null` from the app when no heading was
+// chosen, and nothing about that in a browser, see `packages/page/own/telling.blood`.
+const plain = (line) => line.replaceAll(/,?"jump":null/g, '');
+// As soon as a text isn't plain ASCII, there is more. Positions in a document are bytes natively and units of UTF-16 in
+// JavaScript, and so a grade doesn't always take over as much of the last one. What lies at all these positions is compared
+// anyway: the page, the document and what is selected. In the text that Pangram gets, a space stands for each of them that
+// is code. Where a text gets too long, only JavaScript can cut a character in two.
+const any = (line) => {
+  const own = plain(line).replaceAll('\ufffd', '');
+  if (!/^(state|hears|asked|request) /.test(own)) return own;
+  const text = own.replaceAll(/ +/g, ' ');
+  return own.startsWith('request ')
+    ? text
+    : text
         .replace(/(Grade \{ score.*?\}), before: .*/, '$1')
-        .replaceAll(/-?\d+/g, '_')
-    : line
-  ).replaceAll('\ufffd', '');
+        .replaceAll(/digest: \w+/g, 'digest')
+        .replaceAll(/-?\d+/g, '_');
+};
 
 test('the app and the website show the same page', async () => {
   const seeds = [0, 1, 2, 3].map((i) => seed + i);
   await Promise.all(
     seeds.map((seed, i) =>
       i % 2
-        ? play({ seed, steps: 400, given: 'any', alike })
-        : play({ seed, steps: 400 })
+        ? play({ seed, steps: 400, given: 'any', alike: any })
+        : play({ seed, steps: 400, alike: plain })
     )
   );
 });

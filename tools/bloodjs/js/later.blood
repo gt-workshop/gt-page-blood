@@ -1,6 +1,7 @@
 /// Code that is loaded when it runs: the blocks of `js.later`. Lowering leaves each as a function under a `Later`. Once
-/// every definition is lowered it is known which of them a page needs from the start. What else is in their namespaces
-/// gets a module of its own, `a/b-later.js`, and each block `import()`s what it uses of modules that are not there yet.
+/// every definition is lowered it is known which of them a page needs from the start, and which blocks lead to the
+/// others. What is in one namespace but isn't needed by the same ones gets modules of its own, `a/b-later.js`, and each
+/// block `import()`s what it uses of modules that are not there yet.
 namespace blood.js
 
 pub fn is_later(name: str) -> bool { name == "js.later" || name == "js.try_later" }
@@ -39,33 +40,51 @@ priv fn named_later(n: Js, inside: bool, mut out: Set<str>) {
     if inside && asked_name(n) is .Some(x) { let _ = out.insert(x) }
     for k in n.kids { named_later(k, inside || n.op is .Later, mut out) }
 }
+/// What each block in `n` needs as soon as it runs, and each worker that `n` starts.
+priv fn named_by_each(n: Js, mut out: Vec<Vec<str>>) {
+    if n.op is .Worker { out.push([n.text.clone()]) }
+    if n.op is .Later {
+        let names = Set.new<str>()
+        for k in n.kids { named_now(k, mut names) }
+        out.push([x.clone() for x in names.items_view()])
+    }
+    for k in n.kids { named_by_each(k, mut out) }
+}
 /// What code loads.
 priv fn loads_in(n: Js, mut out: Set<str>) {
     if n.op is .Load { for x in n.text.split("\t") { let _ = out.insert(x.clone()) } }
     for k in n.kids { loads_in(k, mut out) }
 }
 
-/// Moves definitions that only blocks and workers lead to away from those that a page needs from the start. What the
-/// entry exports stays where it is.
+/// Divides each namespace by who needs its definitions: a page from the start, or some of the blocks and workers. So none
+/// of these loads what only another needs. What the entry exports stays where it is.
 priv fn part_late(exported: Vec<str>, mut items: Vec<Item>) {
     let uses = Map.new<str, Vec<str>>()
-    let asked = Set.new<str>()
+    let asked: Vec<Vec<str>> = []
     for it in items {
         let now = Set.new<str>()
         named_now(it.code, mut now)
         uses.insert(it.name.clone(), [x.clone() for x in now.items_view()])
-        named_later(it.code, false, mut asked)
-        workers_in(it.code, mut asked)
+        named_by_each(it.code, mut asked)
     }
+    // The numbers of the blocks and workers that lead to each definition.
+    let users = Map.new<str, Vec<u64>>()
+    for i in 0..asked.len() { for x in used_by(asked[i], uses).items_view() { users.push_entry(x.clone(), i) } }
     // An export that blocks or workers lead to is there for them, unless nothing else would be left.
-    let late = used_by([x.clone() for x in asked.items_view()], uses)
-    let first = [x.clone() for x in exported if !late.contains(x)]
+    let first = [x.clone() for x in exported if !users.contains(x)]
     let early = used_by(if first.len() > 0 { first } else { exported.clone() }, uses)
-    let stays = Set.new<str>()
-    for x in exported { let _ = stays.insert(x.clone()) }
-    let full = Set.new<str>()
-    for it in items { if early.contains(it.name) { let _ = full.insert(it.ns.clone()) } }
-    for it in mut items { if full.contains(it.ns) && !early.contains(it.name) && !stays.contains(it.name) { it.ns = "${it.ns}$APART" } }
+    for x in exported { let _ = early.insert(x.clone()) }
+    for x in early.items_view() { users.insert(x.clone(), []) }
+    // Who needs each module of a namespace. What a page has from the start keeps the name.
+    let modules = Map.new<str, Vec<Vec<u64>>>()
+    for it in items { if early.contains(it.name) { modules.insert(it.ns.clone(), [[]]) } }
+    for it in mut items {
+        let own = users.lookup(it.name) ?? []
+        let all = modules.lookup(it.ns) ?? []
+        let k = all.find_index({ x => x == own }) ?? all.len()
+        if k == all.len() { modules.push_entry(it.ns.clone(), own) }
+        if k > 0 { it.ns = if k == 1 { "${it.ns}$APART" } else { "${it.ns}$APART$k" } }
+    }
 }
 /// No namespace has a hyphen in its name.
 priv const APART: str = "-later"

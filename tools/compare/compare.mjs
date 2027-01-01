@@ -15,6 +15,7 @@ import { serveApp, serveOurs } from './app/server.mjs';
 import { openBrowser } from './browser.mjs';
 import { compare } from './difference.mjs';
 import { openKept } from './kept.mjs';
+import { original } from './original.mjs';
 import { play } from './play.mjs';
 import { explore, randomScene, randomScenes, recipe } from './random.mjs';
 import { loadScenes } from './scenes.mjs';
@@ -24,7 +25,7 @@ const root = fileURLToPath(new URL('../..', import.meta.url));
 const { values: options, positionals: words } = parseArgs({
   allowPositionals: true,
   options: {
-    original: { type: 'string', default: 'http://localhost:9464' },
+    original: { type: 'string', default: original.url },
     new: { type: 'string', default: 'http://localhost:9463' },
     same: { type: 'boolean' },
     pages: { type: 'string' },
@@ -38,6 +39,7 @@ const { values: options, positionals: words } = parseArgs({
     random: { type: 'string' },
   },
 });
+original.url = options.original;
 const { unchecked } = options;
 /** Parts of the page that don't count in this run, as one selector. */
 const without = options.without?.join(', ');
@@ -49,7 +51,7 @@ const plain = (text) =>
     .toLowerCase()
     .replaceAll(/-| ›/g, ' ')
     .replaceAll(/ +/g, ' ');
-let scenes = (await loadScenes()).filter(({ name, group }) =>
+const scenes = (await loadScenes()).filter(({ name, group }) =>
   words.length
     ? words.some((word) => plain(`${group} ${name}`).includes(plain(word)))
     : !options.random
@@ -83,10 +85,6 @@ const results =
     'compare',
     basename(dirname(root))
   );
-// The new version has no Google Docs yet.
-const isMissing = ({ app, google }) => app && google;
-const unplayed = options.same ? [] : scenes.filter(isMissing);
-scenes = scenes.filter((scene) => !unplayed.includes(scene));
 const isForApp = scenes.some((scene) => scene.app);
 const app = isForApp && (await serveApp());
 const ours = options.same ? app : isForApp && (await serveOurs());
@@ -172,7 +170,8 @@ function report(scene, [original, other]) {
     different++;
     mkdirSync(folder, { recursive: true });
     said.push('', `${scene.group} › ${scene.name} › ${name}`);
-    if (scene.isRandom) said.push(...recipe(scene).map((one) => `  ${one}`));
+    if (scene.isRandom)
+      said.push(...recipe(scene, original.captures).map((one) => `  ${one}`));
     if (difference) {
       said.push(...difference.said.map((line) => `  ${line}`));
       writeFileSync(`${path}.differences.txt`, difference.full.join('\n'));
@@ -309,8 +308,4 @@ if (totals.kept)
   );
 if (without) console.log(`Left out of this run: ${without}`);
 if (unchecked) console.log('All writing checks were off in this run.');
-if (unplayed.length)
-  console.log(
-    `Left out of this run: ${unplayed.length} scenes of the app with Google Docs, which only --same can play so far.`
-  );
 process.exitCode = totals.different || totals.failed ? 1 : 0;

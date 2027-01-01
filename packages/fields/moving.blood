@@ -1,0 +1,115 @@
+/// Moves the cursor, or one end of what is selected, as Chrome does on a Mac.
+namespace fields
+
+/// What is selected after one move, or nothing when there is nowhere to go.
+fn Field.moved(f: Field, e: Ends, way: typing.Way, by: typing.Unit, extends: bool) -> Option<Ends> {
+    let now = e
+    // Which end of a selection moves that the mouse has made depends on where it goes.
+    if extends && e.is_range() && !e.is_directed && e.is_back() != way.is_back() {
+        now.anchor = e.head
+        now.head = e.anchor
+    }
+    let m = Move { way, by, extends, x: 0.0 }
+    // A move by a page forgets the place in the line, and takes that of the end where it starts.
+    if by is .Line | .Paragraph { m.x = e.x ?? f.shown.cursor(now.spot()).left }
+    if by is .Page { m.x = f.shown.cursor(if extends { now.spot() } else { now.edge(way.is_back()) }).left }
+    let to = m.target(f, now)?
+    let x: Option<f64> = if by is .Line | .Paragraph { .Some(m.x) } else { .None }
+    if !extends { return .Some(Ends { anchor: to.at, head: to.at, side: to.side, x }) }
+    .Some(Ends { x, is_directed: true, ..now.extended(way, by, to.at) })
+}
+
+/// Both ends when the head, or what has to move instead, goes to a place.
+priv fn Ends.extended(e: Ends, way: typing.Way, by: typing.Unit, to: u64) -> Ends {
+    if !e.is_range() { return Ends { anchor: e.anchor, head: to } }
+    match by {
+        // The head stops at the anchor before it goes over to the other side.
+        .Word | .Line | .Paragraph => Ends { anchor: e.anchor, head: if (to < e.anchor) != e.is_back() { e.anchor } else { to } }
+        // Up to an end, a selection only grows.
+        .LineEnd | .ParagraphEnd | .DocumentEnd if way.is_back() != e.is_back() => Ends { anchor: to, head: e.head }
+        _ => Ends { anchor: e.anchor, head: to }
+    }
+}
+
+/// The end where a move starts that lets go of what is selected.
+priv fn Ends.edge(e: Ends, is_back: bool) -> lines.Spot {
+    if !e.is_range() { return e.spot() }
+    if is_back { lines.Spot { at: e.from() } } else { lines.Spot { at: e.to(), side: .Before } }
+}
+
+@derive(Copy)
+priv struct Move { way: typing.Way, by: typing.Unit, extends: bool, x: f64 }
+
+priv fn Move.target(m: Move, f: Field, e: Ends) -> Option<lines.Spot> {
+    let is_back = m.way.is_back()
+    let edge = e.edge(is_back)
+    let from = if !m.extends { edge } else { lines.Spot { at: e.head, side: if e.is_range() && e.is_back() { .Before } else { edge.side } } }
+    match m.by {
+        .Character if e.is_range() && !m.extends => .Some(lines.Spot { at: edge.at })
+        .Character => if is_back { f.shown.left(.{ at: e.head }) } else if e.head == f.text.len() { .None } else { f.shown.right(.{ at: e.head }) }
+        // The last line can be empty, and is one more place then.
+        .Word => .Some(.{ at: if is_back { typing.word_start(f.text, e.head) ?? 0 } else { typing.word_end(f.text, e.head) ?? f.text.len() } })
+        .Line => .Some(f.line_beside(from, m.x, is_back))
+        .Paragraph => .Some(m.out_of_paragraph(f, from))
+        .Page => m.over_page(f, from)
+        .LineEnd => {
+            // Left and right, both ends are those of the first line.
+            let start = if m.way is .Right && !m.extends && e.is_range() { lines.Spot { at: e.from() } } else { edge }
+            .Some(if is_back { f.shown.line_start(start) } else { f.shown.line_end(start) })
+        }
+        .ParagraphEnd => .Some(.{ at: if is_back { f.paragraph_start(edge.at) } else { f.paragraph_end(edge.at) } })
+        .DocumentEnd => .Some(f.end_on(is_back))
+    }
+}
+priv fn Field.end_on(f: Field, is_back: bool) -> lines.Spot { lines.Spot { at: if is_back { 0 } else { f.text.len() } } }
+
+/// The place in the line above or below that is nearest to `x`. At the first line it is the start of the text, and at the
+/// last one the end.
+priv fn Field.line_beside(f: Field, from: lines.Spot, x: f64, is_back: bool) -> lines.Spot {
+    (if is_back { f.shown.above(from, x) } else { f.shown.below(from, x) }) ?? f.end_on(is_back)
+}
+/// Line by line until the paragraph is left.
+priv fn Move.out_of_paragraph(m: Move, f: Field, from: lines.Spot) -> lines.Spot {
+    let is_back = m.way.is_back()
+    let start = f.paragraph_start(from.at)
+    let at = from
+    loop {
+        let next = f.line_beside(at, m.x, is_back)
+        if next.at == at.at { return at }
+        at = next
+        if f.paragraph_start(at.at) != start { return at }
+    }
+}
+/// Line by line for as long as the cursor stays on the page.
+priv fn Move.over_page(m: Move, f: Field, from: lines.Spot) -> Option<lines.Spot> {
+    if !f.rules.is_long { return .None }
+    let is_back = m.way.is_back()
+    let step = f.page_step()
+    let scale = f.room.rules.scale
+    let start = middle(f.shown.cursor(from), scale)
+    let far = 0.0
+    let at = from
+    let found: Option<lines.Spot> = .None
+    loop {
+        let next = f.line_beside(at, m.x, is_back)
+        if next.at == at.at { break }
+        let y = middle(f.shown.cursor(next), scale)
+        let gone = if is_back { start - y } else { y - start }
+        if gone > step { break }
+        if gone >= far {
+            far = gone
+            found = .Some(lines.Spot { at: next.at, side: if is_back { .Before } else { .After } })
+        }
+        at = next
+    }
+    found
+}
+/// The middle of a cursor, in whole pixels of the screen as Chrome counts pages.
+priv fn middle(r: lines.Rect, scale: f64) -> f64 {
+    let top = std.f64.floor(r.top * scale)
+    (top + std.f64.floor((std.f64.ceil((r.top + r.height) * scale) - top) / 2.0)) / scale
+}
+/// Where the paragraph around a place starts and ends.
+fn Field.paragraph_start(f: Field, at: u64) -> u64 { chars.skip_back(f.text, at, in_paragraph) }
+fn Field.paragraph_end(f: Field, at: u64) -> u64 { chars.skip(f.text, at, in_paragraph) }
+priv fn in_paragraph(c: u32) -> bool { c != '\n' && c != chars.END }

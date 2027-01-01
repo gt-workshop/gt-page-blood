@@ -8,7 +8,7 @@ const name = (error) => {
   return key[0].toUpperCase() + key.slice(1);
 };
 /** The time in which this thread computed, in milliseconds. */
-const computed = () => {
+export const computed = () => {
   const { user, system } = process.threadCpuUsage();
   return (user + system) / 1000;
 };

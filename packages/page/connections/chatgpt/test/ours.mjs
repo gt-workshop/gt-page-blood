@@ -10,7 +10,7 @@ const { fast: blood, folder } = await build(
 /// GT Page in the app, when its documents are there.
 pub fn start() -> page.State needs { host.Settings } {
     let s = page.start(1440.0, false)
-    page.connections.add(mut s, "x")
+    provide { pangram.Memory.Brief } { page.connections.add(mut s, "x") }
     s.files.is_ready = true
     s
 }
@@ -37,7 +37,7 @@ fn shown(mut v: view.View<page.Msg>, s: page.State) {
     page.connections.dialogs(mut v, s)
 }
 ${PERSON}`,
-  ['chatgpt', 'crypto', 'host', 'page', 'site', 'view'],
+  ['chatgpt', 'crypto', 'host', 'page', 'pangram', 'site', 'view'],
   { onlyFast: true }
 );
 export { blood };

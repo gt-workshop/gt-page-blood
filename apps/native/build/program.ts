@@ -1,6 +1,7 @@
 /** Compiles the program of the app, which is `app.native.main` in `packages`. */
 import { join } from 'node:path';
 import { root } from './folders.ts';
+import { linuxCompiler } from './linux.ts';
 import { run, runWith } from './run.ts';
 
 /** The oldest macOS that Blood can build for, and the kernel that it has. */
@@ -27,7 +28,11 @@ export const HERE = `${process.platform}-${process.arch}` as Computer;
 export function compile(computer: Computer, out: string) {
   const target = TARGETS[computer];
   if (!target) throw new Error(`GT Page doesn’t run on ${computer}.`);
-  const settings = { MACOSX_DEPLOYMENT_TARGET: LOWEST_MACOS };
+  const settings: NodeJS.ProcessEnv = {
+    MACOSX_DEPLOYMENT_TARGET: LOWEST_MACOS,
+  };
+  if (computer === 'linux-x64' || computer === 'linux-arm64')
+    settings.BLOOD_CC = linuxCompiler(computer);
   const packages = [
     join(root, 'scripts/alone.mjs'),
     process.env.ALONE ?? 'all',

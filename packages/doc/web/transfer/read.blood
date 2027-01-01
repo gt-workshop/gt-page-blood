@@ -44,7 +44,65 @@ fn View.reader(v: View) -> Option<Reader> {
     let ask = v.use { mut e => e.asks.reader }
     ask.get()
 }
-/// Does something later, when there is a reader.
-fn View.put_off(v: View, todo: js.Fn<fn() -> ()>) { v.use { mut e => e.waiting.push(todo) } }
+
+/// What somebody has pasted or dropped while there was no reader.
+@derive(Copy)
+struct Waiting {
+    clip: js.Ref<Clip>
+    /// Where it goes, in the place of what is there.
+    from: u64
+    to: u64
+    is_drop: bool
+}
+fn View.put_off(v: View, what: Waiting) { v.use { mut e => e.waiting.push(what) } }
+/// Finds the places again after the document has changed. What somebody types there meanwhile comes behind what waits, and
+/// has taken the place of what was selected.
+fn View.follow_waiting(v: View, old: doc.Node) {
+    v.use { mut e =>
+        for w in mut e.waiting {
+            let .Some(c) = find_change(pool().content(old), pool().content(e.shown.doc), 0, w.from, false) else { continue }
+            let is_apart = c.old_end < w.from || c.start > w.to
+            w.from = place_after(c, w.from)
+            w.to = if is_apart { place_after(c, w.to) } else { w.from }
+        }
+    }
+}
+/// Where a position is after a change, before what is new there.
+priv fn place_after(c: Change, pos: u64) -> u64 {
+    if pos <= c.start { pos } else if pos >= c.old_end { pos + c.new_end - c.old_end } else { c.start }
+}
+
 /// Puts in what has waited for what [[Asks.reader]] gives now.
-pub fn View.catch_up(v: View) { for todo in v.use({ mut e => std.mem.take(mut e.waiting) }) { todo.call() } }
+pub fn View.catch_up(v: View) {
+    // The browser would lose what somebody is writing with an input method.
+    if v.is_composing() && !browser().android {
+        let _ = js.after(50) { => if !v.is_gone() { v.catch_up() } }
+        return
+    }
+    while v.use({ mut e => e.waiting.try_remove(0) }) is .Some(w) {
+        if w.is_drop { v.drop_clip(w.clip, w.from) } else { v.paste_at(w.clip, w.from, w.to) }
+    }
+}
+/// Pastes something where somebody wanted it. If they have gone on meanwhile, their cursor stays where they are now.
+priv fn View.paste_at(v: View, clip: js.Ref<Clip>, from: u64, to: u64) {
+    let own = v.selection()
+    if own.from() == from && own.to() == to {
+        let _ = v.take_in(clip.take())
+        return
+    }
+    v.make_selection(v.selection_between(from, to))
+    let before = v.doc()
+    let _ = v.take_in(clip.take())
+    let now = v.selection_between(v.place_behind(own.anchor(), to, before), v.place_behind(own.head(), to, before))
+    v.make_selection(now, .{ scrolls: true })
+}
+/// Where a position is now that there is something else before `to`. What is behind that is as far from the end as it was.
+priv fn View.place_behind(v: View, pos: u64, to: u64, old: doc.Node) -> u64 {
+    let p = pool()
+    let before = p.content(old).size()
+    if pos < to { pos } else { std.num.max(before, pos + p.content(v.doc()).size()) - before }
+}
+priv fn View.selection_between(v: View, anchor: u64, head: u64) -> doc.Selection {
+    let p = pool()
+    p.selection_between(p.resolve(v.doc(), anchor), p.resolve(v.doc(), head))
+}

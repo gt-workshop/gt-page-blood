@@ -60,9 +60,12 @@ export async function serveApp() {
   return { ...opened, computer: (around) => new Host({ program, ...around }) };
 }
 
-/** The new version as it is in this repository now, which apps/web/app shows in a browser. */
+/**
+ * The new version as it is in this repository now, which apps/web/app shows in a browser, and the pages that the app
+ * serves for a sign-in.
+ */
 export async function serveOurs() {
-  execFileSync(process.execPath, [join(web, 'build.ts'), 'app'], {
+  execFileSync(process.execPath, [join(web, 'build.ts'), 'app', 'signin'], {
     env: { ...process.env, ...google },
     stdio: 'inherit',
   });
