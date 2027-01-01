@@ -1,5 +1,5 @@
-// Random documents with everything that GT Page has, laid out by Chrome in the original and by ours: every block and every
-// line of text has to be in the same place.
+// Random documents with everything that GT Page has, laid out by Chrome in the original and by ours: every block, every
+// line of text and the controls of every component have to be in the same place. Chrome says how large the controls are.
 import { test } from 'node:test';
 import { rmSync } from 'node:fs';
 import { openChrome } from './chrome.mjs';
@@ -24,7 +24,7 @@ test('random documents', { timeout: 600_000 }, async () => {
     for (const seed of seeds) asked.push(await chrome.show(page, seed));
     const answers = await ask(
       program,
-      asked.map(([question]) => ({ ...question, scale }))
+      asked.map(([question, { bars }]) => ({ ...question, bars, scale }))
     );
     const wrong = [];
     for (const [i, [question, theirs]] of asked.entries()) {

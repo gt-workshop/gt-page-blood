@@ -24,6 +24,11 @@ export type Site = {
    * in a stylesheet has them. Without it, they load whole fonts.
    */
   letters?: string;
+  /**
+   * Whether its styles ask for letters that are lighter than the regular ones.
+   * They are a fifth of a first part, so others get them from the whole font.
+   */
+  light?: boolean;
   /** What the code can use by name, because only the build knows it. */
   constants?: (made: Files) => Promise<Record<string, unknown>>;
   /** The pages, once the scripts and files have their names. */
