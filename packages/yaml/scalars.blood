@@ -1,0 +1,326 @@
+/// What the text of a scalar says, without its quotes, escapes, indents and line breaks.
+///
+/// The functions take the text of a scalar alone, and `from` is where it starts in the source, which errors need.
+namespace yaml
+
+priv fn is_blank(c: u32) -> bool { c == ' ' || c == '\t' }
+priv fn is_break(text: str, i: u64) -> bool {
+    let c = chars.at(text, i)
+    c == '\n' || c == '\r' && chars.at(text, i + 1) == '\n'
+}
+
+/// Joins lines: a single line break is a space, and of more than one the first doesn't count.
+priv fn unfold(text: str) -> str {
+    let i = line_break(text, 0)
+    if i == text.len() { return "$text" }
+    let out = text[0..line_text(text, 0, i)].clone()
+    let gap = " "
+    loop {
+        let start = chars.skip(text, i + 1, is_blank)
+        i = line_break(text, i + 1)
+        if i == text.len() {
+            out.push(gap)
+            out.push(text[start..i])
+            return out
+        }
+        let end = line_text(text, start, i)
+        if start < end {
+            out.push(gap)
+            out.push(text[start..end])
+            gap = " "
+        } else if gap == "\n" {
+            out.push(gap)
+        } else {
+            gap = "\n"
+        }
+    }
+}
+/// Where the text of the line from `from` to its line break at `to` ends, without the spaces after it.
+priv fn line_text(text: str, from: u64, to: u64) -> u64 {
+    let end = if chars.before(text, to) == '\r' { to - 1 } else { to }
+    std.num.max(chars.skip_back(text, end, is_blank), from)
+}
+
+/// Text without quotes. It can't start with some signs.
+fn Composer.plain(mut c: Composer, source: str, from: u64, text: str) -> str {
+    if chars.at(text, 0) is '\t' | ',' | '%' | '|' | '>' | '@' | '`' { c.error_at(source, .BadScalarStart, from) }
+    unfold(text)
+}
+
+/// What is between two quotes. Without the second one the last character is left out.
+priv fn between(text: str) -> str {
+    let end = text.len() - chars.width(chars.before(text, text.len()))
+    text[1..std.num.max(end, 1)]
+}
+priv fn Composer.check_closed(mut c: Composer, source: str, from: u64, text: str) {
+    if text.len() == 1 || chars.before(text, text.len()) != chars.at(text, 0) {
+        c.error_at(source, .MissingChar, from + text.len())
+    }
+}
+
+/// Text between single quotes, where two of them are one.
+fn Composer.single_quoted(mut c: Composer, source: str, from: u64, text: str) -> str {
+    c.check_closed(source, from, text)
+    let out = unfold(between(text))
+    if out.contains("''") { out.replace("''", "'") } else { out }
+}
+
+/// What text between double quotes says so far.
+priv struct Said {
+    text: str = ""
+    /// The first half of a character that takes two escapes, as in `\ud83d\ude00`.
+    half: u32 = 0
+}
+priv fn Said.push(mut s: Said, part: str) {
+    if part.is_empty() { return }
+    s.end_half()
+    s.text.push(part)
+}
+/// Adds the sign for an unknown character when the other half didn't come.
+priv fn Said.end_half(mut s: Said) {
+    if s.half > 0 { s.text.push("\u{fffd}") }
+    s.half = 0
+}
+priv fn Said.push_code(mut s: Said, code: u32) {
+    let is_second = code >= 0xdc00 && code < 0xe000
+    if is_second && s.half > 0 {
+        s.text.push_scalar(0x10000 + (s.half - 0xd800) * 1024 + (code - 0xdc00))
+        s.half = 0
+        return
+    }
+    s.end_half()
+    if code >= 0xd800 && code < 0xdc00 { s.half = code } else { s.text.push_scalar(if is_second { 0xfffd } else { code }) }
+}
+
+/// Text between double quotes, which can have escapes.
+fn Composer.double_quoted(mut c: Composer, source: str, from: u64, text: str) -> str {
+    let end = text.len() - chars.width(chars.before(text, text.len()))
+    let said = Said {}
+    // What is before `kept` is in `said` already.
+    let kept: u64 = 1
+    let i: u64 = 1
+    while i < end {
+        let sign = chars.at(text, i)
+        match sign {
+            ' ' | '\t' => {
+                let next = chars.skip(text, i, is_blank)
+                if is_break(text, next) {
+                    said.push(text[kept..i])
+                    kept = next
+                }
+                i = next
+            }
+            '\r' if is_break(text, i) => {
+                said.push(text[kept..i])
+                i += 1
+                kept = i
+            }
+            '\n' => {
+                said.push(text[kept..i])
+                i = fold(text, i + 1, mut said)
+                kept = i
+            }
+            '\\' => {
+                said.push(text[kept..i])
+                i = c.escape(source, from, text, i, mut said)
+                kept = i
+            }
+            _ => i += chars.width(sign)
+        }
+    }
+    end = std.num.max(i, end)
+    if kept < end { said.push(text[kept..end]) }
+    said.end_half()
+    c.check_closed(source, from, text)
+    said.text
+}
+/// Adds what a line break stands for, with all the spaces and line breaks from `i` on, and says where these end.
+priv fn fold(text: str, i: u64, mut said: Said) -> u64 {
+    let next = i
+    let is_single = true
+    loop {
+        if is_break(text, next) {
+            if chars.at(text, next) == '\r' { next += 1 }
+            said.push("\n")
+            is_single = false
+        } else if !is_blank(chars.at(text, next)) {
+            break
+        }
+        next += 1
+    }
+    if is_single { said.push(" ") }
+    next
+}
+
+/// Adds what the escape at `i` stands for, and says where it ends.
+priv fn Composer.escape(mut c: Composer, source: str, from: u64, text: str, i: u64, mut said: Said) -> u64 {
+    let sign = chars.at(text, i + 1)
+    let next = i + 1 + chars.width(sign)
+    let code: u32 = match sign {
+        '0' => 0
+        'a' => 7
+        'b' => 8
+        'e' => 0x1b
+        'f' => 0xc
+        'n' => '\n'
+        'r' => '\r'
+        't' => '\t'
+        'v' => 0xb
+        'N' => 0x85
+        '_' => 0xa0
+        'L' => 0x2028
+        'P' => 0x2029
+        ' ' | '"' | '/' | '\\' | '\t' => sign
+        'x' | 'u' | 'U' => {
+            let count: u64 = if sign == 'x' { 2 } else if sign == 'u' { 4 } else { 8 }
+            let end = chars.units_after(text, next, count)
+            if code_in(text[next..end], count) is .Some(code) {
+                said.push_code(code)
+            } else {
+                c.error_at(source, .BadDqEscape, from + i)
+                said.push(text[i..end])
+            }
+            return end
+        }
+        // The text goes on in the next line, without the spaces at its start.
+        '\n' => return chars.skip(text, next, is_blank)
+        '\r' if chars.at(text, next) == '\n' => return chars.skip(text, next + 1, is_blank)
+        _ => {
+            c.error_at(source, .BadDqEscape, from + i)
+            said.push(text[i..next])
+            return next
+        }
+    }
+    said.push_code(code)
+    next
+}
+/// The number of a character, from this many hexadecimal digits.
+priv fn code_in(digits: str, count: u64) -> Option<u32> {
+    if digits.len() != count || chars.skip(digits, 0, is_hex) != count { return .None }
+    let code: u64 = 0
+    for i in 0..count { code = code * 16 + digit_of(chars.at(digits, i)) }
+    if code < chars.END.to_u64() { .Some(code.to_u32()) } else { .None }
+}
+/// What a hexadecimal digit stands for.
+priv fn digit_of(c: u32) -> u64 { (if c <= '9' { c - '0' } else { (c | 32) - 'a' + 10 }).to_u64() }
+
+/// A line of a block: where it starts, where its indent ends and where its line break is.
+@derive(Copy)
+priv struct Line { from: u64, text: u64, to: u64 }
+priv fn Line.indent(l: Line) -> u64 { l.text - l.from }
+/// Where its text ends, without the first half of its line break.
+priv fn Line.end(l: Line, text: str) -> u64 { if l.to > l.text && chars.before(text, l.to) == '\r' { l.to - 1 } else { l.to } }
+/// What is left of its indent after that of the block.
+priv fn Line.rest(l: Line, indent: u64) -> u64 { std.num.min(l.from + indent, l.text) }
+
+priv fn lines_of(text: str) -> Vec<Line> {
+    let out: Vec<Line> = []
+    let from: u64 = 0
+    while !text.is_empty() {
+        let to = line_break(text, from)
+        out.push(Line { from, text: chars.skip(text, from, { c => c == ' ' }), to })
+        if to == text.len() { break }
+        from = to + 1
+    }
+    out
+}
+
+/// What a block says: its lines after a `|`, or joined ones after a `>`.
+fn Composer.block(mut c: Composer, source: str, part: Part) -> (str, Style) {
+    let (style, chomp, more) = c.header(source, part)
+    let from = part.start[part.start.len() - 1].to
+    let text = source[from..part.to]
+    let lines = lines_of(text)
+    // Empty lines at the end don't count as text.
+    let end = lines.len()
+    while end > 0 && lines[end - 1].end(text) == lines[end - 1].text { end -= 1 }
+    if end == 0 {
+        let count: u64 = if chomp == '+' && lines.len() > 0 { std.num.max(lines.len() - 1, 1) } else { 0 }
+        return (std.text.repeat("\n", count), style)
+    }
+
+    // The first line with text tells the indent, unless the header does.
+    let indent = part.indent + more
+    let first: u64 = 0
+    while lines[first].end(text) == lines[first].text {
+        if more == 0 { indent = std.num.max(indent, lines[first].indent()) }
+        first += 1
+    }
+    let line = lines[first]
+    if line.indent() < indent { c.error_at(source, .MissingChar, from + line.text) }
+    if more == 0 { indent = line.indent() }
+    if indent == 0 && c.depth > 0 { c.error_at(source, .BadIndent, from + line.from) }
+    // One of the empty lines that is indented more does count.
+    for i in end..lines.len() { if lines[i].indent() > indent { end = i + 1 } }
+
+    let out = ""
+    for i in 0..first {
+        out.push(text[lines[i].rest(indent)..lines[i].text])
+        out.push("\n")
+    }
+    let gap = ""
+    let was_indented = false
+    for i in first..end {
+        let l = lines[i]
+        let to = l.end(text)
+        if to > l.text && l.indent() < indent { c.error_at(source, .BadIndent, from + l.text) }
+        if style is .Literal {
+            out.push(gap)
+            out.push(text[l.rest(indent)..to])
+            gap = "\n"
+        } else if l.indent() > indent || chars.at(text, l.text) == '\t' {
+            // Lines that are indented more aren't joined.
+            if gap == " " { gap = "\n" } else if gap == "\n" && !was_indented { gap = "\n\n" }
+            out.push(gap)
+            out.push(text[l.rest(indent)..to])
+            gap = "\n"
+            was_indented = true
+        } else if to == l.text {
+            if gap == "\n" { out.push(gap) } else { gap = "\n" }
+        } else {
+            out.push(gap)
+            out.push(text[l.text..to])
+            gap = " "
+            was_indented = false
+        }
+    }
+    if chomp == '+' {
+        for i in end..lines.len() {
+            out.push("\n")
+            out.push(text[lines[i].rest(indent)..lines[i].text])
+        }
+    }
+    if chomp != '-' && !(chomp == '+' && out.ends_with("\n")) { out.push("\n") }
+    (out, style)
+}
+
+/// What the header of a block says: its style, its `+` or `-`, and how much further than what is around it it is indented.
+priv fn Composer.header(mut c: Composer, source: str, part: Part) -> (Style, u32, u64) {
+    let header = part.start[0]
+    let chomp: u32 = 0
+    let more: u64 = 0
+    let is_wrong = false
+    let i = header.from + 1
+    while i < header.to {
+        let sign = chars.at(source, i)
+        if chomp == 0 && (sign == '-' || sign == '+') {
+            chomp = sign
+        } else if more == 0 && sign >= '1' && sign <= '9' {
+            more = (sign - '0').to_u64()
+        } else if !is_wrong {
+            c.error_at(source, .UnexpectedToken, i)
+            is_wrong = true
+        }
+        i += chars.width(sign)
+    }
+    let has_space = false
+    for token in part.start[1..part.start.len()] {
+        match token.kind {
+            .Space => has_space = true
+            .Newline => {}
+            .Comment => if !has_space { c.error_token(source, .MissingChar, token) }
+            _ => c.error_token(source, .UnexpectedToken, token)
+        }
+    }
+    (if chars.at(source, header.from) == '>' { .Folded } else { .Literal }, chomp, more)
+}

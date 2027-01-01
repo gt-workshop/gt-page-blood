@@ -1,0 +1,144 @@
+/// Reads the tokens around a node: signs, anchors, tags, spaces and comments.
+namespace yaml
+
+/// Where tokens before a node are.
+@derive(Copy)
+priv struct Place {
+    /// The sign that can be there, such as `-`.
+    sign: Kind
+    next: Option<Next>
+    /// Where the tokens start.
+    from: u64
+    /// How far the collection is indented.
+    indent: u64 = 0
+    at_line_start: bool = true
+    in_flow: bool = false
+}
+/// What follows such tokens.
+@derive(Copy)
+priv struct Next {
+    from: u64
+    /// Whether an anchor or a tag can be right before it.
+    is_apart: bool
+    form: Option<Form> = .None
+}
+/// What follows is a part if there is one, or else a token.
+priv fn next_of(parts: [Part], id: Option<u64>, tokens: [Token]) -> Option<Next> {
+    if id is .Some(i) {
+        let part = parts[i]
+        return .Some(Next { from: part.from, is_apart: part.form is .Plain && part.from == part.to, form: .Some(part.form) })
+    }
+    if tokens.is_empty() { return .None }
+    .Some(Next { from: tokens[0].from, is_apart: tokens[0].kind is .Space | .Newline | .Comma })
+}
+
+/// What the tokens before a node say about it.
+struct Props {
+    /// The sign that was expected.
+    sign: Option<Token> = .None
+    comma: Option<Token> = .None
+    anchor: Option<Token> = .None
+    tag: Option<Token> = .None
+    has_newline: bool = false
+    /// Where the last line break after an anchor or a tag is.
+    newline_after: Option<u64> = .None
+    comments: u64 = 0
+    /// From the anchor or the tag, or else from the end, to the end.
+    from: u64 = 0
+    to: u64
+}
+/// Whether there are only comments and spaces, and perhaps a comma.
+fn Props.is_gap(p: Props) -> bool { p.sign is .None && p.anchor is .None && p.tag is .None }
+
+fn Composer.props(mut c: Composer, source: str, tokens: [Token], place: Place) -> Props {
+    let p = Props { to: if tokens.is_empty() { place.from } else { tokens[tokens.len() - 1].to } }
+    let at_newline = place.at_line_start
+    let has_space = place.at_line_start
+    let needs_space = false
+    let tab: Option<Token> = .None
+    let start: Option<u64> = .None
+    let form: Option<Form> = if place.next is .Some(next) { next.form } else { .None }
+    let can_have_tabs = place.in_flow || place.sign is .Start && form is .Some(.Flow)
+    for token in tokens {
+        if needs_space {
+            if !(token.kind is .Space | .Newline | .Comma) { c.error_at(source, .MissingChar, token.from) }
+            needs_space = false
+        }
+        if tab is .Some(t) {
+            if at_newline && !(token.kind is .Comment | .Newline) { c.error_token(source, .TabAsIndent, t) }
+            tab = .None
+        }
+        match token.kind {
+            .Space => {
+                if !can_have_tabs && source[token.from..token.to].contains("\t") { tab = .Some(token) }
+                has_space = true
+            }
+            .Comment => {
+                if !has_space { c.error_token(source, .MissingChar, token) }
+                p.comments += 1
+                at_newline = false
+            }
+            .Newline => {
+                if p.anchor is .Some(_) || p.tag is .Some(_) { p.newline_after = .Some(token.from) }
+                p.has_newline = true
+                at_newline = true
+                has_space = true
+            }
+            .Anchor | .Tag => {
+                if token.kind is .Anchor {
+                    if p.anchor is .Some(_) { c.error_token(source, .MultipleAnchors, token) }
+                    p.anchor = .Some(token)
+                } else {
+                    if p.tag is .Some(_) { c.error_token(source, .MultipleTags, token) }
+                    p.tag = .Some(token)
+                }
+                if start is .None { start = .Some(token.from) }
+                at_newline = false
+                has_space = false
+                needs_space = true
+            }
+            _ => {
+                at_newline = false
+                has_space = false
+                if token.kind == place.sign {
+                    if p.anchor is .Some(_) || p.tag is .Some(_) { c.error_token(source, .BadPropOrder, token) }
+                    if p.sign is .Some(_) { c.error_token(source, .UnexpectedToken, token) }
+                    p.sign = .Some(token)
+                    at_newline = token.kind is .Dash | .Question
+                } else if token.kind is .Comma && place.in_flow {
+                    if p.comma is .Some(_) { c.error_token(source, .UnexpectedToken, token) }
+                    p.comma = .Some(token)
+                } else {
+                    c.error_token(source, .UnexpectedToken, token)
+                }
+            }
+        }
+    }
+    if needs_space && place.next is .Some(next) && !next.is_apart { c.error_at(source, .MissingChar, next.from) }
+    if tab is .Some(t) && (at_newline && t.indent <= place.indent || form is .Some(.Map | .List)) {
+        c.error_token(source, .TabAsIndent, t)
+    }
+    p.from = start ?? p.to
+    p
+}
+
+/// Looks through the tokens after a part that ends at `at`, and says where they end.
+fn Composer.end(mut c: Composer, source: str, tokens: [Token], at: u64, needs_space: bool) -> u64 {
+    let has_space = false
+    for token in tokens {
+        match token.kind {
+            .Space | .Newline => has_space = true
+            .Comment => if needs_space && !has_space { c.error_token(source, .MissingChar, token) }
+            _ => c.error_token(source, .UnexpectedToken, token)
+        }
+    }
+    if tokens.is_empty() { at } else { tokens[tokens.len() - 1].to }
+}
+
+/// Where an empty node is: after the last sign, anchor or tag of these tokens and the spaces there.
+priv fn empty_place(tokens: [Token], from: u64) -> u64 {
+    let i = tokens.len()
+    while i > 0 && is_gap(tokens[i - 1]) { i -= 1 }
+    if i > 0 { while i < tokens.len() && tokens[i].kind is .Space { i += 1 } }
+    if i < tokens.len() { tokens[i].from } else { from }
+}
