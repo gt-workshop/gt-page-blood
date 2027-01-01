@@ -11,12 +11,13 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after } from 'node:test';
+import { build } from '../kept.mjs';
 import { copyPackages, workspaceOf } from './packages.mjs';
 
 // Stands between two texts, and is never in one, because it isn't a character.
 const BETWEEN = '\u{10ffff}';
 const main = `namespace demo
-pub fn main() -> () needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+pub fn main() -> () needs { std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
     let questions = std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()?
     let out = std.bytes.Bytes.new()
     for question in questions.split("\\u{10ffff}") {
@@ -29,7 +30,7 @@ pub fn main() -> () needs { std.sys.Stdio } fails { std.sys.IoError, std.Malform
 
 /**
  * Takes Blood with a function `answer(question: str) -> str`, and the names of our packages that it uses. Gives a
- * function from a list of questions to the answers.
+ * function from a list of questions to the answers. `answer` may need `std.sys.Clock`.
  */
 export function native(source, uses = []) {
   const cwd = mkdtempSync(join(tmpdir(), 'native-'));
@@ -43,10 +44,7 @@ export function native(source, uses = []) {
     'demo/main.blood': main,
   }))
     writeFileSync(join(cwd, name), text);
-  execFileSync('blood', ['build', 'demo.main', '-o', 'demo.out'], {
-    cwd,
-    stdio: ['ignore', 'ignore', 'inherit'],
-  });
+  build('blood', ['build', 'demo.main', '-o', 'demo.out'], { cwd });
   return (questions) => {
     // From a file, because on a busy Mac Node can wait forever after writing a lot to a pipe.
     const file = join(cwd, 'questions.txt');

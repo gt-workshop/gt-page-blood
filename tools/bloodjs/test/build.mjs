@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { build as make } from '../kept.mjs';
 import { copyPackages, folder, workspaceOf } from './packages.mjs';
 
 const compiler = execFileSync(
@@ -19,15 +20,14 @@ const compiler = execFileSync(
   ['--path'],
   { encoding: 'utf8' }
 ).trim();
-const env = { ...process.env, BLOOD_STD_STORE: join(dirname(compiler), 'std') };
 const dir = mkdtempSync(join(tmpdir(), 'bloodjs-'));
 after(() => rmSync(dir, { recursive: true }));
 
 let count = 0;
 /**
  * Both builds of the namespace `demo`, and the code and the types of the fast one. The code can use `js`, these packages
- * of ours, by name, and what they use. A few functions of Blood's own, such as those behind `urls.encode`, have no checked build:
- * then ask for the fast one alone.
+ * of ours, by name, and what they use. A few functions of Blood's own, such as `std.url.encode_component`, have no checked
+ * build: then ask for the fast one alone.
  *
  * `more` holds other namespaces of the same package, `{ 'demo.parts': 'pub fn ..' }`, and `entry` is what to build: all
  * of `demo`, or one of its functions. `folder` has the files of the fast build, and `said` is what the compiler said.
@@ -55,11 +55,8 @@ export async function build(
   }
   let said;
   const run = async (out, ...flags) => {
-    said = execFileSync(
-      compiler,
-      ['build', entry, '--emit', 'js', ...flags, '-o', out],
-      { cwd, env, stdio: ['ignore', 'pipe', 'inherit'], encoding: 'utf8' }
-    );
+    const args = ['build', entry, '--emit', 'js', ...flags, '-o', out];
+    said = make(compiler, args, { cwd });
     return import(pathToFileURL(join(cwd, out, 'demo.js')).href);
   };
   const checked = onlyFast ? undefined : await run('checked');

@@ -1,14 +1,31 @@
 // Random documents, decorations, edits and selections, drawn by both views.
-import { AllSelection, EditorState, NodeSelection, TextSelection } from 'prosemirror-state';
-import { Chance, randomDocument, randomMarks, randomPosition, randomRange } from '../../../test/random.mjs';
+import { Fragment } from 'prosemirror-model';
+import { AllSelection, NodeSelection, TextSelection } from 'prosemirror-state';
+import { randomDocument, randomMarks, randomPosition, randomRange } from '../../../test/random.mjs';
 import { randomEdit, randomNodePosition } from '../../../decorations/test/edits.mjs';
 import { randomLook } from '../../../decorations/test/looks.mjs';
 import { Ours } from './ours.mjs';
 import { countNodes, nodeIn, path, selected } from './places.mjs';
+import { same } from './same.mjs';
 import { BROKEN, FEATURES, Theirs } from './theirs.mjs';
 
+const WORDS = ['a', 'long', 'line', 'of', 'words', 'שלום', 'עולם', 'مرحبا', '漢字', '12', ' ', '\n', 'incomprehensibilities'];
+/** The same document with longer texts, so that lines break. Some words are read from right to left. */
+function longer(c, node) {
+  if (node.isText) {
+    if (c.is(0.6)) return node;
+    const words = Array.from({ length: 1 + c.below(40) }, () => c.pick(c.is(0.7) ? WORDS.slice(0, 5) : WORDS));
+    return node.type.schema.text(words.join(' ') + c.pick(['', ' ']), node.marks);
+  }
+  const inside = [];
+  node.forEach((child) => inside.push(longer(c, child)));
+  return node.copy(Fragment.from(inside));
+}
+
+export const randomLongDocument = (c) => longer(c, randomDocument(c));
+
 /** Decorations for a document, a list for each feature. */
-function randomFeatures(c, doc) {
+export function randomFeatures(c, doc) {
   const lists = Array.from({ length: FEATURES }, () => {
     const list = [];
     while (c.is(0.6)) {
@@ -23,7 +40,7 @@ function randomFeatures(c, doc) {
   });
   return lists;
 }
-function randomSelection(c, doc) {
+export function randomSelection(c, doc) {
   if (c.is(0.1)) return new AllSelection(doc);
   const pos = randomNodePosition(c, doc);
   if (c.is(0.2) && NodeSelection.isSelectable(doc.nodeAt(pos))) return NodeSelection.create(doc, pos);
@@ -32,7 +49,7 @@ function randomSelection(c, doc) {
   return TextSelection.between(doc.resolve(from), doc.resolve(to));
 }
 /** An edit that both views make. */
-function randomTransaction(c, state) {
+export function randomTransaction(c, state) {
   const tr = state.tr;
   if (c.is(0.8)) for (const step of randomEdit(c, state.doc).steps) tr.step(step);
   tr.setSelection(randomSelection(c, tr.doc));
@@ -40,9 +57,6 @@ function randomTransaction(c, state) {
   return tr;
 }
 
-function same(what, ours, theirs) {
-  if (ours !== theirs) throw new Error(`${what}\n  ours     ${ours}\n  original ${theirs}`);
-}
 function compare(c, ours, theirs) {
   same('The HTML', ours.dom.outerHTML, theirs.dom.outerHTML);
   const { doc } = theirs.view.state;
@@ -73,7 +87,7 @@ function selectedBy(view, isIn, show) {
 
 /** Draws a document, and changes it a few times. `story` gets what was done. */
 export function draw(c, root, story) {
-  const doc = randomDocument(c);
+  const doc = c.is(0.5) ? randomDocument(c) : randomLongDocument(c);
   const options = { editable: c.is(0.8), marks: randomFeatures(c, doc) };
   story.push({ doc: String(doc), ...options });
   const places = [0, 1].map(() => root.appendChild(document.createElement('div')));
@@ -99,22 +113,4 @@ export function draw(c, root, story) {
   ours.destroy();
   theirs.destroy();
   same('What is left', places[0].innerHTML, places[1].innerHTML);
-}
-
-const all = { draw };
-/** Runs a check `often` times, each with a seed of its own, and says what went wrong. */
-export function run(name, seed, often) {
-  const root = document.body.appendChild(document.createElement('div'));
-  for (let i = 0; i < often; i++) {
-    const own = (seed + i * 7919) >>> 0;
-    const story = [];
-    root.textContent = '';
-    try {
-      all[name](new Chance(own), root, story);
-    } catch (error) {
-      const told = story.slice(-2).map((part) => JSON.stringify(part)).join('\n');
-      return { done: i, wrong: `SEED=${own}\n${error.stack}\n${told}\n${root.innerHTML}` };
-    }
-  }
-  return { done: often };
 }

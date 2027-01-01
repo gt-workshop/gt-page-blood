@@ -9,7 +9,7 @@ Use the Node.js and pnpm versions pinned in the root and run `pnpm install --fro
 
 ## Blood
 
-The packages are being rewritten in [Blood](https://blood-lang.org), pinned in `workspace.blood`. Install it with `curl -fsSL https://blood-lang.org/install.sh | sh`. `pnpm check:blood` checks, lints and tests every Blood package, natively and as JavaScript, and `pnpm alone json` does it for one package by itself. Before you write Blood, read [the guide to our packages](packages/AGENTS.md): what each one holds, how the app fits together, and the language in short.
+The packages are being rewritten in [Blood](https://blood-lang.org), pinned in `workspace.blood`. Install it with `curl -fsSL https://blood-lang.org/install.sh | sh`. `pnpm check:blood` checks, lints and tests every Blood package, natively and as JavaScript, and `pnpm alone json` does it for one package by itself. Before you write Blood, read [the guide to our packages](packages/AGENTS.md), which says what each one holds, how the app fits together and how to work on it, and [Blood in short](packages/BLOOD.md).
 
 - **One source of truth.** Logic is written once in Blood. Native apps link it, and [our compiler](tools/bloodjs/README.md) turns the same code into JavaScript for npm and the web.
 - **Layout.** `packages/` holds all Blood code, with what only JavaScript needs in `packages/js` and `packages/npm`. `npm/` holds what we publish to npm: the package files, tests, and a thin `src/` for the few types Blood can't express. `tools/` holds our own tools.

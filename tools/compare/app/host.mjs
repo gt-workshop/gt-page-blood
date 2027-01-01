@@ -5,15 +5,16 @@ import * as crypto from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { compileFunction } from 'node:vm';
+import { noise } from '../noise.mjs';
 import { START } from '../time.mjs';
 import { memoryFiles } from './files.mjs';
 
 /** The address of the app's own page, and the one to which browsers bring the result of a sign-in. */
 const APP = 'gtpage://app';
 export const COMPANION = 'http://127.0.0.1:9465';
-/** Where the page asks the app around it. */
-const SERVICES = /^\/(?:github|chatgpt|pangram|google\/\w+)$/;
-export const isForHost = (url) => SERVICES.test(url.pathname);
+const services = new RegExp(noise.services);
+/** Whether the page asks the app around it. */
+export const isForHost = (url) => services.test(url.pathname);
 
 /** What the program finds as global names instead of Node's. */
 const WORLD = [
