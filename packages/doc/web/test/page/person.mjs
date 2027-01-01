@@ -81,16 +81,24 @@ addEventListener(
 // what it had chosen. So it chooses again in the middle of it, and in ours once more when a block comes back that was left out.
 const BLOCKS = 'p, pre, h1, h2, h3, h4, h5, h6';
 let hasMerged = false;
+let isInput = false;
+const note = (n) => {
+  hasMerged ||= !(n.closest ? n : n.parentElement)?.closest(BLOCKS);
+};
 addEventListener(
   'beforeinput',
   () => {
+    isInput = true;
     const s = document.getSelection();
-    if (!s.rangeCount) return;
-    const n = s.getRangeAt(0).commonAncestorContainer;
-    hasMerged ||= !(n.closest ? n : n.parentElement)?.closest(BLOCKS);
+    if (s.rangeCount) note(s.getRangeAt(0).commonAncestorContainer);
   },
   true
 );
+// When somebody deletes all that is in a table, it does more than it says. This hears of it before the view does.
+new MutationObserver((changes) => {
+  if (isInput) for (const { target } of changes) note(target);
+  isInput = false;
+}).observe(document, { subtree: true, childList: true });
 
 const VIEWS = { ours: Ours, theirs: Theirs };
 const randomFor = (c) =>
@@ -186,7 +194,7 @@ export async function place() {
 /** Lets the browser choose now what it keeps in its place in a long document. */
 export function choose() {
   if (isLong) chooseAnchor(document.documentElement);
-  hasMerged = false;
+  hasMerged = isInput = false;
 }
 /** Scrolls the window to there. */
 export function scroll(top) {

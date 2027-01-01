@@ -191,7 +191,10 @@ async function writeFarAway(browser, both) {
  */
 async function emptyTable(browser, both) {
   const ways = [
-    [(page) => page.keyboard.type('x'), (page) => page.keyboard.press('Backspace')],
+    [
+      (page) => page.keyboard.type('x'),
+      (page) => page.keyboard.press('Backspace'),
+    ],
   ];
   if (OTHERS[browser.name]?.includes('compose'))
     ways.push([(page) => writeOn(page, '水'), (page) => writeOn(page, '')]);
