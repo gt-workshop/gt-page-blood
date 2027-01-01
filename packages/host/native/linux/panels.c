@@ -14,7 +14,9 @@
 // What is used of gio.h and glib.h, as they have been since GLib 2.34.
 typedef void (*signal_call)(void *, const char *, const char *, const char *, const char *, void *, void *);
 #define EACH_FUNCTION(f) \
-  f(g_bus_get_sync, void *, (int, void *, void **)) f(g_dbus_connection_get_unique_name, const char *, (void *)) \
+  f(g_dbus_address_get_for_bus_sync, char *, (int, void *, void **)) \
+  f(g_dbus_connection_new_for_address_sync, void *, (const char *, int, void *, void *, void **)) \
+  f(g_dbus_connection_get_unique_name, const char *, (void *)) f(g_dbus_connection_is_closed, int, (void *)) \
   f(g_dbus_connection_signal_subscribe, unsigned, (void *, const char *, const char *, const char *, const char *, const char *, int, signal_call, void *, void *)) \
   f(g_dbus_connection_signal_unsubscribe, void, (void *, unsigned)) \
   f(g_dbus_connection_call_sync, void *, (void *, const char *, const char *, const char *, const char *, void *, const char *, int, int, void *, void **)) \
@@ -23,7 +25,8 @@ typedef void (*signal_call)(void *, const char *, const char *, const char *, co
   f(g_main_context_iteration, int, (void *, int)) f(g_object_unref, void, (void *)) f(g_free, void, (void *)) \
   f(g_variant_parse, void *, (const char *, const char *, const char *, const char **, void **)) \
   f(g_variant_new_string, void *, (const char *)) f(g_variant_print, char *, (void *, int)) f(g_variant_unref, void, (void *)) \
-  f(g_variant_get_child_value, void *, (void *, size_t)) f(g_variant_get_uint32, uint32_t, (void *)) \
+  f(g_variant_is_of_type, int, (void *, const char *)) f(g_variant_get_child_value, void *, (void *, size_t)) \
+  f(g_variant_get_uint32, uint32_t, (void *)) f(g_variant_get, void, (void *, const char *, ...)) \
   f(g_variant_lookup, int, (void *, const char *, const char *, ...)) f(g_filename_from_uri, char *, (const char *, char **, void **)) \
   f(g_get_user_special_dir, const char *, (int))
 #define DECLARE(name, result, arguments) static result (*name) arguments;
@@ -38,10 +41,12 @@ static void load(void) {
   is_loaded = true;
 }
 
-// What `ui` says, where there is a window of it: its number in X11. Wayland has none that others could use.
+// What `ui` says, where there is a window of it: its number in X11, or the name under which others find it in Wayland.
 __attribute__((weak)) uint64_t blood_linux_x11_window(void);
+__attribute__((weak)) bool blood_linux_wayland_window(char *out, size_t size);
 
-static const char PORTAL[] = "org.freedesktop.portal.Desktop", PLACE[] = "/org/freedesktop/portal/desktop";
+static const char PORTAL[] = "org.freedesktop.portal.Desktop", PLACE[] = "/org/freedesktop/portal/desktop", BUS[] = "org.freedesktop.DBus";
+enum { SESSION = 2, AS_CLIENT = 1, TO_BUS = 8 };
 
 // What `how` adds up, as `system.blood` says.
 enum { SAVE = 1, MANY = 2, FOR_FIELD = 4 };
@@ -68,6 +73,14 @@ static void quote(FILE *out, const uint8_t *text, size_t size) {
   if (quoted) g_free(quoted);
   if (value) g_variant_unref(value);
   free(copy);
+}
+// The window that the panel belongs to, in front of which it stays.
+static void write_window(FILE *out) {
+  char name[128], about[144] = "";
+  uint64_t number = blood_linux_x11_window ? blood_linux_x11_window() : 0;
+  if (number) snprintf(about, sizeof about, "x11:%llx", (unsigned long long)number);
+  else if (blood_linux_wayland_window && blood_linux_wayland_window(name, sizeof name)) snprintf(about, sizeof about, "wayland:%s", name);
+  quote(out, (const uint8_t *)about, strlen(about));
 }
 // A kind of files with its endings, in capitals too. Without endings it is every name with a dot, as in Chrome.
 static void write_filter(FILE *out, const char *name, const uint8_t *endings, size_t size) {
@@ -118,10 +131,9 @@ uint64_t gt_panel_open(uint32_t how, const uint8_t *title, size_t title_size, co
   FILE *out = own_name && last ? open_memstream(&p->question, &size) : NULL;
   if (out) {
     const char *usual = how & SAVE ? "Save File" : how & MANY ? "Open Files" : "Open File";
-    // The panel stays in front of the window that it belongs to.
-    uint64_t window = blood_linux_x11_window ? blood_linux_x11_window() : 0;
-    if (window) fprintf(out, "('x11:%llx', ", (unsigned long long)window);
-    else fputs("('', ", out);
+    fputc('(', out);
+    write_window(out);
+    fputs(", ", out);
     if (title_size) quote(out, title, title_size);
     else quote(out, (const uint8_t *)usual, strlen(usual));
     fprintf(out, ", {'handle_token': <'%s'>, 'modal': <true>", p->token);
@@ -153,9 +165,11 @@ uint64_t gt_panel_open(uint32_t how, const uint8_t *title, size_t title_size, co
 static void hear(void *bus, const char *from, const char *path, const char *kind, const char *name, void *answer, void *data) {
   (void)bus, (void)from, (void)path, (void)kind, (void)name;
   struct panel *p = data;
-  void *code = g_variant_get_child_value(answer, 0), *results = g_variant_get_child_value(answer, 1);
+  // GLib takes an answer for what it is asked for, and the program ends when that isn't there.
+  bool is_answer = g_variant_is_of_type(answer, "(ua{sv})");
+  void *code = is_answer ? g_variant_get_child_value(answer, 0) : NULL, *results = is_answer ? g_variant_get_child_value(answer, 1) : NULL;
   const char **uris = NULL;
-  if (!g_variant_get_uint32(code) && g_variant_lookup(results, "uris", "^a&s", &uris)) {
+  if (is_answer && !g_variant_get_uint32(code) && g_variant_lookup(results, "uris", "^a&s", &uris)) {
     for (size_t i = 0; uris[i]; i++) {
       char *file = g_filename_from_uri(uris[i], NULL, NULL);
       size_t length = file ? strlen(file) + 1 : 0;
@@ -169,9 +183,16 @@ static void hear(void *bus, const char *from, const char *path, const char *kind
     }
     g_free(uris);
   }
-  g_variant_unref(code);
-  g_variant_unref(results);
+  if (code) g_variant_unref(code);
+  if (results) g_variant_unref(results);
   atomic_store(&p->is_done, true);
+}
+// The portal has ended, and with it the panel. One that begins only now had nobody before it.
+static void hear_end(void *bus, const char *from, const char *path, const char *kind, const char *name, void *answer, void *data) {
+  (void)bus, (void)from, (void)path, (void)kind, (void)name;
+  const char *before = "";
+  if (g_variant_is_of_type(answer, "(sss)")) g_variant_get(answer, "(&s&s&s)", NULL, &before, NULL);
+  if (*before) atomic_store(&((struct panel *)data)->is_done, true);
 }
 
 // The name under which the portal answers: our own on the bus, and the token.
@@ -185,21 +206,28 @@ static void ask(struct panel *p, void *bus) {
   char path[256];
   path_of(p, bus, path, sizeof path);
   unsigned number = g_dbus_connection_signal_subscribe(bus, PORTAL, "org.freedesktop.portal.Request", "Response", path, NULL, 0, hear, p, NULL);
+  unsigned end = g_dbus_connection_signal_subscribe(bus, BUS, BUS, "NameOwnerChanged", "/org/freedesktop/DBus", PORTAL, 0, hear_end, p, NULL);
   void *question = p->question ? g_variant_parse("(ssa{sv})", p->question, NULL, NULL, NULL) : NULL;
   void *began = question ? g_dbus_connection_call_sync(bus, PORTAL, PLACE, "org.freedesktop.portal.FileChooser", p->how & SAVE ? "SaveFile" : "OpenFile", question, NULL, 0, -1, NULL, NULL) : NULL;
-  while (began && !atomic_load(&p->is_done)) g_main_context_iteration(p->context, 1);
+  if (question) g_variant_unref(question);
+  while (began && !atomic_load(&p->is_done) && !g_dbus_connection_is_closed(bus)) g_main_context_iteration(p->context, 1);
   // Somebody may have stopped waiting. A request that is answered is gone, and this does nothing.
   void *ended = began ? g_dbus_connection_call_sync(bus, PORTAL, path, "org.freedesktop.portal.Request", "Close", NULL, NULL, 0, 1000, NULL, NULL) : NULL;
   if (ended) g_variant_unref(ended);
   if (began) g_variant_unref(began);
   g_dbus_connection_signal_unsubscribe(bus, number);
+  g_dbus_connection_signal_unsubscribe(bus, end);
 }
 void gt_panel_wait(uint64_t panel) {
   struct panel *p = (struct panel *)(uintptr_t)panel;
   g_main_context_push_thread_default(p->context);
-  void *bus = g_bus_get_sync(2, NULL, NULL);
+  // A connection of the panel's own. With the one that GIO shares, GIO ends the whole program as soon as the bus ends, and
+  // only whoever has made it hears of that.
+  char *address = g_dbus_address_get_for_bus_sync(SESSION, NULL, NULL);
+  void *bus = address ? g_dbus_connection_new_for_address_sync(address, AS_CLIENT | TO_BUS, NULL, NULL, NULL) : NULL;
   if (bus && !atomic_load(&p->is_done)) ask(p, bus);
   if (bus) g_object_unref(bus);
+  if (address) g_free(address);
   g_main_context_pop_thread_default(p->context);
   atomic_store(&p->is_done, true);
 }

@@ -142,7 +142,8 @@ size_t gt_probe_asked_texts(uint64_t host, uint64_t every) {
     @autoreleasepool { return answered(gt_probe_texts(view_of(host).accessibilityChildren.firstObject, every)); }
 }
 
-// What came with a question: {"range": [a, n]}, {"point": [x, y]}, {"kept": "name"} for an earlier answer, or a value.
+// What came with a question: {"range": [a, n]}, {"point": [x, y]}, {"kept": "name"} for an earlier answer, or a value. A name of
+// digits only stands for a number, since other programs can send that too.
 static id real(id json, NSDictionary *kept) {
     if ([json isKindOfClass:NSArray.class]) {
         NSMutableArray *out = [NSMutableArray array];
@@ -155,12 +156,16 @@ static id real(id json, NSDictionary *kept) {
     if ((n = json[@"point"])) return [NSValue valueWithPoint:NSMakePoint(n[0].doubleValue, n[1].doubleValue)];
     if (json[@"kept"]) return kept[json[@"kept"]];
     NSMutableDictionary *out = [NSMutableDictionary dictionary];
-    for (id key in json) out[key] = real(json[key], kept);
+    for (NSString *key in json) {
+        NSNumber *number = @(key.integerValue);
+        out[[key isEqual:number.stringValue] ? (id)number : key] = real(json[key], kept);
+    }
     return out;
 }
 
 // Asks a list of questions: {"at": the way through the children from the root, or {"kept": ..}, "name": .., "with": ..,
-// "set": a new value, "act": an action, "keep": a name for the answer}.
+// "set": a new value, "act": an action, "may": a method that newer parts of the system call if they may, "keep": a name for the
+// answer}.
 size_t gt_probe_ask(uint64_t host, const uint8_t *questions, size_t size) {
     @autoreleasepool {
         NSData *data = [NSData dataWithBytes:questions length:size];
@@ -179,6 +184,7 @@ size_t gt_probe_ask(uint64_t host, const uint8_t *questions, size_t size) {
                 }
             }
             if (q[@"act"]) [element accessibilityPerformAction:q[@"act"]];
+            else if (q[@"may"]) value = @([element isAccessibilitySelectorAllowed:NSSelectorFromString(q[@"may"])]);
             else if (q[@"set"]) [element accessibilitySetValue:real(q[@"set"], kept) forAttribute:q[@"name"]];
             else if (q[@"with"]) value = [element accessibilityAttributeValue:q[@"name"] forParameter:real(q[@"with"], kept)];
             else value = [element accessibilityAttributeValue:q[@"name"]];

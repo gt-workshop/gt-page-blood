@@ -4,6 +4,7 @@
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <signal.h>
 #include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
@@ -43,6 +44,8 @@ static void load(void) {
 #else
   void *library = dlopen("libcurl.so.4", RTLD_NOW);
   if (!library) library = dlopen("libcurl-gnutls.so.4", RTLD_NOW);
+  // The one of Ubuntu 22.04 still writes to a connection that the server has reset, and the system ends a program for that.
+  signal(SIGPIPE, SIG_IGN);
 #endif
   if (!library) return;
 #define LOAD(name, result, arguments) if (!(*(void **)&curl_##name = dlsym(library, "curl_" #name))) return;

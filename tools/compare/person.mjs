@@ -2,6 +2,7 @@
 // second after each step, and use a real mouse, keyboard or finger.
 import { android } from './android.mjs';
 import { finger } from './finger.mjs';
+import { HERE } from './systems.mjs';
 
 /** How long a person waits after a step, in the time of the page. */
 const PACE = 1000;
@@ -415,7 +416,10 @@ export function person({
         );
       await page.bringToFront();
       const held = ['Mod', ...(options.plain ? ['Shift'] : [])];
-      // Which command a key stands for depends on the system that runs the browser, so name it.
+      // Which command a key stands for depends on the system that runs the browser, so name it. A browser on Linux or Windows
+      // knows the keys of these two itself, and would do both.
+      const isKnown = HERE !== 'mac' && !isApple;
+      const command = options.plain ? 'pasteAndMatchStyle' : 'paste';
       const key = {
         key: options.plain ? 'V' : 'v',
         code: 'KeyV',
@@ -426,7 +430,7 @@ export function person({
         await devtools.send('Input.dispatchKeyEvent', {
           ...key,
           type: 'rawKeyDown',
-          commands: [options.plain ? 'pasteAndMatchStyle' : 'paste'],
+          commands: isKnown ? [] : [command],
         });
         await devtools.send('Input.dispatchKeyEvent', {
           ...key,

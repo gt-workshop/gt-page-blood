@@ -7,9 +7,12 @@
 //   pnpm check:blood js --shard 1/3    the first third of the tests in JavaScript
 //   pnpm check:blood js --mac          only those that say something about a Mac
 //
+// SANITIZER=asan pnpm check:blood test watches the C code of our packages while their tests run, and so does
+// SANITIZER=asan pnpm alone host.native test. GitHub does that every night, as .github/workflows/random.yml says.
+//
 // It works in the folder that `pnpm alone all` lays out, because that has `ui` with our changes.
 import { spawnSync } from 'node:child_process';
-import { globSync, readFileSync } from 'node:fs';
+import { globSync, readFileSync, writeFileSync } from 'node:fs';
 import { availableParallelism, homedir } from 'node:os';
 import { delimiter } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -45,6 +48,19 @@ const isIn = (folders) => (path) => folders.some((f) => path.startsWith(f));
 const needsMac = isIn(ON_A_MAC);
 const isMac = process.platform === 'darwin';
 
+/**
+ * Hardly any test shows what C code does wrong, but these see it as soon as it happens: `asan` memory that is used after its end
+ * or that nobody lets go of, `ubsan` numbers that don't fit, and `tsan` threads that touch the same at once.
+ */
+const { SANITIZER } = process.env;
+const WATCH = SANITIZER ? [`--${SANITIZER}`] : [];
+// Libraries of the system that do some of that themselves. GLib is only built without `tsan`, which then can't see how its threads
+// wait for each other.
+const NOT_OURS = {
+  asan: ['leak:libsecret-1.so'],
+  tsan: ['race:libglib-2.0.so', 'race:libgio-2.0.so'],
+};
+
 // Each file of tests builds programs, which takes several cores, and others may use this machine too.
 const AT_ONCE = `--test-concurrency=${Math.max(2, Math.floor(availableParallelism() / 4))}`;
 
@@ -53,10 +69,25 @@ const cwd = fileURLToPath(new URL('..', import.meta.url));
 const PATH = `${process.env.PATH}${delimiter}${homedir()}/.blood/bin`;
 const env = {
   // Blood gives a test 30 seconds, and a busy machine can need more for some.
-  BLOOD_TEST_TIMEOUT_MS: '120000',
+  BLOOD_TEST_TIMEOUT_MS: SANITIZER ? '300000' : '120000',
+  ...(SANITIZER && options(SANITIZER)),
   ...process.env,
   PATH,
 };
+
+/** What a sanitizer reads from the environment. */
+function options(sanitizer) {
+  const list = `${cwd}not-ours-${sanitizer}`;
+  writeFileSync(list, (NOT_OURS[sanitizer] ?? []).join('\n'));
+  // To name functions it would start the system's `atos` on a Mac, for which macOS asks whoever sits there for a password.
+  const symbolize = `symbolize=${isMac ? 0 : 1}`;
+  return {
+    ASAN_OPTIONS: `${symbolize}:detect_stack_use_after_return=1:strict_string_checks=1`,
+    LSAN_OPTIONS: `suppressions=${list}`,
+    TSAN_OPTIONS: `${symbolize}:suppressions=${list}`,
+    UBSAN_OPTIONS: `${symbolize}:print_stacktrace=1`,
+  };
+}
 
 function blood(...args) {
   const options = { cwd, env, encoding: 'utf8', maxBuffer: 1 << 28 };
@@ -105,7 +136,7 @@ function tryOtherSeeds() {
   const seeds = isGiven
     ? ['--seed', `${seedOr(0)}`]
     : ['--seeds', `${seedOr(0)}:8`];
-  pass('test', blood('test', ...seeds, ...tests));
+  pass('test', blood('test', ...WATCH, ...seeds, ...tests));
 }
 
 const STEPS = ['check', 'lint', 'test', 'js'];
@@ -117,6 +148,10 @@ const [step, ...rest] = positionals;
 const only = STEPS.includes(step) ? step : undefined;
 /** The packages to look at, or none for all of them. */
 const names = only || !step ? rest : [step, ...rest];
+// The others have no C code.
+if (SANITIZER && !names.length)
+  for (const path of globSync('packages/*/native/package.blood', { cwd }))
+    names.push(`${path.split(/[\\/]/)[1]}.native`);
 const folders = names.map((name) => `packages/${name.replaceAll('.', '/')}/`);
 
 const steps = {
@@ -158,7 +193,7 @@ const steps = {
     if (names.length && !tested.length) return;
     const which = tested.map((name) => `${name}.*`);
     // Without this, Blood refuses to run more than 500 tests at once.
-    pass('test', blood('test', '--all-reaching', ...which));
+    pass('test', blood('test', ...WATCH, '--all-reaching', ...which));
   },
   // What our compiler makes of the packages, against JavaScript's own answers.
   js() {

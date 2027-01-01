@@ -1,0 +1,81 @@
+/// What a desktop on Linux does for a program over its bus can go wrong in the middle. `check.yml` runs this with a bus that
+/// nobody else uses.
+namespace host.native
+
+@target(os: "linux")
+test "the bus of a Linux desktop says odd things and ends, and the program goes on" {
+    provide { System, std.sys.Env.Snapshot, std.sys.SystemProcess, std.sys.Threads.Live, std.sys.Clock.Live, std.tasks.PoolTasks, Panels } {
+        if !is_set("BUS_MAY_END") { return std.test.skip("This needs a bus that may end") }
+        let desktop = std.sys.command("/usr/bin/python3")
+        desktop.args = ["-c", DESKTOP]
+        let _ = std.sys.Process.run(desktop)?
+        assert host.Panels.open(host.OpenPanel { title: "two files" }) == ["/tmp/a b.md", "/tmp/c.md"]
+        for title in ["nothing chosen", "no list", "no places", "no number", "one word", "no words", "another portal"] {
+            assert host.Panels.open(host.OpenPanel { title: title.clone() }).is_empty()
+        }
+        // The keyring never says anything, and the bus ends while it and a panel are waited for.
+        scope {
+            let secret = fork { provide { SystemVault("GT Page test", true) } { (try Vault.read("probe")) is .Err(_) } }
+            errdefer secret.cancel()
+            assert host.Panels.open(host.OpenPanel { title: "nobody answers" }).is_empty()
+            assert secret.join_ok()
+        }
+        assert host.Panels.open(host.OpenPanel { title: "two files" }).is_empty()
+    }
+}
+/// Stands in for the portal and the keyring of a desktop, once the line that starts it has ended.
+priv const DESKTOP: str = """
+    import os, sys
+    from gi.repository import Gio, GLib
+    hear, tell = os.pipe()
+    if os.fork():
+        os.close(tell)
+        sys.exit(0 if os.read(hear, 1) else 'Nothing stands in for the desktop')
+    V, BUS, PORTAL, KEYRING = GLib.Variant, 'org.freedesktop.DBus', 'org.freedesktop.portal.Desktop', 'org.freedesktop.secrets'
+    TREE = Gio.DBusNodeInfo.new_for_xml('''<node>
+      <interface name="org.freedesktop.portal.FileChooser"><method name="OpenFile">
+        <arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="a{sv}" direction="in"/><arg type="o" direction="out"/>
+      </method></interface>
+      <interface name="org.freedesktop.Secret.Service"><method name="SearchItems">
+        <arg type="a{ss}" direction="in"/><arg type="ao" direction="out"/><arg type="ao" direction="out"/>
+      </method></interface>
+    </node>''')
+    ANSWERS = {
+        'two files': V('(ua{sv})', (0, {'uris': V('as', ['file:///tmp/a%20b.md', 'file:///tmp/c.md'])})),
+        'nothing chosen': V('(ua{sv})', (1, {})),
+        'no list': V('(ua{sv})', (0, {'uris': V('s', 'file:///tmp/a.md')})),
+        'no places': V('(ua{sv})', (0, {'uris': V('as', ['', 'https://example.com/a.md', 'file://%00'])})),
+        'no number': V('(sa{sv})', ('0', {})),
+        'one word': V('(s)', ('yes',)),
+        'no words': None,
+    }
+    waiting = set()
+    def ask_bus(bus, method, kind, words):
+        return bus.call_sync(BUS, '/org/freedesktop/DBus', BUS, method, V(kind, words), None, 0, -1, None).unpack()[0]
+    def heard(bus, sender, path, interface, method, words, call):
+        title = words.unpack()[1] if method == 'OpenFile' else method
+        if method == 'OpenFile':
+            place = '/org/freedesktop/portal/desktop/request/' + sender[1:].replace('.', '_') + '/' + words.unpack()[2]['handle_token']
+            call.return_value(V('(o)', (place,)))
+            if title in ANSWERS: bus.emit_signal(sender, place, 'org.freedesktop.portal.Request', 'Response', ANSWERS[title])
+            # The other connection of this has waited for the name.
+            if title == 'another portal': ask_bus(bus, 'ReleaseName', '(s)', (PORTAL,))
+        waiting.add(title)
+        if {'nobody answers', 'SearchItems'} <= waiting: GLib.timeout_add(200, end, ask_bus(bus, 'GetConnectionUnixProcessID', '(s)', (BUS,)))
+    def end(pid):
+        os.kill(pid, 15)
+        os._exit(0)
+    address, buses = Gio.dbus_address_get_for_bus_sync(Gio.BusType.SESSION, None), []
+    for name in PORTAL, KEYRING:
+        bus = Gio.DBusConnection.new_for_address_sync(address, Gio.DBusConnectionFlags(9), None, None)
+        bus.register_object('/org/freedesktop/portal/desktop', TREE.interfaces[0], heard, None, None)
+        bus.register_object('/org/freedesktop/secrets', TREE.interfaces[1], heard, None, None)
+        ask_bus(bus, 'RequestName', '(su)', (PORTAL, 0))
+        if name == KEYRING: ask_bus(bus, 'RequestName', '(su)', (KEYRING, 0))
+        buses.append(bus)
+    os.write(tell, b'1')
+    nothing = os.open('/dev/null', os.O_RDWR)
+    for file in 0, 1, 2, tell: os.dup2(nothing, file)
+    GLib.timeout_add_seconds(60, os._exit, 1)
+    GLib.MainLoop().run()
+    """
