@@ -84,10 +84,10 @@ export async function press(page, devtools, k) {
   const held = Object.keys(HELD).filter((name) => k[HELD[name]]);
   // All others write something, or stand in a menu.
   const isForText = k.key in KEYS || (k.key.length === 1 && k.ctrl);
-  if (!isMac || !isForText)
+  if (isMac ? !isForText : !k.alt)
     return page.keyboard.press([...held, k.key].join('+'));
   for (const name of held) await page.keyboard.down(name);
-  await send(devtools, k, commandsOf(k));
+  await send(devtools, k, isMac ? commandsOf(k) : []);
   for (const name of held.reverse()) await page.keyboard.up(name);
 }
 /** Lets Chrome do some commands by their names, for a key that has no other use. */
@@ -101,6 +101,8 @@ async function send(devtools, { key, shift, ctrl, alt, meta }, commands) {
     windowsVirtualKeyCode: codeOf(key),
     modifiers:
       (alt ? 1 : 0) + (ctrl ? 2 : 0) + (meta ? 4 : 0) + (shift ? 8 : 0),
+    // Except on a Mac, keys with Alt belong to the system, and Chrome doesn't scroll for them. Playwright doesn't say so.
+    isSystemKey: !isMac && Boolean(alt),
   };
   const down = { type: 'rawKeyDown', ...event, commands };
   await devtools.send('Input.dispatchKeyEvent', down);
