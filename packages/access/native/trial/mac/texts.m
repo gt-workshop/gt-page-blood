@@ -127,6 +127,53 @@ static uint64_t mixed(uint64_t a, uint64_t b) {
     self.out[@(number).stringValue] = out;
 }
 
+// What something finds for VoiceOver, with how many it says there are. Elements that aren't among the children have no number.
+- (NSArray *)search:(id)in with:(NSDictionary *)asked {
+    NSMutableArray *found = [NSMutableArray array];
+    for (id one in [in accessibilityAttributeValue:@"AXUIElementsForSearchPredicate" forParameter:asked])
+        [found addObject:[self.numbers objectForKey:one] ?: [one accessibilityAttributeValue:@"AXRole"] ?: @"unknown"];
+    return @[ [in accessibilityAttributeValue:@"AXUIElementCountForSearchPredicate" forParameter:asked] ?: NSNull.null, found ];
+}
+- (NSDictionary *)searches {
+    NSMutableDictionary *out = [NSMutableDictionary dictionary];
+    NSArray *kinds = [@"AnyType Article BlockquoteSameLevel Blockquote BoldFont Button CheckBox Control DifferentType FontChange FontColorChange "
+        "Frame Graphic HeadingLevel1 HeadingLevel2 HeadingLevel3 HeadingLevel4 HeadingLevel5 HeadingLevel6 HeadingSameLevel Heading "
+        "Highlighted ItalicFont Landmark Link List LiveRegion MisspelledWord Outline PlainText RadioGroup SameType StaticText "
+        "StyleChange TableSameLevel Table TextField Underline UnvisitedLink VisitedLink" componentsSeparatedByString:@" "];
+    for (NSString *kind in kinds) {
+        NSString *key = [NSString stringWithFormat:@"AX%@SearchKey", kind];
+        out[key] = [self search:self.page with:@{ @"AXSearchKey": key, @"AXDirection": @"AXDirectionNext", @"AXResultsLimit": @-1 }];
+    }
+    out[@"in sight"] = [self search:self.page with:@{ @"AXSearchKey": @"AXAnyTypeSearchKey", @"AXVisibleOnly": @YES }];
+    out[@"text"] = [self search:self.page with:@{ @"AXSearchKey": @"AXAnyTypeSearchKey", @"AXSearchText": @"E" }];
+    NSUInteger count = self.elements.count;
+    for (NSUInteger i = 1; i < count; i++) {
+        if (mixed(i, 7) % (count / 12 + 1)) continue;
+        id start = self.elements[i], up = [start accessibilityAttributeValue:@"AXParent"];
+        for (NSString *way in @[ @"Next", @"Previous" ]) {
+            NSString *direction = [@"AXDirection" stringByAppendingString:way];
+            NSString *(^name)(NSString *) = ^(NSString *what) { return [NSString stringWithFormat:@"%lu %@ %@", i, way, what]; };
+            NSMutableDictionary *asked = [@{ @"AXStartElement": start, @"AXDirection": direction, @"AXResultsLimit": @1 } mutableCopy];
+            asked[@"AXSearchKey"] = @"AXAnyTypeSearchKey";
+            out[name(@"one")] = [self search:self.page with:asked];
+            out[name(@"beside")] = [self search:up with:asked];
+            asked[@"AXImmediateDescendantsOnly"] = @YES;
+            out[name(@"child")] = [self search:up with:asked];
+            asked[@"AXResultsLimit"] = @-1;
+            out[name(@"children")] = [self search:up with:asked];
+            asked[@"AXImmediateDescendantsOnly"] = @NO;
+            for (NSString *kind in @[ @"SameType", @"DifferentType", @"HeadingSameLevel" ]) {
+                asked[@"AXResultsLimit"] = @2;
+                asked[@"AXSearchKey"] = [NSString stringWithFormat:@"AX%@SearchKey", kind];
+                out[name(kind)] = [self search:self.page with:asked];
+            }
+            asked[@"AXSearchKey"] = @[ @"AXButtonSearchKey", @"AXLinkSearchKey", @"AXFontChangeSearchKey" ];
+            out[name(@"several")] = [self search:self.page with:asked];
+        }
+    }
+    return out;
+}
+
 @end
 
 NSDictionary *gt_probe_texts(id page, uint64_t every) {
@@ -142,5 +189,5 @@ NSDictionary *gt_probe_texts(id page, uint64_t every) {
     NSMutableDictionary *own = [NSMutableDictionary dictionary];
     for (NSString *name in @[ @"AXStartTextMarker", @"AXEndTextMarker" ]) own[name] = [texts where:[page accessibilityAttributeValue:name]];
     own[@"AXSelectedTextMarkerRange"] = [texts ends:[page accessibilityAttributeValue:@"AXSelectedTextMarkerRange"]];
-    return @{ @"page": own, @"texts": texts.out };
+    return @{ @"page": own, @"texts": texts.out, @"searches": texts.searches };
 }

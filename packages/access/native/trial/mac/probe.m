@@ -128,6 +128,11 @@ size_t gt_probe_tree(uint64_t host) {
     }
 }
 
+// All that a window says about its texts.
+size_t gt_probe_asked_texts(uint64_t host, uint64_t every) {
+    @autoreleasepool { return answered(gt_probe_texts(view_of(host).accessibilityChildren.firstObject, every)); }
+}
+
 // What came with a question: {"range": [a, n]}, {"point": [x, y]}, {"kept": "name"} for an earlier answer, or a value.
 static id real(id json, NSDictionary *kept) {
     if ([json isKindOfClass:NSArray.class]) {

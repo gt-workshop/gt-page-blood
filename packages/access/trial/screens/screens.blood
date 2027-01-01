@@ -1,0 +1,96 @@
+/// Captured screens as our own window would show them.
+namespace access.trial.screens
+
+/// The fonts of GT Page, in the order of their numbers.
+priv const FAMILIES: [str; 2] = ["Katagami Text", "Katagami Mono"]
+/// Their files, in the folder with the files of the app.
+pub fn fonts(folder: str) -> Vec<lines.native.File> {
+    [
+        lines.native.File { family: 0, path: "$folder/fonts/KatagamiText-s.p.0pcx5ymlqbm5x.woff2" }
+        lines.native.File { family: 0, is_italic: true, path: "$folder/fonts/KatagamiText_Italic-s.p.2k9c1o9it6lv2.woff2" }
+        lines.native.File { family: 1, path: "$folder/fonts/KatagamiMono-s.3ab16mv8-q1q8.woff2" }
+    ]
+}
+
+pub struct Shown {
+    pub screen: styles.screens.Screen
+    page: styles.Page
+    scene: styles.Scene
+    layout: layout.Layout
+    /// What is in the fields, by their nodes.
+    fields: Vec<(u32, fields.Field)> = []
+}
+
+/// Reads the file of a screen and lays it out. None if something is wrong with it.
+pub fn show(path: str) -> Option<Shown> needs { lines.Measure, std.sys.Fs } {
+    let s = styles.screens.Screen.read(path) ?? return .None
+    for node in s.now.open {
+        if s.tree.nodes[node.to_u64()].tag is .Dialog { s.tree.nodes[node.to_u64()].behavior = .Dialog(.{}) }
+    }
+    for i in 0..s.tree.given.len() {
+        if s.tree.given[i].name is .Value { s.tree.given[i].value = s.tree.given[i].value.replace("\\n", "\n") }
+    }
+    let sheet = styles.read(s.files) catch { styles.Refused { .. } => return .None }
+    let all = layout.Layout.new([name.clone() for name in FAMILIES])
+    for node in s.scrolled.keys_view() { all.set_scroll(node, layout.Scroll { y: s.scrolled.lookup(node) ?? 0.0 }) }
+    for node in s.guests.keys_view() { all.set_guest(node, s.guests.lookup(node) ?? 0.0) }
+    let out = Shown { screen: move s, page: styles.Page.new(move sheet), scene: styles.Scene.new(), layout: move all }
+    out.page.show(mut out.scene, out.screen.tree, out.screen.now.clone(), out.screen.window)
+    out.layout.run(mut out.page, mut out.scene, out.screen.tree, out.screen.now, out.screen.window)
+    for node in 0..out.screen.tree.nodes.len().to_u32() {
+        if out.field_at(node) is .Some(field) { out.fields.push((node, move field)) }
+    }
+    .Some(move out)
+}
+
+/// A field as `view.native` begins it.
+priv fn Shown.field_at(s: Shown, node: u32) -> Option<fields.Field> needs { lines.Measure } {
+    let t: view view.Tree = s.screen.tree
+    let is_long = t.nodes[node.to_u64()].tag is .Textarea
+    let is_short = t.nodes[node.to_u64()].tag is .Input && (t.attr(node, .Type) ?? "text") is "text" | "search" | "url" | "email"
+    let p = s.layout.plan()
+    let i = p.box_of(node)
+    if !is_long && !is_short || i == view.NOWHERE { return .None }
+    let room = p.room(s.page, i)
+    let look = s.layout.families().look(p.style(s.page, i).letters)
+    let field = fields.Field.new(t.attr(node, .Value) ?? "", fields.Rules { is_long }, fields.Room {
+        look, rules: lines.Rules { scale: s.screen.window.scale }, width: room.w, height: room.h
+    })
+    if is_long { let _ = field.select(0, 0) }
+    .Some(move field)
+}
+
+pub fn Shown.looks(s: Shown) -> Vec<access.Look> { access.seen.looks(s.screen.tree, s.page, s.scene, s.layout.plan()) }
+pub fn Shown.now(s: Shown) -> access.Now {
+    let texts: Map<u32, str> = Map.new()
+    for (node, field) in s.fields { texts.insert(node, field.text.clone()) }
+    access.Now { focus: s.screen.now.focus, open: s.screen.now.open.clone(), fields: move texts }
+}
+/// The lines of all texts, and where everything is.
+pub fn Shown.written(s: Shown) -> access.live.Written {
+    access.seen.written(s.screen.tree, s.page, s.scene, s.layout.plan(), s.fields_seen())
+}
+pub fn Shown.places(s: Shown) -> access.live.Places { access.seen.places(s.screen.tree, s.page, s.layout.plan(), s.fields_seen()) }
+pub fn Shown.room(s: Shown) -> paint.Rect { paint.rect(0.0, 0.0, s.screen.window.width, s.screen.window.height) }
+
+priv fn Shown.fields_seen(s: Shown) -> Vec<access.seen.Field> {
+    let out: Vec<access.seen.Field> = []
+    let p = s.layout.plan()
+    for (node, f) in s.fields {
+        let at = p.room(s.page, p.box_of(node))
+        out.push(access.seen.Field { node, lines: f.shown.clone(), x: at.x - f.left, y: at.y - f.top + f.text_top() })
+    }
+    out
+}
+
+/// What is selected in the field that has the focus.
+pub fn Shown.selection(s: Shown) -> access.live.Selection {
+    for (node, f) in s.fields {
+        if node == s.screen.now.focus { return access.live.Selection { anchor: f.ends.anchor, head: f.ends.head } }
+    }
+    .{}
+}
+/// That field, or [[view.NOWHERE]].
+pub fn Shown.selected_in(s: Shown) -> u32 {
+    if s.fields.any({ one => one.0 == s.screen.now.focus }) { s.screen.now.focus } else { view.NOWHERE }
+}
