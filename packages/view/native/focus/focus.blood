@@ -1,0 +1,151 @@
+/// Which element hears the keys, and how the focus goes from one to the next.
+namespace view.native
+
+/// The element that hears the keys, or [[view.NOWHERE]].
+@derive(Copy, Eq, Show)
+pub struct Focus {
+    pub at: u32 = view.NOWHERE
+    /// Whether a ring around it shows that, because somebody uses the keys or writes there.
+    pub is_shown: bool = false
+    /// Whether the mouse was the last with which somebody moved it, and whether they have pressed a key since.
+    by_mouse: bool = false
+    had_key: bool = false
+    /// Where Tab goes on while nothing has it.
+    start: Start = .Top
+}
+
+/// Who gives an element the focus. The program leaves it to what somebody did before whether a ring shows that.
+@derive(Copy, Eq, Show)
+pub enum Giver { Mouse, Keys, Program }
+
+/// How the focus gets to an element.
+@derive(Copy)
+struct Way {
+    element: u32
+    /// Who has had it until now.
+    from: u32
+    giver: Giver
+    cursor: Landing = .Back
+    /// Whether everything scrolls until the element can be seen.
+    scrolls: bool = true
+}
+/// What becomes of the cursor in a field that gets the focus.
+@derive(Copy, Eq)
+enum Landing {
+    /// The mouse will put it somewhere.
+    Free
+    /// It is back where it was, or what was selected is selected again.
+    Back
+    /// All of the text is selected.
+    All
+}
+
+/// Gives an element the focus if it can have it, or takes it from all with [[view.NOWHERE]]. Who had it hears that first, and
+/// can give it to somebody else, so that the new one only has it once the program has heard of that.
+pub fn Screen.give_focus(mut s: Screen, element: u32, giver: Giver) needs { lines.Measure } {
+    s.send_focus(Way { element, from: s.focus.at, giver, cursor: if giver is .Mouse { .Free } else { .Back } })
+}
+
+fn Screen.send_focus(mut s: Screen, w: Way) needs { lines.Measure } {
+    if s.focus.at == w.element { return }
+    s.settle()
+    if w.element != view.NOWHERE && !s.can_focus(w.element) { return }
+    if w.giver is .Mouse { s.focus.had_key = false }
+    s.lose_focus()
+    if w.element != view.NOWHERE { s.coming.push(.Do(.Focus(w))) }
+}
+/// Takes the focus away from whoever has it.
+fn Screen.lose_focus(mut s: Screen) {
+    let before = s.focus.at
+    if before == view.NOWHERE { return }
+    s.leave_field(before)
+    s.forget_focus()
+    // While somebody works in another window, everybody has heard that already.
+    if s.controls.is_away { return }
+    s.tell(Happened { at: before, kind: .Blur, guest: s.guest_at(before), input: .Some(.Focus(false)) })
+}
+/// The same when nobody has to hear of it.
+fn Screen.forget_focus(mut s: Screen) {
+    s.focus.at = view.NOWHERE
+    s.writes_at = .None
+    s.controls.held_down = view.NOWHERE
+    s.show_ring()
+}
+
+/// The second half of it: the element has the focus now, unless somebody else got it meanwhile.
+fn Screen.take_focus(mut s: Screen, w: Way) needs { lines.Measure } {
+    if s.focus.at != view.NOWHERE { return }
+    s.settle()
+    if !s.can_focus(w.element) { return }
+    s.put_focus(w)
+    if s.controls.is_away { return }
+    let guest = s.guest_at(w.element)
+    let from_inside = s.is_within(w.from, w.element)
+    s.tell(Happened { at: w.element, kind: .Focus, event: .On(from_inside), guest, input: .Some(.Focus(true)) })
+    s.say(w.element, .FocusIn)
+}
+/// The same when nobody has to hear of it.
+fn Screen.put_focus(mut s: Screen, w: Way) needs { lines.Measure } {
+    s.focus.at = w.element
+    s.focus.start = .At(w.element)
+    if !(w.giver is .Program) { s.focus.by_mouse = w.giver is .Mouse }
+    s.show_ring()
+    match w.cursor {
+        .Free => return
+        .Back => s.enter_field(w.element)
+        .All => s.select_field(w.element)
+    }
+    if !w.scrolls { return }
+    s.settle()
+    s.reveal(w.element)
+}
+
+/// The element itself when it is a guest.
+priv fn Screen.guest_at(s: Screen, element: u32) -> u32 {
+    if s.node(element) is .Some(n) && n.foreign { element } else { view.NOWHERE }
+}
+
+/// Finds out whether a ring shows where the focus is.
+fn Screen.show_ring(mut s: Screen) {
+    let at = s.focus.at
+    s.focus.is_shown = at != view.NOWHERE && (s.is_written_in(at) || !s.focus.by_mouse || s.focus.had_key)
+    s.spoil(.Looks)
+}
+/// Somebody uses the keys, so they have to see where the focus is.
+fn Screen.note_key(mut s: Screen, held: view.Held) {
+    if s.focus.had_key || held.command() || held.alt { return }
+    s.focus.had_key = true
+    if s.focus.at != view.NOWHERE { s.show_ring() }
+}
+/// Whether somebody writes in an element.
+priv fn Screen.is_written_in(s: Screen, element: u32) -> bool {
+    let n = s.node(element) ?? return false
+    n.foreign || s.is_field(element)
+}
+
+/// The focus goes to the innermost element around a press that can have it, or nothing has it then.
+fn Screen.focus_from(mut s: Screen, element: u32) needs { lines.Measure } {
+    let at = element
+    while at != view.NOWHERE && !s.can_press_into(at) { at = s.around(at) }
+    s.give_focus(at, .Mouse)
+    if at == view.NOWHERE { s.focus.start = .At(element) }
+}
+
+/// Gives the focus to what the program calls by a name, and scrolls there if `scrolls` says so.
+fn Screen.focus_on(mut s: Screen, name: str, scrolls: bool) needs { lines.Measure } {
+    let element = s.named(name)
+    if element == view.NOWHERE { return }
+    s.send_focus(Way { element, from: s.focus.at, giver: .Program, scrolls })
+}
+
+/// Moves the focus to the next element at which Tab stops, or to the one before. The text of a single line is selected
+/// then, and several lines have their cursor where it was.
+fn Screen.step_focus(mut s: Screen, is_back: bool) needs { lines.Measure } {
+    s.settle()
+    let element = s.elements.of(s.next_stop(is_back) ?? return)
+    let is_line = s.node(element) is .Some(n) && n.tag is .Input
+    s.send_focus(Way { element, from: s.focus.at, giver: .Keys, cursor: if is_line { .All } else { .Back } })
+}
+
+/// Whoever has the focus loses it once they can't have it any more, such as a button that is disabled now.
+fn Screen.check_focus(mut s: Screen) { if s.focus.at != view.NOWHERE && !s.can_focus(s.focus.at) { s.lose_focus() } }
