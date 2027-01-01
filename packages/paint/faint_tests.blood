@@ -1,0 +1,101 @@
+/// Something that is half seen looks as if it were painted first and made half seen after that.
+namespace paint
+
+priv const BLUE: styles.Color = styles.Color { r: 0.2, g: 0.4, b: 0.9 }
+
+/// The color at a point when everything on a canvas is over another one. Of a text, only its first letter is there, as a box.
+priv fn color_at(c: Canvas, x: f64, y: f64, behind: styles.Color) -> styles.Color {
+    let out = behind
+    for mark in c.marks {
+        match mark {
+            .Fill(f) if f.at.holds(x, y) => {
+                out = f.color.over(out)
+                if f.line > 0.0 && !f.at.grown(-f.line).holds(x, y) { out = f.line_color.over(out) }
+            }
+            .Text(t) if first_letter(t).holds(x, y) => out = t.color.over(out)
+            _ => ()
+        }
+    }
+    out
+}
+priv fn is_near(a: styles.Color, b: styles.Color) -> bool {
+    std.f64.abs(a.r - b.r) < 1e-9 && std.f64.abs(a.g - b.g) < 1e-9 && std.f64.abs(a.b - b.b) < 1e-9 && std.f64.abs(a.a - b.a) < 1e-9
+}
+/// What a browser shows: everything over each other first, and then so much of that.
+priv fn goal(whole: Canvas, x: f64, y: f64, seen: f64, behind: styles.Color) -> styles.Color {
+    let color = color_at(whole, x, y, styles.CLEAR)
+    styles.Color { a: color.a * seen, ..color }.over(behind)
+}
+
+priv fn one_of(mut r: std.rand.Rng, numbers: [f64]) -> f64 { numbers[r.below(numbers.len())] }
+priv fn random_color(mut r: std.rand.Rng, alpha: f64) -> styles.Color {
+    let parts: [f64; 5] = [0.0, 0.2, 0.5, 0.9, 1.0]
+    styles.Color { r: one_of(mut r, parts), g: one_of(mut r, parts), b: one_of(mut r, parts), a: alpha }
+}
+/// Boxes in and over each other, some with a line, and letters on them.
+priv fn paint_some(mut c: Canvas, seed: u64) {
+    let r = std.rand.seeded(seed)
+    for _ in 0..1 + r.below(6) {
+        let (x, y) = (r.below(6).to_f64(), r.below(6).to_f64())
+        let alpha = one_of(mut r, [0.0, 0.3, 1.0, 1.0])
+        let color = random_color(mut r, alpha)
+        if r.below(3) == 0 {
+            c.text("a", x, y + 7.0, 10.0, 0, 10.0, color)
+        } else {
+            let at = rect(x, y, 3.0 + r.below(9).to_f64(), 3.0 + r.below(9).to_f64())
+            let (line, alpha) = (one_of(mut r, [0.0, 1.0]), one_of(mut r, [0.3, 1.0]))
+            c.add(.Fill(Fill { at, color, line, line_color: random_color(mut r, alpha) }))
+        }
+    }
+}
+
+test "over the color behind it, a whole that is half seen looks as in a browser" (seed: u64) {
+    let r = std.rand.seeded(seed)
+    let (behind, seen) = (random_color(mut r, 1.0), one_of(mut r, [0.1, 0.45, 0.5, 0.9]))
+    let (whole, out) = (Canvas.new(), Canvas.new())
+    paint_some(mut whole, seed)
+    out.change(Change { seen, behind: .Some(behind) }) { mut c => paint_some(mut c, seed) }
+    for x in 0u32..17 { for y in 0u32..17 {
+        let (x, y) = (x.to_f64() + 0.5, y.to_f64() + 0.5)
+        assert is_near(color_at(out, x, y, behind), goal(whole, x, y, seen, behind))
+    } }
+}
+
+test "a row without a color of its own can pass another one" {
+    let (whole, out) = (Canvas.new(), Canvas.new())
+    whole.text("a", 0.0, 10.0, 10.0, 0, 10.0, BLUE)
+    out.change(Change { seen: 0.45, behind: .Some(styles.WHITE) }) { mut c => c.text("a", 0.0, 10.0, 10.0, 0, 10.0, BLUE) }
+    // There can be anything behind it, such as the letters of the other row.
+    for other in [styles.WHITE, styles.BLACK, BLUE] { assert is_near(color_at(out, 1.0, 5.0, other), goal(whole, 1.0, 5.0, 0.45, other)) }
+}
+
+test "what is behind a menu shines through its letters too" {
+    let menu = Canvas.new()
+    menu.change(Change { seen: 0.5, behind: .Some(styles.WHITE) }) { mut c =>
+        // The line around it isn't under it.
+        c.add(.Fill(Fill { at: rect(0.0, 0.0, 22.0, 22.0), line: 1.0, line_color: BLUE }))
+        c.fill(rect(1.0, 1.0, 20.0, 20.0), styles.WHITE)
+        c.text("a", 5.0, 15.0, 10.0, 0, 10.0, styles.BLACK)
+    }
+    assert color_at(menu, 15.0, 5.0, styles.BLACK).r == 0.5
+    assert color_at(menu, 6.0, 10.0, styles.WHITE).r == 0.5 && color_at(menu, 6.0, 10.0, styles.BLACK).r == 0.25
+}
+
+test "nothing of the same whole shines through a box over it" {
+    let c = Canvas.new()
+    c.change(Change { seen: 0.5, behind: .Some(styles.WHITE) }) { mut c =>
+        c.fill(rect(0.0, 0.0, 20.0, 20.0), styles.WHITE)
+        c.text("a", 5.0, 15.0, 10.0, 0, 10.0, styles.BLACK)
+        c.fill(rect(0.0, 0.0, 20.0, 16.0), styles.WHITE)
+    }
+    assert c.marks[2] is .Fill(f) && f.color == styles.WHITE
+}
+
+test "a picture has its own colors on a box that is as black as the color it doesn't use" {
+    let c = Canvas.new()
+    c.change(Change { seen: 0.5, behind: .Some(styles.WHITE) }) { mut c =>
+        c.fill(rect(0.0, 0.0, 20.0, 20.0), styles.BLACK)
+        c.add(.Picture(Picture { at: rect(5.0, 5.0, 10.0, 10.0), picture: 0 }))
+    }
+    assert c.marks.len() == 2
+}

@@ -1,109 +1,163 @@
-/// The bars that show how far something is scrolled, as Chrome has them on a Mac: they take no room, but lie on what is scrolled.
+/// The bars that show how far something is scrolled: where they are, and what somebody can press there. How each kind of them
+/// looks is in a file of its own beside this one.
 namespace layout
+
+/// The kinds of bars that there are. The system says which ones it has.
+@derive(Copy, Eq, Show)
+pub enum BarKind {
+    /// They take no room, but lie on what is scrolled and soon go away again, as on a Mac with a trackpad.
+    Passing
+    /// They stay, as on a Mac with a mouse.
+    Mac
+    /// They stay and have an arrow at each end, as on Windows and Linux.
+    Fluent
+}
+/// Whether they are always there, and take room.
+pub fn BarKind.stays(k: BarKind) -> bool { !(k is .Passing) }
+/// The kind that stays on this system.
+pub fn BarKind.staying() -> BarKind { if std.os.target() is .MacOs { .Mac } else { .Fluent } }
+
+/// What the bars of a window are like. A point of its page has `scale` pixels and is `zoom` times as large as one of the
+/// screen, because bars don't grow with a page.
+@derive(Copy, Eq)
+pub struct BarStyle { pub kind: BarKind = .Passing, pub scale: f64 = 1.0, pub zoom: f64 = 1.0 }
+
+/// How long so many points of the screen are on the page, in whole pixels.
+fn BarStyle.long(s: BarStyle, points: f64) -> f64 { std.f64.round(points * s.scale / s.zoom) / s.scale }
+/// How much room a bar takes from what is scrolled.
+pub fn BarStyle.width(s: BarStyle) -> f64 { if s.kind.stays() { s.long(s.kind.lengths().wide) } else { 0.0 } }
+
+/// How wide a bar is, how long each of its arrows, and how long its piece at least, in points of the screen.
+@derive(Copy)
+priv struct Lengths { wide: f64, arrow: f64, shortest: f64 }
+priv fn BarKind.lengths(k: BarKind) -> Lengths {
+    match k {
+        .Passing => Lengths { wide: 16.0, arrow: 0.0, shortest: 26.0 }
+        .Mac => Lengths { wide: 15.0, arrow: 0.0, shortest: 20.0 }
+        .Fluent => Lengths { wide: 15.0, arrow: 18.0, shortest: 17.0 }
+    }
+}
+/// A bar of a Mac has no piece when it has fewer pixels than this, however small they are.
+priv const LEAST: f64 = 24.0
 
 /// The bar of a box that is scrolled, along its right edge or its lower one.
 pub struct Bar {
     pub box: u32
     pub is_across: bool
+    pub style: BarStyle
     /// The strip along the edge, in the window. Somebody can press it anywhere.
     pub strip: paint.Rect
-    /// Where the piece starts on it that stands for what can be seen, and how long that is.
+    /// How long the arrow at each of its ends is.
+    pub arrow: f64
+    /// Where the piece starts on it that stands for what can be seen, and how long that is, in whole pixels.
     pub from: f64
     pub length: f64
-    /// How much is seen of it, and how far it has grown because the mouse is there. Both go from 0 to 1.
+    /// Whether nothing more comes before what can be seen, and after it.
+    pub is_first: bool
+    pub is_last: bool
+    /// How much is seen of one that passes, and how far it has grown because the mouse is there. Both go from 0 to 1.
     pub seen: f64 = 1.0
     pub grown: f64 = 0.0
+    /// What the mouse is on, and what the button is down on.
+    pub below: Option<BarPart> = .None
+    pub pressed: Option<BarPart> = .None
 }
 
-/// How wide the strip is.
-priv const STRIP: f64 = 16.0
-/// The piece is never shorter than this. It is painted with some room at its ends and beside it.
-priv const SHORTEST: f64 = 26.0
-priv const GAP: f64 = 2.0
-/// How thick it is, without the mouse and with it.
-priv const THIN: f64 = 7.0
-priv const THICK: f64 = 11.0
+/// What somebody can press on a bar, from its beginning to its end: an arrow, the track before the piece, the piece, the track
+/// after it, and the other arrow.
+@derive(Copy, Eq, Show)
+pub enum BarPart { Back, Before, Piece, After, Forth }
 
-/// The bar of a box that has this room for what is in it, where that is scrolled by `at` of at most `most`. Of two bars, none
-/// reaches into the corner between them. There is no bar without anything more to see, or where it has no room. The piece is as
-/// long as some whole pixels.
-pub fn bar_of(box: u32, room: paint.Rect, at: Scroll, most: Scroll, scale: f64, is_across: bool) -> Option<Bar> {
-    let (size, done, all, other) = if is_across { (room.w, at.x, most.x, most.y) } else { (room.h, at.y, most.y, most.x) }
-    let way = if other > 0.0 { size - STRIP } else { size }
-    let length = std.num.max(std.f64.round(way * size / (size + all) * scale) / scale, SHORTEST)
-    if all <= 0.0 || length >= way { return .None }
-    let strip = if is_across { paint.rect(room.x, room.bottom() - STRIP, way, STRIP) } else { paint.rect(room.right() - STRIP, room.y, STRIP, way) }
-    .Some(Bar { box, is_across, strip, from: (way - length) * done / all, length })
-}
+fn Bar.long(b: Bar) -> f64 { if b.is_across { b.strip.w } else { b.strip.h } }
+/// How far along a bar something is in the window.
+pub fn Bar.along(b: Bar, x: f64, y: f64) -> f64 { if b.is_across { x - b.strip.x } else { y - b.strip.y } }
 /// How much farther its piece can go, which stands for all the way that the box can be scrolled.
-pub fn Bar.way(b: Bar) -> f64 { (if b.is_across { b.strip.w } else { b.strip.h }) - b.length }
-
-/// The piece as it is painted: from a whole pixel to another one.
-fn Bar.piece(b: Bar, scale: f64) -> paint.Rect {
-    let from = std.f64.floor(b.from * scale) / scale + GAP
-    let long = b.length - 2.0 * GAP
-    let thick = THIN + (THICK - THIN) * b.grown
-    let beside = STRIP - GAP - thick
-    if b.is_across { paint.rect(b.strip.x + from, b.strip.y + beside, long, thick) } else { paint.rect(b.strip.x + beside, b.strip.y + from, thick, long) }
+pub fn Bar.way(b: Bar) -> f64 { b.long() - 2.0 * b.arrow - b.length }
+/// What of it is at a place in the window.
+pub fn Bar.part_at(b: Bar, x: f64, y: f64) -> Option<BarPart> {
+    if !b.strip.holds(x, y) { return .None }
+    let at = b.along(x, y)
+    if at < b.arrow { return .Some(.Back) }
+    if at >= b.long() - b.arrow { return .Some(.Forth) }
+    .Some(if at < b.from { .Before } else if at < b.from + b.length { .Piece } else { .After })
+}
+/// The part that has a stronger color. While the button is down, it doesn't matter where the mouse is.
+fn Bar.strong_part(b: Bar) -> Option<BarPart> { if b.pressed is .Some(_) { b.pressed } else { b.below } }
+/// A part of it that goes across the whole strip.
+fn Bar.slice(b: Bar, from: f64, long: f64) -> paint.Rect {
+    if b.is_across { paint.rect(b.strip.x + from, b.strip.y, long, b.strip.h) } else { paint.rect(b.strip.x, b.strip.y + from, b.strip.w, long) }
+}
+/// Its lines along what is scrolled and along the edge of the box.
+fn Bar.lines(b: Bar) -> (paint.Rect, paint.Rect) {
+    let (s, wide) = (b.strip, b.style.long(1.0))
+    if b.is_across { (paint.rect(s.x, s.y, s.w, wide), paint.rect(s.x, s.bottom() - wide, s.w, wide)) }
+    else { (paint.rect(s.x, s.y, wide, s.h), paint.rect(s.right() - wide, s.y, wide, s.h)) }
 }
 
-/// What a bar is made of. The strip with a line on each side can only be seen while the mouse is there. Chrome's is brighter at
-/// its beginning, by three of 255 steps, which nobody sees.
-@derive(Copy)
-priv struct Colors { piece: u32, strip: u32, inner: u32, outer: u32 }
-priv const ON_LIGHT: Colors = Colors { piece: 0x00000080, strip: 0xF8F8F8C2, inner: 0xDFDFDFF9, outer: 0xE8E8E8C6 }
-priv const ON_DARK: Colors = Colors { piece: 0xFFFFFF80, strip: 0xCCCCCC26, inner: 0xE5E5E533, outer: 0xD8D8D828 }
-
-/// A box with a dark background has a light bar, and one without any has the bar of its theme.
-priv fn colors_on(s: styles.Style) -> Colors {
-    let c = s.paint.background
-    let light = (std.num.max(c.r, std.num.max(c.g, c.b)) + std.num.min(c.r, std.num.min(c.g, c.b))) / 2.0
-    let is_dark = if c.a > 0.0 { light <= 0.5 } else { s.ink.is_dark }
-    if is_dark { ON_DARK } else { ON_LIGHT }
+/// How somebody can scroll a box: the part of it in which they see what is in it, how far that is scrolled, and how far it can
+/// be.
+pub struct Extent {
+    pub box: u32
+    pub room: paint.Rect
+    pub at: Scroll
+    pub most: Scroll
+    /// Where it has bars that stay.
+    pub sides: Sides = .{}
+    /// Whether it has a corner by which it can be made larger. No bar reaches into that.
+    pub has_corner: bool = false
+    /// Whether it has no bars, because its stylesheet says so or only the program can scroll it.
+    pub is_bare: bool = false
 }
-priv fn faded(color: u32, seen: f64) -> styles.Color {
-    let c = styles.rgba(color)
-    styles.Color { a: c.a * seen, ..c }
-}
-
-priv fn Painter.paint_bar(p: Painter, mut c: paint.Canvas, b: Bar, within: u32) {
-    let cuts = p.begin_cuts(mut c, b.box, within)
-    c.spot(b.strip, p.plan.boxes[b.box.to_u64()].node)
-    let colors = colors_on(p.style(b.box))
-    let s = b.strip
-    let seen = b.seen * b.grown
-    c.fill(s, faded(colors.strip, seen))
-    let (inner, outer) = if b.is_across {
-        (paint.rect(s.x, s.y, s.w, 1.0), paint.rect(s.x, s.bottom() - 1.0, s.w, 1.0))
-    } else { (paint.rect(s.x, s.y, 1.0, s.h), paint.rect(s.right() - 1.0, s.y, 1.0, s.h)) }
-    c.fill(inner, faded(colors.inner, seen))
-    c.fill(outer, faded(colors.outer, seen))
-    let piece = b.piece(p.window.scale)
-    c.fill(piece, faded(colors.piece, b.seen), std.num.min(piece.w, piece.h) / 2.0)
-    for _ in 0..cuts { c.end_clip() }
-}
-
-/// A bar is in front of everything that is scrolled there, and behind what is in front of its box. So it is painted when no layer
-/// inside of its box is `left` to be painted.
-@derive(Copy)
-struct Held { bar: u64, left: u64 }
-
-/// Adds the bars whose boxes are painted together with the box of a layer, and not in layers of their own.
-fn Painter.hold_bars(p: Painter, layer: u32, waiting: Waiting, mut held: Vec<Held>) {
-    for n in 0..p.bars.len() {
-        let box = p.bars[n].box
-        let at = box
-        while at != layer && at != view.NOWHERE && p.layer_of(at) is .None && !p.is_front_box(at) { at = p.plan.boxes[at.to_u64()].up }
-        if at == layer { held.push(Held { bar: n, left: waiting.count_inside(box, p.plan.boxes[box.to_u64()].end) }) }
+pub fn Plan.extent(p: Plan, looks: styles.Page, i: u32) -> Extent {
+    let (s, most) = (p.style(looks, i), p.most_scroll(looks, i))
+    let (scrolls_across, scrolls_down) = (s.frame.overflow_x is .Auto, s.frame.overflow_y is .Auto)
+    Extent {
+        box: i
+        room: p.sight(looks, i).snapped(p.scale)
+        at: p.scroll_in(i)
+        most: Scroll { x: if scrolls_across { most.x } else { 0.0 }, y: if scrolls_down { most.y } else { 0.0 } }
+        sides: p.sides(looks, i)
+        has_corner: s.paint.resizes
+        is_bare: s.paint.hides_scroll_bar || !scrolls_across && !scrolls_down
     }
 }
-/// Paints the bars that don't have to wait any longer, now that the layer of `done` is painted, in which there were so many
-/// others.
-fn Painter.paint_bars(p: Painter, mut c: paint.Canvas, mut held: Vec<Held>, done: u32, more: u64, within: u32) {
-    for one in move std.mem.take(mut held) {
-        let b = p.bars[one.bar]
-        let is_inside = done > b.box && done < p.plan.boxes[b.box.to_u64()].end
-        let left = if is_inside { one.left + more - 1 } else { one.left }
-        if left == 0 { p.paint_bar(mut c, b, within) } else { held.push(Held { left, ..one }) }
+
+/// The bar of a box down its right edge, or across its lower one. None where there is nothing more to see. Of two bars, none
+/// reaches into the corner between them.
+pub fn Extent.bar(e: Extent, style: BarStyle, is_across: bool) -> Option<Bar> {
+    let (size, done, all, other) = if is_across { (e.room.w, e.at.x, e.most.x, e.most.y) } else { (e.room.h, e.at.y, e.most.y, e.most.x) }
+    let stays = style.kind.stays()
+    let (has, has_other) = if !stays { (all > 0.0, other > 0.0) } else if is_across { (e.sides.bottom, e.sides.right) } else { (e.sides.right, e.sides.bottom) }
+    if !has || e.is_bare { return .None }
+    let m = style.kind.lengths()
+    let wide = style.long(m.wide)
+    // What is seen ends before the other bar when that stays.
+    let end = if stays && has_other { 0.0 } else if e.has_corner { style.long(CORNER) } else if has_other { wide } else { 0.0 }
+    let long = std.num.max(size - end, 0.0)
+    let arrow = std.num.min(style.long(m.arrow), std.f64.floor(long * style.scale / 2.0) / style.scale)
+    let track = long - 2.0 * arrow
+    let has_piece = all > 0.0 && (!(style.kind is .Mac) || track * style.scale >= LEAST)
+    let share = std.f64.round(track * size / (size + all) * style.scale) / style.scale
+    let length = if has_piece { std.num.min(std.num.max(share, style.long(m.shortest)), track) } else { 0.0 }
+    if !stays && length >= track { return .None }
+    let moved = if has_piece { std.f64.floor((track - length) * done / all * style.scale) / style.scale } else { 0.0 }
+    let beside = if stays { 0.0 } else { wide }
+    let strip = if is_across { paint.rect(e.room.x, e.room.bottom() - beside, long, wide) } else { paint.rect(e.room.right() - beside, e.room.y, wide, long) }
+    .Some(Bar { box: e.box, is_across, style, strip, arrow, from: arrow + moved, length, is_first: done <= 0.0, is_last: done >= all })
+}
+
+/// Paints the bars that stay beside what is in a box, with the corner at their ends. They belong to its background.
+fn Painter.paint_staying(p: Painter, mut c: paint.Canvas, i: u32, inside: paint.Rect) {
+    if p.plan.sides(p.looks, i).is_none() { return }
+    let is_dark = p.style(i).ink.is_dark
+    let count: u32 = 0
+    for b in p.bars {
+        if b.box != i || !b.style.kind.stays() { continue }
+        count += 1
+        // The corner is painted once, with the last of them.
+        let wide = b.style.width()
+        let has_corner = count == 2 || p.style(i).paint.resizes
+        let corner: Option<paint.Rect> = if has_corner { .Some(paint.rect(inside.right() - wide, inside.bottom() - wide, wide, wide)) } else { .None }
+        if b.style.kind is .Mac { paint_mac_bar(mut c, b, corner, is_dark) } else { paint_fluent_bar(mut c, b, corner, is_dark) }
     }
 }

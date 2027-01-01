@@ -16,6 +16,8 @@ struct Paper {
     /// The picture that somebody moves.
     held: Option<Held> = .None
     album: Album = .{}
+    /// What the system would put in the place of something that somebody has just typed.
+    offered: Option<Offered> = .None
 }
 /// Whether the view was made for this document.
 fn Paper.is_of(p: Paper, o: page.editor.Open) -> bool { p.id == o.id && p.generation == o.generation }
@@ -23,7 +25,7 @@ fn Paper.is_of(p: Paper, o: page.editor.Open) -> bool { p.id == o.id && p.genera
 /// What the window asks about the place of the document.
 fn Paper.answer(
     mut p: Paper, move ask: view.native.Ask<page.Job>, mut desk: view.native.Desk<page.State, page.Msg, page.Job>, mut screen: view.native.Screen
-) -> view.native.Answer<page.Job> needs { host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Fs } {
+) -> view.native.Answer<page.Job> needs { host.Clipboard, lines.Measure, OwnMenu, spelling.Checker, std.sys.Clock, std.sys.Fs } {
     match move ask {
         .Awake => desk.state.now = texts.now().to_u64()
         .Changed => {
@@ -46,6 +48,7 @@ fn Paper.answer(
         }
         .Find { place, from, to } => if p.view is .Some(v) && v.find(place, from, to) is .Some(at) { return .Found(at) }
         .Hear { input, .. } => return if p.hear(mut desk, mut screen, move input) { .Taken } else { .Done }
+        .Settled => return if p.swap_typed(mut desk, mut screen) { .Taken } else { .Done }
         // A task beside the window reads the file.
         .Work(.Document(.ReadPicture(file))) => return .Back(.Document(.ReadPicture(file.clone())))
         .Work(.Document(own)) => p.work(mut desk, mut screen, move own)
@@ -62,6 +65,7 @@ priv fn Paper.follow(mut p: Paper, mut s: page.State, mut screen: view.native.Sc
         old.leave(mut screen)
         screen.renew_guest(page.editor.DOCUMENT)
     }
+    screen.let_write(page.editor.DOCUMENT, s.editor.can_edit)
     let .Some(o) = s.editor.open else { return }
     if page.editor.linked.is_shown(s) {
         let before: Option<doc.Node> = if p.view is .Some(v) { .Some(v.drawn()) } else { .None }
@@ -81,6 +85,7 @@ priv fn Paper.follow(mut p: Paper, mut s: page.State, mut screen: view.native.Sc
     p.generation = o.generation
     p.is_new = true
     p.components = .{}
+    p.notes.spots = .None
     let v = doc.native.View.new(page.editor.DOCUMENT, o.pool, shown_of(s.editor, o), sets, frames(page.editor.linked.is_shown(s)))
     v.name_bars(page.editor.mdx.BARS)
     p.view = .Some(move v)
@@ -183,8 +188,9 @@ priv fn Paper.hear(
         // The program hears what somebody does in the controls of components. Only some of it is for the document as well.
         .Key(k) if !k.within.is_empty() => false
         .Key(k) => p.press(mut desk, mut screen, k)
+        .KeyBeside(k) => p.press_while_reading(mut desk, mut screen, k)
         .Typed(text) => p.write(mut desk, mut screen, text)
-        .Swapped { text, units } => p.use_view(mut desk, mut screen) { mut v, mut pool, _ => v.swap(mut pool, text, units) }
+        .Swapped { text, units } => p.use_view(mut desk, mut screen) { mut v, mut pool, _ => v.swap_typed(mut pool, units, text) }
         .Edit(action) => {
             if !undo_from_controls(mut desk, screen, action) { edit(mut desk, action) }
             true
@@ -300,7 +306,7 @@ priv fn Paper.click(
 priv fn Paper.press(
     mut p: Paper, mut desk: view.native.Desk<page.State, page.Msg, page.Job>, mut screen: view.native.Screen, k: view.native.Key
 ) -> bool needs { lines.Measure, std.sys.Fs } {
-    let press = doc.KeyPress { key: k.key.clone(), code: k.code, shift: k.held.shift, ctrl: k.held.ctrl, alt: k.held.alt, meta: k.held.meta }
+    let press = press_of(k)
     // The program hears of no keys while an input method is at work, as in a browser.
     if p.view is .Some(v) && v.is_composing() {
         let _ = p.use_view(mut desk, mut screen) { mut v, mut pool, mut screen => v.press(mut pool, mut screen, press) }
@@ -314,6 +320,19 @@ priv fn Paper.press(
     }
     let is_for_view = p.use_view(mut desk, mut screen) { mut v, mut pool, mut screen => v.press(mut pool, mut screen, press) }
     is_for_view || p.start_comment(mut desk, press, k.is_repeat)
+}
+priv fn press_of(k: view.native.Key) -> doc.KeyPress {
+    doc.KeyPress { key: k.key.clone(), code: k.code, shift: k.held.shift, ctrl: k.held.ctrl, alt: k.held.alt, meta: k.held.meta }
+}
+/// The same in a document that can only be read. Somebody can select more or less there with Shift, and comment on it.
+priv fn Paper.press_while_reading(
+    mut p: Paper, mut desk: view.native.Desk<page.State, page.Msg, page.Job>, mut screen: view.native.Screen, k: view.native.Key
+) -> bool needs { lines.Measure, std.sys.Fs } {
+    let has_selected = desk.state.editor.open is .Some(o) && !o.now.selection.is_empty()
+    if has_selected && k.held.shift && k.key.starts_with("Arrow") {
+        return p.use_view(mut desk, mut screen) { mut v, mut pool, mut screen => v.press(mut pool, mut screen, press_of(k)) }
+    }
+    p.start_comment(mut desk, press_of(k), k.is_repeat)
 }
 /// What the program does for a key, which comes first.
 priv fn Paper.press_in_program(

@@ -104,6 +104,12 @@ const follow = async ({ clickText, click }, text) => {
   await click('button', /^Open/);
 };
 
+/** Selects lines of the changes, as somebody does who wants to copy them. */
+async function selectChanges({ select, capture }) {
+  await select('Setup', 'Now.', { within: '.github-diff' });
+  await capture();
+}
+
 const signedIn = begin(repos, { documents: few() });
 /** Nobody wants the repositories here, which are offered after the sign-in. */
 const scene = (name, play, more) =>
@@ -370,6 +376,10 @@ export const scenes = [
     await person.capture();
   }),
   reviewing('in the dark', ({ capture }) => capture(), { theme: 'dark' }),
+  reviewing('a part of the changes is selected', selectChanges),
+  reviewing('a part of them is selected in the dark', selectChanges, {
+    theme: 'dark',
+  }),
   reviewing('in a small window', async ({ capture, resize }) => {
     await resize(420, 360);
     await capture();

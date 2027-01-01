@@ -76,6 +76,11 @@ export const scenes = [
     await person.click('button', 'Copy GitHub sign-in code');
     await person.capture();
   }),
+  scene('selecting the code', async (person) => {
+    await start(person);
+    await person.clickText('WXYZ-ABCD');
+    await person.capture();
+  }),
   scene(
     'copying the code without permission',
     async (person) => {
