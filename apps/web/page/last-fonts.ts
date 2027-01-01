@@ -25,12 +25,18 @@ function write(files: string[]) {
   }
 }
 
-/** Loads the first part of a font, as a text would. */
+/**
+ * A sign that nobody can see. Only first parts are for it, because the rule for
+ * a whole font names just what that has. For a letter, both of them would load.
+ */
+const SIGN = '\u0001';
+
+/** Loads the first part of a font. */
 async function loadPart(file: string) {
   const { style } = rulesOf(file)[0]!;
   const family = style.getPropertyValue('font-family');
   const slant = style.getPropertyValue('font-style') || 'normal';
-  await document.fonts.load(`${slant} 1em ${family}`, 'a');
+  await document.fonts.load(`${slant} 1em ${family}`, SIGN);
 }
 
 /** `KatagamiText` for each of its files. */

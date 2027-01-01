@@ -5,10 +5,19 @@
  */
 const taken = new Map<string, Promise<void>>();
 
+/** Browsers don't let a page read a stylesheet from elsewhere, such as that of an extension. */
+function rulesIn(sheet: CSSStyleSheet) {
+  try {
+    return Array.from(sheet.cssRules);
+  } catch {
+    return [];
+  }
+}
+
 /** The rules that name a file: that of the whole font, and then that of its first part. */
 export const rulesOf = (file: string) =>
   Array.from(document.styleSheets)
-    .flatMap(({ cssRules }) => Array.from(cssRules))
+    .flatMap(rulesIn)
     .filter((rule) => rule instanceof CSSFontFaceRule)
     .filter(({ style }) => style.getPropertyValue('src').includes(file));
 
