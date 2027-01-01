@@ -1,0 +1,148 @@
+namespace github
+
+/// A world with a draft that came from a link, and an account.
+priv fn from_a_link(path: str, text: str) -> World needs { Around, Session, library.Store } fails { Failure } {
+    let w = World.with("owner/project", [(path.clone(), text.clone())])
+    w.sign_in_to(.Account)
+    w.tell(.Close)
+    w.carry_out([.Add(draft_of(link("https://github.com/owner/project/blob/main/$path") ?? fail .BadLink, text)?)])
+    w
+}
+
+test "a commit needs a look at the changes first" { provide { Around, Session.Of(APP), library.Store.Brief([]) } {
+    let w = from_a_link("docs/page.md", "# Page\n\nOriginal.\n")?
+    assert w.state.menu(w.page(), true)[0] == MenuItem { label: "Review and commit", does: .Go(.Commit) }
+    w.write("Original.", "Changed.")
+    w.held = ["Compare"]
+    w.go(.Commit)
+    assert w.state.waiting() == "Checking the latest version on GitHub" && w.state.window() is .None && !w.state.is_at_work()
+    w.let_go("Compare")
+    let own = w.window()
+    assert own.title == "Commit “page.md” to GitHub" && own.command == "Commit changes" && own.is_destructive && own.size == .Large && !own.is_disabled && !own.is_dirty
+    let .Some(.Commit(f)) = w.state.dialog() else { fail Failure.Missing }
+    assert f.place() == .Some(Where { repo: "owner/project", branch: "main", path: "docs/page.md" }) && f.account() == "Signed in as @test-writer"
+    assert f.message == "Update page.md" && !f.has_to_agree() && !f.is_locked()
+    assert f.changes() is .Some(c) && c.outcome is .Changes { lines, .. } && lines.any { l => l == DiffLine { mark: .Added, text: "Changed." } }
+    w.do(.Type(""))
+    assert w.window().is_disabled
+    w.do(.Submit)
+    assert writes() == 0
+    w.do(.Type(" Say it better "))
+    w.held = ["Commit"]
+    w.do(.Submit)
+    assert w.window().is_busy && w.window().working == "Committing" && w.state.is_at_work()
+    w.let_go("Commit")
+    assert w.window() == Window { title: "Changes committed", command: "Done", dismiss: .None } && writes() == 1
+    let .Some(.Commit(done)) = w.state.dialog() else { fail Failure.Missing }
+    assert done.outcome() == "“page.md” was committed to the main branch of owner/project." && done.link().starts_with("https://github.com/owner/project/commit/")
+    assert on_github("main", "docs/page.md") == "# Page\n\nChanged.\n" && w.page().github_source == .Some("# Page\n\nChanged.\n") && heads()[0].1 == "Update docs/page.md"
+    w.do(.Submit)
+    assert w.state.dialog is .None
+    // There is nothing to commit any more.
+    w.go(.Commit)
+    assert w.window() == Window { title: "No changes to commit", command: "Done", dismiss: .None, size: .Medium, labels: ["Done", "Check again"] }
+    w.do(.Submit)
+    assert w.state.dialog is .None && writes() == 1
+} }
+
+test "a commit never replaces what somebody else wrote" { provide { Around, Session.Of(APP), library.Store.Brief([]) } {
+    let w = from_a_link("page.md", "# Page\n\nOriginal.\n")?
+    w.write("Original.", "Changed.")
+    someone_writes("main", "page.md", "\u{FEFF}# Page\n\nTheirs.\n")
+    w.go(.Commit)
+    let own = w.window()
+    assert own.title == "“page.md” changed on GitHub" && own.command == "Open latest version" && own.dismiss is .Some && !own.is_destructive && !own.is_disabled
+    let .Some(.Commit(f)) = w.state.dialog() else { fail Failure.Missing }
+    assert f.outcome() == CHANGED_MEANWHILE && f.changes() is .None
+    w.do(.Submit)
+    assert w.state.dialog is .None && w.says() == "Page\n\nTheirs." && w.page().github_source == .Some("\u{FEFF}# Page\n\nTheirs.\n")
+    assert w.docs.len() == 2 && w.docs[0].document.title == "page (copy)" && library.plain_text(w.docs[0].document.content).contains("Changed.") && writes() == 0
+} }
+
+test "what is written while the latest version opens is in a copy, too" { provide { Around, Session.Of(APP), library.Store.Brief([]) } {
+    let w = from_a_link("page.md", "# Page\n\nOriginal.\n")?
+    w.write("Original.", "Changed.")
+    someone_writes("main", "page.md", "# Page\n\nTheirs.\n")
+    w.go(.Commit)
+    w.held = ["TakeLatest"]
+    w.do(.Submit)
+    let late = w.answer("TakeLatest")
+    w.write("Changed.", "Changed twice.")
+    w.hear(late)
+    assert w.says() == "Page\n\nChanged twice." && w.window().is_busy
+    w.let_go("TakeLatest")
+    assert w.says() == "Page\n\nTheirs." && w.state.dialog is .None && w.docs.len() == 3 && writes() == 0
+    assert [library.plain_text(e.document.content) for e in w.docs[..2]] == ["Page\n\nChanged twice.", "Page\n\nChanged."]
+} }
+
+test "after a commit that failed the file is read again, and nothing is sent twice" { provide { Around, Session.Of(APP), library.Store.Brief([]) } {
+    let w = from_a_link("page.md", "# Page\n\nOriginal.\n")?
+    w.write("Original.", "Changed.")
+    w.go(.Commit)
+    w.do(.Type("Mine"))
+    meanwhile { mut s => s.turns.push(host.Turn { answer: .Err(.Late), ..host.Turn.new(.Put, "$API/repos/owner/project/contents/page.md", 200, "{}") }) }
+    w.do(.Submit)
+    assert w.error() == Failure.text(.Unavailable) && w.window().command == "Check again" && !w.window().is_disabled
+    w.do(.Submit)
+    assert w.error().is_empty() && w.window().command == "Commit changes" && w.window().is_dirty && writes() == 1
+    w.do(.Submit)
+    assert w.title() == "Changes committed" && writes() == 2
+} }
+
+test "a draft without its first version needs someone's word, for just the version that they saw" { provide { Around, Session.Of(APP), library.Store.Brief([]) } {
+    let w = from_a_link("page.md", "# Page\n\nOriginal.\n")?
+    w.docs[0].change { mut d => d.github_source = .None }
+    w.write("Original.", "Changed.")
+    w.go(.Commit)
+    let .Some(.Commit(f)) = w.state.dialog() else { fail Failure.Missing }
+    assert f.has_to_agree() && !f.has_agreed() && w.window().is_disabled
+    w.do(.Submit)
+    assert writes() == 0
+    w.do(.Check(true))
+    assert !w.window().is_disabled
+    w.do(.Check(false))
+    assert w.window().is_disabled
+    w.do(.Check(true))
+    // GitHub refuses, because there is another version by now. Having agreed to the old one doesn't count for that.
+    someone_writes("main", "page.md", "# Page\n\nTheirs.\n")
+    w.do(.Submit)
+    assert w.error() == Failure.text(.Conflict)
+    w.do(.Submit)
+    assert w.window().command == "Commit changes" && w.window().is_disabled && writes() == 1
+} }
+
+test "a review follows the draft until someone confirms it" { provide { Around, Session.Of(APP), library.Store.Brief([]) } {
+    let w = from_a_link("page.md", "# Page\n\nOriginal.\n")?
+    w.write("Original.", "Changed.")
+    w.held = ["Compare"]
+    w.go(.Commit)
+    w.write("Changed.", "Changed twice.")
+    assert w.jobs.len() == 1 && !w.state.waiting().is_empty()
+    w.let_go("Compare")
+    w.do(.Type("Mine"))
+    // Another part of the app may still write in the document. Nobody has to wait for the comparison after that.
+    w.held = ["Compare"]
+    w.write("Changed twice.", "Changed a third time.")
+    assert w.jobs.len() == 1 && !w.window().is_busy && !w.state.is_at_work()
+    w.let_go("Compare")
+    let .Some(.Commit(f)) = w.state.dialog() else { fail Failure.Missing }
+    assert f.message == "Mine" && f.changes() is .Some(c) && c.outcome is .Changes { text, .. } && text == "# Page\n\nChanged a third time.\n"
+    w.write("a third time.", "once more.")
+    w.held = ["Compare", "Commit"]
+    w.write("once more.", "at last.")
+    w.do(.Submit)
+    assert !w.has_job("Compare") && w.has_job("Commit")
+    w.let_go("Commit")
+    assert on_github("main", "page.md") == "# Page\n\nChanged once more.\n" && w.jobs.is_empty()
+} }
+
+test "a file that can't be read leaves only another try" { provide { Around, Session.Of(APP), library.Store.Brief([]) } {
+    let w = from_a_link("page.md", "# Page\n\nOriginal.\n")?
+    w.docs[0].change { mut d => d.github_url = .Some("https://github.com/owner/project/blob/main/gone.md") }
+    w.go(.Commit)
+    assert w.window() == Window { title: "Review changes for GitHub", command: "Check again", error: Failure.text(.Missing), size: .Medium, labels: ["Done", "Check again"] }
+    w.docs[0].change { mut d => d.github_url = .Some("https://github.com/owner/project/blob/main/page.md") }
+    w.tell(.Close)
+    w.go(.Commit)
+    assert w.title() == "No changes to commit"
+} }

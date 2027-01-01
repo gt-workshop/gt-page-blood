@@ -16,6 +16,7 @@ pub struct State {
     pub problem: str = ""
     pub links: page.editor.links.State = .{}
     pub clipboard: page.editor.clipboard.State = .{}
+    pub menu: page.editor.menu.State = .{}
     /// Whether the keys go to the document. Each platform sets it before something happens.
     pub has_focus: bool = false
     /// What the person may do with the document. In Google Docs its owner decides that.
@@ -42,6 +43,8 @@ pub struct Open {
     code: page.editor.code.State = .{}
     /// Whether the rest of GT Page still has to follow an edit. See [[settle]].
     is_behind: bool = true
+    /// When someone changed the text last, which [[settle]] only hears later.
+    changed_at: u64 = 0
     /// The text as the library has it, and what reads the changes for it.
     known: doc.Node
     reader: library.Reader
@@ -61,6 +64,7 @@ pub enum Msg {
     AddPicture { name: str, address: str }
     Link(page.editor.links.Msg)
     Clipboard(page.editor.clipboard.Msg)
+    Menu(page.editor.menu.Msg)
     Code(page.editor.code.Msg)
     /// A command didn't work.
     Warn(str)
@@ -104,6 +108,7 @@ pub fn on(mut s: page.State, move msg: Msg, mut c: view.Commands<page.Msg, page.
         .AddPicture { name, address } => add_picture(mut s, name, address, mut c)
         .Link(own) => page.editor.links.on(mut s, move own, mut c)
         .Clipboard(own) => page.editor.clipboard.on(mut s, move own, mut c)
+        .Menu(own) => page.editor.menu.on(mut s, move own, mut c)
         .Code(own) => page.editor.code.on(mut s, move own, mut c)
         .Warn(problem) => s.editor.problem = problem
         .DismissProblem => s.editor.problem = ""
@@ -144,6 +149,7 @@ priv fn edit(mut s: page.State, move tr: doc.Transaction, mut c: view.Commands<p
 }
 priv fn Open.apply(mut o: Open, mut s: State, mut tr: doc.Transaction, now: u64, mut c: view.Commands<page.Msg, page.Job>) {
     o.now.apply(mut o.pool, mut tr, now)
+    if tr.doc_changed() { o.changed_at = now }
     s.writing.edit(o.pool, tr, mut c)
     s.notes.edit(tr)
 }
@@ -172,26 +178,31 @@ pub fn leave_unsaved(mut s: page.State) {
 pub fn settle(mut s: page.State, mut c: view.Commands<page.Msg, page.Job>) {
     let was = std.mem.take(mut s.editor.open)
     let .Some(o) = move was else { return }
-    if o.is_behind {
+    let was_behind = o.is_behind
+    if was_behind {
         o.is_behind = false
         s.editor.tools = tools_of(mut o.pool, o.now, s.platform)
         if o.known != o.now.doc && s.files.place_of(o.id) is .Some(at) {
             o.known = o.now.doc
             o.reader.follow(o.pool, o.now.doc, mut s.files.entries[at])
-            s.files.entries[at].document.updated_at = s.now.to_f64()
+            s.files.entries[at].document.updated_at = o.changed_at.to_f64()
             page.files.save_again(mut s, at, mut c)
         }
     }
     s.editor.open = .Some(move o)
+    if was_behind { page.editor.menu.follow(mut s) }
 }
 
 // Opening.
 
 /// Opens the document that the library shows now, unless it is open already.
 pub fn follow(mut s: page.State, mut c: view.Commands<page.Msg, page.Job>) {
+    // Its commands are only for those who can edit.
+    if !s.editor.can_edit { s.editor.menu.open = .None }
     if s.editor.open is .Some(o) && o.id == s.files.active && o.generation == s.files.generation { return }
     if s.files.active.is_empty() || s.files.active == s.editor.unreadable { return }
     if std.mem.take(mut s.editor.open) is .Some(_) { page.editor.writing.start(mut s, mut c) }
+    s.editor.menu = .{}
     s.editor.links.panel = .None
     page.editor.clipboard.start_over(mut s.editor.clipboard)
     let at = s.files.place_of(s.files.active) ?? return

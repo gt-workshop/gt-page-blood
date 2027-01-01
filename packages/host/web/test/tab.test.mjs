@@ -17,9 +17,9 @@ const { folder } = await build(
 pub fn save(name: str, kind: str, text: str) -> str {
     provide { host.web.Tab } { match try host.Window.save(name, kind, text) { .Ok(_) => "", .Err(e) => e.detail } }
 }
-pub fn begin() -> u32 needs { std.tasks.Tasks } { provide { host.web.Clipboard } { host.Clipboard.begin() } }
-pub fn finish(id: u32, text: str) -> str needs { std.tasks.Tasks } {
-    provide { host.web.Clipboard } { match try host.Clipboard.finish(id, text) { .Ok(_) => "", .Err(e) => e.detail } }
+pub fn begin() -> u32 needs { std.tasks.Tasks } { provide { host.web.Clipboard } { host.Clipboard.begin(false) } }
+pub fn finish(id: u32, move text: str) -> str needs { std.tasks.Tasks } {
+    provide { host.web.Clipboard } { match try host.Clipboard.finish(id, .{ text }) { .Ok(_) => "", .Err(e) => e.detail } }
 }
 pub fn give_up(id: u32) needs { std.tasks.Tasks } { provide { host.web.Clipboard } { host.Clipboard.give_up(id) } }
 `,

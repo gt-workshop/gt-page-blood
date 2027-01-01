@@ -1,20 +1,22 @@
 // Our view, with the trial program around it. It is asked like the original's in `theirs.mjs`.
 import * as trial from 'ours';
-import { ourMarks, ourNode, ourSelection, selectionJson } from './nodes.mjs';
+import { ourMarks, ourNode, ourSelection, ourSlice, selectionJson, theirSlice } from './nodes.mjs';
 
-const NO_HOOKS = {
-  event: () => false,
-  paste: () => false,
-  copied: (slice) => slice,
+/** What the view asks the program. `program` has what a test does, with the nodes of the original. */
+const hooks = (program) => ({
+  event: (event) => program?.event(event) ?? false,
+  paste: ({ slice, formats, isPlain }) =>
+    program?.paste(theirSlice(slice), isPlain, formats.map(({ name, text }) => [name, text])) ?? false,
+  copied: (slice) => (program ? ourSlice(program.copied(theirSlice(slice))) : slice),
   draws: [],
   draw() {
     throw new Error('Nothing is drawn here');
   },
-};
+});
 
 export class Ours {
-  constructor(root, doc, { editable = true, marks = [], hooks } = {}) {
-    this.trial = trial.start(root, ourNode(doc), editable, marks, { ...NO_HOOKS, ...hooks });
+  constructor(root, doc, { editable = true, marks = [], program } = {}) {
+    this.trial = trial.start(root, ourNode(doc), editable, marks, hooks(program));
     this.dom = root.lastChild;
   }
   get state() {

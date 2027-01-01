@@ -2,6 +2,7 @@
 import { readFileSync } from 'node:fs';
 import { GitHub } from './app/github.mjs';
 import { Host, isForHost } from './app/host.mjs';
+import { OpenAI } from './app/openai.mjs';
 import { capture } from './capture.mjs';
 import { configure, Google } from './google.mjs';
 import { isFrom, Outside } from './outside.mjs';
@@ -43,11 +44,34 @@ const SYSTEMS = {
   },
 };
 
+/** The settings of somebody who wants no suggestions at all. */
+const UNCHECKED = {
+  target: { hard: 10, veryHard: 14 },
+  disabled: [
+    'difficulty.hard',
+    'difficulty.veryHard',
+    'english.adverb',
+    'english.passive',
+    'english.complex',
+    'english.qualifier',
+    'english.intensifier',
+    'english.filler',
+    'english.weakVerbUse',
+    'english.hiddenAction',
+    'english.negativeOrIndirect',
+  ],
+};
+
 /**
- * `side` is `{ name, url, program }`, and `without` a selector for parts that are left out. Gives a list of captures, each with
+ * `side` is `{ name, url, program }`, and `without` a selector for parts that are left out. If `unchecked`, all writing
+ * checks are off, unless the scene has settings of its own. Gives a list of captures, each with
  * a name, a picture and its parts as lines of text, and the error that ended the scene early, if any.
  */
-export async function play(scene, side, { browser, clipboard, without }) {
+export async function play(
+  scene,
+  side,
+  { browser, clipboard, without, unchecked }
+) {
   const origin = new URL(side.url).origin;
   const { media = {}, size = [1280, 800] } = scene;
   const system = SYSTEMS[scene.system ?? (scene.phone ? 'iphone' : 'mac')];
@@ -65,6 +89,7 @@ export async function play(scene, side, { browser, clipboard, without }) {
     userAgent: system.userAgent,
   });
   const captures = [];
+  let page;
   /** What happened beside the page: messages, downloads and windows that were opened. */
   const log = [];
   const downloads = [];
@@ -72,15 +97,21 @@ export async function play(scene, side, { browser, clipboard, without }) {
   try {
     // The scene before this one may have left something.
     await clipboard.write({ text: '(nothing was copied)' });
-    const page = await context.newPage();
+    page = await context.newPage();
     const devtools = await context.newCDPSession(page);
     const traffic = new Traffic(page, devtools);
     await traffic.start();
     const google = scene.google && new Google(scene.google);
     const github = scene.github && new GitHub(scene.github);
+    const chatgpt = scene.chatgpt && new OpenAI(scene.chatgpt);
     const outside = new Outside({
       page,
-      sites: { ...google?.sites, ...github?.sites, ...scene.sites },
+      sites: {
+        ...google?.sites,
+        ...github?.sites,
+        ...chatgpt?.sites,
+        ...scene.sites,
+      },
       origin,
       traffic,
       configure: google && configure,
@@ -88,8 +119,16 @@ export async function play(scene, side, { browser, clipboard, without }) {
     const time = new Time(page, traffic);
     const host =
       scene.app &&
-      new Host({ program: side.program, time, outside, log, ...scene.app });
+      new Host({
+        program: side.program,
+        time,
+        outside,
+        log,
+        ...scene.app,
+        files: { ...chatgpt?.files, ...scene.app.files },
+      });
     time.host = host;
+    if (chatgpt) chatgpt.host = host;
     if (scene.slow) outside.hold('scripts');
     await outside.open(context, host);
     await context.addInitScript(still, { start: START, seed: 1, without });
@@ -97,7 +136,8 @@ export async function play(scene, side, { browser, clipboard, without }) {
       await context.addInitScript(bridge, scene.app);
       // A page that goes away takes its sessions along, as in apps/desktop/src/main.ts.
       page.on('framenavigated', (frame) => {
-        if (frame === page.mainFrame()) host.app.disconnect();
+        const isApp = frame.url().startsWith(origin);
+        if (frame === page.mainFrame() && isApp) host.app.disconnect();
       });
     }
     await devtools.send('Emulation.setUserAgentOverride', system);
@@ -115,7 +155,7 @@ export async function play(scene, side, { browser, clipboard, without }) {
         });
     }
     listen({ page, context, log, downloads });
-    await prepare({ page, devtools, origin, scene });
+    await prepare({ page, devtools, origin, scene, unchecked });
     if (scene.media?.media)
       await page.emulateMedia({ media: scene.media.media });
 
@@ -153,10 +193,18 @@ export async function play(scene, side, { browser, clipboard, without }) {
       throw new Error(`${origin} answered with status ${answer.status()}`);
     await time.pass(scene.opening ?? 1000);
     if (scene.play)
-      await scene.play({ ...actor, google, github, host, capture: shoot });
+      await scene.play({
+        ...actor,
+        google,
+        github,
+        chatgpt,
+        host,
+        capture: shoot,
+      });
     else await shoot();
   } catch (error) {
-    failure = error;
+    const picture = await page?.screenshot({ timeout: 2000 }).catch(() => {});
+    failure = { message: error.message, picture };
   } finally {
     await context.close();
   }
@@ -164,9 +212,9 @@ export async function play(scene, side, { browser, clipboard, without }) {
 }
 
 /** Puts documents and settings into the browser before the app opens. */
-async function prepare({ page, devtools, origin, scene }) {
+async function prepare({ page, devtools, origin, scene, unchecked }) {
   const { stored } = scene;
-  if (!stored && !scene.theme) return;
+  if (!stored && !scene.theme && !unchecked) return;
   const address = `${origin}/nothing-here-yet`;
   const blank = (route) =>
     route.fulfill({ contentType: 'text/html', body: '<!doctype html>' });
@@ -178,6 +226,7 @@ async function prepare({ page, devtools, origin, scene }) {
   await page.evaluate(store, {
     settings: {
       ...(scene.theme && { theme: scene.theme }),
+      ...(unchecked && { settings: UNCHECKED }),
       ...stored?.settings,
     },
     raw: stored?.raw ?? {},

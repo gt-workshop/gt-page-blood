@@ -3,8 +3,15 @@ import { noise } from './noise.mjs';
 
 const uuid = new RegExp(noise.uuids, 'g');
 const hashes = new RegExp(noise.hashes, 'g');
+const secrets = new RegExp(noise.secrets, 'g');
 const silent = noise.messages.map((text) => new RegExp(text));
-const repeated = new RegExp(noise.repeated);
+const repeated = noise.repeated.map((text) => new RegExp(text));
+/** Without the lines that have been there before, if that says nothing. */
+const once = (lines) =>
+  lines.filter(
+    (line, i) =>
+      lines.indexOf(line) === i || !repeated.some((p) => p.test(line))
+  );
 
 export async function capture({
   name,
@@ -68,10 +75,8 @@ export async function capture({
     title: [seen.title],
     address: [seen.address],
     stored: seen.stored.flatMap(([key, value]) => entry(key, value)),
-    requests: inOrder(outside.asked.splice(0)).filter(
-      (line, i, all) => !repeated.test(line) || all.indexOf(line) === i
-    ),
-    messages: [...log.splice(0), ...hints]
+    requests: once(inOrder(outside.asked.splice(0))),
+    messages: once([...log.splice(0), ...hints])
       .filter((text) => !silent.some((p) => p.test(text)))
       .toSorted((a, b) => (kind(a) < kind(b) ? -1 : kind(a) > kind(b) ? 1 : 0)),
     clipboard: copies.flatMap(([type, text]) => block(type, text)),
@@ -84,6 +89,7 @@ export async function capture({
       lines[i] = line
         .replaceAll(origin, 'http://page')
         .replace(hashes, '$1$2')
+        .replace(secrets, '$1=(made up)')
         .replace(uuid, (id) => {
           if (!ids.has(id)) ids.set(id, `id-${ids.size + 1}`);
           return ids.get(id);

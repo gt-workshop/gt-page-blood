@@ -1,0 +1,52 @@
+/// The context menu of the document in the page: how someone asks for it there, and what they point at.
+namespace page.web
+
+/// Hears when someone asks for the menu. The browser shows its own one with Shift, for a long touch, and where nobody can
+/// edit.
+priv fn hear_menu(move program: view.dom.Running<page.State, page.Msg, page.Job>, v: doc.web.View) {
+    // Otherwise the browser would select something else before it asks for a menu.
+    v.dom().hear("mousedown", true) { event =>
+        let held = view.Held { shift: event.shift(), ctrl: event.ctrl() }
+        if program.look({ s => s.editor.can_edit && page.editor.menu.asks(event.button(), held, s.platform) }) { event.prevent() }
+    }
+    v.dom().hear("contextmenu", false) { event => if !event.shift() && !event.is_touch() { ask_for_menu(program, v, event) } }
+    v.dom().hear("keydown", false) { event =>
+        if program.look({ s => s.editor.can_edit && page.editor.menu.opens(key_press(event), code(event), s.platform) }) {
+            event.prevent()
+            open_at_cursor(program, v)
+        }
+    }
+}
+priv fn code(event: js.Event) -> str { js.expr("(#0.code ?? '')", pure: true) }
+
+priv fn ask_for_menu(program: view.dom.Running<page.State, page.Msg, page.Job>, v: doc.web.View, event: js.Event) {
+    if !program.look({ s => s.editor.can_edit }) { return }
+    let (x, y) = (event.x(), event.y())
+    // Some systems send this for a key.
+    if event.button() == 0 && !event.ctrl() && x == 0.0 && y == 0.0 {
+        event.prevent()
+        return open_at_cursor(program, v)
+    }
+    let .Some(found) = v.pos_at_point(x, y) else { return }
+    event.prevent()
+    let hit = page.editor.menu.Hit { pos: found.pos, inside: found.inside, side: found.side }
+    open_menu(program, v, .{ x, y }, .Some(hit.within(bounds(v.coords_at(found.pos, found.side)), x)), event.target())
+}
+priv fn open_at_cursor(program: view.dom.Running<page.State, page.Msg, page.Job>, v: doc.web.View) {
+    let selected = v.selection()
+    let head = selected.head()
+    let side: i32 = if head > selected.anchor() { -1 } else { 1 }
+    let line = v.coords_at(head, side)
+    open_menu(program, v, .{ x: line.left, y: line.bottom, keyboard: true }, .None, v.spot_at(head, side).node)
+}
+/// Opens the menu for the text at a node.
+priv fn open_menu(
+    program: view.dom.Running<page.State, page.Msg, page.Job>, v: doc.web.View, at: view.Floating
+    hit: Option<page.editor.menu.Hit>, node: js.Node
+) {
+    let note = finding_around(program, v, node)
+    // The menu takes the focus from the document, and gives it back.
+    v.focus()
+    program.send(.Editor(.Menu(.Ask { at, hit, note })))
+}
+priv fn bounds(r: js.Rect) -> view.Bounds { .{ left: r.left, top: r.top, right: r.right, bottom: r.bottom } }
