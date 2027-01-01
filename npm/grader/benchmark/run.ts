@@ -2,7 +2,8 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { relative, isAbsolute, sep } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { grade } from '../dist/index.js';
+import { grade, Grader } from '../dist/index.js';
+import { adverb, defaultPlugins } from '../dist/plugins.js';
 import { segment } from '../src/segment.ts';
 import {
   digest,
@@ -19,6 +20,9 @@ function split(text: string) {
   return segment(text).map(({ start, end }) => text.slice(start, end));
 }
 
+// The adverb check is off by default, so only rows that label it run it.
+const every = new Grader({ plugins: [...defaultPlugins, adverb()] });
+
 function run(rows: Example[]) {
   const samples = rows.flatMap((row) =>
     [row.text, row.harder, row.equivalent].filter(
@@ -31,7 +35,13 @@ function run(rows: Example[]) {
       throw new Error('Output changed on replay');
     }
   }
-  return rows.map((row) => evaluate(row, grade, split));
+  return rows.map((row) =>
+    evaluate(
+      row,
+      row.check?.includes('adverb') ? (text) => every.grade(text) : grade,
+      split
+    )
+  );
 }
 
 function revision() {

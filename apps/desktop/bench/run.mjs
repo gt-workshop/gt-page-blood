@@ -47,11 +47,11 @@ const fromPage = createRequire(join(web, 'package.json'));
 const channel = existsSync(chromium.executablePath()) ? 'chromium' : 'chrome';
 const prose = Array.from({ length: 100 }, (_, i) =>
   i % 10 === 0
-    ? 'The report was quickly reviewed by the committee. We wrote.'
+    ? 'The report was reviewed in full by the committee. We wrote.'
     : `The team recorded sample ${100000 + i} before the next morning meeting.`
 ).join(' ');
 // The final key completes a new finding. An earlier response must not count.
-const edit = ' We revised this paragraph carefully';
+const edit = ' The same paragraph was later revised';
 const selector = '.ProseMirror[contenteditable=true]';
 
 function expected(grade, text) {
@@ -60,8 +60,8 @@ function expected(grade, text) {
     words: counts.words.toLocaleString('en-US') + ' words',
     score: String(score),
     issues: String(issues.length),
-    adverbs: issues
-      .filter(({ type }) => type === 'english.adverb')
+    passives: issues
+      .filter(({ type }) => type === 'english.passive')
       .map(({ range }) => text.slice(range.start, range.end)),
   };
 }
@@ -72,7 +72,7 @@ function build(load, executable, versionKey) {
   const { grade } = load('gt-grader');
   const before = expected(grade, prose);
   const after = expected(grade, prose + edit);
-  assert.equal(after.adverbs.at(-1), 'carefully');
+  assert.equal(after.passives.at(-1), 'was later revised');
   return {
     before,
     after,
@@ -85,14 +85,14 @@ async function waitForGrade(page, report) {
   const timing = await page.waitForFunction((expected) => {
     const read = (query) => document.querySelector(query)?.textContent;
     const marks = document.querySelectorAll(
-      '.ProseMirror [class~="gt-english.adverb"]'
+      '.ProseMirror [class~="gt-english.passive"]'
     );
     const ready =
       read('.word-count') === expected.words &&
       read('.grade-compact') === expected.score &&
       read('.writing .tally') === expected.issues &&
-      marks.length === expected.adverbs.length &&
-      expected.adverbs.every((word, i) => marks[i].textContent === word);
+      marks.length === expected.passives.length &&
+      expected.passives.every((word, i) => marks[i].textContent === word);
     if (ready)
       return { ms: window.bench && performance.now() - window.bench.last };
   }, report);

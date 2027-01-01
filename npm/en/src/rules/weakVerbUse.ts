@@ -1,61 +1,68 @@
-import { describesKeptObject, rulePairs } from './words.js';
+import { ruleBe, rulePairs } from './words.js';
 import { defineRule } from './run.js';
 
+// Include only pairs that one stronger verb can replace, as "sprinted" can
+// replace "ran quickly".
 const ruleWeakPairs = new Map<string, Set<string>>();
+rulePairs(ruleWeakPairs, 'burn burns burned burnt burning', 'brightly');
+rulePairs(ruleWeakPairs, 'close closes closed closing', 'loudly');
 rulePairs(
   ruleWeakPairs,
-  'run runs running ran',
-  'quickly rapidly swiftly fast slowly hurriedly'
+  'drink drinks drank drunk drinking',
+  'quickly noisily'
 );
-rulePairs(
-  ruleWeakPairs,
-  'walk walks walked walking',
-  'quickly slowly quietly softly briskly heavily aimlessly cautiously'
-);
-rulePairs(
-  ruleWeakPairs,
-  'move moves moved moving go goes went gone going',
-  'quickly slowly rapidly suddenly quietly silently carefully swiftly'
-);
-rulePairs(
-  ruleWeakPairs,
-  'say says saying said speak speaks spoke spoken speaking talk talks talked talking',
-  'quietly softly loudly angrily sharply quickly slowly gently harshly nervously'
-);
+rulePairs(ruleWeakPairs, 'eat eats ate eaten eating', 'quickly');
+rulePairs(ruleWeakPairs, 'hold holds held holding', 'tightly');
+rulePairs(ruleWeakPairs, 'laugh laughs laughed laughing', 'loudly quietly');
 rulePairs(
   ruleWeakPairs,
   'look looks looked looking',
-  'closely carefully briefly quickly intently angrily'
+  'angrily briefly carefully closely quickly steadily'
 );
+rulePairs(ruleWeakPairs, 'move moves moved moving', 'quickly slowly');
+rulePairs(ruleWeakPairs, 'rain rains rained raining', 'heavily lightly');
+rulePairs(ruleWeakPairs, 'run runs ran running', 'quickly');
 rulePairs(
   ruleWeakPairs,
-  'eat eats ate eaten eating drink drinks drank drunk drinking',
-  'quickly rapidly hungrily greedily slowly'
+  'say says said saying',
+  'angrily loudly quietly softly'
 );
+rulePairs(ruleWeakPairs, 'shine shines shone shined shining', 'faintly');
+rulePairs(ruleWeakPairs, 'sleep sleeps slept sleeping', 'lightly');
+rulePairs(ruleWeakPairs, 'smile smiles smiled smiling', 'broadly smugly');
 rulePairs(
   ruleWeakPairs,
-  'hold holds held holding grab grabs grabbed grabbing',
-  'firmly tightly'
+  'speak speaks spoke spoken speaking',
+  'loudly monotonously quietly softly'
 );
+rulePairs(ruleWeakPairs, 'talk talks talked talking', 'loudly quietly');
+rulePairs(ruleWeakPairs, 'think thinks thought thinking', 'carefully deeply');
 rulePairs(
   ruleWeakPairs,
-  'laugh laughs laughed laughing cry cries cried crying',
-  'loudly softly quietly uncontrollably'
+  'walk walks walked walking',
+  'aimlessly carefully leisurely quickly quietly slowly unsteadily'
 );
-rulePairs(
-  ruleWeakPairs,
-  'hit hits hitting push pushes pushed pushing pull pulls pulled pulling',
-  'hard forcefully gently violently'
-);
+
+// Some replacements need an object: "looked closely at" means "examined",
+// but "look closely" alone has no shorter form.
+function fitsContext(verb: string, adverb: string, next = ''): boolean {
+  if (/^look/u.test(verb))
+    return adverb === 'angrily' || adverb === 'quickly' || next === 'at';
+  if (/^h[eo]ld/u.test(verb)) return /^(?:to|on|onto)$/u.test(next);
+  if (/^th(?:ink|ought)/u.test(verb)) return next === 'about';
+  // "Burns brightly colored paper" describes the paper.
+  return !/^colou?red$/u.test(next);
+}
 
 export const weakVerbUse = defineRule('weakVerbUse', ({ forms }, report) => {
   for (let i = 0; i < forms.length - 1; i++) {
-    const form = forms[i]!;
-    const next = forms[i + 1]!;
+    const verb = forms[i]!;
+    const adverb = forms[i + 1]!;
     if (
-      (ruleWeakPairs.get(form)?.has(next) &&
-        !describesKeptObject(forms, i, next)) ||
-      (form !== 'fast' && form !== 'hard' && ruleWeakPairs.get(next)?.has(form))
+      ruleWeakPairs.get(verb)?.has(adverb) &&
+      fitsContext(verb, adverb, forms[i + 2]) &&
+      // In a passive, "the door was closed loudly", the agent is missing.
+      (verb.endsWith('ing') || !ruleBe.has(forms[i - 1] ?? ''))
     )
       report(i, i + 1);
   }

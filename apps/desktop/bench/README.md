@@ -23,13 +23,13 @@ By default the runner opens the built app with the pinned Electron binary. To me
 
 Each target gets five trials by default. Each trial uses a new temporary profile, edits a real draft, closes the process, then starts a second process with the same profile. The runner removes each profile when the trial ends. It checks the saved text and highlights after restart. No accounts or API keys are needed.
 
-| Metric         | Measurement                                                                                                        | Budget in ms |
-| -------------- | ------------------------------------------------------------------------------------------------------------------ | -----------: |
-| `coldStart`    | Process launch to a laid-out, editable ProseMirror document in a fresh profile                                     | median 2,000 |
-| `typing`       | Keydown to a task after the next animation frame for each input, a proxy for paint latency                         |       p95 50 |
-| `initialGrade` | Insertion of 1,000 words to the first frame with the expected grade, word count, issue count and adverb highlights |   median 500 |
-| `regrade`      | Final edit to the frame with the updated result, including a newly highlighted word                                |   median 350 |
-| `reopen`       | New process launch to the editable saved draft                                                                     | median 2,000 |
+| Metric         | Measurement                                                                                                               | Budget in ms |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------- | -----------: |
+| `coldStart`    | Process launch to a laid-out, editable ProseMirror document in a fresh profile                                            | median 2,000 |
+| `typing`       | Keydown to a task after the next animation frame for each input, a proxy for paint latency                                |       p95 50 |
+| `initialGrade` | Insertion of 1,000 words to the first frame with the expected grade, word count, issue count and passive voice highlights |   median 500 |
+| `regrade`      | Final edit to the frame with the updated result, including a newly highlighted word                                       |   median 350 |
+| `reopen`       | New process launch to the editable saved draft                                                                            | median 2,000 |
 
 The runner types 36 characters with a 20 ms delay per key. It checks live results against the public `gt-grader` API. Both grading timers start at `beforeinput` and include the editor's debounce, worker, decoration and UI work. For engine-only performance use `pnpm bench:grader` and `pnpm bench:sessions`.
 

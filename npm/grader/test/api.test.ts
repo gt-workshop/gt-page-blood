@@ -124,11 +124,7 @@ test('difficulty highlights start at 12 words per sentence and leave other check
         issue.type,
         text.slice(issue.range.start, issue.range.end),
       ]),
-      [
-        ['english.adverb', 'unanimously'],
-        [type, long],
-        ['english.adverb', 'unanimously'],
-      ]
+      [[type, long]]
     );
   }
 });

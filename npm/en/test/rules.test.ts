@@ -16,11 +16,14 @@ test('each English rule returns its qualified issue type and source spans', () =
     adverb: ['quickly', 'carefully'],
   };
   assert.ok(Object.isFrozen(en.rules));
-  assert.deepEqual(Object.keys(en.rules), Object.keys(expected));
+  assert.ok(Object.isFrozen(en.optionalRules));
+  assert.ok(!('adverb' in en.rules));
+  const rules = { ...en.rules, ...en.optionalRules };
+  assert.deepEqual(Object.keys(rules), Object.keys(expected));
   const text =
     'Basically, we probably made a decision. She ran quickly. It was very carefully reviewed. It is not uncommon to terminate one.';
   const sentences = segment(text);
-  for (const [name, rule] of Object.entries(en.rules)) {
+  for (const [name, rule] of Object.entries(rules)) {
     const matches: string[] = [];
     for (const sentence of sentences) {
       for (const { type, start, end } of rule(text, sentence)) {
@@ -36,7 +39,7 @@ test('overlapping English rules preserve original document offsets', () => {
   const text = '🙂 Go. It’s been quickly reviewed.';
   const sentence = segment(text)[1];
   const [passive] = en.rules.passive(text, sentence);
-  const [adverb] = en.rules.adverb(text, sentence);
+  const [adverb] = en.optionalRules.adverb(text, sentence);
   const type: 'english.passive' = passive.type;
   assert.equal(type, 'english.passive');
   assert.equal(
