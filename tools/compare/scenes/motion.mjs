@@ -19,8 +19,8 @@ const row = (name) => [
 ];
 
 /**
- * What moves, each as a name, a step that begins it, what leads to it, and more for the scene. The step gets
- * `{ time: 0 }`, so that the moments after it can be looked at.
+ * What moves, each as a name, a step that begins it, what leads to it, and why it differs if that is on purpose. The
+ * step gets `{ time: 0 }`, so that the moments after it can be looked at.
  */
 const MOVES = [
   [
@@ -73,6 +73,48 @@ const MOVES = [
     'the theme changes',
     ({ click }, now) => click('button', 'Toggle theme', now),
   ],
+  [
+    'a document is dropped further up',
+    ({ drop }, now) => drop(now),
+    ({ drag }) => drag(row(/^Plans/), row(/^The harbor/), { drop: false }),
+  ],
+  [
+    'a document is dropped further down',
+    ({ drop }, now) => drop(now),
+    ({ drag }) => drag(row(/^The harbor/), row(/^Plans/), { drop: false }),
+    'In the original, the rows that made room jump up by one row at the drop and slide back to where they already were. That is a fault, which only Chrome shows: the stylesheet lets rows move only while somebody drags.',
+  ],
+  [
+    'a drag is given up',
+    ({ press }, now) => press('Escape', now),
+    ({ drag }) => drag(row(/^The harbor/), row(/^Plans/), { drop: false }),
+  ],
+  // The last step before these two sends one row back, which is still on its way when the drag ends.
+  [
+    'a document comes back and is dropped at once',
+    ({ drop }, now) => drop(now),
+    ({ drag }) =>
+      drag(
+        row(/^Plans/),
+        { x: 100, y: 296 },
+        { over: [row(/^The harbor/)], drop: false, time: 0 }
+      ),
+  ],
+  [
+    'a drag comes back and is given up at once',
+    ({ press }, now) => press('Escape', now),
+    ({ drag }) =>
+      drag(
+        row(/^The harbor/),
+        { x: 100, y: 320 },
+        { over: [row(/^Plans/)], drop: false, time: 0 }
+      ),
+  ],
+  [
+    'a document moves down with the keyboard',
+    ({ press }, now) => press('Alt+ArrowDown', now),
+    ({ find }) => find(...row(/^The harbor/)).focus(),
+  ],
 ];
 const MOMENTS = [
   [0, 'at once'],
@@ -82,9 +124,9 @@ const MOMENTS = [
 ];
 
 export const scenes = [
-  ...MOVES.flatMap(([name, begin, before]) =>
+  ...MOVES.flatMap(([name, begin, before, differs]) =>
     [
-      [name, {}],
+      [name, { differs }],
       [`${name}, without motion`, { media: { reducedMotion: 'reduce' } }],
     ].map(([name, more]) => ({
       name,
