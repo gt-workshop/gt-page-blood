@@ -27,6 +27,7 @@ import { NotPlayed, person } from './person.mjs';
 import { comparePictures } from './pictures.mjs';
 import { below, called, comparePlaces, rectsOf } from './places.mjs';
 import {
+  FEW,
   groupTable,
   numbersOf,
   purposes,
@@ -367,6 +368,9 @@ const inColumns = ([group, ...numbers]) =>
 console.log(`\n${[head, ...rows].map(inColumns).join('\n')}`);
 console.log(
   `\n${total.same} of ${total.moments} moments look the same, in ${scenes.length} scenes and ${seconds} s.` +
+    (total.slight
+      ? `\n${total.slight} more hardly differ: nothing is elsewhere, and fewer than ${FEW} pixels are different.`
+      : '') +
     `\n${total.count} boxes and texts, of which ${total.moved} are elsewhere.` +
     `\nPixels that differ: ${total.middle.toFixed(3)}% in the middle, ${total.most.toFixed(3)}% at most.`
 );

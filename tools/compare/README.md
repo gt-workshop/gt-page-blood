@@ -84,6 +84,8 @@ What is known to differ in one of these engines has its reason in [engines/known
 
 Every night, two of GitHub's machines walk for five minutes each, always somewhere else, and the report has what they found. `gh workflow run compare.yml --ref BRANCH -f engines=5` does only that for a branch.
 
+Those machines run Linux, which moves the edges of letters onto pixels. How far depends on what else a font has, and the new version first loads only parts of its fonts. So [engines/launch.mjs](engines/launch.mjs) turns that off.
+
 ## What is compared
 
 Every pixel, the elements with their classes and attributes, the accessibility tree, the focus, the selection with the place of the caret, what is stored, the title, the address, requests to other machines, messages in the console, what was copied, downloaded files and opened windows. [noise.mjs](noise.mjs) is the one list of what is left out, and why.
@@ -150,8 +152,8 @@ GT Page in a native window has no browser in it: our own code finds the place of
 - **Messages.** Chrome draws the message beside a field with a mistake outside of the page. What it says is compared, and neither picture has it.
 - **On purpose.** `native: { differs: 'why' }` in a scene is for one that is meant to look different in the window, and `native: { without: '.class' }` leaves elements with that class out. What [noise.mjs](noise.mjs) has for a large library counts here too.
 - **Another way there.** `native` can also have anything else of a scene that has to be different in the app, such as `native: { system: undefined }` or a `play` of its own. With `byLink(scene)` of [google.mjs](google.mjs), a scene that begins with the address of a Google document begins with its pasted link there.
-- **Around the page.** Chrome has a toolbar of its own, to which Tab goes after the last thing of a page. An app has none, so here Tab goes on with the first thing in Chrome too.
-- **Only in a browser.** Scenes about a phone, a saved editor, an address, forced colors or Google's own windows are left out, and so are those that say why with `native: { needs: 'why' }`. `--list` has all the reasons.
+- **Around the page.** Chrome has a toolbar of its own, to which Tab goes after the last thing of a page. An app has none, and Electron goes straight on with the first thing, so here Tab does that in Chrome too.
+- **Only in a browser.** Scenes about a phone, a saved editor, an address, parts of the program that load later, forced colors or Google's own windows are left out, and so are those that say why with `native: { needs: 'why' }`. `--list` has all the reasons.
 
 It only works on a Mac so far. The first run builds [the program](../../packages/page/native/trial) and plays everything in Chrome, which takes some minutes. What Chrome showed is kept, as above.
 
@@ -162,7 +164,7 @@ gh workflow run compare-native.yml --ref BRANCH                            # all
 gh workflow run compare-native.yml --ref BRANCH -f scenes="sidebar looks"  # those that have one of these words
 ```
 
-The page of the run has the table, what differs most often, and a link to the pictures. For each thing that differs, “Only this” says in how many moments there is nothing else, so these would look the same without it. As long as much still differs, that alone doesn't make a run fail: it does when scenes weren't played, or when the program ended by itself.
+The page of the run has the table, what differs most often, and a link to the pictures. For each thing that differs, “Only this” says in how many moments there is nothing else, so these would look the same without it. “Hardly differ” counts the moments in which everything is at its place and fewer than 100 pixels are different, which nobody would notice. They still count as different. As long as much still differs, that alone doesn't make a run fail: it does when scenes weren't played, or when the program ended by itself.
 
 The world outside is the same as in scenes of the app: the same servers with the same accounts, and the same made-up keychain, browser, menu and updates. [native/world.mjs](native/world.mjs) is a small server on this computer that stands for all of it. The window sends its real requests there, and asks it for what a computer does, so nothing ever leaves the machine. [world.blood](../../packages/page/native/trial/world.blood) has the questions, and [app.blood](../../packages/page/native/trial/app.blood) connects the accounts and the app around the page with it. An answer that a scene holds back keeps the window from being calm, so the server also says which questions it lets wait.
 

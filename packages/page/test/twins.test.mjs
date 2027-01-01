@@ -67,17 +67,19 @@ fn names_of<T>(work: Vec<(str, T)>) -> str { std.text.join([name.clone() for (na
 // chosen, and nothing about that in a browser, see `packages/page/own/telling.blood`.
 const plain = (line) => line.replaceAll(/,?"jump":null/g, '');
 // As soon as a text isn't plain ASCII, there is more. Positions in a document are bytes natively and units of UTF-16 in
-// JavaScript, and so a grade doesn't always take over as much of the last one. What lies at all these positions is compared
-// anyway: the page, the document and what is selected. In the text that Pangram gets, a space stands for each of them that
-// is code. Where a text gets too long, only JavaScript can cut a character in two.
+// JavaScript, and so a grade doesn't always take over as much of the last one, such as the numbers of its findings. What
+// lies at all these positions is compared anyway: the page, the document and what is selected. In the text that Pangram
+// gets, a space stands for each of them that is code. Where a text gets too long, only JavaScript can cut a character in two.
 const any = (line) => {
-  const own = plain(line).replaceAll('\ufffd', '');
+  const own = plain(line)
+    .replaceAll('\ufffd', '')
+    .replaceAll(/\bfix-(help-)?\d+/g, 'fix-$1_');
   if (!/^(state|hears|asked|request) /.test(own)) return own;
   const text = own.replaceAll(/ +/g, ' ');
   return own.startsWith('request ')
     ? text
     : text
-        .replace(/(Grade \{ score.*?\}), before: .*/, '$1')
+        .replace(/(GradeChange \{ score.*?\}), before: .*/, '$1')
         .replaceAll(/digest: \w+/g, 'digest')
         .replaceAll(/-?\d+/g, '_');
 };
