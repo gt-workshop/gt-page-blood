@@ -12,6 +12,8 @@ const DISMISS = 'Dismiss comment';
 const CANCEL = 'Cancel Pangram sign-in';
 /** What is on the screen when Pangram has found something. */
 export const PASSAGE = 'gt-pangram.likelyAI';
+/** The same when somebody has opened the list of that. */
+export const LINK = '"match-link"';
 // What people do who know what they want: they sign in, or turn the checks off or on.
 const SIGN_IN = ['Connect Pangram', 'visit', 'Done'];
 const TURN = [
@@ -71,7 +73,8 @@ export class Life {
     const more = ['wait', 'open', this.isCustom ? 'wait' : 'type'];
     if (theirs.canReload) more.push('reload');
     if (this.isCustom) more.push(...often(10, 'editor'));
-    if (theirs.list) more.push(...often(5, 'expand'));
+    if (theirs.list)
+      more.push(...often(this.#html.includes(LINK) ? 5 : 20, 'expand'));
     if (canDismiss)
       more.push(...often(this.#html.includes(PASSAGE) ? 5 : 1, DISMISS));
     if (controls.includes(CANCEL)) {
