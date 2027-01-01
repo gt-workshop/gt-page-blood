@@ -1,0 +1,124 @@
+/// The notes beside the text: which one is selected, and the passage that it is about.
+namespace page.editor.notes
+
+@derive(Copy)
+pub struct State {
+    /// The finding whose note is selected, by its number.
+    pub selected: Option<u32> = .None
+    /// The passage that stands out in the text for a moment, because somebody went there from its note.
+    pub emphasis: Option<Emphasis> = .None
+    /// How many passages have stood out.
+    emphases: u32 = 0
+    /// This grows whenever the notes have to find their places again. The platform measures where their lines are, and
+    /// puts them there with [[room_above]].
+    pub turn: u32 = 0
+    /// What was on the screen the last time.
+    seen: Seen = .{}
+}
+/// A passage that is selected in the document, and that looks it until it has faded.
+@derive(Copy, Eq, Show)
+pub struct Emphasis { pub from: u64, pub to: u64, pub id: u32 }
+@derive(Copy, Eq)
+priv struct Seen {
+    /// The number of the report, if its notes were there.
+    report: Option<u32> = .None
+    /// The place of the selected note.
+    place: Option<u64> = .None
+}
+
+pub enum Msg {
+    /// Goes to the passage that a note is about.
+    Select(u32)
+    /// Takes a note away. The document stays as it is.
+    Dismiss(u32)
+    /// Somebody pressed on a mark with this number, or on a place in the document that has none.
+    Press(Option<u32>)
+    /// The emphasis with this number is over.
+    Fade(u32)
+}
+
+pub fn on(mut s: page.State, move msg: Msg, mut c: view.Commands<page.Msg, page.Job>) {
+    match move msg {
+        .Select(id) => select(mut s, id, mut c)
+        .Dismiss(id) => {
+            page.editor.writing.on(mut s, .Checks(.Dismiss(id)), mut c)
+            page.editor.ask(mut c, .Focus)
+        }
+        .Press(id) => {
+            s.editor.notes.selected = id
+            if id is .Some(_) { open_sidebar(mut s, mut c) }
+        }
+        .Fade(id) => if s.editor.notes.emphasis is .Some(e) && e.id == id { calm_down(mut s, mut c) }
+    }
+}
+priv fn open_sidebar(mut s: page.State, mut c: view.Commands<page.Msg, page.Job>) {
+    if !s.frame.writing.is_open { page.frame.on(mut s, .Toggle(.Writing), mut c) }
+}
+
+/// Selects a note and the passage that it is about.
+pub fn select(mut s: page.State, id: u32, mut c: view.Commands<page.Msg, page.Job>) {
+    let .Some(place) = place_of(s, id) else { return }
+    open_sidebar(mut s, mut c)
+    page.editor.ask(mut c, .Focus)
+    select_text(mut s, place.from, place.to, mut c)
+    s.editor.notes.selected = .Some(id)
+    s.editor.notes.emphases += 1
+    s.editor.notes.emphasis = .Some(.{ from: place.from, to: place.to, id: s.editor.notes.emphases })
+}
+/// Where a finding is, as long as the document says the same there.
+priv fn place_of(s: page.State, id: u32) -> Option<grading.Span> {
+    let .Some(o) = s.editor.open else { return .None }
+    let checks: view grading.State = s.editor.writing.checks
+    let f = checks.finding(id)?
+    if f.to > o.pool.content(o.now.doc).size() { return .None }
+    // A passage can go on after something that its text leaves out. So that is only known for the document it was found in.
+    let is_there = if f.spans.is_empty() { o.pool.text_between(o.now.doc, f.from, f.to, .{}) == f.text } else { checks.is_about(o.now.doc) }
+    if is_there { .Some(.{ from: f.from, to: f.to }) } else { .None }
+}
+priv fn select_text(mut s: page.State, anchor: u64, head: u64, mut c: view.Commands<page.Msg, page.Job>) {
+    let _ = page.editor.carry_out(mut s, mut c) { now, _ =>
+        let tr = now.tr()
+        tr.set_selection(.Text { anchor, head })
+        .Some(tr)
+    }
+}
+
+/// Selects no note any more.
+pub fn unselect(mut s: page.State) { s.editor.notes.selected = .None }
+
+/// Follows an edit. Only the selection that a note has made stands out, and only until there is another one.
+pub fn State.edit(mut n: State, tr: doc.Transaction) {
+    if tr.doc_changed() { n.selected = .None }
+    if tr.doc_changed() || tr.selection_set { n.emphasis = .None }
+}
+
+/// Follows everything that happens. A selected note stays in sight with its passage, and is given up when it goes away.
+pub fn follow(mut s: page.State, mut c: view.Commands<page.Msg, page.Job>) {
+    let checks: view grading.State = s.editor.writing.checks
+    let now = Seen { report: if is_shown(s) { .Some(checks.turn) } else { .None }, place: selected_place(s) }
+    let was = s.editor.notes.seen
+    if now.place is .None {
+        unselect(mut s)
+        if s.editor.notes.emphasis is .Some(_) { calm_down(mut s, mut c) }
+    }
+    if now == was { return }
+    s.editor.notes.seen = now
+    s.editor.notes.turn += 1
+    let .Some(id) = s.editor.notes.selected else { return }
+    if now.place != was.place { c.scroll(name_of(id), .Nearest) }
+    if s.editor.writing.checks.finding(id) is .Some(f) { page.editor.ask(mut c, .Reveal { from: f.from, to: f.to }) }
+}
+/// The place of the selected note among those that are shown.
+priv fn selected_place(s: page.State) -> Option<u64> {
+    let id = s.editor.notes.selected?
+    if !is_shown(s) { return .None }
+    let .Some(report) = s.editor.writing.checks.report else { return .None }
+    report.findings.find_index { f => f.id == id }
+}
+
+/// Leaves the passage that a note has selected, with the cursor at its end.
+priv fn calm_down(mut s: page.State, mut c: view.Commands<page.Msg, page.Job>) {
+    let .Some(e) = s.editor.notes.emphasis else { return }
+    select_text(mut s, e.to, e.to, mut c)
+    page.editor.ask(mut c, .Unselect)
+}

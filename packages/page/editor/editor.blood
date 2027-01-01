@@ -9,6 +9,9 @@ pub struct State {
     pub open: Option<Open> = .None
     /// What the selection allows and has.
     pub tools: Tools = .{}
+    /// The writing checks with their popup in the bar, and the notes beside the text.
+    pub writing: page.editor.writing.State = .{}
+    pub notes: page.editor.notes.State = .{}
     /// What the last command couldn't do.
     pub problem: str = ""
     /// The document that can't be read, so that nobody tries again and again.
@@ -50,6 +53,8 @@ pub enum Msg {
     DismissProblem
     /// Gives the document the focus.
     Focus
+    Writing(page.editor.writing.Msg)
+    Notes(page.editor.notes.Msg)
 }
 
 /// What only the view of the document can do. Each platform does it at once.
@@ -62,6 +67,10 @@ pub enum Ask {
     Resize(doc.SizeChange)
     /// Reads a picture. Answers with [[Msg.AddPicture]] or [[Msg.Warn]].
     ReadPicture(view.File)
+    /// Scrolls to a passage unless all of it is in sight.
+    Reveal { from: u64, to: u64 }
+    /// Shows no selection any more, even if something else has the focus.
+    Unselect
 }
 
 pub fn on(mut s: page.State, move msg: Msg, mut c: view.Commands<page.Msg, page.Job>) {
@@ -75,6 +84,8 @@ pub fn on(mut s: page.State, move msg: Msg, mut c: view.Commands<page.Msg, page.
         .Warn(problem) => s.editor.problem = problem
         .DismissProblem => s.editor.problem = ""
         .Focus => ask(mut c, .Focus)
+        .Writing(own) => page.editor.writing.on(mut s, move own, mut c)
+        .Notes(own) => page.editor.notes.on(mut s, own, mut c)
     }
 }
 
@@ -95,12 +106,17 @@ priv fn edit(mut s: page.State, move tr: doc.Transaction, mut c: view.Commands<p
     let .Some(o) = move was else { return }
     let selected = o.now.selection
     if tr.scroll_into_view { o.scrolls += 1 }
-    o.now.apply(mut o.pool, mut tr, now)
-    if page.editor.links.auto_link(o.now, mut o.pool, selected, tr) is .Some(link) { o.now.apply(mut o.pool, mut link, now) }
+    o.apply(mut s.editor, mut tr, now, mut c)
+    if page.editor.links.auto_link(o.now, mut o.pool, selected, tr) is .Some(link) { o.apply(mut s.editor, mut link, now, mut c) }
     o.images = selected_images(o.pool, o.now)
     o.is_behind = true
     s.editor.open = .Some(move o)
     c.later(.Editor(.Settle))
+}
+priv fn Open.apply(mut o: Open, mut s: State, mut tr: doc.Transaction, now: u64, mut c: view.Commands<page.Msg, page.Job>) {
+    o.now.apply(mut o.pool, mut tr, now)
+    s.writing.edit(o.pool, tr, mut c)
+    s.notes.edit(tr)
 }
 /// Makes an edit that a command gives, if it gives one. Says whether it does.
 pub fn carry_out(mut s: page.State, mut c: view.Commands<page.Msg, page.Job>, command: |doc.State, mut doc.Pool| -> Option<doc.Transaction>) -> bool {
@@ -137,7 +153,7 @@ pub fn settle(mut s: page.State, mut c: view.Commands<page.Msg, page.Job>) {
 pub fn follow(mut s: page.State, mut c: view.Commands<page.Msg, page.Job>) {
     if s.editor.open is .Some(o) && o.id == s.files.active && o.generation == s.files.generation { return }
     if s.files.active.is_empty() || s.files.active == s.editor.unreadable { return }
-    s.editor.open = .None
+    if std.mem.take(mut s.editor.open) is .Some(_) { page.editor.writing.start(mut s, mut c) }
     let at = s.files.place_of(s.files.active) ?? return
     if !s.files.entries[at].is_whole { return }
     s.editor.problem = ""
@@ -150,6 +166,7 @@ pub fn follow(mut s: page.State, mut c: view.Commands<page.Msg, page.Job>) {
     }
     if is_blank(o) { ask(mut c, .Invite) }
     s.editor.open = .Some(move o)
+    page.editor.writing.start(mut s, mut c)
     settle(mut s, mut c)
 }
 priv fn read(d: library.Document, generation: u32) -> Option<Open> {
