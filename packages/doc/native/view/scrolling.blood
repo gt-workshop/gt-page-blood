@@ -13,14 +13,15 @@ pub enum Goal {
     Passage
     /// It comes to the middle in any case.
     Middle
-    /// Its top comes to the top, in one even movement.
+    /// Its top comes to the top, in one even movement. Its `scroll-margin` stays free above it.
     Top
 }
 /// The room that ProseMirror leaves beside the cursor.
 priv const BESIDE: f64 = 5.0
 
-/// What somebody should see: the selection, what is between two positions, or what [[reveal_marked]] is about.
-enum Sight { Selected, Between(u64, u64), Marked { at: u64, name: view.Attr, value: str } }
+/// What somebody should see: the selection, the cursor of a browser, what is between two positions, or what [[reveal_marked]] is
+/// about.
+enum Sight { Selected, Cursor, Between(u64, u64), Marked { at: u64, name: view.Attr, value: str } }
 struct Wish { sight: Sight, goal: Goal }
 
 /// Scrolls until somebody can see what is between two positions, or the block that starts at the first of them.
@@ -36,6 +37,22 @@ fn View.reveal_selection(mut v: View) {
     v.wish = .Some(Wish { sight: .Selected, goal: if v.hands.is_moving { .Needed } else { .Near(BESIDE) } })
 }
 
+/// Shows somebody who has come to the document with a key where they are.
+pub fn View.enter(mut v: View, p: doc.Pool, mut screen: view.native.Screen, entry: view.native.Entry) needs { lines.Measure, std.sys.Fs } {
+    v.wish = .Some(match entry {
+        // Chrome only shows its cursor then. Text that is selected stays where it is (crbug.com/443061).
+        .Again if !v.shown.selection.is_empty() => return
+        .Again => Wish { sight: .Cursor, goal: .Needed }
+        // A browser goes to the start first, where its cursor is then. ProseMirror goes on from there to what is selected.
+        .Anew => {
+            let start = p.selection_at_start(v.shown.doc).head()
+            v.reveal(p, mut screen, start, start, .Needed)
+            Wish { sight: .Selected, goal: .Near(BESIDE) }
+        }
+    })
+    v.fit_again(p, mut screen)
+}
+
 /// Scrolls to what somebody should see, if there is anything. What is there is laid out first. ProseMirror doesn't show the
 /// selection of the document while somebody writes in a field.
 fn View.grant(mut v: View, p: doc.Pool, mut screen: view.native.Screen) needs { lines.Measure, std.sys.Fs } {
@@ -43,9 +60,12 @@ fn View.grant(mut v: View, p: doc.Pool, mut screen: view.native.Screen) needs { 
     if w.sight is .Selected && screen.field(screen.focus.at) is .Some(_) { return }
     let .Some(s) = v.scroller(screen) else { return }
     let .Some(at) = v.place_of(p, mut screen, w) else { return }
-    if w.goal is .Top { return v.glide_to(mut screen, at.id, at.at.y - s.room.y) }
+    if w.goal is .Top {
+        let above = if v.paper.body(at.id) is .Some(body) { screen.looks.look_at(body.looks[0]).style.frame.scroll_margin_top } else { 0.0 }
+        return v.glide_to(mut screen, at.id, above, at.at.y - above - s.room.y)
+    }
     v.scroll_by(p, mut screen, way_to(at.at, s.room, w.goal), .Some(at.id))
-    if w.goal is .Needed {
+    if w.sight is .Selected && w.goal is .Needed {
         v.wish = .Some(Wish { sight: .Selected, goal: .Near(BESIDE) })
         v.grant(p, mut screen)
     }
@@ -75,10 +95,7 @@ fn way_to(at: paint.Rect, room: paint.Rect, goal: Goal) -> f64 {
         .Near(beside) => {
             if start < 0.0 { start - beside } else if end <= 0.0 { 0.0 } else if at.h > room.h { start + beside } else { end + beside }
         }
-        .Needed => {
-            if start >= 0.0 && end <= 0.0 { 0.0 } else if start >= room.h || end <= -room.h { (start + end) / 2.0 }
-                else if end > 0.0 && end < start { end } else { start }
-        }
+        .Needed => view.native.way_into_sight(start, end, room.h)
         .Passage => if start >= 0.0 && end <= 0.0 { 0.0 } else if at.h > room.h { start } else { (start + end) / 2.0 }
         .Middle => (start + end) / 2.0
         .Top => start
@@ -117,6 +134,7 @@ priv fn View.place_of(
         let wanted: Vec<u32> = []
         let found = match w.sight {
             .Selected => v.selected_at(screen, w.goal, mut wanted)
+            .Cursor => v.cursor_of_browser(screen, mut wanted)
             .Between(from, to) => v.between(from, to, mut wanted)
             .Marked { at, name, value } => v.marked(at, name, value, mut wanted)
         }

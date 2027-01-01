@@ -18,7 +18,7 @@ export function differences(theirs, ours) {
   say('focus-visible', theirs.isShown, ours.isShown);
   say('wrong', theirs.wrong, ours.wrong);
   say('open', theirs.open, ours.open);
-  say('log', theirs.log, ours.log);
+  say('log', once(theirs.log), once(ours.log));
   say('fields', theirs.fields, ours.fields);
   for (const kind of ['places', 'scrolled']) {
     const all = new Map(ours[kind].map((one) => [one.id, one]));
@@ -38,6 +38,9 @@ export function differences(theirs, ours) {
   }
   return out;
 }
+/** Chrome can say twice in a row how far something is scrolled, and ours once. */
+const once = (log) =>
+  log.filter((line, i) => !/ Scroll /.test(line) || line !== log[i - 1]);
 const placeOf = (one) =>
   one ? `${one.x} ${one.y} ${one.w} x ${one.h}` : 'nothing';
 
@@ -53,6 +56,8 @@ export function nameOf(step) {
       return `show ${step.lines.length}`;
     case 'ask':
       return `ask ${JSON.stringify(step.want)}`;
+    case 'swap':
+      return `show ${step.lines.length} and ask ${JSON.stringify(step.want)}`;
     default:
       return JSON.stringify(step);
   }

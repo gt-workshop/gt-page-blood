@@ -5,9 +5,9 @@ import { Chance, seed } from '../../../markdown/test/random.mjs';
 import * as original from './original.mjs';
 import { checked, fast } from './ours.mjs';
 
-export const more = Number(process.env.MORE ?? 1);
+export const more = Number(process.env.TIMES ?? 1);
 
-/** Compares many times, or MORE times as often. A failure tells the seed that repeats it. */
+/** Compares many times, or TIMES times as often. A failure tells the seed that repeats it. */
 export function runs(name, often, compare) {
   test(name, () => {
     for (let i = 0; i < often * more; i++) {

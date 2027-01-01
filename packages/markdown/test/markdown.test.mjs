@@ -1,6 +1,6 @@
 // Compares our trees with those of micromark and mdast, in every way that the original reads: on the examples of
 // CommonMark and GFM, on the Markdown that is installed, and on random texts and random changes to all of those.
-// SEED=.. repeats a run, and MORE=10 makes it ten times longer.
+// SEED=.. repeats a run, and TIMES=10 makes it ten times longer.
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { globSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -14,7 +14,7 @@ import * as original from './original.mjs';
 import * as ours from './ours.mjs';
 import { Chance, seed, Texts } from './random.mjs';
 
-const more = Number(process.env.MORE ?? 1);
+const more = Number(process.env.TIMES ?? 1);
 const root = fileURLToPath(new URL('../../..', import.meta.url));
 
 const run = promisify(execFile);
@@ -57,7 +57,7 @@ const here = markdownIn(
   '{apps,packages,tools,npm}/*.md',
   '{apps,packages,tools,npm}/*/{!(node_modules),}/**/*.{md,mdx}'
 );
-/** What the packages that the original uses say about themselves. With MORE it is all of their Markdown, which is 10 MB. */
+/** What the packages that the original uses say about themselves. With TIMES it is all of their Markdown, which is 10 MB. */
 const installed = markdownIn(
   `node_modules/.pnpm/*/node_modules/{@*/*,*}/${more > 1 ? '**/' : ''}*.md`
 );

@@ -114,7 +114,7 @@ async function talk(own, counts) {
 
 test('the same is posted, shown and read again as in the original', async () => {
   const counts = {};
-  for (let i = 0; i < 150 * Number(process.env.RUNS ?? 1); i++) {
+  for (let i = 0; i < 150 * Number(process.env.TIMES ?? 1); i++) {
     const own = (seed + i * 7919) >>> 0;
     await talk(own, counts).catch((error) => {
       throw new Error(`Run it again with SEED=${own}\n${error.message}`, {

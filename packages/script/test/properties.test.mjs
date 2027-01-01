@@ -1,5 +1,5 @@
 // What `\p{..}` matches in native code, beside JavaScript's own, which a JavaScript build uses. Each run tries some of the
-// properties, and MORE=50 all of them.
+// properties, and TIMES=50 all of them.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
@@ -7,7 +7,7 @@ import { native } from '../../../tools/bloodjs/test/native.mjs';
 import { Chance, seed } from './random.mjs';
 
 const chance = new Chance();
-const more = Number(process.env.MORE ?? 1);
+const more = Number(process.env.TIMES ?? 1);
 const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8');
 /** The pieces of a long text in a file of Blood. */
 const pieces = (source, name) =>

@@ -8,7 +8,7 @@ import { valueOf } from './engine.mjs';
 import { Chance, seed } from './random.mjs';
 
 const chance = new Chance();
-const many = 400 * Number(process.env.MORE ?? 1);
+const many = 400 * Number(process.env.TIMES ?? 1);
 const bits = new DataView(new ArrayBuffer(8));
 
 /** A number of any size, and now and then one that is hard to round. */

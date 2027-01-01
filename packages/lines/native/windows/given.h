@@ -15,6 +15,8 @@ uint32_t name_of_script(Script script);
 // The script whose rules a part of a text follows: HarfBuzz takes those for Latin letters for a text without any letters, and
 // DirectWrite would take none.
 Script rules_for(Script script);
+// Whether a character is a letter that is written from the right.
+bool is_leftward(uint32_t c);
 
 // Writes a character, and gives how many units it takes.
 static inline uint32_t write_character(uint32_t c, WCHAR *out) {
