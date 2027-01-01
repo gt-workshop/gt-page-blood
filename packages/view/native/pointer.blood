@@ -22,6 +22,8 @@ pub struct Mouse {
     clicked_at: f64 = 0.0
     clicked_x: f64 = 0.0
     clicked_y: f64 = 0.0
+    /// How long the button was down before the mouse moved.
+    waited: Option<f64> = .None
     /// Whether the element below the button can't be dragged any more until the button goes down again.
     is_drag_refused: bool = false
 }
@@ -40,6 +42,7 @@ fn Screen.move_mouse(mut s: Screen, x: f64, y: f64, held: view.Held) {
     s.mouse.held = held
     if s.holds_bar() { return s.pull_bar() }
     let _ = s.look_below()
+    s.pull_corner()
     s.tell_mouse(.PointerMove, 0)
     s.tell_mouse(.MouseMove, 0)
 }
@@ -58,6 +61,7 @@ fn Screen.press_mouse(mut s: Screen, button: u8) {
     s.mouse.clicked_y = m.y
     s.mouse.button = .Some(button)
     s.mouse.pressed = m.over
+    s.mouse.waited = .None
     s.mouse.is_drag_refused = false
     s.spoil(.Looks)
     s.tell_mouse(.PointerDown, button)
@@ -66,6 +70,7 @@ fn Screen.press_mouse(mut s: Screen, button: u8) {
 
 fn Screen.release_mouse(mut s: Screen, button: u8) {
     if s.mouse.button != .Some(button) { return }
+    s.controls.stretched = .None
     s.tell_mouse(.PointerUp, button)
     // Whoever has caught the mouse gets the click too.
     let (pressed, released) = (s.mouse.pressed, s.mouse.over)
@@ -86,7 +91,8 @@ fn Screen.release_mouse(mut s: Screen, button: u8) {
     let target = s.shared(pressed, released)
     // There is no click on a bar, and none where something was pressed that is gone.
     if was_on_bar || s.is_off(target) || pressed != view.NOWHERE && s.elements.node(pressed) == view.NOWHERE { return }
-    s.tell(Happened { at: target, kind: .Click, event: .Pointer(s.pointer(.Click, button)) })
+    let click = s.told(button, s.part_around(target))
+    s.tell(Happened { at: target, kind: .Click, event: .Pointer(s.pointer(.Click, button)), guest: s.guest_around(target), input: .Some(.Click(click)) })
     if s.mouse.clicks % 2 == 0 { s.tell(Happened { at: target, kind: .DoubleClick, event: .Pointer(s.pointer(.DoubleClick, button)) }) }
 }
 
@@ -130,7 +136,7 @@ priv fn Screen.take_below(mut s: Screen) -> bool {
 pub fn Screen.below(s: Screen, x: f64, y: f64) -> u32 {
     // Nothing outside of an open dialog can be used. It stands for all that is behind it.
     let dialog = s.open_dialog()
-    let node = s.canvas.find(x, y) ?? return dialog
+    let node = s.canvas.find(x, y, 1.0 / s.window.scale) ?? return dialog
     if node.to_u64() >= s.tree.nodes.len() { return dialog }
     // Of something `inert`, only what is around it can be pointed at.
     let (at, out) = (node, node)
@@ -154,11 +160,9 @@ priv fn Screen.shared(s: Screen, a: u32, b: u32) -> u32 {
 fn Screen.tell_mouse(mut s: Screen, kind: view.Event.Kind, button: u8) {
     let at = s.mouse.over
     let event: view.Event = .Pointer(s.pointer(kind, button))
-    if kind is .MouseDown | .MouseMove && s.is_off(at) { return }
+    if kind is .MouseDown && s.is_off(at) { return }
     let guest = if s.mouse.button is .Some(_) { s.guest_around(s.mouse.pressed) } else { s.guest_around(at) }
-    let is_pressed = s.mouse.button is .Some(_)
-    let within = s.part_around(if is_pressed { s.mouse.pressed } else { at })
-    let told = Pointer { x: s.mouse.x, y: s.mouse.y, button, held: s.mouse.held, clicks: s.mouse.clicks, is_pressed, within }
+    let told = s.told(button, s.part_around(if s.mouse.button is .Some(_) { s.mouse.pressed } else { at }))
     let input: Option<Input> = match kind {
         .MouseDown => .Some(.Down(told))
         .PointerMove => .Some(.Move(told))
@@ -167,6 +171,11 @@ fn Screen.tell_mouse(mut s: Screen, kind: view.Event.Kind, button: u8) {
     }
     let hears = if input is .Some(_) { guest } else { view.NOWHERE }
     s.tell(Happened { at, kind, event: move event, guest: hears, input: move input })
+}
+/// The mouse as a guest hears of it.
+priv fn Screen.told(s: Screen, button: u8, move within: str) -> Pointer {
+    let m = s.mouse
+    Pointer { x: m.x, y: m.y, button, held: m.held, clicks: m.clicks, is_pressed: m.button is .Some(_), within: move within }
 }
 /// The mouse as an event tells of it. Only the newer ones of browsers know parts of points.
 priv fn Screen.pointer(s: Screen, kind: view.Event.Kind, button: u8) -> view.Pointer {
@@ -193,17 +202,20 @@ fn Screen.opens_menu(s: Screen, button: u8) -> bool {
 fn Screen.go_on_with_mouse(mut s: Screen, h: Happened) needs { lines.Measure } {
     let .Pointer(p) = h.event else { return }
     if h.kind is .PointerDown {
-        // A button that can't be used says nothing of it, but what had the focus loses it all the same.
-        if !h.is_prevented { if s.is_off(h.at) { s.focus_from(h.at) } else { s.tell_mouse(.MouseDown, p.button) } }
+        // What can't be used says nothing of it. But it can be made higher, and what had the focus loses it all the same.
+        if !h.is_prevented {
+            if !s.is_off(h.at) { s.tell_mouse(.MouseDown, p.button) } else if !s.take_corner(h.at, p.button) { s.focus_from(h.at) }
+        }
         if s.opens_menu(p.button) { s.tell(Happened { at: h.at, kind: .ContextMenu, event: .Pointer(s.pointer(.ContextMenu, p.button)) }) }
     }
     if h.kind is .MouseDown && !h.is_prevented {
         // A bar moves its element, and nothing else comes of that.
         if s.holds_bar() { return s.focus_from(h.at) }
-        if s.press_select(h.at, p) { return }
+        if s.press_select(h.at, p) || s.take_corner(h.at, p.button) { return }
+        if p.button == 0 { s.press_slider(h.at) }
         s.focus_from(h.at)
         if p.button == 0 { s.leave_selection(h.at) }
-        if !s.is_field(h.at) { return }
+        if !s.is_field(h.at) || s.is_on_cross(h.at) { return }
         if s.opens_menu(p.button) { s.coming.push(.Do(.PickWord(h.at))) } else if p.button == 0 { s.coming.push(.Do(.Press(h.at))) }
     }
 }

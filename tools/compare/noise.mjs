@@ -43,6 +43,22 @@ export const noise = {
   ],
 
   /**
+   * What controls write on the component around them, for components that nobody can see. They come there or don't, as the
+   * controls in closed tabs and accordions above.
+   */
+  unseen: {
+    elements: [
+      '[role="tabpanel"][hidden] .jsx-block',
+      '[data-jsx-collapsed] > .jsx-body .jsx-block',
+    ],
+    classes: ['jsx-tabs'],
+    attributes: [
+      ...['data-docs', 'data-tone', 'data-jsx-collapsed'],
+      ...['hidden', 'role', 'id', 'aria-labelledby'],
+    ],
+  },
+
+  /**
    * Elements that count as the last ones in their parent. React puts them there from somewhere else, so in the original
    * they come before or after the others by what was there first. CSS says where they are seen.
    */

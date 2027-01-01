@@ -93,6 +93,7 @@ export function write(p, scale, more = []) {
     ],
     lookOf(p.look),
   ];
+  if (p.paint?.stroke) lines.push(['decorated']);
   for (const { text, open, close, box } of p.parts) {
     if (text !== undefined) lines.push(['text', text]);
     else if (open)
@@ -106,6 +107,7 @@ export function write(p, scale, more = []) {
         open.over,
         open.under,
         +open.marked,
+        +!!open.paint?.stroke,
       ]);
     else if (close) lines.push(['close']);
     else if (box)
