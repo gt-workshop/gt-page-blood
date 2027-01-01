@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { checkBloodErrors, checkErrors } from './check-errors.mts';
+import {
+  checkBloodErrors,
+  checkErrors,
+  checkProblems,
+} from './check-errors.mts';
 
 for (const file of [
   'apps/page/src/editor/messages.en-US.ts',
@@ -65,6 +69,42 @@ priv fn other() -> str { match x { .Bad => "Oops" } }`
     'The locale is not valid. Try again.',
   ])
     assert.match(lint(bad).join(' '), /^errors\.blood:4:17 /, bad);
+});
+
+test('what the app says in Blood names the problem and a next step', () => {
+  const lint = (problem: string) =>
+    checkProblems(
+      'texts.blood',
+      `\npub const FULL: texts.Problem = ${problem}`
+    );
+  for (const good of [
+    'texts.Problem { happened: "The draft wasn’t saved.", fix: "Free up space." }',
+    'Problem {\n    happened: "The draft wasn’t saved.", why: "The disk is full."\n    otherwise: "Download it."\n}',
+    'texts.Problem { happened: "No {braces} or \\"quotes\\" count.", fix: "Press ${key(p, "C")}." }',
+    'texts.Problem { happened: name_of(file), fix }, texts.Problem { ..old, why: "No." }',
+    'styles.Problem { line: 3 }',
+  ])
+    assert.deepEqual(lint(good), [], good);
+  for (const [bad, place] of [
+    ['texts.Problem { happened: "The draft wasn’t saved." }', '2:47'],
+    [
+      'texts.Problem { happened: "Something went wrong.", fix: "Reload." }',
+      '2:49',
+    ],
+    [
+      'texts.Problem {\n    happened: "The draft wasn’t saved.", fix: "Try again."\n}',
+      '3:42',
+    ],
+    [
+      'texts.Problem { happened: "The draft wasn’t saved", fix: "Free up space." }',
+      '2:49',
+    ],
+  ])
+    assert.match(
+      lint(bad).join(' '),
+      new RegExp(`^texts\\.blood:${place} [^:]+$`),
+      bad
+    );
 });
 
 test('grader exceptions must use catalog messages and can preserve a cause', () => {
