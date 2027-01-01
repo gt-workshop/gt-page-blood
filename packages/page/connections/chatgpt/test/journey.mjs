@@ -56,8 +56,13 @@ export class Journey {
     this.computer = new Computer(directory);
     this.openai = this.computer.openai;
     this.screen = new Screen();
+  }
+  /** Starts the app in both versions. */
+  async start() {
     this.theirs = this.computer.theirs();
+    await settle();
     this.ours = this.computer.ours(this.screen);
+    await this.ours.tell('Start');
   }
 
   /** What somebody can do now, and what can happen. */
@@ -133,7 +138,7 @@ export class Journey {
     await theirs(this.theirs);
     await settle();
     await this.repeat();
-    ours(this.ours);
+    await ours(this.ours);
     await this.compare();
   }
   /** Lets the time pass after which the original tries again to end a session. */
@@ -160,11 +165,11 @@ export class Journey {
       }
       this.timers.tick(at - Date.now());
       await settle();
-      this.ours.ring();
+      await this.ours.ring();
       // The network gives up by itself.
       for (const one of this.ours.late()) {
         openai.given = LATE;
-        this.ours.letGo(one.job.$);
+        await this.ours.letGo(one.job.$);
       }
       if (!isLooking) await this.compare();
     }
@@ -218,7 +223,7 @@ export class Journey {
     };
     await this.theirs.visit({ query, headers });
     await settle();
-    this.ours.tell({ $: 'Done', _0: { $: 'Visited', _0: visit } });
+    await this.ours.tell({ $: 'Done', _0: { $: 'Visited', _0: visit } });
     if (this.ours.timers.has('chatgpt sign-in')) return this.pass(ms);
     // Ours shows at once what came of it. The page of the original looks for it each second.
     this.timers.tick(ms);
@@ -321,7 +326,7 @@ export class Journey {
     await this.repeat();
     for (const _ of answered) {
       openai.given = reply;
-      this.ours.letGo(kind);
+      await this.ours.letGo(kind);
     }
     await this.compare();
   }
@@ -337,19 +342,17 @@ export class Journey {
     keychain.noReading = !keychain.noReading && below(2) === 0;
   }
   async restart() {
-    const { keychain, settings } = this.computer;
-    // Ours reads quietly at the start and leaves the button as it is. The original may ask for a password there, and
-    // takes a refusal for the end of the connection.
-    if (settings.get('chatgpt') === 'active') keychain.noReading = false;
     this.theirs.close();
     await settle();
     this.openai.waiting = [];
+    const { keychain, settings } = this.computer;
     keychain.waiting = [];
     const { canFix } = this.theirs;
-    this.theirs = this.computer.theirs();
     this.screen.close();
-    await settle();
-    this.ours = this.computer.ours(this.screen);
+    await this.start();
+    // After a no, the original doesn't ask again at the next start. Ours looks without asking, so it may look again.
+    if (keychain.noReading && settings.get('chatgpt') === 'active')
+      settings.set('chatgpt', 'off');
     if (!this.writing) return this.compare();
     await this.tellDocument(canFix);
     await this.check();
