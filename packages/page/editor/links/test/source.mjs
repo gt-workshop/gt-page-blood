@@ -1,8 +1,5 @@
 // Ours, asked with texts in JSON.
-export const packages = [
-  ...['chars', 'diff', 'doc', 'doc.markdown', 'host', 'icons', 'json', 'library', 'markdown', 'page', 'script', 'segments'],
-  ...['site', 'texts', 'urls', 'view'],
-];
+export const packages = ['page'];
 
 export const source = String.raw`
 pub fn answer(q: Vec<str>) -> str {
