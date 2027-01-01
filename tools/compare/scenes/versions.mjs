@@ -125,13 +125,14 @@ export const scenes = [
         ...Array.from({ length: 25 }, (_, i) => `Draft number ${25 - i}.`)
       ),
     },
-    async play({ click, press, scroll, capture }) {
+    async play({ click, press, scroll, walk, capture }) {
       await click(...history);
       await capture('a list that scrolls');
       await click('button', 'Save snapshot', dialog);
       await scroll({ x: 640, y: 420 }, 5000);
       await capture('the oldest one goes');
-      await press('Tab');
+      // To the button of the last one, from which these keys go through all of them.
+      await walk(2, { back: true });
       await press('Home');
       await press('ArrowDown', { times: 2 });
       await capture('with the arrow keys');

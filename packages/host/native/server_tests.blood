@@ -69,6 +69,9 @@ fn hear(fd: std.os.Fd) -> str needs { std.sys.Net } fails { std.sys.IoError } {
         if is_whole(text) || std.sys.Net.recv_upto(fd, mut came, 65536)? == 0 { return text }
     }
 }
+/// What still comes before the other side hangs up. Windows cuts a connection off that nobody needs any more, where the
+/// other systems end it.
+fn hear_the_end(fd: std.os.Fd) -> str needs { std.sys.Net } { (try hear(fd)).ok() ?? "" }
 fn is_whole(request: str) -> bool {
     let parts = request.split_once("\r\n\r\n") ?? return false
     let size = (parts.before.lower().split_once("content-length: ") ?? return true).after.split("\r\n")[0]
@@ -88,10 +91,20 @@ fn answer(lines: str, body: Vec<u8>) -> Vec<u8> {
 /// An answer that points somewhere else.
 fn pointer(status: u32, place: str) -> Vec<u8> { raw("HTTP/1.1 $status Over there\r\nLocation: $place\r\nContent-Length: 0\r\n\r\n") }
 /// The lines of a request in order, without the ones that say where it goes and that its connection may be kept, which
-/// not every client says.
+/// not every client says. Windows writes the names of headers its own way, so they are in lower case here.
 fn lines_of(request: str) -> Vec<str> {
-    let left_out = ["host: ", "connection: keep-alive"]
-    let lines = [line.clone() for line in request.split("\r\n") if line != "" && !left_out.any({ start => line.lower().starts_with(start) })]
+    let lines: Vec<str> = []
+    for line in request.split("\r\n") {
+        let header = line.split_once(": ") ?? std.text.Pair { before: "", after: "" }
+        match header.before.lower() {
+            "" => if line != "" { lines.push(line.clone()) }
+            "host" => {}
+            "connection" => if header.after.lower() != "keep-alive" { lines.push("connection: ${header.after.lower()}") }
+            name => lines.push("$name: ${header.after}")
+        }
+    }
     lines.sort()
     lines
 }
+/// The line that says how an answer may be packed. Windows' client can't unpack the second kind as servers mean it.
+fn packing() -> str { if std.os.target() == .Windows { "accept-encoding: gzip" } else { "accept-encoding: gzip, deflate" } }
