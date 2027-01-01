@@ -60,19 +60,24 @@ function drawable(r) {
   return p;
 }
 
-/** Draws paragraphs in both, and counts the pixels that differ. In Chrome, those with a selection have a page for each. */
+/**
+ * Draws paragraphs in both, and counts the pixels that differ. Chrome can show one selection at a time, so those with one
+ * have a page of their own.
+ */
 async function expectSame(t, list, r) {
   const laid = await chrome.layOut(list);
   const heights = new Map(list.map((p, i) => [p, laid[i].height]));
   const sizeOf = (p) => [p.width, heights.get(p)];
+  const sheets = sheetsOf(list, sizeOf, WIDTH, HEIGHT, r);
+  const pages = sheets.flatMap((sheet) =>
+    sheet.some((p) => p.selected) ? sheet.map((p) => [p]) : [sheet]
+  );
   const all = { different: 0, drawn: 0, count: 0, same: 0 };
-  for (const sheet of sheetsOf(list, sizeOf, WIDTH, HEIGHT, r)) {
-    const ours = decode(draw(program, sheet, WIDTH, HEIGHT));
-    const isOne = !sheet.some((p) => p.selected);
-    const theirs = isOne && decode(await chrome.draw(sheet, WIDTH, HEIGHT));
-    for (const p of sheet) {
-      const page = theirs || decode(await chrome.draw([p], WIDTH, HEIGHT));
-      const { different, drawn } = differenceIn(p.box, ours, page);
+  for (const page of pages) {
+    const ours = decode(draw(program, page, WIDTH, HEIGHT));
+    const theirs = decode(await chrome.draw(page, WIDTH, HEIGHT));
+    for (const p of page) {
+      const { different, drawn } = differenceIn(p.box, ours, theirs);
       all.different += different;
       all.drawn += drawn;
       all.count++;
