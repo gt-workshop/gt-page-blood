@@ -10,6 +10,7 @@ pub fn answer(question: str) -> str {
         match text(q, "ask") {
             "style" => style(q)
             "read" => read(q)?
+            "write" => write(q)?
             _ => "no question"
         }
     } catch { e => "invalid $e" }
@@ -72,6 +73,12 @@ fn read(q: json.Value) -> str fails { doc.Invalid } {
     let found = doc.html.read(mut p, move t, 0, move how) { _, n => rules[n].clone() }
     let places = [if at is .Some(pos) { json.number(pos.to_f64()) } else { json.null() } for at in found.positions]
     json.list([p.to_json(found.node), json.list(move places)]).write()
+}
+/// A document as HTML.
+fn write(q: json.Value) -> str fails { doc.Invalid } {
+    let p = doc.Pool.new()
+    let n = p.from_json(field(q, "doc"))?
+    doc.html.write(p, p.content(n))
 }
 /// The rules for the elements with the same numbers.
 fn rules(mut p: doc.Pool, list: json.Value) -> Vec<Option<doc.html.Rule>> fails { doc.Invalid } {

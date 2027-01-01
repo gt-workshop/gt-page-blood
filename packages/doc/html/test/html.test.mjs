@@ -19,3 +19,4 @@ function check(name, often) {
 }
 check('styles', 20_000);
 check('read', 10_000);
+check('write', 5_000);
