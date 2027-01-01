@@ -1,5 +1,6 @@
 /** How gt.page is compared with the original. */
 import type { Look, Looks } from '../compare/looks.ts';
+import { answers } from './answers.ts';
 
 const scrolled = (path: string, top: number): Look => ({
   path,
@@ -13,6 +14,7 @@ const scrolled = (path: string, top: number): Look => ({
 export const looks: Looks = {
   original: 'http://localhost:9464',
   theme: 'gt-page-theme',
+  answers,
   pages: [
     { path: '/legal' },
     { path: '/legal/terms' },
