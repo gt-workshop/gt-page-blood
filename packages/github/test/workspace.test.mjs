@@ -161,7 +161,6 @@ fn act(move s: Step) -> json.Value needs { host.Net, host.Browser, host.Secrets,
   ['github'],
   { onlyFast: true }
 );
-console.log(`seed ${seed}`);
 
 /** What a function gives, or the text of what it throws. */
 const attempt = (f) => {

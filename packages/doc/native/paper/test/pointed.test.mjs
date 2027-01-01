@@ -1,15 +1,15 @@
 // Random points in random documents: the element that the mouse is on has to be the one that Chrome says.
 import { test } from 'node:test';
 import { rmSync } from 'node:fs';
+import { seedsOr } from '../../../../../tools/bloodjs/test/seeds.mts';
 import { openChrome } from './chrome.mjs';
 import { ask, build } from './ours.mjs';
 import { compare } from './compare.mjs';
 
-const seed = Number(process.env.SEED ?? Math.floor(Math.random() * 2 ** 32));
-const COUNT = process.env.SEED ? 1 : 150 * Number(process.env.TIMES ?? 1);
+const seeds = seedsOr(1, 150);
+const COUNT = seeds.length;
 /** So many points in each document. */
 const POINTS = 60;
-console.log(`SEED=${seed}`);
 
 /** ProseMirror only adds this once the selection changes, and ours has no elements of their own for the other two. */
 const LEFT_OUT = new Set(['', 'ProseMirror-selectednode']);
@@ -54,8 +54,7 @@ test('random points', { timeout: 600_000 }, async () => {
   try {
     const page = await chrome.open();
     const asked = [];
-    for (let i = 0; i < COUNT; i++) {
-      const own = (seed + i * 7919) >>> 0;
+    for (const own of seeds) {
       const [question, places] = await chrome.show(page, own);
       const { elements, ...where } = await page.evaluate(
         ([own, count]) => globalThis.tests.pointAt(own, count),

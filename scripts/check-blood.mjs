@@ -14,6 +14,7 @@ import { availableParallelism, homedir } from 'node:os';
 import { delimiter } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { isGiven, seedOr } from '../tools/bloodjs/test/seeds.mts';
 import { lint as lintScripts } from './lint.mjs';
 
 // Blood can't see that the JavaScript in the body of a binding waits or throws.
@@ -124,8 +125,11 @@ const steps = {
     );
     if (names.length && !tested.length) return;
     const which = tested.map((name) => `${name}.*`);
+    // A test that takes a seed gets those from 0 to 7, unless somebody asks for others.
+    const first = seedOr(0);
+    const seeds = isGiven ? ['--seed', `${first}`] : ['--seeds', `${first}:8`];
     // Without this, Blood refuses to run more than 500 tests at once.
-    pass('test', blood('test', '--all-reaching', ...which));
+    pass('test', blood('test', '--all-reaching', ...seeds, ...which));
   },
   // What our compiler makes of the packages, against JavaScript's own answers.
   js() {

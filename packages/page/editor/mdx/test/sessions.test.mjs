@@ -9,12 +9,12 @@ import {
   randomLabel,
 } from '../../../../doc/markdown/test/components.mjs';
 import * as original from '../../../../doc/markdown/test/original.mjs';
-import { Chance, seed } from '../../../../markdown/test/random.mjs';
+import { seedsOr } from '../../../../../tools/bloodjs/test/seeds.mts';
+import { Chance } from '../../../../markdown/test/random.mjs';
 import { KEYS, LINES, randomPage } from './deeds.mjs';
 import { packages, source } from './source.mjs';
 
 const [ask, askNatively] = await both(source, packages);
-const OFTEN = process.env.SEED ? 1 : 80 * Number(process.env.TIMES ?? 1);
 
 const ACTS = [
   ...Array(8).fill('use'),
@@ -56,8 +56,7 @@ const randomAct = (c) => ({
 });
 
 test('sessions with components', () => {
-  for (let i = 0; i < OFTEN; i++) {
-    const own = (seed + i * 7919) >>> 0;
+  for (const own of seedsOr(1, 80)) {
     const c = new Chance(own);
     const content = randomDocument(c);
     // The first time that components come near only loads the controls.
