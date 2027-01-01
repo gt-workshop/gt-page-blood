@@ -22,14 +22,16 @@ GT Page in a native window has no browser in it: our own code finds the place of
 
 `--random 20` and `--random-google 20` play [scenes that chance makes up](../scenes/README.md#scenes-that-chance-makes-up) here too, and `"random 4711"` plays that one again. What somebody does in them depends on what is in the page, so the original plays first. Each click, key and drag is noted there, with its points and with how far everything was scrolled, and the window does the same again: see [random.mjs](random.mjs).
 
-It only works on a Mac so far. The first run builds [the program](../../../packages/page/native/trial) and plays everything in Chrome, which takes some minutes. What Chrome showed is kept for the next time.
+The window is one of the system that plays, and the original's page believes to be on that system too, so their shortcuts, scroll bars and fonts are those of a Mac, of Linux or of Windows. The first run builds [the program](../../../packages/page/native/trial) and plays everything in Chrome, which takes some minutes. What Chrome showed is kept for the next time.
 
-## On GitHub's Macs
+## On GitHub's machines
 
-Four of GitHub's Macs play all of it at once, for a branch that you have pushed, and every night for `main`:
+Four of GitHub's Macs play all of it at once, for a branch that you have pushed, and every night for `main`. Four machines with Linux or Windows do the same when you ask for them:
 
 ```sh
 gh workflow run compare-native.yml --ref BRANCH                            # all that a window can play
+gh workflow run compare-native.yml --ref BRANCH -f system=Linux            # on Linux, or on Windows
+gh workflow run compare-native.yml --ref BRANCH -f sample=1                # one scene of each group, for a first look
 gh workflow run compare-native.yml --ref BRANCH -f scenes="sidebar looks"  # those that have one of these words
 gh workflow run compare-native.yml --ref BRANCH -f scale=1                 # as on an ordinary screen
 gh workflow run compare-native.yml --ref BRANCH -f scale=1.25              # as with 125% on Windows
@@ -58,6 +60,7 @@ The world outside is the same as in scenes of the app: the same servers with the
 | `--without scroll-page,notes`            | Leaves elements with these classes out, with all that is in them        |
 | `--program PATH --resources DIR`         | Plays with a program that is there already, and the files that it reads |
 | `--build`, `--built`                     | Only builds what a run needs, or takes what is there already            |
+| `--sample 3`                             | Plays so many scenes of each group, spread over all that it has         |
 | `--part 2/4`                             | Plays only the second quarter of the scenes                             |
 | `--scale 1`                              | Draws so many pixels for each point instead of two                      |
 | `--bars`                                 | Has scroll bars that stay and take room, as for somebody with a mouse   |

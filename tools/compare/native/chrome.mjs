@@ -39,12 +39,16 @@ function countAsWindow({ mouse }) {
   };
 }
 
-/**
- * How letters lie on the pixels of a Linux desktop: as they are on a fine display, and a little straightened on others. A
- * browser without a window would ask nobody, and straighten them as much as it can.
- */
-const hinting = (scale) =>
-  `--font-render-hinting=${scale > 1 ? 'none' : 'slight'}`;
+/** What a browser on this system has to be told, because nobody sees it or because time stands still. */
+const ownArguments = (scale) => [
+  // Its wheel and its keys scroll in movements that take some time, on the real clock.
+  ...(HERE === 'mac' ? [] : ['--disable-smooth-scrolling']),
+  // On a desktop, letters lie on the pixels as they are if those are fine, and a little straightened otherwise. A browser
+  // without a window doesn't ask the desktop, and straightens them as much as it can.
+  ...(HERE === 'linux'
+    ? [`--font-render-hinting=${scale > 1 ? 'none' : 'slight'}`]
+    : []),
+];
 
 /**
  * A browser that draws so many pixels for each point, such as two, as a Mac's own display has them. When it only pretends
@@ -63,7 +67,7 @@ export async function openBrowser(scale = 2, hasBars = false) {
       // Tabs as people have them in Chrome now. This browser is ahead of that, and its tabs go further.
       '--disable-blink-features=TabStopThresholdCh',
       '--host-resolver-rules=MAP localhost localhost, MAP * ~NOTFOUND',
-      ...(HERE === 'linux' ? [hinting(scale)] : []),
+      ...ownArguments(scale),
     ],
   });
   const clipboard = await openClipboard(browser);
