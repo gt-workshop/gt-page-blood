@@ -1,10 +1,11 @@
 // The original's plugin in the same made-up world as ours, see world.mjs.
 import { mock } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
+import { marksOf } from './marks.mjs';
 import { createAnalyzer, grading, readYaml, state, valueRanges } from './original.mjs';
 
 /** What the worker does, as soon as somebody wants it. */
-class SlowWorker {
+export class SlowWorker {
   jobs = [];
   analyzer = createAnalyzer((data) => this.onmessage({ data }));
   postMessage(job) {
@@ -140,13 +141,8 @@ export class World {
 
   seen() {
     const { report } = this.graded ?? {};
-    const { decorations, issues, pending } = this.own;
+    const { pending } = this.own;
     const { findings } = this;
-    const marks = decorations.find().map(({ from, to, type: { attrs }, spec }) => {
-      const index = findings.indexOf(issues[spec.issue]);
-      const name = `${attrs.class.replace('gt-issue gt-', '')} ${attrs.style?.replace('--mark:', '') ?? ''}`;
-      return { from, to, name, index: index < 0 ? undefined : index };
-    });
     const found = report && {
       score: report.score,
       words: report.counts.words,
@@ -156,7 +152,7 @@ export class World {
     };
     return plain({
       ...found,
-      marks: marks.sort((a, b) => a.from - b.from || a.to - b.to),
+      marks: marksOf(this.own, findings),
       waiting: pending?.map(({ from, to }) => ({ from, to })),
       jobs: this.worker.jobs.map(order),
       isStale: this.isStale,
