@@ -54,6 +54,8 @@ void open_designed(Font *font);
 void close_designed(Font *font);
 // The font that the system has found. Fonts stay until the program ends.
 Font *font_of(Found *found);
+// The font that the system has by this name, or NULL.
+Font *font_called(const char *name, size_t size);
 // A new one in the size and the style of another.
 Face *face_of(Font *font, const Face *like);
 // Asks the font for something that it can do, or not to do it.

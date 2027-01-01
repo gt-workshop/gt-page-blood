@@ -66,6 +66,7 @@ const CHANGES = {
   'apps/web/serve.ts': { web: true, app: true },
   'apps/native/package.ts': { web: true, app: true },
   'apps/docs/content/page/index.md': { web: true },
+  'apps/page/src/editor/drag.ts': { web: true, app: true, js: true },
   'tools/compare/play.mjs': { tools: true },
   'tools/ui/README.md': { tools: true },
   'tools/ui/fonts.patch': {

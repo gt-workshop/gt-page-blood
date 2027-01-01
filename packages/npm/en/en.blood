@@ -67,9 +67,9 @@ pub struct Thresholds {
     pub min_words: u64
 }
 
-/// A configuration of English for `@gt-grader/core`. `R` has its rules by name.
+/// A configuration of English for `@gt-grader/core`. `R` has its rules by name, and `O` those that are off by default.
 /// js: readonly
-pub struct Language<R> {
+pub struct Language<R, O> {
     pub locale: str
     /// Extensions can mix original and custom rules even without compileRules.
     /// args: name, rule
@@ -81,6 +81,8 @@ pub struct Language<R> {
     pub scoring: Scoring
     pub difficulty: Thresholds
     pub rules: R
+    /// Checks that are off by default. Add them to `rules` to run them.
+    pub optional_rules: O
     /// Runs the selected rules together, unless one of them isn't from here.
     /// args: selected
     pub compile_rules: js.Fn<fn(js.Lookup<str, js.Value>) -> Option<Matcher<grader.en.Rule>>>
@@ -95,9 +97,9 @@ pub enum LocalCallback {
     Compiler(js.Fn<fn(js.Lookup<str, js.Value>) -> Option<Matcher<grader.en.Rule>>>)
 }
 
-/// Build an English configuration from the shared words and a dialect's own. `R` is the type of its rules, which the
-/// caller knows by their names.
-pub fn define_english<R>(dialect: Dialect) -> Language<R> {
+/// Build an English configuration from the shared words and a dialect's own. `R` and `O` are the types of its rules, which
+/// the caller knows by their names.
+pub fn define_english<R, O>(dialect: Dialect) -> Language<R, O> {
     let given = js.Value.of(dialect)
     let subjects = given.get("terms")
     language(given.get("locale").to(), .{
@@ -118,26 +120,28 @@ priv fn joined(words: js.Value, role: str) -> str { js.expr("(#0?.[#1] ?? []).jo
 
 /// The configuration of a variety of English. Its rules can be told from others, since a program can mix them with
 /// its own.
-pub fn language<R>(locale: str, dialect: grader.en.Dialect) -> Language<R> {
+pub fn language<R, O>(locale: str, dialect: grader.en.Dialect) -> Language<R, O> {
     let english = js.Ref.of(grader.en.English.new(dialect))
     let sentence = Scorer.Of(js.answer2 { sentence, text => english.use { mut own => own.score(text, as_words(sentence.words)) } })
-    let pairs = [(rule.name(), rule_matcher(english, rule)) for rule in grader.en.RULES]
-    let rules = js.freeze(js.Value.of(js.Record.of(pairs)))
-    let compile = js.answer { selected => compiled(english, rules, selected) }
+    let pairs = [(rule, rule_matcher(english, rule)) for rule in grader.en.RULES]
+    let all = by_name(pairs)
+    let compile = js.answer { selected => compiled(english, all, selected) }
     let block_local: Vec<LocalCallback> = [.Scorer(sentence), .Compiler(compile)]
-    for (_, matcher) in rules.entries() { block_local.push(.Matcher(matcher.to())) }
-    js.freeze(Language<R> {
+    for (_, matcher) in pairs { block_local.push(.Matcher(matcher)) }
+    js.freeze(Language<R, O> {
         locale: locale.clone()
-        rule_namespace: js.answer2 { name, rule => if own_rule(rules, js.Value.of(name), rule) is .Some(_) { .English } else { .Language } }
+        rule_namespace: js.answer2 { name, rule => if own_rule(all, js.Value.of(name), rule) is .Some(_) { .English } else { .Language } }
         segmenter: segmenter()
         block_local: js.freeze(block_local)
         normalize_word: js.answer { token => grader.en.normalize_word(token) }
         scoring: js.freeze(Scoring { sentence })
         difficulty: js.freeze(Thresholds { hard: grader.en.DIFFICULTY.hard, very_hard: grader.en.DIFFICULTY.very_hard, min_words: grader.en.DIFFICULTY.min_words })
-        rules: rules.to()
+        rules: by_name([pair for pair in pairs if !pair.0.is_optional()]).to()
+        optional_rules: by_name([pair for pair in pairs if pair.0.is_optional()]).to()
         compile_rules: compile
     })
 }
+priv fn by_name(pairs: [(grader.en.Rule, Matcher<str>)]) -> js.Value { js.freeze(js.Value.of(js.Record.of([(rule.name(), matcher) for (rule, matcher) in pairs]))) }
 
 priv fn rule_matcher(english: js.Ref<grader.en.English>, rule: grader.en.Rule) -> Matcher<str> { .Of(js.answer2 { text, sentence => findings(english, text, sentence, [rule], "english.") }) }
 

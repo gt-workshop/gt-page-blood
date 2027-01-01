@@ -1,0 +1,255 @@
+/// How much room each block takes, and leaving them out.
+namespace doc.web.far
+
+/// How much room a block takes: its height, and how far it is from the blocks before and after it, with the margins
+/// that reach out of it.
+@derive(Copy, Eq)
+priv struct Room { height: f64, above: f64, below: f64 }
+/// What was measured the last time, and when, which is in no turn once nobody knows any more how much room that is. The
+/// gaps belong to the blocks beside it too, and with other decorations the text is cut into other pieces, for which some
+/// browsers need more room.
+@derive(Copy)
+priv struct Measured {
+    turn: u32
+    node: Option<doc.Node>
+    looks: js.Value
+    before: Option<js.Node>
+    after: Option<js.Node>
+    room: Room
+    /// It can't be left out.
+    stays: bool = false
+}
+priv fn measured(t: doc.web.Part) -> Option<Measured> { room_of(t.dom()) }
+priv fn room_of(block: js.Node) -> Option<Measured> { js.expr("#0.docRoom") }
+priv fn set_room(block: js.Node, m: Option<Measured>) { js.expr("#0.docRoom = #1") }
+priv fn note_room(t: doc.web.Part, turn: u32, room: Room, stays: bool) {
+    let (block, node, looks) = (t.dom(), t.node(), t.looks())
+    set_room(block, .Some(Measured { turn, node, looks, before: block.previous(), after: block.next(), room, stays }))
+}
+priv const NO_TURN: u32 = 0
+/// Forgets how much room a block takes. What it shows stays known, so that the next change is noticed too.
+priv fn forget_room(t: doc.web.Part) { if measured(t) is .Some(m) { note_room(t, NO_TURN, m.room, false) } }
+/// A block and those right before and after it.
+priv fn blocks_beside(tree: doc.web.Part, i: u64) -> Vec<doc.web.Part> {
+    [tree.child(k) for k in i - std.num.min(i, 1)..std.num.min(i + 2, tree.count())]
+}
+
+/// Lets the browser lay out some blocks again. Says whether each of them takes the room now that it was left out with.
+priv fn bring(own: js.Ref<Following>, blocks: Vec<doc.web.Part>) -> bool {
+    let (v, turn) = own.use { mut k => (k.v, k.turn) }
+    let rooms = [measured(t) for t in blocks]
+    let is_sure = blocks.all { t => measured(t) is .Some(m) && m.turn == turn && is_same_look(t, m) }
+    let held = if is_sure { Held {} } else { hold(v) }
+    v.unwatched { => for t in blocks { t.dom().remove_class("far") } }
+    if (blocks.any { t => t.has_old_looks() }) { v.draw_more() }
+    let _ = held.put_back(0.0)
+    let (fits, is_other) = (true, false)
+    for i in 0..blocks.len() {
+        if rooms[i] is .Some(m) && std.f64.abs(m.room.height - blocks[i].dom().rect().height) < 0.1 { continue }
+        fits = false
+        if rooms[i] is .Some(m) && m.turn == turn && is_unlike(blocks[i], m) { is_other = true }
+    }
+    if is_other { own.use { mut k => k.turn += 1 } }
+    if !fits { v.tell_moved() }
+    fits
+}
+/// Lets the browser lay out what has changed, with the blocks beside it. How much room they took says nothing any more,
+/// and a document that is too short for a moment would scroll up.
+///
+/// A block that only has another one beside it now says nothing about the one on its other side, which stays left out. For
+/// an input method, Chrome may be counting letters, and [[Stay]] says what that means.
+priv fn bring_changed(v: doc.web.View) {
+    let .Some(tree) = v.tree() else { return }
+    let out: Vec<doc.web.Part> = []
+    for i in 0..tree.count() {
+        let t = tree.child(i)
+        // What nobody has measured can only be a guess anyway.
+        let .Some(m) = measured(t) else { continue }
+        if !is_same(m.node, t.node()) {
+            for near in blocks_beside(tree, i) { out.push(near) }
+        } else if !fits_still(t, m) { out.push(t) }
+    }
+    for t in out {
+        t.dom().remove_class("far")
+        forget_room(t)
+    }
+}
+/// Whether a block is the one that was measured, with the same blocks beside it.
+priv fn fits_still(t: doc.web.Part, m: Measured) -> bool {
+    let block = t.dom()
+    is_same(m.node, t.node()) && is_same(m.before, block.previous()) && is_same(m.after, block.next())
+}
+/// Notes how high the blocks around the window are, now that all has come to rest.
+priv fn note_near(own: js.Ref<Following>) {
+    let (v, turn) = own.use { mut k => (k.v, k.turn) }
+    for t in blocks_in(v, blocks_within(v, FAR)) {
+        note_room(t, turn, Room { height: t.dom().rect().height, above: 0.0, below: 0.0 }, false)
+    }
+}
+/// Whether one of them has another height now, although nobody has changed it. Then all text must look different, such
+/// as in another size.
+priv fn is_text_different(own: js.Ref<Following>) -> bool {
+    let (v, turn) = own.use { mut k => (k.v, k.turn) }
+    blocks_in(v, blocks_within(v, FAR)).any { t => measured(t) is .Some(m) && m.turn == turn && is_unlike(t, m) }
+}
+/// Whether a block that nobody has changed takes another room than it did.
+priv fn is_unlike(t: doc.web.Part, m: Measured) -> bool {
+    is_same(m.node, t.node()) && is_same_look(t, m) && std.f64.abs(m.room.height - t.dom().rect().height) >= 0.1
+        && !can_grow(t)
+}
+priv fn is_same_look(t: doc.web.Part, m: Measured) -> bool { is_same(m.looks, t.looks()) && !t.has_old_looks() }
+/// Whether something in a block can get another size by itself: a picture, or what the program draws.
+priv fn can_grow(t: doc.web.Part) -> bool { has_guests(t.dom()) }
+priv fn has_guests(block: js.Node) -> bool { js.expr("(#0.matches('img, [contenteditable=false]') || !!#0.querySelector('img, [contenteditable=false]'))") }
+
+/// How far somebody has come who looks at all blocks from the window on, down and then up, how many they take at once,
+/// and by what part of a pixel the window has moved until now.
+@derive(Copy)
+priv struct Walk { down: u64, up: u64, many: u64 = 16, rest: f64 = 0.0 }
+priv fn walk_from(near: Blocks) -> Walk { Walk { down: near.to, up: near.from } }
+/// At most so many milliseconds may go by before the browser can draw the next frame.
+priv const MOMENT: u64 = 6
+
+/// Measures blocks that are far from the window, and leaves them out. Says how far it came, unless these were the last.
+priv fn leave_out_some(own: js.Ref<Following>, from: Walk) -> Option<Walk> {
+    let (v, turn) = own.use { mut k => (k.v, k.turn) }
+    let tree = v.tree()?
+    let end = js.now() + std.num.min(MOMENT, v.piece())
+    let stay = blocks_to_stay(v, tree, turn)
+    let held = hold(v)
+    let walk = from
+    let has_more = loop {
+        let .Some(blocks) = next_blocks(tree, mut walk, stay) else { break false }
+        let start = js.now()
+        measure(own, tree, blocks)
+        let now = js.now()
+        // To lay out many at once takes less time, and nobody knows before how long it takes.
+        if now - start < MOMENT / 2 { walk.many = std.num.min(walk.many * 2, 256) }
+        if now >= end { break true }
+    }
+    walk.rest = held.put_back(walk.rest)
+    let _ = note_top(own)
+    // Something above the window moves what somebody sees.
+    let height = if walk.up < from.up { -1.0 } else { v.dom().height() }
+    own.use { mut k => k.height = height }
+    if has_more { .Some(walk) } else { .None }
+}
+/// The next blocks in a row that have to be measured.
+priv fn next_blocks(tree: doc.web.Part, mut w: Walk, stay: Stay) -> Option<Blocks> {
+    let count = tree.count()
+    while w.down < count {
+        let from = w.down
+        while w.down < count && w.down < from + w.many && has_to_go(tree, w.down, stay) { w.down += 1 }
+        if w.down > from { return .Some(Blocks { from, to: w.down }) }
+        w.down += 1
+    }
+    while w.up > 0 {
+        let to = w.up
+        while w.up > 0 && to - w.up < w.many && has_to_go(tree, w.up - 1, stay) { w.up -= 1 }
+        if w.up < to { return .Some(Blocks { from: w.up, to }) }
+        w.up -= 1
+    }
+    .None
+}
+/// Which blocks aren't left out: those nearby, those around the ends of the selection, and the one with the field that
+/// has the focus.
+///
+/// For an input method, Chrome counts the letters before the cursor that are laid out, and puts it there again after the
+/// first text. In between, the view deletes what is selected, which brings back the blocks beside that.
+priv struct Stay { near: Blocks, held: Vec<js.Node>, turn: u32 }
+priv fn blocks_to_stay(v: doc.web.View, tree: doc.web.Part, turn: u32) -> Stay {
+    let held: Vec<js.Node> = []
+    for pos in [v.selection().anchor(), v.selection().head()] {
+        for t in blocks_beside(tree, index_at(v, pos)) { held.push(t.dom()) }
+    }
+    if js.focused() is .Some(n) && block_around(v, n) is .Some(block) { held.push(block) }
+    Stay { near: blocks_within(v, FAR), held: move held, turn }
+}
+/// Whether a block has to be measured and left out. One that is already left out has to be measured wherever it is. The
+/// first and the last one always stay, whose gaps may reach out of the document, and so does what stands between blocks
+/// without being one.
+priv fn has_to_go(tree: doc.web.Part, i: u64, stay: Stay) -> bool {
+    if i == 0 || i + 1 >= tree.count() { return false }
+    let t = tree.child(i)
+    if t.node() is .None || is_settled(t, stay.turn) { return false }
+    is_out(t) || !(i >= stay.near.from && i < stay.near.to) && !stay.held.any({ block => block.same(t.dom()) })
+}
+/// Whether a block is left out with the room that it takes now, and nobody asks for more.
+priv fn is_settled(t: doc.web.Part, turn: u32) -> bool {
+    let .Some(m) = measured(t) else { return false }
+    m.turn == turn && (is_out(t) || m.stays) && fits_still(t, m) && is_same_look(t, m) && !lacks_lines(t, turn)
+}
+priv fn is_same<T>(a: T, b: T) -> bool { js.expr("(#0 === #1)", pure: true) }
+/// Measures all of these blocks at once that have to be.
+priv fn measure_all(own: js.Ref<Following>, blocks: Blocks) {
+    let (v, turn) = own.use { mut k => (k.v, k.turn) }
+    let .Some(tree) = v.tree() else { return }
+    let stay = blocks_to_stay(v, tree, turn)
+    let held = hold(v)
+    let i = blocks.from
+    while i < blocks.to {
+        let from = i
+        while i < blocks.to && i < from + 256 && has_to_go(tree, i, stay) { i += 1 }
+        if i > from { measure(own, tree, Blocks { from, to: i }) } else { i += 1 }
+    }
+    let _ = held.put_back(0.0)
+    own.use { mut k => k.height = -1.0 }
+}
+
+/// Lays out some blocks to see how much room they take, and leaves them out with that.
+priv fn measure(own: js.Ref<Following>, tree: doc.web.Part, blocks: Blocks) {
+    let (v, turn) = own.use { mut k => (k.v, k.turn) }
+    // The gaps at both ends depend on the blocks there.
+    let all = [tree.child(i) for i in blocks.from - 1..blocks.to + 1]
+    let were_out = [is_out(t) for t in all]
+    let last = all.len() - 1
+    // Of what was laid out until now, everybody knows where it is.
+    let has_news = all[1..last].any { t => is_out(t) && lacks_lines(t, turn) }
+    let has_moved = v.unwatched { =>
+        for t in all { t.dom().remove_class("far") }
+        if (all.any { t => t.has_old_looks() }) { v.draw_more() }
+        let rects = [t.dom().rect() for t in all]
+        find_lines(v, tree, blocks, [r.top for r in rects], turn)
+        let has_moved = false
+        for i in 1..last {
+            let (above, below) = (rects[i].top - rects[i - 1].bottom, rects[i + 1].top - rects[i].bottom)
+            let room = Room { height: rects[i].height, above, below }
+            if were_out[i] && !(measured(all[i]) is .Some(m) && m.room == room) { has_moved = true }
+            // The margins around a block without a height meet through it, which they wouldn't if one of the three was
+            // left out.
+            leave_out(all[i], turn, room, rects[i - 1..i + 2].any { r => r.height == 0.0 })
+        }
+        if were_out[0] { leave_out_beside(all[0], .None, .Some(rects[1].top - rects[0].bottom)) } else { note_shown(all[0]) }
+        if were_out[last] {
+            leave_out_beside(all[last], .Some(rects[last].top - rects[last - 1].bottom), .None)
+        } else { note_shown(all[last]) }
+        has_moved
+    }
+    own.use { mut k => k.has_news = k.has_news || has_news || has_moved }
+}
+/// Notes what a block shows that nobody has measured, because the gaps of those beside it change with that.
+priv fn note_shown(t: doc.web.Part) {
+    if measured(t) is .None { note_room(t, NO_TURN, Room { height: 0.0, above: 0.0, below: 0.0 }, false) }
+}
+priv fn leave_out(t: doc.web.Part, turn: u32, room: Room, stays: bool) {
+    let block = t.dom()
+    note_room(t, turn, room, stays)
+    if stays { return }
+    block.add_class("far")
+    write_room(block, room)
+}
+/// Browsers cut lengths to a fraction of a pixel, so each gets a little more than that.
+priv fn write_room(block: js.Node, room: Room) {
+    js.expr("((style, room) => { for (const side of ['height', 'above', 'below']) style.setProperty('--far-' + side, room[side] + 0.004 + 'px'); })(#0.style, #1)")
+}
+/// Leaves out a block again that was brought back for others beside it. The gap to them is known better now.
+priv fn leave_out_beside(t: doc.web.Part, above: Option<f64>, below: Option<f64>) {
+    let block = t.dom()
+    block.add_class("far")
+    let .Some(m) = measured(t) else { return }
+    let room = Room { height: m.room.height, above: above ?? m.room.above, below: below ?? m.room.below }
+    let before = if above is .Some(_) { block.previous() } else { m.before }
+    let after = if below is .Some(_) { block.next() } else { m.after }
+    set_room(block, .Some(Measured { turn: m.turn, node: m.node, looks: m.looks, before, after, room }))
+    write_room(block, room)
+}

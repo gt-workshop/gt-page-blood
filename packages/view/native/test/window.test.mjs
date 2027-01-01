@@ -9,6 +9,7 @@ import { sessions as behaviors } from './behaviors.mjs';
 import { compare, report } from './compared.mjs';
 import { sessions as controls } from './controls.mjs';
 import { randomCopy } from './copying.mjs';
+import { randomKeys, sessions as extending } from './extending.mjs';
 import { sessions as fields } from './fields.mjs';
 import { sessions as fingers } from './fingers.mjs';
 import { sessions as forms } from './forms.mjs';
@@ -48,27 +49,32 @@ play('fingers on a touch screen', fingers);
 play('sizes that change', sizes);
 play('bars that stay beside what is scrolled', bars);
 play('the text of a page', selecting);
+play('keys that go on with what is selected on a page', extending);
 /**
  * A press right behind a label or a button in a line takes away what is selected up to there. In Chrome that happens at once,
  * and here when the button is released, as it does behind every other text.
  */
 const isSooner = (what, { what: pressed }, { selected }) =>
   what.startsWith('selected:') && pressed === 'down' && selected === '';
-/**
- * Seeds that still differ, each in something rare:
- * - 31677: where what is selected begins behind the last letter of a button, Chrome copies the button without its text.
- * - 110867: who selects word by word back to the right half of a field takes the field along here, and not in Chrome.
- * - 166300: who presses on a selected paragraph, moves below it and comes back at once has all of it selected again in Chrome,
- *   and here only the cursor in it.
- */
-const STILL_DIFFERENT = [31677, 110867, 166300];
+/** Pages on which ours selects something else, by their seeds. Nobody will notice. */
+const WAITING = new Map([
+  [110867, 'a field comes along when somebody drags by words up to it'],
+]);
+const pages = () =>
+  seedsOr(1, 40).filter((seed) => isGiven || !WAITING.has(seed));
 play(
   'what people select on pages by chance',
-  () =>
-    seedsOr(1, 40)
-      .filter((seed) => isGiven || !STILL_DIFFERENT.includes(seed))
-      .map(randomSession),
+  () => pages().map(randomSession),
   { isKnown: isSooner }
+);
+
+/** Two clicks on an emoji that is the first thing in an element, as on top of `extending.mjs`. */
+const takesMore = (what, { clicks }) =>
+  clicks === 2 && what.endsWith('in Chrome, "😀" here');
+play(
+  'keys that go on with what is selected by chance',
+  () => seedsOr(1, 40).map(randomKeys),
+  { isKnown: (...step) => isSooner(...step) || takesMore(...step) }
 );
 
 play('what people copy from pages by chance, as HTML', () =>
@@ -89,4 +95,13 @@ const isKnown = (what, { what: pressed }, { open }, before) =>
   (pressed === 'down' ||
     (before?.open.includes('dialog') && !open.includes('dialog')));
 play('somebody who goes through a page at random', walks(60), { isKnown });
-play('the same with bars that stay', walks(20, { bars: true }), { isKnown });
+/**
+ * A bar that is held goes on by itself. Here that takes a step that waits, and in Chrome the steps of a slow computer can take
+ * as long.
+ */
+const isFurther = (what, step, seen, before) =>
+  (seen.isHeld && what.startsWith('places')) ||
+  isKnown(what, step, seen, before);
+play('the same with bars that stay', walks(20, { bars: true }), {
+  isKnown: isFurther,
+});

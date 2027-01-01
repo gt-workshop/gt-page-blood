@@ -2,7 +2,7 @@
 // `held-keys.test.mjs` builds and runs it with our `ui`.
 #import <Cocoa/Cocoa.h>
 #include <stdio.h>
-#include "../ui_host_abi.h"
+#include "ui_host_abi.h"
 #include "ui_abi.h"
 
 @interface NSView (Shell)

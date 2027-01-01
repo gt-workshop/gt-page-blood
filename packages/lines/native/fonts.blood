@@ -1,13 +1,14 @@
 /// Measures text as Chrome does on a Mac. Chrome asks CoreText how wide the letters of our fonts are, and so does this.
 namespace lines.native
 
-/// One of the app's fonts. `family` is the number by which [[lines.Font]] knows it, and `path` is its file.
+/// One of the app's fonts. `family` is the number by which [[lines.Font]] knows it, and `path` is its file. On Windows and Linux
+/// that can also be the name of a font which the system has, such as `Segoe UI`.
 @derive(Eq, Show)
 pub struct File { pub family: u16, pub is_italic: bool = false, pub path: str }
 
 /// Gives the letters of these files. A family without slanted letters has its upright ones for both.
 pub layer Fonts(files: Vec<File>): lines.Measure needs { CoreText } {
-    let desk: std.sync.Mutex<Desk> = open(files)
+    let desk: std.sync.Mutex<Desk> = desk_with(files)
     fn widths(
         text: str, look: lines.Look, scale: f64, is_right_to_left: bool, mut steps: Vec<i32>, mut others: Vec<lines.Other>
         joins: lines.Joins
@@ -54,8 +55,8 @@ struct Desk {
     /// The crossings of texts that have a line below them.
     underlined: Map<Underlined, Vec<f64>> = Map.new()
 }
-@derive(Copy)
-struct Opened { family: u16, is_italic: bool, file: u64 }
+/// A file, which is only opened once somebody needs its font: the system can take a while to find one by its name.
+struct Opened { family: u16, is_italic: bool, path: str, file: Option<u64> = .None }
 
 /// A font in one size.
 struct Face {
@@ -96,9 +97,9 @@ struct Kind {
     font: lines.Font, size: f64, points: f64, is_tabular: bool, ligatures: bool, kerning: bool, forms: u32
 }
 
-priv fn open(files: Vec<File>) -> std.sync.Mutex<Desk> needs { CoreText } {
-    let opened = [Opened { family: f.family, is_italic: f.is_italic, file: CoreText.file(std.bytes.of_str(f.path)) } for f in files]
-    std.sync.Mutex.new(Desk { files: opened })
+priv fn desk_with(files: Vec<File>) -> std.sync.Mutex<Desk> {
+    let known = [Opened { family: f.family, is_italic: f.is_italic, path: f.path.clone() } for f in files]
+    std.sync.Mutex.new(Desk { files: known })
 }
 
 priv fn Desk.metrics(mut d: Desk, look: lines.Look, scale: f64) -> lines.Metrics needs { CoreText } {
@@ -111,7 +112,8 @@ priv fn Desk.metrics(mut d: Desk, look: lines.Look, scale: f64) -> lines.Metrics
 /// The place of a look's font in `faces`.
 fn Desk.face(mut d: Desk, look: lines.Look, scale: f64) -> u64 needs { CoreText } {
     let f = look.features
-    let has = if f.script == 0 { ALL_FEATURES } else { d.features_for(d.file_of(look.font), f.script) }
+    let file = d.file_of(look.font)
+    let has = if f.script == 0 { ALL_FEATURES } else { d.features_for(file, f.script) }
     let kind = Kind {
         font: look.font, size: lines.exact_size(look.size, scale), points: look.size, is_tabular: f.is_tabular && has & TABULAR != 0
         ligatures: f.ligatures && look.spacing == 0.0 && has & LIGATURES != 0, kerning: has & KERNING != 0
@@ -121,8 +123,8 @@ fn Desk.face(mut d: Desk, look: lines.Look, scale: f64) -> u64 needs { CoreText 
     d.now = d.faces.find_index({ f => f.is_for(kind) }) ?? d.faces.len()
     if d.now == d.faces.len() {
         let handle = CoreText.face(
-            d.file_of(kind.font), kind.font.weight.to_u32(), kind.font.is_italic, kind.size, kind.points, kind.is_tabular
-            kind.ligatures, kind.kerning, kind.forms
+            file, kind.font.weight.to_u32(), kind.font.is_italic, kind.size, kind.points, kind.is_tabular, kind.ligatures
+            kind.kerning, kind.forms
         )
         d.faces.push(Face.new(handle, .Some(kind)))
     }
@@ -136,24 +138,37 @@ priv fn Desk.features_for(mut d: Desk, file: u64, script: u32) -> u32 needs { Co
 }
 @inline
 priv fn Face.is_for(f: Face, kind: Kind) -> bool { f.kind is .Some(k) && k == kind }
-priv fn Desk.file_of(d: Desk, font: lines.Font) -> u64 {
-    for f in d.files { if f.family == font.family && f.is_italic == font.is_italic { return f.file } }
-    for f in d.files { if f.family == font.family { return f.file } }
-    0
+/// The file of a font. One that isn't there looks like the first.
+priv fn Desk.file_of(mut d: Desk, font: lines.Font) -> u64 needs { CoreText } {
+    let n = d.files.find_index({ f => f.family == font.family && f.is_italic == font.is_italic })
+        ?? d.files.find_index({ f => f.family == font.family }) ?? 0
+    if n >= d.files.len() { return 0 }
+    if d.files[n].file is .Some(known) { return known }
+    let file = CoreText.file(std.bytes.of_str(d.files[n].path))
+    if file == 0 && n > 0 { file = d.file_of(.{ family: d.files[0].family }) }
+    d.files[n].file = .Some(file)
+    file
 }
 
 fn Face.new(handle: u64, kind: Option<Kind>) -> Face needs { CoreText } {
     let s: Vec<f64> = Vec.filled(13, 0.0)
     CoreText.sizes(handle, mut s)
     Face {
-        kind, handle, name: name_of(handle), metrics: metrics_of(s), missing: (s[7] * 65536.0).to_i32(), tracking: s[9].to_i32()
+        kind, handle, name: name_of(handle), metrics: metrics_of(s, kind), missing: (s[7] * 65536.0).to_i32(), tracking: s[9].to_i32()
         is_plain: s[10] != 0.0, looks_around: s[11] == 0.0
     }
 }
 /// What a font says about itself, rounded as Blink does it in `font_metrics.cc`.
-priv fn metrics_of(s: Vec<f64>) -> lines.Metrics {
+priv fn metrics_of(s: Vec<f64>, kind: Option<Kind>) -> lines.Metrics {
     let (ascent, descent) = (s[0], s[1])
-    if ascent >= 3.0 && ascent + descent >= 2.0 {
+    if kind is .Some(k) && k.font.family == lines.SYSTEM {
+        // Chromium's own windows have room for the whole of each letter, in points: see `platform_font_skia.cc`.
+        let scale = k.size / k.points
+        let over = std.f64.ceil(ascent / scale)
+        let under = if std.os.target() is .Windows { std.f64.ceil((ascent + descent) / scale) - over } else { std.f64.ceil(descent / scale) }
+        ascent = over * scale
+        descent = under * scale
+    } else if ascent >= 3.0 && ascent + descent >= 2.0 {
         ascent = std.f64.round(ascent)
         descent = std.f64.round(descent)
     }

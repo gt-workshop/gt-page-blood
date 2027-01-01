@@ -43,7 +43,10 @@ export function key(name, phase = 'press') {
       true;
   return step;
 }
-/** What the mouse does at a point, counted from an element or, without one, from the window. */
+/**
+ * What the mouse does at a point, counted from an element or, without one, from the window. A `press` is `down` and `up` at once,
+ * for what goes on while a button is held: Chrome counts that time, and a busy computer takes too much of it between two steps.
+ */
 export const mouse = (what, at, x, y, more = {}) => ({
   kind: 'mouse',
   what,
@@ -77,16 +80,21 @@ export const tap = (at, x = 5, y = 5, { ms = 600 } = {}) => [
   touch('down', at, x, y, { ms }),
   touch('up', at, x, y, { ms: 40 }),
 ];
-/** A finger that goes from one point to another in steps of 10 milliseconds, and rests there before it leaves. */
+/**
+ * A finger that goes from one point to another in steps of 10 milliseconds, and rests there before it leaves. What it scrolls is
+ * only compared after that, because the app guesses ahead for each picture and Chrome on a Mac doesn't. So the last step is a
+ * quarter of a point. After a shorter rest, something can slide on.
+ */
 export const pull = (at, from, to, { steps = 8, rest = 200 } = {}) => {
-  const along = (n) =>
-    from.map((start, i) => start + ((to[i] - start) * n) / steps);
+  const way = from.map((start, i) => to[i] - start);
+  const parts = Array.from({ length: steps - 1 }, (_, n) => (n + 1) / steps);
   return [
     touch('down', at, ...from, { ms: 600 }),
-    ...Array.from({ length: steps }, (_, n) =>
-      touch('move', at, ...along(n + 1))
-    ),
-    touch('up', at, ...to, { ms: rest }),
+    ...[...parts, 1 - 0.25 / Math.hypot(...way), 1].map((part) => ({
+      ...touch('move', at, ...from.map((start, i) => start + way[i] * part)),
+      isMoving: true,
+    })),
+    { ...touch('up', at, ...to, { ms: rest }), isMoving: rest < 100 },
   ];
 };
 export const wait = (ms) => ({ kind: 'wait', ms });
