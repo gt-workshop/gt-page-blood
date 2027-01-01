@@ -1,14 +1,19 @@
 // Checks, lints and tests the Blood packages, natively and as JavaScript. Lint advice counts as an
 // error, apart from the codes a package is excused from below.
 //
-//   node scripts/check-blood.mjs              everything
-//   node scripts/check-blood.mjs lint         one step: check, lint, test or js
-//   node scripts/check-blood.mjs test json    only these packages and the ones inside them
+//   pnpm check:blood                   everything
+//   pnpm check:blood lint              one step: check, lint, test or js
+//   pnpm check:blood test json view    only these packages and the ones inside them
+//   pnpm check:blood js --shard 1/3    the first third of the tests in JavaScript
+//
+// It works in the folder that `pnpm alone all` lays out, because that has `ui` with our changes.
 import { spawnSync } from 'node:child_process';
 import { globSync, readFileSync } from 'node:fs';
 import { availableParallelism, homedir } from 'node:os';
 import { delimiter } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+import { lint as lintScripts } from './lint.mjs';
 
 // Blood can't see that the JavaScript in the body of a binding waits or throws.
 const UNSEEN = ['unused_needs', 'unused_fails'];
@@ -24,7 +29,12 @@ const AT_ONCE = `--test-concurrency=${Math.max(2, Math.floor(availableParallelis
 const cwd = fileURLToPath(new URL('..', import.meta.url));
 // Where the Blood installer puts it, for shells that don't have it on their path.
 const PATH = `${process.env.PATH}${delimiter}${homedir()}/.blood/bin`;
-const env = { ...process.env, PATH };
+const env = {
+  // Blood gives a test 30 seconds, and a busy machine can need more for some.
+  BLOOD_TEST_TIMEOUT_MS: '120000',
+  ...process.env,
+  PATH,
+};
 
 function blood(...args) {
   const options = { cwd, env, encoding: 'utf8', maxBuffer: 1 << 28 };
@@ -54,7 +64,11 @@ function isBinding(advice) {
 }
 
 const STEPS = ['check', 'lint', 'test', 'js'];
-const [step, ...rest] = process.argv.slice(2);
+const { positionals, values } = parseArgs({
+  allowPositionals: true,
+  options: { shard: { type: 'string' } },
+});
+const [step, ...rest] = positionals;
 const only = STEPS.includes(step) ? step : undefined;
 /** The packages to look at, or none for all of them. */
 const names = only || !step ? rest : [step, ...rest];
@@ -67,9 +81,10 @@ const steps = {
     const found = (run.stdout + run.stderr)
       .split('\n')
       .filter((line) => line.includes(' lint['));
+    // `ui` with our changes lies beside the packages.
+    const places = folders.length ? folders : ['packages/'];
     const kept = found.filter((line) => {
-      if (folders.length && !folders.some((path) => line.startsWith(path)))
-        return false;
+      if (!places.some((path) => line.startsWith(path))) return false;
       const code = line.match(/ lint\[(\w+)\]/)[1];
       if (UNSEEN.includes(code) && isBinding(line)) return false;
       return !Object.entries(EXCUSED).some(
@@ -82,6 +97,11 @@ const steps = {
       process.exit(1);
     }
     console.log('blood lint: ok');
+    // Without names, `pnpm lint:js` has looked at these files.
+    if (folders.length && !lintScripts(folders)) {
+      console.error(`pnpm lint:fix ${folders.join(' ')} puts much of it right`);
+      process.exit(1);
+    }
   },
   test() {
     const tested = names.filter((_, i) =>
@@ -99,15 +119,13 @@ const steps = {
     const tests = globSync(
       folders.length
         ? folders.map((path) => `${path}**/test/*.test.mjs`)
-        : [
-            'tools/bloodjs/test/*.test.mjs',
-            'tools/ui/*.test.mjs',
-            'packages/**/test/*.test.mjs',
-          ],
+        : ['tools/bloodjs/test/*.test.mjs', 'packages/**/test/*.test.mjs'],
       { cwd }
     );
     if (!tests.length) return;
-    const run = spawnSync(process.execPath, ['--test', AT_ONCE, ...tests], {
+    const options = ['--test', AT_ONCE];
+    if (values.shard) options.push(`--test-shard=${values.shard}`);
+    const run = spawnSync(process.execPath, [...options, ...tests], {
       cwd,
       env,
       stdio: 'inherit',

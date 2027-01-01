@@ -15,8 +15,14 @@ export function run(name, seed, often) {
     try {
       checks[name](new Chance(own), root, story);
     } catch (error) {
-      const told = story.slice(-2).map((part) => JSON.stringify(part)).join('\n');
-      return { done: i, wrong: `SEED=${own}\n${error.stack}\n${told}\n${root.innerHTML}` };
+      const told = story
+        .slice(-2)
+        .map((part) => JSON.stringify(part))
+        .join('\n');
+      return {
+        done: i,
+        wrong: `SEED=${own}\n${error.stack}\n${told}\n${root.innerHTML}`,
+      };
     }
   }
   return { done: often };
