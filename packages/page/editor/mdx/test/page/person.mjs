@@ -54,6 +54,17 @@ export async function look() {
   };
 }
 
+/**
+ * Whether a group shows a tab that isn't the open one. The original forgets to hide one that takes the place of a tab
+ * with another name, such as when somebody edits the source of the group.
+ */
+export const hasLooseTab = () =>
+  Boolean(
+    document.querySelector(
+      '.jsx-tabs > .jsx-body > .jsx-block:not([role="tabpanel"])'
+    )
+  );
+
 /** Links to other files are left out, because opening one belongs to the workspace. */
 const PRESSED =
   ':is(button, input, textarea, a, video):not(:disabled, .open-link:not([title^="#"]))';

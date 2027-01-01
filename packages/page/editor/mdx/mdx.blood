@@ -18,6 +18,9 @@ pub struct State {
     missing: Option<doc.markdown.SourceRequest> = .None
     /// The components that have their controls, in the order in which they came into sight.
     pub components: Vec<Component> = []
+    /// How often something about them has changed that their bars or their elements can show.
+    pub changes: u32 = 0
+    bars: Bars = .{}
     /// The rows of tabs that scroll to the open one once they are drawn.
     strips: Vec<u32> = []
     /// Where the document comes from, for addresses in it that are relative to that.
@@ -45,6 +48,8 @@ pub enum Msg {
     Near(Vec<Spot>)
     /// Someone did something with the controls of a component.
     Control { id: u32, what: Control }
+    /// Someone goes to the block that starts here, see [[open_around]].
+    Around(u64)
 }
 
 /// What this part does once it is loaded. Without components, nothing else of it is needed.
@@ -52,10 +57,10 @@ pub enum Msg {
 pub struct Parts {
     on: fn(mut page.State, move Msg, mut view.Commands<page.Msg, page.Job>) -> ()
     follow: fn(mut State, doc.Pool, doc.State, doc.Selection, doc.Transaction) -> bool
-    reveal: fn(mut State, doc.Pool, doc.Node, u64) -> bool
+    settle: fn(mut page.State) -> ()
     draw: fn(mut view.View<page.Msg>, page.State) -> ()
 }
-pub fn parts() -> Parts { Parts { on: react, follow: follow_edit, reveal: reveal, draw: draw_parts } }
+pub fn parts() -> Parts { Parts { on: react, follow: follow_edit, settle: settle_bars, draw: draw_parts } }
 pub fn State.add(mut m: State, parts: Parts) { m.parts = .Some(parts) }
 
 /// What only the platform can do for this part.
@@ -70,7 +75,7 @@ pub enum Ask {
 pub fn start(mut s: page.State, mut c: view.Commands<page.Msg, page.Job>) {
     let .Some(o) = s.editor.open else { return }
     let address: Option<str> = if s.files.entry(o.id) is .Some(e) { e.document.markdown_url.clone() } else { .None }
-    s.editor.mdx = State { parts: s.editor.mdx.parts, is_loading: s.editor.mdx.is_loading, address }
+    s.editor.mdx = State { parts: s.editor.mdx.parts, is_loading: s.editor.mdx.is_loading, changes: s.editor.mdx.changes + 1, address }
     let root = o.now.doc
     if o.pool.format(root) is .Mdx && doc.markdown.has_old_source(o.pool, root) { on(mut s, .Upgrade(root), mut c) }
 }
@@ -78,13 +83,17 @@ pub fn start(mut s: page.State, mut c: view.Commands<page.Msg, page.Job>) {
 /// Lets the components follow an edit, where `was` is what was selected before it. Says whether the page has to show that
 /// together with the edit, because there are other controls now.
 pub fn follow(mut m: State, p: doc.Pool, now: doc.State, was: doc.Selection, tr: doc.Transaction) -> bool {
-    !m.components.is_empty() && m.parts is .Some(parts) && (parts.follow)(mut m, p, now, was, tr)
+    if m.components.is_empty() { return false }
+    let is_changed = m.parts is .Some(parts) && (parts.follow)(mut m, p, now, was, tr)
+    if is_changed { m.changes += 1 }
+    is_changed
 }
+/// Gets ready for the next time that the page is drawn. Comes before everything that happens but edits.
+pub fn settle(mut s: page.State) { if !s.editor.mdx.components.is_empty() && s.editor.mdx.parts is .Some(parts) { (parts.settle)(mut s) } }
 
 /// Opens the tabs, the accordions and the folders around a block, so that it can be seen.
-pub fn open_around(mut s: page.State, block: u64) {
-    let .Some(o) = s.editor.open else { return }
-    if s.editor.mdx.parts is .Some(parts) { let _ = (parts.reveal)(mut s.editor.mdx, o.pool, o.now.doc, block + 1) }
+pub fn open_around(mut s: page.State, block: u64, mut c: view.Commands<page.Msg, page.Job>) {
+    if s.editor.mdx.parts is .Some(_) { on(mut s, .Around(block), mut c) }
 }
 
 pub fn on(mut s: page.State, move msg: Msg, mut c: view.Commands<page.Msg, page.Job>) {
@@ -111,7 +120,10 @@ pub fn on(mut s: page.State, move msg: Msg, mut c: view.Commands<page.Msg, page.
             s.editor.mdx.missing = .None
             s.editor.mdx.waiting.retain { waiting => !(waiting is .Open(_)) }
         }
-        other => if s.editor.mdx.parts is .Some(parts) { (parts.on)(mut s, move other, mut c) } else { wait(mut s.editor.mdx, move other, mut c) }
+        other => if s.editor.mdx.parts is .Some(parts) {
+            (parts.on)(mut s, move other, mut c)
+            s.editor.mdx.changes += 1
+        } else { wait(mut s.editor.mdx, move other, mut c) }
     }
 }
 /// Keeps a message until it can be understood.

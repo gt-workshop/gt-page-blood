@@ -162,9 +162,11 @@ function locate([part, along]) {
     range.setStart(text.node, isEnd ? offset - 1 : offset);
     range.setEnd(text.node, isEnd ? offset : offset + 1);
     const [rect = box] = range.getClientRects();
+    range.setStart(block, 0);
     return {
       x: isEnd ? rect.right - 0.3 : rect.left + 0.3,
       y: (rect.top + rect.bottom) / 2,
+      isAfterComponent: !!range.cloneContents().querySelector('.jsx-inline'),
     };
   };
   const isSeen = ({ x, y }) =>
@@ -261,22 +263,47 @@ const PASTED = [
   { text: '1\t2', html: '<table><tr><td>1</td><td>2</td></tr></table>' },
 ];
 
+/** What somebody can click. Links beside the document lead away from the page. */
+const CONTROLS = [
+  'button',
+  'select',
+  'input:not([type=file])',
+  'textarea',
+  '[role=menuitem]',
+  '.ProseMirror a',
+]
+  .map((one) => `${one}:visible`)
+  .join(', ');
+/** What can be open in front of the page. */
+const IN_FRONT = 'dialog[open], :popover-open, .menu:not([inert]):visible';
+
 const shown = (text) => JSON.stringify(text).slice(0, 40);
 const percent = (part) => `${Math.round(part * 100)} %`;
 const where = ([part, along]) =>
   `${percent(part)} of the blocks, ${percent(along)} of its text`;
 
 /** Clicks the element at this part of a list, also if it's disabled. Says what it was called. */
-async function clickOne({ clickAt }, found, part, options) {
+async function clickOne({ clickAt, page }, found, part, options) {
   const all = await found.all();
   const one = all[Math.floor(part * all.length)];
   if (!one) return 'there is none';
-  await one.scrollIntoViewIfNeeded({ timeout: 1000 }).catch(() => {});
+  await one.evaluate((element) =>
+    element.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  );
   const box = await one.boundingBox();
   if (!box) return 'it can’t be seen';
   const name = await one.evaluate(
-    (element) => element.ariaLabel || element.textContent
+    (element) =>
+      element.ariaLabel ||
+      element.labels?.[0]?.textContent ||
+      element.textContent ||
+      element.placeholder ||
+      element.title ||
+      element.localName
   );
+  // The original writes what comes next in front of the line then, and not where the caret is.
+  if (name === 'Divider' && !(await page.$('.ProseMirror-focused')))
+    return 'a divider where nobody is';
   await clickAt(box.x + box.width / 2, box.y + box.height / 2, options);
   return shown(name.replaceAll(/\s+/g, ' ').trim());
 }
@@ -360,6 +387,8 @@ function step(dice) {
         async act(person) {
           const point = await at(person, spot);
           if (!point) return 'there is none';
+          // The original marks the wrong letters there.
+          if (point.isAfterComponent) return 'not behind a component';
           await person.clickAt(point.x, point.y, { button: 'right' });
           return clickOne(person, person.find('menuitem'), part, { time });
         },
@@ -391,17 +420,19 @@ function step(dice) {
       }),
     ],
     [
-      1,
-      () => ({
-        name: 'the library',
-        act: (person) =>
-          clickOne(
-            person,
-            person.find('complementary').getByRole('button'),
-            part,
-            { time }
-          ),
-      }),
+      6,
+      () => {
+        const isInFront = dice.isLucky(0.8);
+        return {
+          name: 'anything',
+          async act(person) {
+            const { page } = person;
+            const open = page.locator(IN_FRONT).last();
+            const from = isInFront && (await open.count()) ? open : page;
+            return clickOne(person, from.locator(CONTROLS), part, { time });
+          },
+        };
+      },
     ],
     [
       1,
@@ -421,6 +452,13 @@ const build = (number, look, blocks, steps) => ({
   isRandom: true,
   blocks,
   steps,
+  look: [
+    look.isMdx ? 'an MDX document' : 'a document',
+    `a window of ${look.scene.size.join(' × ')}`,
+    look.scene.theme,
+  ]
+    .filter(Boolean)
+    .join(', '),
   ...look.scene,
   stored: {
     documents: library(
@@ -433,11 +471,14 @@ const build = (number, look, blocks, steps) => ({
         : { title: 'Notes', content: blocks.length ? blocks : [p()] },
       { title: 'Groceries', content: 'Bread, milk and two lemons.' }
     ),
+    settings: { 'document-folders': [{ path: 'Letters', files: [] }] },
   },
   async play(person) {
     await person.capture('at first');
     for (const { name, act } of steps) {
       const what = await act(person);
+      // The new version shows a letter first, and what is around the document one frame later.
+      await person.wait(100);
       await person.capture(what ? `${name}: ${what}` : name);
     }
   },
@@ -503,8 +544,9 @@ export async function explore(scene, playBoth) {
   return found;
 }
 
-/** What a scene begins with and what happens in it, in lines. */
-export const recipe = ({ blocks, steps }) => [
+/** What a scene begins with and what happens in it, in lines. `captures` are those of a play, which say it exactly. */
+export const recipe = ({ look, blocks, steps }, captures) => [
+  look,
   ...blocks.map((one) => `a block     ${JSON.stringify(one)}`),
-  ...steps.map(({ name }) => `a step      ${name}`),
+  ...steps.map(({ name }, i) => `a step      ${captures[i + 1]?.name ?? name}`),
 ];

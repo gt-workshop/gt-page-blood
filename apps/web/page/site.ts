@@ -45,6 +45,16 @@ export const headOf = async (made: Made): Promise<Head> => ({
   scripts: '',
 });
 
+/** An editor that somebody made is in a frame that counts as another website, and has these fonts too. */
+export const FONTS = {
+  src: '^/fonts/[^/]*\\.woff2$',
+  headers: {
+    'Access-Control-Allow-Origin': '*',
+    'Cache-Control': 'public, max-age=31536000, immutable',
+  },
+  continue: true,
+};
+
 /** Installers from this machine are only for someone who builds them, never for the website. */
 const built = process.env.VERCEL
   ? undefined
@@ -186,14 +196,7 @@ export const site: Site = {
         },
         continue: true,
       },
-      {
-        src: '^/fonts/[^/]*\\.woff2$',
-        headers: {
-          'Access-Control-Allow-Origin': '*',
-          'Cache-Control': 'public, max-age=31536000, immutable',
-        },
-        continue: true,
-      },
+      FONTS,
       { src: '^/(?:download|updates/[^/]+|markdown)$', dest: '/server' },
     ],
     last: addresses,

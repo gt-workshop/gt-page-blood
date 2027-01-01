@@ -49,6 +49,7 @@ const DIALECTS = {
   module: { parser: original.parsers.plain, sourceType: 'module' },
   elements: { parser: original.parsers.jsx, sourceType: 'module' },
 };
+const PLAIN = { isStrict: false, patterns: 'Standard', inside: 'Nothing' };
 /** What both parsers make of a program. */
 function parse({ syntax }, source, name) {
   const { parser, sourceType } = DIALECTS[name];
@@ -74,8 +75,8 @@ function parse({ syntax }, source, name) {
     };
   }
   const p = syntax.Parser_new(source, {
+    ...PLAIN,
     isModule: sourceType === 'module',
-    isStrict: false,
     hasElements: name === 'elements',
   });
   try {
@@ -197,8 +198,8 @@ test('random programs cut at the ends of lines', () => {
     );
     if (source.length > 1000) continue;
     const p = syntax.Parser_new(source, {
+      ...PLAIN,
       isModule: true,
-      isStrict: false,
       hasElements: true,
     });
     let read = source.length;

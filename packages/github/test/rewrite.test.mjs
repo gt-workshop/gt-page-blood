@@ -10,13 +10,19 @@ import { UserError } from '../../../apps/page/src/editor/locale.ts';
 import { integrationErrors } from '../../../apps/page/src/library/errors.ts';
 import { githubText } from '../../../apps/page/src/library/githubChanges.ts';
 import { build } from '../../../tools/bloodjs/test/build.mjs';
+import { AT } from './clock.mjs';
 import { Chance, seed, Texts } from '../../markdown/test/random.mjs';
+
+/** How much later it is whenever somebody looks at the clock. Both give up their search after a tenth of a second. */
+let pace = 0;
+let now = 0;
+Date.now = () => (now += pace);
 
 const { fast } = await build(
   `
 /// The text of a document, which is given as JSON, as the file with this path.
 pub fn text(content: str, path: str, original: Option<str>) -> str {
-    provide { std.sys.Clock.Fixed, library.files.Pictures.Given("<svg/>") } {
+    provide { At, library.files.Pictures.Given("<svg/>") } {
         try { written(json.parse(content) ?? fail github.Failure.Invalid, path, original)? } catch { why => "!\${why.text()}" }
     }
 }
@@ -30,8 +36,9 @@ fn written(move content: json.Value, path: str, original: Option<str>) -> str ne
     }
     let edits = github.edits_for(w, [d])?
     if edits.list.is_empty() { edits.undone[0].text.clone() } else { edits.list[0].text.clone() }
-}`,
-  ['github', 'json', 'library', 'library.files'],
+}
+${AT}`,
+  ['github', 'js', 'json', 'library', 'library.files'],
   { onlyFast: true }
 );
 console.log(`seed ${seed}`);
@@ -58,9 +65,10 @@ const SAMPLE = {
     { type: 'image', attrs: { src: '/landscape.svg', alt: 'A landscape' } },
   ],
 };
-/** Compares what both make of a document for a file that said `original`. */
-async function compare(content, format, original) {
+/** Compares what both make of a document for a file that said `original`, while each look at the clock takes `ms`. */
+async function compare(content, format, original, ms = 0) {
   const path = `notes.${format}`;
+  pace = ms;
   let wanted;
   try {
     wanted = await githubText({ content }, path, original);
@@ -69,6 +77,7 @@ async function compare(content, format, original) {
     wanted = NOT_MARKDOWN;
   }
   const found = fast.text(JSON.stringify(content), path, original ?? null);
+  pace = 0;
   assert.equal(found, wanted, JSON.stringify({ format, original, content }));
   return wanted;
 }
@@ -139,6 +148,22 @@ const endings = (c, text) => {
   );
 };
 
+/** A random file with the document that it is, or nothing when it can't be read as one. */
+function file(c) {
+  const format = c.pick(FORMATS);
+  const texts = new Texts(c, format);
+  const plain = Array.from({ length: 1 + c.below(8) }, () => texts.any());
+  const original = endings(
+    c,
+    plain
+      .join('\n\n')
+      .toWellFormed()
+      .replace(/[\0\ufeff]/g, '')
+  );
+  const doc = read(original.replace(/^\ufeff/, ''), format);
+  return doc && { format, original, doc };
+}
+
 const root = fileURLToPath(new URL('../../..', import.meta.url));
 const files = globSync(
   [
@@ -155,17 +180,9 @@ test('random texts keep what nobody changed', async () => {
   let kept = 0;
   for (let i = 0; i < 1000; i++) {
     const c = new Chance(seed + i);
-    const format = c.pick(FORMATS);
-    const texts = new Texts(c, format);
-    const plain = Array.from({ length: 1 + c.below(8) }, () =>
-      texts.any()
-    ).join('\n\n');
-    const original = endings(
-      c,
-      plain.toWellFormed().replaceAll('\0', '').replaceAll('\ufeff', '')
-    );
-    const doc = read(original.replace(/^\ufeff/, ''), format);
-    if (!doc) continue;
+    const own = file(c);
+    if (!own) continue;
+    const { format, original, doc } = own;
     assert.equal(await compare(doc, format, original), original);
     const next = edited(c, doc, c.is(0.2) ? [SAMPLE] : [doc]);
     const text = await compare(next, format, original);
@@ -174,6 +191,25 @@ test('random texts keep what nobody changed', async () => {
   }
   if (process.env.SHOW) console.log(`${kept} kept something`);
   assert.ok(kept > 100, `only ${kept} kept something`);
+});
+
+test('both write everything anew when the search takes too long', async () => {
+  let given = 0;
+  for (let i = 0; i < 200; i++) {
+    const c = new Chance(seed + 3e6 + i);
+    const own = file(c);
+    if (!own) continue;
+    const next = edited(c, own.doc, [own.doc]);
+    const text = await compare(
+      next,
+      own.format,
+      own.original,
+      c.pick([30, 101])
+    );
+    if (text !== (await compare(next, own.format, own.original))) given++;
+  }
+  if (process.env.SHOW) console.log(`${given} gave up`);
+  assert.ok(given > 20, `only ${given} gave up`);
 });
 
 test('real files keep what nobody changed', async () => {

@@ -1,4 +1,6 @@
 // The program with a document and its components, without a page: what somebody does there arrives as messages.
+import '../../../test/app.mjs';
+
 export const packages = ['page'];
 
 export const source = String.raw`
@@ -22,9 +24,10 @@ fn session(content: json.Value, acts: Vec<Act>) -> str {
         s.now += a.nth
         let asks = take(mut s, a, mut last)
         let wrong = misplaced(s)
-        if s.editor.mdx.has_lost() { follow_elements(mut s, a.nth % 2 == 0) }
+        if s.editor.mdx.has_lost() { follow_elements(mut s, a.nth % 2 == 0, 0) }
         wrong.append_move(misplaced(s))
-        out.push(seen(mut s, asks, wrong))
+        let is_stale = has_old_controls(mut s)
+        out.push(seen(mut s, asks, wrong, is_stale))
     }
     json.list(out).write()
 }
@@ -43,6 +46,12 @@ fn take(mut s: page.State, a: Act, mut last: u32) -> Vec<str> {
             if move found is .Some(msg) { tell(mut s, move msg) } else { ["nothing"] }
         }
         "button" => tell(mut s, .Editor(.Tool(.Mdx)))
+        // The outline leads to a heading, which can be in something that is closed.
+        "jump" => tell(mut s, .Files(.Jump(a.nth % 4)))
+        "renew" => {
+            renew_elements(mut s, a)
+            []
+        }
         _ => {
             let c = view.Commands<page.Msg, page.Job>.none()
             let is_done = page.editor.carry_out(mut s, mut c) { now, mut p => edited(now, mut p, a) }
@@ -70,6 +79,16 @@ fn use_control(mut s: page.State, a: Act) -> Vec<str> {
     asks
 }
 fn drawn(s: page.State) -> view.Tree { view.draw<page.Msg>({ mut v => page.editor.mdx.draw(mut v, s) }) }
+/// The same as HTML, which usually leaves out what is drawn into elements of the document.
+fn drawn_html(s: page.State) -> str {
+    let t = drawn(s)
+    for n in mut t.nodes {
+        if n.tag != .Inside { continue }
+        n.tag = .Div
+        n.class = n.name.clone()
+    }
+    t.to_html()
+}
 
 /// Some of the components that have no controls yet. They come close to what is in sight.
 fn near(s: page.State, a: Act, mut last: u32) -> Vec<page.editor.mdx.Spot> {
@@ -194,17 +213,32 @@ fn follow(mut s: page.State, move asked: view.Commands<page.Msg, page.Job>) -> V
     }
     out
 }
+/// What the view of the document does by itself: the elements of a component go on with another one of its name, or there
+/// are new ones, which have no controls yet.
+fn renew_elements(mut s: page.State, a: Act) {
+    let count = s.editor.mdx.components.len()
+    if count == 0 { return }
+    let (id, name) = (s.editor.mdx.components[a.nth % count].id, name_of(s, s.editor.mdx.components[a.nth % count]))
+    let free = untold(s, name)
+    if a.at % 2 == 0 && !free.is_empty() {
+        page.editor.mdx.place(mut s, page.editor.mdx.Spot { id, pos: free[a.to % free.len()], has_cursor: a.to % 3 == 0 })
+    } else { follow_elements(mut s, false, id) }
+}
+fn name_of(s: page.State, c: page.editor.mdx.Component) -> str { if s.editor.open is .Some(o) { page.editor.mdx.name_of(o.pool, c.node).to_owned() } else { "" } }
+
 /// Tells the program about elements like the view of the document does. Those of a component that went away can go on with
-/// another one of its name. The window's selection is in all of them then, or in none.
-fn follow_elements(mut s: page.State, goes_on: bool) {
+/// another one of its name. The window's selection is in all of them then, or in none. The component with the number of the
+/// last argument has no elements any more.
+fn follow_elements(mut s: page.State, goes_on: bool, gone: u32) {
     let found: Vec<(u32, Option<u64>)> = []
     let taken: Vec<u64> = []
     for c in s.editor.mdx.components {
+        if c.id == gone { continue }
         if !c.is_lost {
             found.push((c.id, .Some(c.pos)))
             continue
         }
-        let name = if s.editor.open is .Some(o) { page.editor.mdx.name_of(o.pool, c.node).to_owned() } else { "" }
+        let name = name_of(s, c)
         let free: Option<u64> = if goes_on && !name.is_empty() { untold(s, name).find { pos => !taken.contains(pos) } } else { .None }
         if free is .Some(pos) { taken.push(pos) }
         found.push((c.id, free))
@@ -220,12 +254,23 @@ fn misplaced(s: page.State) -> Vec<u32> {
     [c.id for c in s.editor.mdx.components if !c.is_lost && o.pool.node_at(o.now.doc, c.pos) != .Some(c.node)]
 }
 
-fn seen(mut s: page.State, asks: Vec<str>, wrong: Vec<u32>) -> json.Value {
+/// Whether the controls that the program has kept aren't what it would draw without them. Starts to keep them again.
+fn has_old_controls(mut s: page.State) -> bool {
+    let kept = drawn_html(s)
+    s.editor.mdx.changes += 1
+    let fresh = drawn_html(s)
+    s.editor.mdx.changes -= 1
+    page.editor.mdx.settle(mut s)
+    kept != fresh
+}
+
+fn seen(mut s: page.State, asks: Vec<str>, wrong: Vec<u32>, is_stale: bool) -> json.Value {
     let out = json.object()
     out.put("asks", json.list([json.text(a) for a in asks]))
     out.put("wrong", numbers(wrong))
+    out.put("stale", json.boolean(is_stale))
     out.put("strips", numbers(s.editor.mdx.take_strips()))
-    out.put("html", json.text(drawn(s).to_html()))
+    out.put("html", json.text(drawn_html(s)))
     let .Some(o) = s.editor.open else { return out.done() }
     out.put("components", json.list([told(o, c) for c in s.editor.mdx.components]))
     out.put("document", o.pool.to_json(o.now.doc))

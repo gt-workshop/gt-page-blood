@@ -1,139 +1,27 @@
-/// A program that shows whatever a test tells it to. The tests compare the page with the same tree written as HTML.
+/// Shows the program of `view.trial` in a page. The tests compare that with the same tree written as HTML.
 namespace view.dom.trial
 
-/// One element. Those that are deeper than the one before it are inside of it.
-@derive(Eq)
-pub struct Line {
-    pub depth: u32
-    pub tag: view.Tag
-    pub key: str
-    /// What commands call it.
-    pub name: str
-    pub class: str
-    /// The text inside, if any.
-    pub text: str
-    pub raw: bool
-    pub given: Vec<(view.Attr, str)>
-    pub style: Vec<(str, str)>
-    pub hears: Vec<view.Event.Kind>
-    pub behavior: view.Behavior = .None
-    /// Whether it stays as it is until something in it changes.
-    pub kept: bool = false
-}
-
-pub enum Msg {
-    Show(Vec<Line>)
-    /// A line heard something.
-    Heard { line: str, what: str }
-    Late(str)
-    Clear
-}
-
-@derive(Eq)
-pub struct State { pub lines: Vec<Line> = [], pub log: Vec<str> = [] }
-
-pub enum Job { Wait(str) }
-
-pub fn draw(s: State, mut v: view.View<Msg>) {
-    let i: u64 = 0
-    while i < s.lines.len() { i = draw_line(s, i, mut v) }
-}
-
-/// Draws the element at `at` with all that is inside of it, and says which one comes after that.
-priv fn draw_line(s: State, at: u64, mut v: view.View<Msg>) -> u64 {
-    let line = s.lines[at]
-    let end = at + 1
-    while end < s.lines.len() && s.lines[end].depth > line.depth { end += 1 }
-    if line.kept { v.keep(line.tag, line.class, line.key, s.part(at, end), draw_kept) } else {
-        v.el(line.tag, line.class) { mut v =>
-            if !line.key.is_empty() { v.key(line.key) }
-            fill_line(s, at, mut v)
-        }
-    }
-    end
-}
-/// What an element that is kept shows, and nothing else.
-priv fn State.part(s: State, from: u64, end: u64) -> State {
-    let lines = [line.clone() for line in s.lines[from..end]]
-    let shows_log = lines.any { line => line.tag == .P }
-    State { log: if shows_log { s.log.clone() } else { [] }, lines }
-}
-priv fn draw_kept(s: State, mut v: view.View<Msg>) {
+pub fn draw(s: view.trial.State, mut v: view.View<view.trial.Msg>) { view.trial.draw_with(s, draw_kept, mut v) }
+priv fn draw_kept(s: view.trial.State, mut v: view.View<view.trial.Msg>) {
     count_drawn(s.lines[0].key)
-    fill_line(s, 0, mut v)
+    view.trial.draw_inside(s, draw_kept, mut v)
 }
 /// Counts how often each element that is kept was drawn, by its key.
 priv fn count_drawn(key: str) { js.expr("((drawn) => { drawn[#0] = (drawn[#0] ?? 0) + 1; })(globalThis.drawn ??= {})") }
 
-priv fn fill_line(s: State, at: u64, mut v: view.View<Msg>) {
-    let line = s.lines[at]
-    v.name(line.name)
-    for (name, value) in line.given { v.attr(name, value) }
-    for (property, value) in line.style { v.style(property, value) }
-    for kind in line.hears { hear_line(line.key, kind, mut v) }
-    v.behavior(line.behavior.clone())
-    if line.tag == .P {
-        v.text(std.text.join(s.log, ","))
-    } else if line.raw {
-        v.raw(line.text)
-    } else if !line.text.is_empty() { v.text(line.text) }
-    let next = at + 1
-    while next < s.lines.len() && s.lines[next].depth > line.depth { next = draw_line(s, next, mut v) }
-}
-
-priv fn hear_line(key: str, kind: view.Event.Kind, mut v: view.View<Msg>) {
-    match kind {
-        .Input => v.on_input { text => .Heard { line: key.clone(), what: "input $text" } }
-        .KeyDown => v.on_key { k => if k.key == "Escape" { .Take(.Clear) } else { .Send(.Heard { line: key.clone(), what: "key ${k.key}" }) } }
-        .Change => v.on_switch(.Change) { on => .Heard { line: key.clone(), what: "switch $on" } }
-        .Click => v.on(kind, .Heard { line: key.clone(), what: "click" })
-        .Blur => v.on(kind, .Heard { line: key.clone(), what: "blur" })
-        .Dismiss => v.on(kind, .Heard { line: key.clone(), what: "dismiss" })
-        .Drag => v.on_drag { d => .Heard { line: key.clone(), what: say_drag(d) } }
-        .Scroll => v.on_scroll { top, height => .Heard { line: key.clone(), what: "scroll ${whole(top)} ${whole(height)}" } }
-        _ => v.on(kind, .Heard { line: key.clone(), what: "something" })
-    }
-}
-
-/// Says what happens in a drag, such as `move 12: list 0 32`, with the top of each place and the bottom of the first element
-/// inside of it.
-priv fn say_drag(d: view.Drag) -> str {
-    let step = match d.step { .Press => "press ${whole(d.grab)}", .Move => "move ${whole(d.y)}", .Drop => "drop", .Stop => "stop" }
-    let places = ["${p.name} ${whole(p.bounds.top)} ${if p.first is .Some(f) { whole(f.bottom) } else { 0 }}${if p.own { " own" } else { "" }}" for p in d.places]
-    "$step${if places.is_empty() { "" } else { ": " }}${std.text.join(places, "; ")}"
-}
-
-priv fn whole(n: f64) -> i64 { std.f64.round(n).to_i64() }
-
-pub fn on(mut s: State, move msg: Msg, mut c: view.Commands<Msg, Job>) {
-    match move msg {
-        .Show(lines) => s.lines = move lines
-        .Heard { line, what } => {
-            if what == "click" { c.run(.Wait(line.clone())) }
-            if what == "blur" { c.after("late", 5, .Late("$line timer")) }
-            s.log.push("$line $what")
-        }
-        .Late(text) => s.log.push("late $text")
-        .Clear => {
-            s.lines = []
-            s.log.push("clear")
-        }
-    }
-}
-
-priv fn work(job: js.Ref<Job>, sender: view.dom.Sender<Msg>) -> js.Stopper {
+priv fn work(job: js.Ref<view.trial.Job>, sender: view.dom.Sender<view.trial.Msg>) -> js.Stopper {
     match job.take() { .Wait(text) => sender.send(.Late(text.clone())) }
     js.Stopper.new()
 }
 
 /// Starts the program in `root`.
-pub fn start(root: js.Node) -> view.dom.Running<State, Msg, Job> {
-    let app = view.dom.App<State, Msg, Job> { draw: draw, on: on, work: js.answer2 { job, sender => work(job, sender) }, guest: .Some(guest()) }
-    view.dom.start(root, app, State {})
+pub fn start(root: js.Node) -> view.dom.Running<view.trial.State, view.trial.Msg, view.trial.Job> {
+    let app = view.dom.App<view.trial.State, view.trial.Msg, view.trial.Job> { draw: draw, on: view.trial.on, work: js.answer2 { job, sender => work(job, sender) }, guest: .Some(guest()) }
+    view.dom.start(root, app, view.trial.State {})
 }
 /// Somebody who only knows where the characters of the element `text` are.
-priv fn guest() -> view.dom.Guest<State, Msg, Job> {
-    view.dom.Guest<State, Msg, Job> {
+priv fn guest() -> view.dom.Guest<view.trial.State, view.trial.Msg, view.trial.Job> {
+    view.dom.Guest<view.trial.State, view.trial.Msg, view.trial.Job> {
         changed: js.on { _ => () }
         drawing: js.on { _ => () }
         drawn: js.on { _ => () }
@@ -149,9 +37,12 @@ priv fn character(text: js.Node, at: u64) -> js.Rect {
     js.expr("((text, at) => { const range = document.createRange(); range.setStart(text, at); range.setEnd(text, at + 1); return range.getBoundingClientRect(); })(#0, #1)")
 }
 
-pub fn send(program: view.dom.Running<State, Msg, Job>, move msg: Msg) { program.send(move msg) }
+pub fn send(program: view.dom.Running<view.trial.State, view.trial.Msg, view.trial.Job>, move msg: view.trial.Msg) { program.send(move msg) }
 /// The page's node for the line with this name.
-pub fn node(program: view.dom.Running<State, Msg, Job>, name: str) -> Option<js.Node> { program.node(name) }
+pub fn node(program: view.dom.Running<view.trial.State, view.trial.Msg, view.trial.Job>, name: str) -> Option<js.Node> { program.node(name) }
+
+/// What the program has heard so far.
+pub fn log(program: view.dom.Running<view.trial.State, view.trial.Msg, view.trial.Job>) -> Vec<str> { program.look { s => s.log.clone() } }
 
 /// What the page should say.
-pub fn html(s: State) -> str { view.draw<Msg>({ mut v => draw(s, mut v) }).to_html() }
+pub fn html(s: view.trial.State) -> str { view.draw<view.trial.Msg>({ mut v => draw(s, mut v) }).to_html() }

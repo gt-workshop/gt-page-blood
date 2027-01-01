@@ -1,12 +1,6 @@
 // GT Page built from Blood, as a browser runs it, with one document and functions that say what it has.
 import { execFileSync } from 'node:child_process';
-import {
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after } from 'node:test';
@@ -21,27 +15,40 @@ import { root } from './folders.mjs';
 const SOURCE = String.raw`namespace page.web.trial
 /// What a test does with GT Page.
 pub struct Tests {
-    pub open: js.Fn<fn(Given) -> view.dom.Running<page.State, page.Msg, page.Job>>
+    pub start: js.Fn<fn(js.Node) -> view.dom.Running<page.State, page.Msg, page.Job>>
+    /// Whether everything is there that a browser loads later.
+    pub ready: js.Fn<fn(view.dom.Running<page.State, page.Msg, page.Job>) -> bool>
+    pub open: js.Fn<fn(view.dom.Running<page.State, page.Msg, page.Job>, Given) -> ()>
     pub now: js.Fn<fn(view.dom.Running<page.State, page.Msg, page.Job>) -> Option<Now>>
     pub edit: js.Fn<fn(view.dom.Running<page.State, page.Msg, page.Job>, Edit) -> bool>
 }
 pub fn main() {
     provide { page.web.Browser, highlight.Painter.Blank, host.Settings.Brief } {
-        give(Tests { open: js.answer { g => open(g) }, now: js.answer { p => now(p) }, edit: js.answer2 { p, e => edit(p, e) } })
+        give(Tests {
+            start: js.answer { root => start(root) }
+            ready: js.answer { p => p.look { s => s.rest.parts is .Some(_) } }
+            open: js.on2 { p, g => open(p, g) }
+            now: js.answer { p => now(p) }
+            edit: js.answer2 { p, e => edit(p, e) }
+        })
     }
 }
 fn give(tests: Tests) { js.expr("(globalThis.ours = #0)") }
 
-/// An element, and the document to show in it, which may come from an address.
-pub struct Given { pub root: js.Node, pub document: str, pub address: Option<str> }
-fn open(g: Given) -> view.dom.Running<page.State, page.Msg, page.Job> needs { page.web.Browser, highlight.Painter, host.Settings } {
-    let s = page.start(js.window_width(), false)
+fn start(root: js.Node) -> view.dom.Running<page.State, page.Msg, page.Job> needs { page.web.Browser, highlight.Painter, host.Settings } {
+    let s = page.start_early(js.window_width(), false)
     s.platform = .Mac
     s.frame.writing.is_open = false
-    let program = page.web.show(g.root, move s)
+    let program = page.web.show(root, move s)
+    program.send(.Rest(.Load))
+    program
+}
+
+/// A document to show, which may come from an address.
+pub struct Given { pub document: str, pub address: Option<str> }
+fn open(program: view.dom.Running<page.State, page.Msg, page.Job>, g: Given) {
     let d = library.Document { id: "a", content: read(g.document), markdown_url: g.address.clone(), created_at: 0.0, updated_at: 0.0 }
     program.send(.Files(.Loaded(page.files.Loaded { entries: [library.Entry.of(d)], folders: [], is_ordered: false, active: "a" })))
-    program
 }
 fn read(text: str) -> json.Value { (try json.parse(text)).ok() ?? json.null() }
 
@@ -112,9 +119,6 @@ export function program() {
   after(() => rmSync(cwd, { recursive: true }));
   const { members } = copyPackages(['page.web'], cwd);
   writeFileSync(join(cwd, 'workspace.blood'), workspaceOf(members));
-  const manifest = join(cwd, 'page/web/package.blood');
-  const given = readFileSync(manifest, 'utf8');
-  writeFileSync(manifest, given.replace('deps: [', '$&Dep { name: "json" }, '));
   mkdirSync(join(cwd, 'page/web/trial'));
   writeFileSync(join(cwd, 'page/web/trial/trial.blood'), SOURCE);
   const bloodjs = join(root, 'tools/bloodjs/bloodjs');

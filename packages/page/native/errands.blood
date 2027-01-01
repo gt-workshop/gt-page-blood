@@ -1,0 +1,91 @@
+/// The work beside the window, so that nobody has to wait for a file, a site or the checks of their text.
+namespace page.native
+
+/// What the window and the tasks beside it have for each other. Every piece of work has a number.
+pub shareable service Errands {
+    /// Lets a task do a piece of work.
+    fn begin(number: u32, move job: page.Job)
+    /// Nobody waits for it any more.
+    fn stop(number: u32)
+    /// What has come of the work since the last time.
+    fn take() -> Vec<Done>
+    /// The highest number so far, after which those of another window start.
+    fn last() -> u32
+
+    /// The next piece of work for a task, or nothing once that is stopped.
+    fn next(hand: Hand) -> Option<u32>
+    /// What has to be done, for the one who does it.
+    fn job(number: u32) -> Option<page.Job>
+    /// Comes back when nobody waits for this work any more.
+    fn wait_for_stop(number: u32)
+    fn finish(number: u32, move msg: page.Msg)
+}
+pub struct Done { pub number: u32, pub msg: page.Msg }
+/// Who does the work.
+@derive(Copy, Eq)
+pub enum Hand {
+    /// The one that knows the text which was checked last.
+    Grader
+    /// Any other.
+    Any
+}
+
+/// Rouses the window, which waits for something to happen.
+pub shareable service Alarm { fn ring() }
+
+pub layer Desk: Errands needs { Alarm } {
+    let errands: std.sync.Channel<u32> = nothing()
+    let texts: std.sync.Channel<u32> = nothing()
+    let board: std.sync.Mutex<Board> = std.sync.Mutex.new(Board {})
+    let bell: host.native.Bell = host.native.Bell.new()
+    defer forget(move errands, move texts, move bell)
+    fn begin(number: u32, move job: page.Job) {
+        let is_text = job is .Grade(_)
+        board.with { mut b => b.add(number, move job) }
+        let _ = if is_text { texts.try_send(number) } else { errands.try_send(number) }
+    }
+    fn stop(number: u32) {
+        board.with { mut b => b.stop(number) }
+        bell.ring()
+    }
+    fn take() -> Vec<Done> { board.with { mut b => std.mem.take(mut b.done) } }
+    fn last() -> u32 { board.with { mut b => b.last } }
+    fn next(hand: Hand) -> Option<u32> { if hand is .Grader { (try texts.recv()).ok() } else { (try errands.recv()).ok() } }
+    fn job(number: u32) -> Option<page.Job> { board.with { mut b => b.begin(number) } }
+    fn wait_for_stop(number: u32) { let _ = bell.wait(.None) { => board.with { mut b => !b.running.contains(number) } } }
+    fn finish(number: u32, move msg: page.Msg) {
+        board.with { mut b => b.finish(number, move msg) }
+        Alarm.ring()
+    }
+}
+priv fn nothing() -> std.sync.Channel<u32> { std.sync.Channel.new(0) }
+priv fn forget(move a: std.sync.Channel<u32>, move b: std.sync.Channel<u32>, move bell: host.native.Bell) {
+    std.sync.Channel.release(move a)
+    std.sync.Channel.release(move b)
+    bell.release()
+}
+
+priv struct Board {
+    /// What nobody has begun yet.
+    jobs: Map<u32, page.Job> = Map.new()
+    running: Map<u32, bool> = Map.new()
+    done: Vec<Done> = []
+    last: u32 = 0
+}
+priv fn Board.add(mut b: Board, number: u32, move job: page.Job) {
+    b.last = std.num.max(b.last, number)
+    b.jobs.insert(number, move job)
+}
+priv fn Board.begin(mut b: Board, number: u32) -> Option<page.Job> {
+    let job = b.jobs.remove(number)?
+    b.running.insert(number, true)
+    .Some(move job)
+}
+priv fn Board.stop(mut b: Board, number: u32) {
+    let _ = b.jobs.remove(number)
+    let _ = b.running.remove(number)
+}
+/// Only what nobody has stopped has an end that somebody hears of.
+priv fn Board.finish(mut b: Board, number: u32, move msg: page.Msg) {
+    if b.running.remove(number) is .Some(_) { b.done.push(Done { number, msg: move msg }) }
+}

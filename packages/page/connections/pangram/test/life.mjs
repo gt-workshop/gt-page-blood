@@ -25,6 +25,8 @@ export class Life {
   path = [];
   /** Their documents, as they were at first and as they are now, and whether anybody may copy what is in them. */
   library = [];
+  /** Whether an editor of their own shows them. */
+  isCustom = false;
   /** What they have in mind. They do each of it as soon as they can. */
   #plan = maybe(2) ? [...SIGN_IN] : [];
   #compared = 0;
@@ -66,9 +68,10 @@ export class Life {
         names: [...controls, 'Escape', 'wait', 'wait'],
         waits: [...SHORT, ...LONG, 61_000],
       };
-    const more = ['wait', 'type', 'open'];
+    const more = ['wait', 'open', this.isCustom ? 'wait' : 'type'];
     if (theirs.canReload) more.push('reload');
-    if (theirs.list) more.push('expand', 'expand');
+    if (this.isCustom) more.push(...often(10, 'editor'));
+    if (theirs.list) more.push(...often(5, 'expand'));
     if (canDismiss)
       more.push(...often(this.#html.includes(PASSAGE) ? 5 : 1, DISMISS));
     if (controls.includes(CANCEL)) {
@@ -92,8 +95,11 @@ export class Life {
         waits: [...SHORT, ...LONG],
       };
     const { canCopy } = this.document;
-    more.push('open', 'back', 'undo', ...often(canCopy ? 1 : 5, 'share'));
-    more.push(...often(10, 'type'), ...often(5, 'wait'));
+    more.push('open', 'back', ...often(5, 'wait'));
+    if (!this.isCustom) {
+      more.push('editor', 'undo', ...often(canCopy ? 1 : 5, 'share'));
+      more.push(...often(10, 'type'));
+    }
     const settings = often(theirs.paper.isOn ? 1 : 8, controls).flat();
     return {
       names: [...settings, ...more],
@@ -120,6 +126,11 @@ export class Life {
     /** From now on nobody may copy what is in the document, or everybody may again. */
     share: () => {
       this.document.canCopy = !this.document.canCopy;
+      this.#show(this.document);
+    },
+    /** An editor of their own takes the place of ours, or goes away again. */
+    editor: () => {
+      this.isCustom = !this.isCustom;
       this.#show(this.document);
     },
     type: () => this.#change(someEdit),
@@ -158,7 +169,7 @@ export class Life {
   };
   #show(document) {
     this.document = document;
-    this.#both((computer) => computer.open(document));
+    this.#both((computer) => computer.open(document, this.isCustom));
   }
   #change(edit) {
     const { state } = this.theirs.paper.read().view;

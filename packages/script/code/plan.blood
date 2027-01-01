@@ -92,6 +92,8 @@ pub fn Variable.has_box(v: Variable) -> bool {
 pub struct FunctionPlan {
     pub parent: u32
     pub is_arrow: bool
+    /// What its code can use, when it is no arrow function
+    pub inside: script.syntax.Inside = .Function
     /// The variables of functions around it that it uses, or that functions inside it use
     pub captures: Vec<u32> = []
     /// Its variables for `this`, `new.target`, `super` and `arguments`, as far as somebody uses them
@@ -117,21 +119,25 @@ priv const NO_NODE: u64 = 0xffff_ffff_ffff
 /// From when on functions that are declared have a value: right after the start, when they are all made.
 priv const AFTER_START: u64 = 1
 
-/// Plans a program. `outer` are the variables around the code of an `eval`, which then is no program of its own.
-pub fn plan(t: script.syntax.Tree, top: u64, mut names: script.machine.Names, outer: Option<Vec<Visible>>) -> Plan {
+/// Plans a program. `outer` is what is around the code of an `eval`, which then is no program of its own.
+pub fn plan(t: script.syntax.Tree, top: u64, mut names: script.machine.Names, outer: Option<EvalScope>) -> Plan {
     let count = t.nodes.len()
     let p = Plan {
         scope_of: Vec.filled<u32>(count, 0), meaning: Vec.filled<u32>(count, 0), function_of: Vec.filled<u32>(count, 0)
     }
     // Scope 0 and function 0 stand for what is around the program.
-    p.functions.push(FunctionPlan { parent: 0, is_arrow: false })
+    p.functions.push(FunctionPlan {
+        parent: 0, is_arrow: false, inside: if outer is .Some(around) { around.inside } else { .Nothing }
+    })
     p.scopes.push(Scope { parent: 0, function: 0, kind: .Own })
-    p.functions.push(FunctionPlan { parent: 0, is_arrow: outer is .Some })
+    p.functions.push(FunctionPlan { parent: 0, is_arrow: outer is .Some, inside: .Nothing })
     p.function = 1
-    if outer is .Some(variables) { for v in variables { take_outer(mut p, v) } }
+    if outer is .Some(around) { for v in around.variables { take_outer(mut p, v) } }
     let scope = enter(mut p, if outer is .Some { .Function } else { .Program })
     p.scope_of[top] = scope + 1
     if t.nodes[top] is .Program(body) { look_at_all(mut p, t, mut names, body) }
+    leave(mut p)
+    // What the code of an `eval` doesn't declare can be around it.
     leave(mut p)
     see_everything(mut p)
     p
@@ -221,8 +227,12 @@ priv fn resolve(mut p: Plan, r: Reference, found: u32) -> () {
     if r.node != NO_NODE { p.meaning[r.node] = found + 1 }
     if r.use != .Declare {
         if r.at < p.variables[v].from {
-            if p.variables[v].binding == .Function { p.variables[v].is_taken_early = true }
-                else { p.variables[v].is_checked = true }
+            match p.variables[v].binding {
+                .Function => p.variables[v].is_taken_early = true
+                // It has the value `undefined` from the start.
+                .Var => {}
+                _ => p.variables[v].is_checked = true
+            }
         }
         if r.use == .Write { p.variables[v].is_changed = true }
     }
@@ -260,7 +270,8 @@ priv fn see_everything(mut p: Plan) -> () {
             for v in script.copied(p.scopes[scope.to_u64()].variables) {
                 if is_global(p, v) { continue }
                 p.variables[v.to_u64()].is_changed = true
-                if !is_special(p.variables[v.to_u64()].binding) { p.variables[v.to_u64()].is_checked = true }
+                let binding = p.variables[v.to_u64()].binding
+                if !is_special(binding) && binding != .Var { p.variables[v.to_u64()].is_checked = true }
                 if p.variables[v.to_u64()].function != function { share(mut p, v, function) }
                 if !is_fixed(p, v) { p.variables[v.to_u64()].is_shared = true }
             }
