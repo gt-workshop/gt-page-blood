@@ -1,0 +1,101 @@
+/// Finds the text that a comment is about. Google Drive can give a comment with a quote and no place, so the quote has to
+/// stand in the document exactly once.
+namespace google
+
+/// What a comment is about.
+@derive(Eq, Show)
+pub struct Quote { pub id: str, pub quote: str }
+
+/// Where a comment belongs in a document.
+@derive(Eq, Show)
+pub struct QuotePlace { pub id: str, pub from: u64, pub to: u64 }
+
+/// The places in a document for comments that Google gives no place. The editor shows them as highlights, which are never
+/// a part of the document.
+pub fn quote_places(p: doc.Pool, n: doc.Node, quotes: Vec<Quote>) -> Vec<QuotePlace> {
+    if quotes.is_empty() { return [] }
+    let index = index_text(p, n)
+    let out: Vec<QuotePlace> = []
+    for q in quotes {
+        if index.placed.contains(q.id) { continue }
+        let Some(at) = only_match(index.text, q.quote) else { continue }
+        out.push(QuotePlace { id: q.id.clone(), from: position_at(index, at), to: position_at(index, at + q.quote.len()) })
+    }
+    out
+}
+
+/// The tab that each comment is about, by the ids of both. Comments that can't be found in exactly one place are missing.
+pub fn comment_tabs(p: doc.Pool, tabs: Vec<Tab>, threads: Vec<Thread>) -> Map<str, str> {
+    let out = Map.new<str, str>()
+    if threads.is_empty() { return out }
+    let starts: Vec<u64> = []
+    let text = ""
+    for tab in tabs {
+        let index = index_text(p, tab.content)
+        for id in index.placed { let _ = out.insert(id.clone(), tab.id.clone()) }
+        starts.push(text.len())
+        text.push(index.text)
+        text.push(NO_TEXT)
+    }
+    for t in threads {
+        if out.contains(t.post.id) || t.is_resolved { continue }
+        let Some(at) = only_match(text, t.quote) else { continue }
+        for back in 1..=tabs.len() {
+            if starts[tabs.len() - back] > at { continue }
+            let _ = out.insert(t.post.id.clone(), tabs[tabs.len() - back].id.clone())
+            break
+        }
+    }
+    out
+}
+
+/// The text of a document, where each block of it starts on a line of its own.
+priv struct TextIndex {
+    text: str = ""
+    /// Where in the text and where in the document each part of it starts.
+    parts: Vec<(u64, u64)> = []
+    /// The comments that Google gives a place, which the document has as marks.
+    placed: Vec<str> = []
+}
+priv fn index_text(p: doc.Pool, n: doc.Node) -> TextIndex {
+    let out = TextIndex {}
+    p.descendants(n) { inner, pos, _, _ =>
+        let marks = p.marks(inner)
+        for i in 0..marks.count() {
+            if p.mark_at(marks, i) is .GoogleComment(id) && !out.placed.contains(id) { out.placed.push(id.clone()) }
+        }
+        let t = p.type_of(inner)
+        let start = if t.is_inline() { pos } else { pos + 1 }
+        if t.is_textblock() || t.is_leaf() && t.is_block() {
+            if !out.parts.is_empty() { out.text.push("\n") }
+            out.parts.push((out.text.len(), start))
+        }
+        if t.is_text() {
+            out.parts.push((out.text.len(), start))
+            out.text.push(p.text(inner))
+        } else if t.is_leaf() {
+            // It takes one position, however long what stands for it is.
+            out.parts.push((out.text.len(), start))
+            out.text.push(leaf_text(p, inner))
+            out.parts.push((out.text.len(), start + 1))
+        }
+        true
+    }
+    out
+}
+/// The position in the document for an offset in the text.
+priv fn position_at(index: TextIndex, at: u64) -> u64 {
+    for back in 1..=index.parts.len() {
+        let (start, pos) = index.parts[index.parts.len() - back]
+        if start <= at { return pos + at - start }
+    }
+    at
+}
+
+/// Where a quote is, if it is in the text only once. Two places that overlap count as two.
+priv fn only_match(text: str, quote: str) -> Option<u64> {
+    if trimmed(quote).is_empty() || quote.contains(NO_TEXT) { return .None }
+    let first = text.find(quote) ?? return .None
+    let next = first + chars.width(chars.at(text, first))
+    if text[next..].contains(quote) { .None } else { .Some(first) }
+}

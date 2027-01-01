@@ -1,14 +1,15 @@
 namespace pangram
 
-priv fn registered(move turns: Vec<host.Turn>, last: Option<str>) -> (Option<str>, Vec<host.Request>) {
-    provide { host.Net.Told(move turns) } {
+/// The name for GT Page, and what was asked for it. The first two questions are asked at once.
+priv fn registered(move turns: Vec<host.Turn>, last: Option<str>) -> (Option<str>, Vec<host.Request>) needs { std.tasks.Tasks } {
+    provide { host.Net.Stocked(move turns) } {
         let name: Option<str> = if (try register(last)) is .Ok(found) { .Some(found) } else { .None }
         (name, host.Asked.requests())
     }
 }
 priv fn with_descriptions() -> str { with(SERVER_JSON, [("client_id_metadata_document_supported", "true")]) }
 
-test "the server calls GT Page by its description where it can, and isn't asked for a name then" {
+test "the server calls GT Page by its description where it can, and isn't asked for a name then" { provide { std.tasks.PoolTasks } {
     let turns = about(SERVICE_JSON, with(with_descriptions(), [("registration_endpoint", "")]))
     turns.push(at_description(200, "application/json; charset=utf-8", DESCRIBED))
     let (name, asked) = registered(move turns, .None)
@@ -16,9 +17,9 @@ test "the server calls GT Page by its description where it can, and isn't asked 
     assert asked[2].url == "https://gt.page/oauth/client.json" && asked[2].method == .Get
     assert !(asked[2].headers.any { h => h.0.ascii_lower_str() == "authorization" }) && asked[2].redirects == .Refuse
     provide { Counted } { assert (try Attempt.new("$DESCRIPTION?test")) is .Err(_) }
-}
+} }
 
-test "a description that is missing or changed leaves the name from last time" {
+test "a description that is missing or changed leaves the name from last time" { provide { std.tasks.PoolTasks } {
     let others: Vec<host.Turn> = [
         nobody(.Get, DESCRIPTION)
         at_description(200, "text/html", DESCRIBED)
@@ -38,39 +39,37 @@ test "a description that is missing or changed leaves the name from last time" {
         let (name, asked) = registered(move turns, .Some(CLIENT_TEST))
         assert name == .Some(CLIENT_TEST) && asked.len() == 3
     }
-}
+} }
 
-test "the order of what the description says doesn't matter" {
+test "the order of what the description says doesn't matter" { provide { std.tasks.PoolTasks } {
     let turns = about(SERVICE_JSON, with_descriptions())
     turns.push(at_description(200, "application/json", with(DESCRIBED, [("client_id", "\"$DESCRIPTION\"")])))
     assert registered(move turns, .Some(CLIENT_TEST)).0 == .Some(DESCRIPTION)
-}
+} }
 
-test "no name can be an address that was saved or that the server gives" {
+test "no name can be an address that was saved or that the server gives" { provide { std.tasks.PoolTasks } {
     let turns = about(SERVICE_JSON, with_descriptions())
     turns.push(nobody(.Get, DESCRIPTION))
     turns.push(post_to("register", 200, r#"{"client_id":"https://gt.page/oauth/client.json"}"#))
     let (name, asked) = registered(move turns, .Some(DESCRIPTION))
     assert name is .None && asked.len() == 4
     assert !asked[3].body.contains("gt.page") && !asked[3].body.contains("logo_uri")
-}
+} }
 
-test "a new name is for an app without a secret, and the browser comes back to this computer" {
+test "a new name is for an app without a secret, and the browser comes back to this computer" { provide { std.tasks.PoolTasks } {
     let turns = about(SERVICE_JSON, SERVER_JSON)
     turns.push(post_to("register", 201, r#"{"client_id":"client_test","token_endpoint_auth_method":"none","redirect_uris":["http://127.0.0.1:9465/pangram/callback"]}"#))
     let (name, asked) = registered(move turns, .None)
     assert name == .Some(CLIENT_TEST)
-    assert ([r.url.clone() for r in asked]) == [
-        "https://mcp.pangram.com/.well-known/oauth-protected-resource"
-        "$ISSUER/.well-known/oauth-authorization-server"
-        "$ISSUER/oauth2/register"
-    ]
+    let first = [r.url.clone() for r in asked[0..2]]
+    assert first.contains("https://mcp.pangram.com/.well-known/oauth-protected-resource") && first.contains("$ISSUER/.well-known/oauth-authorization-server")
+    assert asked.len() == 3 && asked[2].url == "$ISSUER/oauth2/register"
     assert asked[2].method == .Post && asked[2].headers.contains(("Content-Type", "application/json"))
     assert asked[2].body == r#"{"client_name":"GT Page","application_type":"native","redirect_uris":["http://127.0.0.1:9465/pangram/callback"],"grant_types":["authorization_code","refresh_token"],"response_types":["code"],"token_endpoint_auth_method":"none","scope":"openid profile email offline_access"}"#
     assert asked.all { r => r.redirects == .Refuse && r.headers.contains(("Accept", "application/json")) }
-}
+} }
 
-test "servers that name other addresses are refused" {
+test "servers that name other addresses are refused" { provide { std.tasks.PoolTasks } {
     let other = "\"https://other.test/\""
     let services = [with(SERVICE_JSON, [("authorization_servers", "[\"https://other.test/$ISSUER\"]")]), with(SERVICE_JSON, [("resource", other.clone())]), "[]", "Not found"]
     for service in services { assert registered(about(service, SERVER_JSON), .Some(CLIENT_TEST)).0 is .None }
@@ -87,9 +86,9 @@ test "servers that name other addresses are refused" {
     let elsewhere = with(SERVER_JSON, [("registration_endpoint", other.clone())])
     assert registered(about(SERVICE_JSON, elsewhere), .Some(CLIENT_TEST)).0 == .Some(CLIENT_TEST)
     assert registered(about(SERVICE_JSON, elsewhere), .None).0 is .None
-}
+} }
 
-test "a name that needs a secret or sends the browser elsewhere is refused" {
+test "a name that needs a secret or sends the browser elsewhere is refused" { provide { std.tasks.PoolTasks } {
     let answers = [
         r#"{"client_id":"client_test","client_secret":"private"}"#
         r#"{"client_id":"client_test","redirect_uris":["https://other.test/"]}"#
@@ -108,7 +107,7 @@ test "a name that needs a secret or sends the browser elsewhere is refused" {
     let turns = about(SERVICE_JSON, SERVER_JSON)
     turns.push(post_to("register", 400, r#"{"client_id":"client_test"}"#))
     assert registered(move turns, .None).0 is .None
-}
+} }
 
 /// A visit with this query, as a browser on this computer makes it.
 priv fn visit_with(query: str) -> host.Visit { host.Visit { id: 7, path: CALLBACK_PATH, query: query.clone(), headers: [("host", "127.0.0.1:9465")] } }

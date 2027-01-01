@@ -50,6 +50,8 @@ A few lines in a `///` comment speak to this compiler. The declarations leave th
 | `js: readonly`                                  | a struct or an enum          | Callers only read it.                                                                                                                              |
 | `js: camel`, `kebab`, `snake`, `lower`, `upper` | an enum                      | How its variants are spelled.                                                                                                                      |
 | `js: untagged`                                  | an enum                      | A value is what its variant holds, with no tag.                                                                                                    |
+| `js: undefined`, `js: null`                     | a variant                    | What this variant of an untagged enum is.                                                                                                          |
+| `js: numbers`                                   | an enum                      | Its variants are 0, 1, 2 and so on. One that holds something is an object with its number in `$`.                                                  |
 | `ts: Set<#0>`                                   | a type                       | The TypeScript type it stands for. `#0` is its first type argument.                                                                                |
 | `ts: 10`                                        | a field                      | The type of this field.                                                                                                                            |
 | `args: text, listener(event)`                   | a field, a variant or a type | Names for the parameters of the function it holds.                                                                                                 |
@@ -61,6 +63,8 @@ pub fn char_at(text: str, i: u64) -> u32 { .. }
 ```
 
 The Blood body stays the definition: native and checked builds run it, and tests should cover both.
+
+A `match` or a row of `if` that compares one value with four or more whole numbers prints as a `switch`, in every build. Together with `js: numbers`, that is the fastest way to choose between many things, as an interpreter does for every step.
 
 `s.lower()` and `s.upper()` print as `toLowerCase()` and `toUpperCase()`, which turn a few characters such as `ß` and `İ` into two where Blood's own don't. `chars.lower` is the same in every build.
 

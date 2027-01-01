@@ -1,0 +1,150 @@
+/// What an edit does to the selection, and to the marks for the next text.
+namespace doc
+
+/// What is selected after the steps so far. Unless the edit selects something itself, it is what was selected before,
+/// moved along with the changes.
+pub fn Transaction.selection(mut tr: Transaction, p: Pool) -> Selection {
+    if tr.selected_at < tr.steps.len() {
+        tr.selected = p.move_selection(tr.doc, tr.selected, tr.mapping, tr.selected_at)
+        tr.selected_at = tr.steps.len()
+    }
+    tr.selected
+}
+/// Selects something in the document as it is after the steps so far.
+pub fn Transaction.set_selection(mut tr: Transaction, s: Selection) {
+    tr.selected = s
+    tr.selected_at = tr.steps.len()
+    tr.selection_set = true
+    tr.stored_marks = .None
+    tr.stored_marks_set = false
+}
+/// A selection in the document that the steps of a mapping, from an index on, lead to.
+priv fn Pool.move_selection(p: Pool, doc: Node, s: Selection, m: Mapping, first: u64) -> Selection {
+    match s {
+        .Text { anchor, head } => {
+            let to = p.resolve(doc, m.map(head, .After, first))
+            if !p.type_of(to.parent()).has_inline_content() { return p.selection_near(to) }
+            if anchor == head { return Selection.cursor_at(to.pos) }
+            let from = p.resolve(doc, m.map(anchor, .After, first))
+            let fits = p.type_of(from.parent()).has_inline_content()
+            .Text { anchor: if fits { from.pos } else { to.pos }, head: to.pos }
+        }
+        .Node { from, .. } => {
+            let moved = m.map_result(from, .After, first)
+            let n = p.node_at(doc, moved.pos)
+            if !moved.deleted() && n is .Some(still) { return .Node { from: moved.pos, to: moved.pos + p.size(still) } }
+            p.selection_near(p.resolve(doc, moved.pos))
+        }
+        .All { .. } => p.select_all(doc)
+    }
+}
+
+// The marks for the next text.
+
+/// Sets the marks for the next text. With nothing, it gets those of the text around it.
+pub fn Transaction.set_stored_marks(mut tr: Transaction, marks: Option<Marks>) {
+    tr.stored_marks = marks
+    tr.stored_marks_set = true
+}
+/// Sees to it that the next text has these marks, which may be so already.
+pub fn Transaction.ensure_marks(mut tr: Transaction, mut p: Pool, marks: Marks) {
+    let pos = tr.selection(p).from()
+    let now = tr.stored_marks ?? p.resolve(tr.doc, pos).marks(mut p)
+    if !p.same_marks(now, marks) { tr.set_stored_marks(.Some(marks)) }
+}
+pub fn Transaction.add_stored_mark(mut tr: Transaction, mut p: Pool, mark: Mark) {
+    let now = tr.marks_at_head(mut p)
+    let marks = p.add_mark(now, mark)
+    tr.ensure_marks(mut p, marks)
+}
+pub fn Transaction.remove_stored_mark(mut tr: Transaction, mut p: Pool, t: MarkType) {
+    let now = tr.marks_at_head(mut p)
+    let marks = p.remove_mark_type(now, t)
+    tr.ensure_marks(mut p, marks)
+}
+priv fn Transaction.marks_at_head(mut tr: Transaction, mut p: Pool) -> Marks {
+    if tr.stored_marks is .Some(marks) { return marks }
+    let pos = tr.selection(p).head()
+    p.resolve(tr.doc, pos).marks(mut p)
+}
+
+// Changes to what is selected.
+
+/// Puts a slice in the place of what is selected, and the cursor after it.
+pub fn Transaction.replace_selection(
+    mut tr: Transaction, mut p: Pool, slice: Slice
+) -> () fails { ReplaceError } {
+    let s = tr.selection(p)
+    let empty = slice.content.is_empty()
+    if empty && s is .All { to } {
+        tr.delete(mut p, 0, to)?
+        let start = p.selection_at_start(tr.doc)
+        if start != tr.selection(p) { tr.set_selection(start) }
+        return
+    }
+    let from = p.resolve(tr.doc, s.from())
+    let to = p.resolve(tr.doc, s.to())
+    let marks: Option<Marks> = if empty && s is .Text { .. } { from.marks_across(mut p, to) } else { .None }
+    let first = tr.steps.len()
+    tr.replace_range(mut p, from.pos, to.pos, slice)?
+    tr.select_after(p, first, if p.ends_with_text(slice) { .Before } else { .After })
+    if marks is .Some(kept) { tr.ensure_marks(mut p, kept) }
+}
+/// Whether the last thing in a slice, as far as it is open, is text or something else in a line.
+priv fn Pool.ends_with_text(p: Pool, slice: Slice) -> bool {
+    let nodes = slice.content
+    let parent: Option<Node> = .None
+    for _ in 0..slice.open_end {
+        parent = p.last(nodes)
+        nodes = if parent is .Some(n) { p.content(n) } else { p.empty() }
+    }
+    if p.last(nodes) is .Some(n) { return p.type_of(n).is_inline() }
+    parent is .Some(around) && p.type_of(around).is_textblock()
+}
+/// Selects what is nearest to the end of what the steps from an index on put in.
+priv fn Transaction.select_after(mut tr: Transaction, p: Pool, first: u64, side: Side) {
+    if tr.steps.len() <= first { return }
+    let last = tr.steps.len() - 1
+    if !(tr.steps[last] is .Replace { .. } | .ReplaceAround { .. }) { return }
+    tr.set_selection(p.selection_near(p.resolve(tr.doc, tr.mapping.maps[last].changes[0].new_to), side))
+}
+pub fn Transaction.delete_selection(mut tr: Transaction, mut p: Pool) -> () fails { ReplaceError } {
+    tr.replace_selection(mut p, p.no_slice())?
+}
+
+/// Puts a node in the place of what is selected. With `inherit`, it gets the marks of the text that was there.
+pub fn Transaction.replace_selection_with(
+    mut tr: Transaction, mut p: Pool, n: Node, inherit: bool = true
+) -> () fails { ReplaceError } {
+    let s = tr.selection(p)
+    let node = if inherit { p.with_marks(n, tr.marks_between(mut p, s.from(), s.to())) } else { n }
+    let first = tr.steps.len()
+    tr.replace_range_with(mut p, s.from(), s.to(), node)?
+    tr.select_after(p, first, if p.type_of(n).is_inline() { .Before } else { .After })
+}
+/// The marks that text gets when it takes the place of a range.
+priv fn Transaction.marks_between(tr: Transaction, mut p: Pool, from: u64, to: u64) -> Marks {
+    if tr.stored_marks is .Some(marks) { return marks }
+    let start = p.resolve(tr.doc, from)
+    if from == to { return start.marks(mut p) }
+    start.marks_across(mut p, p.resolve(tr.doc, to)) ?? p.no_marks()
+}
+
+/// Types text in the place of what is selected.
+pub fn Transaction.insert_text(mut tr: Transaction, mut p: Pool, text: str) -> () fails { ReplaceError } {
+    if text.is_empty() { return tr.delete_selection(mut p)? }
+    let node = p.words(text)
+    tr.replace_selection_with(mut p, node)?
+}
+/// Puts text in the place of a range. When that was the end of what is selected, the cursor is after it then.
+pub fn Transaction.insert_text_at(
+    mut tr: Transaction, mut p: Pool, text: str, from: u64, to: u64
+) -> () fails { ReplaceError } {
+    if text.is_empty() { return tr.delete_range(mut p, from, to)? }
+    check_range(p, tr.doc, from, to)?
+    let marks = tr.marks_between(mut p, from, to)
+    let node = p.text_node(text, marks)
+    tr.replace_range_with(mut p, from, to, node)?
+    let s = tr.selection(p)
+    if !s.is_empty() && s.to() == from + text.len() { tr.set_selection(p.selection_near(p.resolve(tr.doc, s.to()))) }
+}

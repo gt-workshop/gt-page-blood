@@ -1,0 +1,54 @@
+/// Reading a whole document of Google's.
+namespace google
+
+/// Reads what [[fetch]] gives into nodes of the pool.
+pub fn read_document(mut p: doc.Pool, data: json.Value) -> Document fails { Trouble } {
+    let id = text_at(data, "documentId")
+    if id.is_empty() { fail .InvalidDocument }
+    let threads = read_threads(data)?
+    let tabs: Vec<Tab> = []
+    let roots = parts(data, "tabs")?
+    if roots.is_empty() { tabs.push(read_tab(mut p, "", json.null(), data, threads, 0)?) }
+    for root in roots { add_tabs(mut p, mut tabs, root, threads, 0)? }
+    Document { id, title: first_of(text_at(data, "title"), UNTITLED), revision: read_revision(data), tabs }
+}
+/// The revision, unless the indexes of this view of the document are wrong for changes.
+priv fn read_revision(data: json.Value) -> Option<str> {
+    if data.get("suggestionsViewMode") is .Some(mode) && !(mode.as_str() is .Some("" | "SUGGESTIONS_INLINE")) { return .None }
+    let revision = text_at(data, "revisionId")
+    if revision.is_empty() { .None } else { .Some(revision) }
+}
+
+/// Adds a tab and those inside it.
+priv fn add_tabs(mut p: doc.Pool, mut tabs: Vec<Tab>, source: json.Value, threads: Map<str, Vec<str>>, depth: u64) fails { Trouble } {
+    let properties = part(source, "tabProperties")?
+    let id = text_at(properties, "tabId")
+    if id.is_empty() || depth > DEEPEST || tabs.find_index({ t => t.id == id }) is .Some(_) { fail .InvalidDocument }
+    tabs.push(read_tab(mut p, id, properties, part(source, "documentTab")?, threads, depth)?)
+    for child in parts(source, "childTabs")? { add_tabs(mut p, mut tabs, child, threads, depth + 1)? }
+}
+priv fn read_tab(mut p: doc.Pool, id: str, properties: json.Value, tab: json.Value, threads: Map<str, Vec<str>>, depth: u64) -> Tab fails { Trouble } {
+    let body = part(tab, "body")?
+    if !body.has("content") { fail .InvalidDocument }
+    let r = Reading { tab: tab.clone(), anchors: read_anchors(tab, id, threads)? }
+    let blocks = read_blocks(mut p, mut r, parts(body, "content")?, Place {})?
+    if has_overlap(r.paragraphs) { for at in mut r.paragraphs { distrust(mut at) } }
+    Tab {
+        id: id.clone()
+        title: first_of(text_at(properties, "title"), UNTITLED_TAB)
+        depth
+        content: p.node(.Doc(.Page), blocks)
+        details: read_details(tab, r.notes)?
+        paragraphs: r.paragraphs
+    }
+}
+/// Whether two paragraphs claim the same text. Then it isn't certain where anything is.
+priv fn has_overlap(paragraphs: Vec<Paragraph>) -> bool {
+    let last: u64 = 0
+    for at in paragraphs {
+        if at.start == 0 || at.end == 0 { continue }
+        if at.start < last { return true }
+        last = at.end
+    }
+    false
+}

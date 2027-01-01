@@ -77,7 +77,7 @@ test('links are read as the original reads them', () => {
 });
 
 const folders = ['docs', 'docs', 'content', '(app)', '[framework]', '()', '(', '01-start', '1.5-x', '001-x', 'v1', 'V12', 'v1.2', 'v1.', 'v', 'en', 'ja', 'en-US', 'pt-Brasil', 'api', 'API', 'Guide', 'page', 'index', 'ünï', 'ÜNÏ', 'a b'];
-const files = ['index.md', 'README.md', 'Index.ja.mdx', 'page.mdx', 'Page.md', 'guide.mdx', 'guide.ja.mdx', 'Guide.en-US.md', 'guide.markdown', '01-start.md', '2.x.md', '12-.md', 'start.markdown', 'tx.mdx', 'a.b.c.md', '[slug].mdx', '(x).md', '.md', '.ja.md', 'İ.md', 'ö.md', 'Ss.md', 'logo.png', 'v2.md'];
+const files = ['index.md', 'README.md', 'Index.ja.mdx', 'page.mdx', 'Page.md', 'guide.mdx', 'guide.ja.mdx', 'Guide.en-US.md', 'guide.markdown', '01-start.md', '2.x.md', '12-.md', 'start.markdown', 'tx.mdx', 'a.b.c.md', '[slug].mdx', '(x).md', '.md', '.ja.md', 'İ.md', 'ß.md', 'Ss.md', 'logo.png', 'v2.md'];
 
 test('links between pages lead where the original follows them', () => {
   const r = random(seed + 1);

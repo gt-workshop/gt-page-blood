@@ -1,0 +1,156 @@
+namespace doc
+
+/// An editor for tests.
+struct Editor { p: Pool, s: State, now: u64 = 1000 }
+
+/// An editor with a document, where `<a>` is the cursor, or the text from `<a>` to `<b>` is selected.
+priv fn editor(text: str) -> Editor {
+    let p = Pool.new()
+    let found = sample(mut p, text)
+    let s = State.new(p, found.doc)
+    if found.tags.lookup("a") is .Some(a) { s.selection = .Text { anchor: a, head: found.tags.lookup("b") ?? a } }
+    if found.tags.lookup("n") is .Some(n) { s.selection = p.select_node(s.doc, n) ?? s.selection }
+    Editor { p, s }
+}
+/// Makes an edit, and gives what the document is then.
+fn Editor.edit(mut e: Editor, change: |mut Transaction, mut Pool| -> Result<(), ReplaceError>) -> str {
+    let tr = e.s.tr()
+    if change(mut tr, mut e.p) is .Err(why) { return "$why" }
+    e.s.apply(mut e.p, mut tr, e.now)
+    e.shown()
+}
+fn Editor.write(mut e: Editor, text: str) -> str { e.edit({ tr, p => try tr.insert_text(mut p, text) }) }
+/// Undoes or redoes something, and tells whether there was something.
+fn Editor.undo(mut e: Editor) -> bool {
+    let .Some(tr) = e.s.undo(mut e.p) else { return false }
+    e.s.apply(mut e.p, mut tr, e.now)
+    true
+}
+fn Editor.redo(mut e: Editor) -> bool {
+    let .Some(tr) = e.s.redo(mut e.p) else { return false }
+    e.s.apply(mut e.p, mut tr, e.now)
+    true
+}
+fn Editor.shown(e: Editor) -> str { e.p.show(e.s.doc) }
+fn Editor.selected(e: Editor) -> (u64, u64) { (e.s.selection.anchor(), e.s.selection.head()) }
+fn Editor.place(mut e: Editor, anchor: u64, head: u64) {
+    let _ = e.edit({ tr, _ =>
+        tr.set_selection(.Text { anchor, head })
+        .Ok(())
+    })
+}
+
+test "the first and the last place for the cursor" {
+    let p = Pool.new()
+    let s = sample(mut p, "{hr} ul(li(p(<a>one))) table(tr(td(p(two<b>))))")
+    assert(p.selection_at_start(s.doc) == .Node { from: 0, to: 1 })
+    assert(p.selection_at_end(s.doc) == Selection.cursor_at(s.at("b")))
+    let at = p.resolve(s.doc, 1)
+    assert(p.selection_near(at) == Selection.cursor_at(s.at("a")))
+    assert(p.selection_near(at, .Before) is .Node { from: 0, .. })
+    assert(p.find_selection(at, .Before, true) is .None)
+    // Nothing can be selected in a component with nothing in it, which isn't a leaf.
+    let empty = sample(mut p, "box()")
+    assert(p.selection_at_start(empty.doc) is .All { to: 2 })
+}
+priv fn text_from(p: Pool, s: Sample, anchor: str, head: str) -> Selection {
+    p.selection_between(p.resolve(s.doc, s.at(anchor)), p.resolve(s.doc, s.at(head)))
+}
+test "text is selected between two positions, or as near as possible" {
+    let p = Pool.new()
+    let s = sample(mut p, "p(one<a>) <b>ul(li(p(<c>two))) {hr} <d>p(<e>x)")
+    assert(text_from(p, s, "a", "c") == .Text { anchor: s.at("a"), head: s.at("c") })
+    assert(text_from(p, s, "b", "e") == .Text { anchor: s.at("c"), head: s.at("e") })
+    assert(text_from(p, s, "a", "b") == .Text { anchor: s.at("a"), head: s.at("a") })
+    assert(text_from(p, s, "b", "b") == Selection.cursor_at(s.at("c")))
+    assert(text_from(p, s, "d", "a") == .Text { anchor: s.at("c") + 3, head: s.at("a") })
+}
+test "a selection moves along with changes" {
+    let e = editor("p(hi<a>!) p(more)")
+    assert(e.edit({ tr, p => try tr.insert_text_at(mut p, "xx", 1, 1) }) == shown("p(xxhi!) p(more)"))
+    assert(e.selected() == (5, 5))
+    let node = editor("p(one) <n>{hr} p(two)")
+    assert(node.edit({ tr, p => try tr.delete(mut p, 0, 5) }) == shown("{hr} p(two)"))
+    assert(node.s.selection == .Node { from: 0, to: 1 })
+    // The cursor goes to what is near when the selected node is deleted.
+    assert(node.edit({ tr, p => try tr.delete(mut p, 0, 1) }) == shown("p(two)"))
+    assert(node.s.selection == Selection.cursor_at(1))
+    let all = editor("p(a)")
+    all.s.selection = all.p.select_all(all.s.doc)
+    assert(all.edit({ tr, p => try tr.insert_text_at(mut p, "b", 2, 2) }) == shown("p(ab)"))
+    assert(all.s.selection is .All { to: 4 })
+}
+
+test "typing takes the place of what is selected" {
+    let e = editor("p(h<a>ell<b>o)")
+    assert(e.write("i") == shown("p(hio)") && e.selected() == (3, 3))
+    assert(e.write("") == shown("p(hio)"))
+    // It gets the marks of the text that was there, and a link doesn't go on.
+    let bold = editor("p(a strong(<a>bo<b>ld))")
+    assert(bold.write("x") == shown("p(a strong(xld))"))
+    let link = editor("p(a(one<a>) two)")
+    assert(link.write("x") == shown("p(a(one)x two)"))
+    // Everything, and nothing in its place.
+    let all = editor("h1(one) p(two)")
+    all.s.selection = all.p.select_all(all.s.doc)
+    assert(all.edit({ tr, p => try tr.delete_selection(mut p) }) == shown("p()") && all.selected() == (1, 1))
+}
+test "text at a position" {
+    let e = editor("p(<a>one<b> two)")
+    assert(e.edit({ tr, p => try tr.insert_text_at(mut p, "xy", 1, 4) }) == shown("p(xy two)"))
+    assert(e.selected() == (3, 3))
+    assert(e.edit({ tr, p => try tr.insert_text_at(mut p, "", 1, 3) }) == shown("p( two)"))
+    assert(e.edit({ tr, p => try tr.insert_text_at(mut p, "x", 1, 50) }) == "ReplaceError.Position")
+}
+test "a node takes the place of what is selected" {
+    let e = editor("p(one<a>two<b>)")
+    assert(e.edit({ tr, p =>
+        let rule = p.node(.HorizontalRule, [])
+        try tr.replace_selection_with(mut p, rule)
+    }) == shown("p(one) {hr}"))
+    let line = editor("p(one em(<a>two<b>))")
+    assert(line.edit({ tr, p =>
+        let line = p.node(.HardBreak, [])
+        try tr.replace_selection_with(mut p, line)
+    }) == shown("p(one em({br}))"))
+    assert(line.selected() == (6, 6))
+}
+
+test "marks for the next text" {
+    let e = editor("p(one <a>)")
+    let _ = e.edit({ tr, p =>
+        tr.add_stored_mark(mut p, .Strong)
+        tr.add_stored_mark(mut p, .Em)
+        tr.remove_stored_mark(mut p, .Strong)
+        .Ok(())
+    })
+    assert(e.s.stored_marks is .Some(marks) && e.p.list_marks(marks) == [.Em])
+    assert(e.write("x") == shown("p(one em(x))") && e.s.stored_marks is .None)
+    // It has the mark already, so nothing is kept.
+    let _ = e.edit({ tr, p =>
+        tr.add_stored_mark(mut p, .Em)
+        assert(!tr.stored_marks_set)
+        .Ok(())
+    })
+    assert(e.s.stored_marks is .None)
+    // Text that is deleted leaves its marks to what is typed there.
+    let bold = editor("p(a strong(<a>bold<b>))")
+    assert(bold.write("") == shown("p(a )") && bold.write("x") == shown("p(a strong(x))"))
+}
+
+test "a range from the title into a list is deleted and undone at once" {
+    let text = "title(F<a>ield notes) h2(Along the ridge) p(The snow is gone.) ul(li(p(Who still uses the pass?<b>)))"
+    for turned in [false, true] {
+        let e = editor(text)
+        let (from, to) = e.selected()
+        if turned { e.s.selection = .Text { anchor: to, head: from } }
+        let before = e.s.selection
+        let slice = e.p.selected(e.s.doc, before)
+        let whole = e.p.node(.Doc(.Page), e.p.nodes(slice.content))
+        let gaps = Gaps { blocks: "\n", leaves: "" }
+        assert(e.p.text_between(whole, 0, slice.content.size(), gaps)
+            == "ield notes\nAlong the ridge\nThe snow is gone.\nWho still uses the pass?")
+        assert(e.write("") == shown("title(F)"))
+        assert(e.undo() && e.shown() == shown(text) && e.s.selection == before)
+    }
+}

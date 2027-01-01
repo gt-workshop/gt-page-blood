@@ -1,0 +1,167 @@
+/// Bringing blocks together: Backspace at the start of a textblock, and Delete at its end.
+namespace doc
+
+/// At the start of a textblock, makes one of it and the one before it. When that isn't possible, it comes closer to the
+/// one before, or leaves what is around it.
+pub fn State.join_backward(s: State, mut p: Pool, at_start: bool) -> Option<Transaction> {
+    if !at_start { return .None }
+    let cursor = p.resolve(s.doc, s.selection.cursor()?)
+    let .Some(cut) = cut_before(p, cursor) else { return lift_blocks(s, mut p, cursor, cursor) }
+    let before = cut.node_before(mut p)?
+    if remove_barrier(s, mut p, cut, .Before) is .Some(tr) { return .Some(move tr) }
+    let start = cut.pos - p.size(before)
+    if p.content(cursor.parent()).is_empty() && (ends_in_text(p, before) || p.type_of(before).is_selectable()) {
+        // An empty textblock goes away, with what would be empty without it.
+        for up in 0..cursor.depth {
+            let depth = cursor.depth - up
+            let step = p.replace_step(s.doc, cursor.before(depth), cursor.after(depth), p.no_slice())
+            if step is .Some(found) && shortens(found) {
+                return s.edit { tr => try {
+                    tr.step(mut p, found.clone())?
+                    let near = p.resolve(tr.doc, tr.mapping.map(cut.pos, .Before))
+                    let next = if ends_in_text(p, before) { p.find_selection(near, .Before) } else {
+                        p.select_node(tr.doc, start)
+                    }
+                    if next is .Some(selection) { tr.set_selection(selection) }
+                } }
+            }
+            if depth == 1 || p.count(cursor.node(depth - 1)) > 1 { break }
+        }
+    }
+    if !p.type_of(before).is_atom() || cut.depth + 1 != cursor.depth { return .None }
+    s.edit { tr => try tr.delete(mut p, start, cut.pos) }
+}
+
+/// At the end of a textblock, makes one of it and the one after it. When that isn't possible, the other one comes
+/// closer.
+pub fn State.join_forward(s: State, mut p: Pool, at_end: bool) -> Option<Transaction> {
+    if !at_end { return .None }
+    let cursor = p.resolve(s.doc, s.selection.cursor()?)
+    let cut = cut_after(p, cursor)?
+    let after = cut.node_after(mut p)?
+    if remove_barrier(s, mut p, cut, .After) is .Some(tr) { return .Some(move tr) }
+    let starts_in_text = leads_to_text(p, after, .Before, false)
+    if p.content(cursor.parent()).is_empty() && (starts_in_text || p.type_of(after).is_selectable()) {
+        let step = p.replace_step(s.doc, cursor.before(cursor.depth), cursor.after(cursor.depth), p.no_slice())
+        if step is .Some(found) && shortens(found) {
+            return s.edit { tr => try {
+                tr.step(mut p, found.clone())?
+                let near = tr.mapping.map(cut.pos)
+                let next = if starts_in_text { p.find_selection(p.resolve(tr.doc, near), .After) } else {
+                    p.select_node(tr.doc, near)
+                }
+                if next is .Some(selection) { tr.set_selection(selection) }
+            } }
+        }
+    }
+    if !p.type_of(after).is_atom() || cut.depth + 1 != cursor.depth { return .None }
+    s.edit { tr => try tr.delete(mut p, cut.pos, cut.pos + p.size(after)) }
+}
+
+/// Whether the outermost child on one side of a node, or of that child and so on, is a textblock. With `only`, it must
+/// be the only child each time.
+priv fn leads_to_text(p: Pool, n: Node, side: Side, only: bool) -> bool {
+    let at = n
+    loop {
+        let t = p.type_of(at)
+        if t.is_textblock() { return true }
+        if t.is_isolating() || only && p.count(at) != 1 { return false }
+        let next = if side is .Before { p.first_child(at) } else { p.last_child(at) }
+        if next is .Some(child) { at = child } else { return false }
+    }
+}
+priv fn ends_in_text(p: Pool, n: Node) -> bool { leads_to_text(p, n, .After, false) }
+/// Whether a step takes out more than it puts in.
+priv fn shortens(step: Step) -> bool {
+    match step {
+        .Replace { from, to, slice, .. } => slice.size() < to - from
+        .ReplaceAround { from, to, slice, .. } => slice.size() < to - from
+        _ => false
+    }
+}
+
+/// Removes what keeps the nodes on the two sides of a position apart. `side` is the one that the key deletes on.
+priv fn remove_barrier(s: State, mut p: Pool, cut: ResolvedPos, side: Side) -> Option<Transaction> {
+    let before = cut.node_before(mut p)?
+    let after = cut.node_after(mut p)?
+    let is_closed = p.type_of(after).is_isolating()
+    let isolated = is_closed || p.type_of(before).is_isolating()
+    if !isolated && join_around(s, mut p, cut, before, after) is .Some(tr) { return .Some(move tr) }
+    let index = cut.index(cut.depth)
+    let can_move = !isolated && p.can_replace(cut.parent(), index, index + 1, p.empty())
+    if can_move && move_into(s, mut p, cut, before, after) is .Some(tr) { return .Some(move tr) }
+    if !(is_closed || side is .After && isolated) && lift_next(s, mut p, cut) is .Some(tr) { return .Some(move tr) }
+    if can_move { move_text(s, mut p, cut, before, after) } else { .None }
+}
+/// Makes one node of the two, or deletes the first one when nothing is in it.
+priv fn join_around(s: State, mut p: Pool, cut: ResolvedPos, before: Node, after: Node) -> Option<Transaction> {
+    let index = cut.index(cut.depth)
+    if !p.type_of(before).compatible_content(p.type_of(after)) { return .None }
+    if p.content(before).is_empty() && p.can_replace(cut.parent(), index - 1, index, p.empty()) {
+        return s.edit { tr => try tr.delete(mut p, cut.pos - p.size(before), cut.pos) }
+    }
+    if !p.can_replace(cut.parent(), index, index + 1, p.empty()) { return .None }
+    if !p.type_of(after).is_textblock() && !p.can_join(s.doc, cut.pos) { return .None }
+    s.edit { tr => try tr.join(mut p, cut.pos) }
+}
+/// Moves the second node to the end of the first one, in whatever has to be around it there.
+priv fn move_into(s: State, mut p: Pool, cut: ResolvedPos, before: Node, after: Node) -> Option<Transaction> {
+    let m = p.match_at(before, p.count(before))?
+    let around = m.find_wrapping(p.type_of(after))?
+    let outer = if around.is_empty() { p.type_of(after) } else { around[0] }
+    if !m.match_type(outer)?.valid_end() { return .None }
+    let insert = around.len()
+    let content = p.empty()
+    while around.try_pop() is .Some(t) { content = p.fragment([p.node_with(t.default_kind()?, content)]) }
+    let slice = Slice { content: p.fragment([p.with_content(before, content)]), open_start: 1, open_end: 0 }
+    let end = cut.pos + p.size(after)
+    s.edit { tr => try {
+        tr.step(mut p, .ReplaceAround {
+            from: cut.pos - 1, to: end, gap_from: cut.pos, gap_to: end, slice, insert, structure: true
+        })?
+        // The one that comes now can be joined too, such as the other half of a list.
+        let next = end + 2 * insert
+        if p.node_at(tr.doc, next) is .Some(n) && p.type_of(n) == p.type_of(before) && p.can_join(tr.doc, next) {
+            tr.join(mut p, next)?
+        }
+    } }
+}
+/// Lifts the blocks that start the second node out of it.
+priv fn lift_next(s: State, mut p: Pool, cut: ResolvedPos) -> Option<Transaction> {
+    let next = p.find_selection(cut, .After)?
+    let from = p.resolve(s.doc, next.from())
+    let range = from.block_range(p, p.resolve(s.doc, next.to()), { _ => true })?
+    let target = p.lift_target(s.doc, range)?
+    if target < cut.depth { return .None }
+    s.edit { tr => try tr.lift(mut p, range, target) }
+}
+/// Moves the text of the second node to the end of the last textblock of the first one.
+priv fn move_text(s: State, mut p: Pool, cut: ResolvedPos, before: Node, after: Node) -> Option<Transaction> {
+    if !leads_to_text(p, after, .Before, true) || !ends_in_text(p, before) { return .None }
+    let last = before
+    let around: Vec<Node> = [before]
+    while !p.type_of(last).is_textblock() {
+        last = p.last_child(last)?
+        around.push(last)
+    }
+    let text = after
+    let depth: u64 = 1
+    while !p.type_of(text).is_textblock() {
+        text = p.first_child(text)?
+        depth += 1
+    }
+    if !p.can_replace(last, p.count(last), p.count(last), p.content(text)) { return .None }
+    let open_start = around.len()
+    let content = p.empty()
+    while around.try_pop() is .Some(n) { content = p.fragment([p.with_content(n, content)]) }
+    let end = cut.pos + p.size(after)
+    s.edit { tr => try tr.step(mut p, .ReplaceAround {
+        from: cut.pos - open_start
+        to: end
+        gap_from: cut.pos + depth
+        gap_to: end - depth
+        slice: Slice { content, open_start, open_end: 0 }
+        insert: 0
+        structure: true
+    }) }
+}
