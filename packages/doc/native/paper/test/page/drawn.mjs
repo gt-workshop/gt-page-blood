@@ -11,6 +11,8 @@ import {
 } from '../../../../test/random.mjs';
 import { longer } from '../../../test/page/longer.mjs';
 
+export { tables } from './tables.mjs';
+
 const FONTS = [
   '16px "Katagami Text"',
   'italic 16px "Katagami Text"',
