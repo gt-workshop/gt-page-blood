@@ -14,6 +14,7 @@ import { parseArgs } from 'node:util';
 import { serveApp } from './app/server.mjs';
 import { openBrowser } from './browser.mjs';
 import { compare } from './difference.mjs';
+import { openKept } from './kept.mjs';
 import { play } from './play.mjs';
 import { loadScenes } from './scenes.mjs';
 
@@ -32,6 +33,7 @@ const { values: options, positionals: words } = parseArgs({
     keep: { type: 'boolean' },
     without: { type: 'string', multiple: true },
     unchecked: { type: 'boolean' },
+    fresh: { type: 'boolean' },
   },
 });
 const { unchecked } = options;
@@ -102,6 +104,11 @@ for (const { name, url, start } of sides) {
     process.exit(1);
   }
 }
+
+/** What the original showed in earlier runs. With --same, both sides have to play. */
+const kept = options.same
+  ? undefined
+  : await openKept(options.original, { without, unchecked }, options.fresh);
 
 // As many browsers as the machine has room for, since others may work on it too.
 const room = Math.round(availableParallelism() - loadavg()[0]);
@@ -203,42 +210,57 @@ function report(scene, [original, other]) {
 
 const started = performance.now();
 const tasks = scenes.flatMap((scene) =>
-  sides.map((side, index) => ({
-    scene,
-    side: scene.app ? { ...side, ...app } : side,
-    index,
-  }))
+  sides.map((_, index) => ({ scene, index }))
 );
 const plays = new Map(scenes.map((scene) => [scene, []]));
-const totals = { scenes: 0, captures: 0, different: 0, failed: 0 };
+const totals = { scenes: 0, captures: 0, different: 0, failed: 0, kept: 0 };
+
+const isSame = ([a, b]) =>
+  !a.failure &&
+  !b.failure &&
+  a.captures.length === b.captures.length &&
+  a.captures.every((capture, i) => !compare(capture, b.captures[i]));
 
 const hosts = ['localhost', ...sides.map(({ url }) => new URL(url).hostname)];
 async function lane() {
-  const { browser, clipboard } = await openBrowser([...new Set(hosts)]);
-  for (let task; (task = tasks.shift()); ) {
-    const both = plays.get(task.scene);
-    both[task.index] = await play(task.scene, task.side, {
-      browser,
-      clipboard,
+  const own = await openBrowser([...new Set(hosts)]);
+  const playIn = (scene, index) =>
+    play(scene, scene.app ? { ...sides[index], ...app } : sides[index], {
+      ...own,
       without,
       unchecked,
     });
+  async function playOriginal(scene) {
+    const shown = await playIn(scene, 0);
+    kept?.keep(scene, shown);
+    return shown;
+  }
+  for (let task; (task = tasks.shift()); ) {
+    const { scene, index } = task;
+    const both = plays.get(scene);
+    both[index] = index
+      ? await playIn(scene, index)
+      : (kept?.find(scene) ?? (await playOriginal(scene)));
     if (!both[0] || !both[1]) continue;
-    plays.delete(task.scene);
-    const { said, different, captures, failed } = report(task.scene, both);
+    plays.delete(scene);
+    // Only what the original shows now can say that something differs.
+    if (both[0].isKept && !isSame(both)) both[0] = await playOriginal(scene);
+    if (both[0].isKept) totals.kept++;
+    const { said, different, captures, failed } = report(scene, both);
     totals.captures += captures;
     if (failed) totals.failed++;
     else if (different) totals.different++;
     else totals.scenes++;
     if (said.length) console.log(said.join('\n'));
   }
-  await browser.close();
+  await own.browser.close();
 }
 await Promise.all(
   Array.from({ length: Math.min(pages, tasks.length) }, () => lane())
 );
 
 if (app) app.close();
+kept?.tidy();
 
 const seconds = ((performance.now() - started) / 1000).toFixed(1);
 const parts = [
@@ -249,6 +271,10 @@ const parts = [
 console.log(
   `\n${parts.join(', ')}. ${totals.captures} captures of each version in ${seconds} s.`
 );
+if (totals.kept)
+  console.log(
+    `What the original shows in ${totals.kept} of them is from an earlier run.`
+  );
 if (without) console.log(`Left out of this run: ${without}`);
 if (unchecked) console.log('All writing checks were off in this run.');
 if (unplayed.length)
