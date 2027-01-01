@@ -34,11 +34,12 @@ export function read() {
   };
   /** What a closed `details` holds has a place in Chrome too, though nobody can see it. */
   const hides = (node) => node.localName === 'details' && !node.open;
-  /** And so have the lines after the last one that a passage may have. */
-  const endOf = (node) =>
-    getComputedStyle(node).webkitLineClamp === 'none'
-      ? undefined
-      : node.getBoundingClientRect().bottom;
+  /** And so have the lines after the last one that a passage may have. The first of them can begin in the padding. */
+  const endOf = (node) => {
+    const { webkitLineClamp, paddingBottom } = getComputedStyle(node);
+    if (webkitLineClamp === 'none') return undefined;
+    return node.getBoundingClientRect().bottom - parseFloat(paddingBottom);
+  };
   function visit(node, depth, isHidden = false, end = Infinity) {
     if (node.nodeType === Node.TEXT_NODE) {
       if (!node.data) return;
