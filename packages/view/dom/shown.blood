@@ -38,6 +38,8 @@ priv struct Happened {
 priv struct Shown {
     root: js.Node
     all: js.Ref<Part>
+    /// The nodes that have a name. Looking for one is part of showing a document, and has to be quick in any list.
+    names: js.Ref<Map<str, js.Ref<Slot>>>
     /// Elements that belong to somebody else, by the names with which the tree fills them.
     lent: Map<str, js.Node>
     /// Hears what happens to the nodes.
@@ -47,17 +49,13 @@ priv struct Shown {
 }
 
 /// The page's node for the element with this name.
-priv fn named(s: Shown, name: str) -> Option<js.Node> { .Some(node_of(slot_named(s.all, name)?)) }
-/// Looks for a name in a part of the page and in those inside of it.
-priv fn slot_named(part: js.Ref<Part>, name: str) -> Option<js.Ref<Slot>> {
-    part.use { mut p =>
-        for i in 0..p.slots.len() {
-            let n = p.tree.nodes[i]
-            if n.name == name { return .Some(p.slots[i]) }
-            if n.kept is .Some(_) && part_in(p.slots[i]) is .Some(inner) && slot_named(inner, name) is .Some(found) { return .Some(found) }
-        }
-        .None
-    }
+priv fn named(s: Shown, name: str) -> Option<js.Node> { .Some(node_of(slot_named(s, name)?)) }
+priv fn slot_named(s: Shown, name: str) -> Option<js.Ref<Slot>> { s.names.use { mut names => names.lookup(name) } }
+priv fn give_name(s: Shown, name: str, slot: js.Ref<Slot>) { if !name.is_empty() { s.names.use { mut names => names.insert(name.clone(), slot) } } }
+/// Takes a name away from a node, unless another one has it by now.
+priv fn take_name(s: Shown, name: str, slot: js.Ref<Slot>) {
+    if name.is_empty() { return }
+    s.names.use { mut names => if names.lookup(name) is .Some(own) && own.same(slot) { let _ = names.remove(name) } }
 }
 priv fn node_of(slot: js.Ref<Slot>) -> js.Node { slot.use { mut slot => slot.node } }
 priv fn part_in(slot: js.Ref<Slot>) -> Option<js.Ref<Part>> { slot.use { mut slot => slot.inside } }
@@ -65,7 +63,7 @@ priv fn part_in(slot: js.Ref<Slot>) -> Option<js.Ref<Part>> { slot.use { mut slo
 /// Takes another element for what the tree draws under this name.
 priv fn lend(mut s: Shown, name: str, node: js.Node) {
     s.lent.insert(name.clone(), node)
-    let slot = slot_named(s.all, name) ?? return
+    let slot = slot_named(s, name) ?? return
     let (part, at) = slot.use { mut slot => slot.node = node; (slot.part, slot.at) }
     part.use { mut p => for i in children_of(p.tree, at) { node.insert(node_of(p.slots[i.to_u64()]), .None) } }
 }
@@ -171,7 +169,7 @@ priv fn children(s: Shown, mut w: Work, mut t: Turn, parent: js.Node, was: u32, 
     }
     if j >= end {
         while i < was_end {
-            leave(t, i)
+            leave(s, t, i)
             i = t.old.next(i)
         }
         return
@@ -226,7 +224,7 @@ priv fn rearrange(s: Shown, mut w: Work, mut t: Turn, parent: js.Node, was: u32,
         }
         j = t.tree.next(j)
     }
-    for k in 0..before.len() { if !used[k] { leave(t, before[k]) } }
+    for k in 0..before.len() { if !used[k] { leave(s, t, before[k]) } }
     let stays = longest_rise(came)
     let next: Option<js.Node> = .None
     let k = nodes.len()
@@ -272,13 +270,14 @@ priv fn longest_rise(numbers: [u32]) -> Vec<bool> {
 
 /// Takes a node off the page with everything inside. Their listeners are told nothing, even if the page then says that
 /// one of them lost the focus.
-priv fn leave(t: Turn, at: u32) {
-    forget(t.old, t.old_slots, at, t.old.nodes[at.to_u64()].end)
+priv fn leave(s: Shown, t: Turn, at: u32) {
+    forget(s, t.old, t.old_slots, at, t.old.nodes[at.to_u64()].end)
     if is_placed(t.old.nodes[at.to_u64()].tag) { node_of(t.old_slots[at.to_u64()]).remove() }
 }
 /// Ends what goes on in the nodes from `at` up to `end`.
-priv fn forget(tree: view.Tree, slots: [js.Ref<Slot>], at: u32, end: u32) {
+priv fn forget(s: Shown, tree: view.Tree, slots: [js.Ref<Slot>], at: u32, end: u32) {
     for i in at..end {
+        take_name(s, tree.nodes[i.to_u64()].name, slots[i.to_u64()])
         let (stops, inside) = slots[i.to_u64()].use { mut slot =>
             slot.at = view.NOWHERE
             (std.mem.take(mut slot.stops), slot.inside)
@@ -288,7 +287,7 @@ priv fn forget(tree: view.Tree, slots: [js.Ref<Slot>], at: u32, end: u32) {
         if tree.nodes[i.to_u64()].tag == .Inside { for child in children_of(tree, i) { node_of(slots[child.to_u64()]).remove() } }
         if inside is .Some(part) {
             let (own, own_slots) = part.use { mut p => (std.mem.take(mut p.tree), std.mem.take(mut p.slots)) }
-            forget(own, own_slots, 0, own.nodes.len().to_u32())
+            forget(s, own, own_slots, 0, own.nodes.len().to_u32())
         }
     }
 }
@@ -308,6 +307,7 @@ priv fn create(s: Shown, mut w: Work, mut t: Turn, at: u32) -> js.Node {
     let slot = js.Ref.of(Slot { node, part: t.part, at })
     t.slots.push(slot)
     if n.tag == .Text { return node }
+    give_name(s, n.name, slot)
     if !n.class.is_empty() { node.set_attribute("class", n.class) }
     for i in n.given_from..n.given_to { give(node, n.tag, t.tree.given[i.to_u64()]) }
     listen(s, t.tree, slot, n)
@@ -333,6 +333,10 @@ priv fn change(s: Shown, mut w: Work, mut t: Turn, was: u32, at: u32) {
         return
     }
     if n.kept is .Some(_) { return change_kept(s, mut w, slot, old, n) }
+    if n.name != old.name {
+        take_name(s, old.name, slot)
+        give_name(s, n.name, slot)
+    }
     let behaves = n.behavior != old.behavior
     if behaves {
         prepare_behavior(node, old.behavior, n.behavior)
