@@ -1,0 +1,46 @@
+/// Requests to servers, through the system's own client. It knows the person's proxies and certificates.
+namespace host.native
+
+/// One for the whole app. It keeps connections open for the next request, and a thread of its own sleeps until the first.
+pub layer Net: host.Net needs { System, std.sys.Threads } {
+    let line: Line = Line.new(Habits {})
+    let thread: std.sync.Mutex<Option<std.sys.Thread<()>>> = start_line(line)
+    defer hang_up(move thread, move line)
+    fn send(move request: host.Request) -> host.Response fails { host.NoAnswer } { line.send(request, false, { _ => false })? }
+    fn send_until(move request: host.Request, last: |str| -> bool) -> host.Response fails { host.NoAnswer } { line.send(request, true, last)? }
+}
+
+/// How often an answer may point to another address, as in `fetch`.
+priv const MOST_TURNS: u32 = 20
+
+/// Asks, and goes where the answers point to, by the rules of `fetch`. All of it together has the request's time.
+fn Line.send(line: Line, move r: host.Request, in_pieces: bool, last: |str| -> bool) -> host.Response needs { System } fails { host.NoAnswer } {
+    if !is_sound(r) { fail .Unreachable { detail: "A request can't be like this" } }
+    let until = if r.wait_ms == 0 { Option<u64>.None } else { Option.Some(std.sync.wait_clock_ns() + r.wait_ms.to_u64() * 1000000) }
+    let url = server_of(urls.parse(r.url))?
+    for _ in 0..MOST_TURNS + 1 {
+        let answer = line.ask(r, url, Course { until, in_pieces }, last)?
+        if !points_on(answer.status) { return answer }
+        if r.redirects == .Refuse { fail .Unreachable { detail: "The server points to another address" } }
+        let place = answer.header("location") ?? return answer
+        let next = server_of(urls.resolve(place, url.href))?
+        turn(mut r, answer.status, next.origin == url.origin)
+        url = next
+    }
+    fail .Unreachable { detail: "The server points from address to address" }
+}
+/// The address of a server, which takes no name and password along.
+priv fn server_of(url: Option<urls.Url>) -> urls.Url fails { host.NoAnswer } {
+    if url is .Some(u) && (u.protocol == "https:" || u.protocol == "http:") && u.username == "" && u.password == "" { return u.clone() }
+    fail .Unreachable { detail: "This isn't the address of a server" }
+}
+/// Changes a request for the address that an answer with this status points to.
+priv fn turn(mut r: host.Request, status: u32, is_same_server: bool) {
+    let gone: Vec<str> = if is_same_server { [] } else { ["authorization", "proxy-authorization", "cookie", "host"] }
+    if (status == 301 || status == 302) && r.method == .Post || status == 303 && r.method != .Head {
+        r.method = .Get
+        r.body = ""
+        for name in ["content-encoding", "content-language", "content-location", "content-type", "content-length"] { gone.push(name.clone()) }
+    }
+    r.headers.retain({ h => !gone.any({ name => name == h.0.lower() }) })
+}

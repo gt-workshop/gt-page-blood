@@ -1,5 +1,7 @@
 // The world outside of this machine, made up. A scene says what its websites and servers answer. Nothing leaves the
 // machine: an address that no scene knows is refused, and the capture says so.
+import { isForHost } from './app/host.mjs';
+
 const ANYONE = { 'access-control-allow-origin': '*' };
 /** Without this header Playwright would allow everyone. */
 const NOBODY = { 'access-control-allow-origin': 'https://elsewhere.invalid' };
@@ -35,6 +37,21 @@ function isMeant(pattern, address) {
     : pattern === address;
 }
 
+/** A question in one line, as captures list them. */
+const inWords = ({ method, url, headers, body }) =>
+  [
+    method,
+    url,
+    headers.authorization && `authorization: ${headers.authorization}`,
+    headers.cookie && `cookie: ${headers.cookie}`,
+    !headers.accept || headers.accept.startsWith('*')
+      ? ''
+      : `accept: ${headers.accept}`,
+    body,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
 /**
  * `sites` maps an address to its answer: a text, `{ status, type, text, headers, private, down, waits }`, or a
  * function of the request that gives one of them. An address that ends with * is the start of many. `private` sites
@@ -59,13 +76,19 @@ export class Outside {
       if (waits) this.hold(address);
   }
 
-  async open(context) {
+  /** `host` is what the app does outside of its page, in scenes that play the app. */
+  async open(context, host) {
     const isOurs = (url) => url.origin === this.origin;
     // The editor asks its own server to read a website that doesn't let pages do it. That server isn't in the browser.
     await context.route(
       (url) => !isOurs(url) || url.pathname === '/markdown',
       (route) => this.#answer(route)
     );
+    if (host)
+      await context.route(
+        (url) => isOurs(url) && isForHost(url),
+        (route) => host.answer(route)
+      );
     if (this.#held('scripts') || this.configure)
       await context.route(
         (url) => isOurs(url) && /\.m?js$/.test(url.pathname),
@@ -129,6 +152,25 @@ export class Outside {
     return typeof value === 'string' ? { text: value } : value;
   }
 
+  /**
+   * What is out there, for the app around the page. `pause` is called when the answer is held back, and gives what to
+   * call once it isn't any more. Gives nothing for an address that nobody knows.
+   */
+  async ask({ pause, ...question }) {
+    const address = question.url.href;
+    const lines = [inWords(question)];
+    this.asked.push(lines);
+    const held = this.#held(address);
+    if (held) {
+      const resume = pause();
+      await held.promise;
+      resume();
+    }
+    const answer = await this.#find(address, question);
+    if (!answer) lines.push(`refused ${address}`);
+    return answer;
+  }
+
   async #answer(route) {
     const request = route.request();
     if (!isFrom(this.page, request)) {
@@ -145,17 +187,9 @@ export class Outside {
     this.asked.push(lines);
     const headers = await request.allHeaders();
     const body = request.postData();
+    const method = request.method();
     lines.push(
-      [
-        request.method(),
-        isReader ? '/markdown' : url.href,
-        headers.authorization && `authorization: ${headers.authorization}`,
-        headers.cookie && `cookie: ${headers.cookie}`,
-        headers.accept?.startsWith('*') ? '' : `accept: ${headers.accept}`,
-        body,
-      ]
-        .filter(Boolean)
-        .join(' · ')
+      inWords({ method, url: isReader ? '/markdown' : url.href, headers, body })
     );
     const held = this.#held(address);
     if (held) {
@@ -163,12 +197,7 @@ export class Outside {
       await held.promise;
       released();
     }
-    const answer = await this.#find(address, {
-      method: request.method(),
-      url,
-      headers,
-      body,
-    });
+    const answer = await this.#find(address, { method, url, headers, body });
     try {
       if (!answer || answer.down) {
         if (!answer) lines.push(`refused ${address}`);

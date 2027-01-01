@@ -109,9 +109,13 @@ export function theme() {
   const rows = [];
   (function visit(one, other, scope) {
     const rules = [one, other].map((element) => element.match(''));
+    let isOver = false;
     rules[0].forEach((rule, i) => {
       const same = rules[1][i];
       const within = [...rule.parentScopes].join(' ');
+      // Those after the first one that fits everywhere are never asked.
+      if (isOver) return;
+      isOver = !within;
       if (within !== [...same.parentScopes].join(' ') || within.includes('>'))
         throw Error(`The themes differ for ${scope}`);
       if (rule.fontStyle !== same.fontStyle)
