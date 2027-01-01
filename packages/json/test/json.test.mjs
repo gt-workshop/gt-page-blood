@@ -26,9 +26,15 @@ pub fn parts(text: str) -> Vec<str> {
     let v = try { json.parse(text)? } catch { json.Bad { .. } => json.null() }
     [v.write(), "\${v.has("a")} \${v.get("a") is .Some} \${v.items().len()} \${v.entries().len()}"]
 }
-pub fn named(text: str, name: str) -> str {
-    let v = json.parse(text) ?? return ""
-    json.list(v.items_by("type", { one => one == name })).write()
+/// The same for somebody who only looks, and what is in its first item or under "a".
+pub fn looked(text: str) -> Vec<str> {
+    let v = try { json.parse(text)? } catch { json.Bad { .. } => json.null() }
+    let p = v.part()
+    let inner: Vec<str> = [item.value().write() for item in p.items()]
+    if p.get("a") is .Some(own) { inner.push(own.value().write()) }
+    inner.insert(0, "\${p.has("a")} \${p.get("a") is .Some} \${p.items().len()} \${p.is_object()}") ?? ()
+    inner.insert(0, p.value().write()) ?? ()
+    inner
 }
 pub fn with_others(text: str, path: Vec<u64>, from: u64, to: u64, others: str) -> str {
     let v = json.parse(text) ?? return ""
@@ -99,14 +105,6 @@ test('lists and objects are filled one in another', () => {
   assert.equal(fast.nested(4), JSON.stringify(nested(4)));
 });
 
-test('a list gives the items that somebody wants', () => {
-  const all = '[{"type":"a"},{"type":"b","more":[1]},{"type":1},[],null,"a"]';
-  assert.equal(fast.named(all, 'a'), '[{"type":"a"}]');
-  assert.equal(fast.named(all, 'b'), '[{"type":"b","more":[1]}]');
-  assert.equal(fast.named(all, ''), '[{"type":1},[],null,"a"]');
-  assert.equal(fast.named('{"type":"a"}', 'a'), '[]');
-});
-
 test('any value can be looked into', () => {
   const { parts } = fast;
   assert.deepEqual(parts('{"a":null,"b":1}'), [
@@ -116,4 +114,20 @@ test('any value can be looked into', () => {
   assert.deepEqual(parts('[null,2]'), ['[null,2]', 'false false 2 0']);
   assert.deepEqual(parts('null'), ['null', 'false false 0 0']);
   assert.deepEqual(parts('"toString"'), ['"toString"', 'false false 0 0']);
+});
+
+test('a value can be looked into without a copy', () => {
+  const { looked } = fast;
+  assert.deepEqual(looked('{"a":[1],"b":1}'), [
+    '{"a":[1],"b":1}',
+    'true true 0 true',
+    '[1]',
+  ]);
+  assert.deepEqual(looked('{"a":null}'), ['{"a":null}', 'true false 0 true']);
+  assert.deepEqual(looked('[null,{"a":2}]'), [
+    '[null,{"a":2}]',
+    'false false 2 false',
+    ...['null', '{"a":2}'],
+  ]);
+  assert.deepEqual(looked('"toString"'), ['"toString"', 'false false 0 false']);
 });
