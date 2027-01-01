@@ -1,0 +1,160 @@
+/// Plays what somebody does with the program of [[view.trial]] in a window that nobody sees, and prints after every step
+/// what the window shows and what the program has heard.
+///
+/// The arguments are a file with sessions, one in each line, and the folder of the fonts.
+namespace view.native.trial
+
+@derive(json.Json)
+priv struct Session { css: str, width: f64, height: f64, steps: Vec<Act> }
+
+/// What a test does.
+@derive(json.Json)
+priv enum Act {
+    /// The program shows these lines from now on.
+    Show { lines: Vec<Written> }
+    Ask { want: json.Value }
+    Key { key: str, shift: bool, ctrl: bool, alt: bool, meta: bool, phase: str }
+    /// A point in the element with this `id`, or in the window.
+    Mouse { what: str, at: str, x: f64, y: f64, button: u32, clicks: u32, shift: bool, ctrl: bool, alt: bool, meta: bool }
+    Wheel { x: f64, y: f64 }
+    Resize { width: f64, height: f64 }
+    Wait { ms: u64 }
+    /// Another window is the one in which people work now, or this one again.
+    Away
+    Return
+}
+
+/// A program that runs, and how much of what it has heard was printed.
+priv struct Play { program: view.native.Program<view.trial.State, view.trial.Msg, view.trial.Job>, names: Names, known: u64 = 0 }
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemEnv, std.sys.SystemStdio, std.sys.SystemFs } {
+        let args = std.os.args()
+        if args.len() < 2 { return 2 }
+        let folder = args[1].clone()
+        let files: Vec<lines.native.File> = [
+            lines.native.File { family: 0, path: "$folder/KatagamiText-s.p.0pcx5ymlqbm5x.woff2" }
+            lines.native.File { family: 0, is_italic: true, path: "$folder/KatagamiText_Italic-s.p.2k9c1o9it6lv2.woff2" }
+            lines.native.File { family: 1, path: "$folder/KatagamiMono-s.3ab16mv8-q1q8.woff2" }
+        ]
+        let text = std.sys.Fs.read_text(args[0]) ?? return 3
+        provide { lines.native.CoreText, lines.native.Fonts(files), ui.WindowHost } {
+            for line in text.split("\n") {
+                if line.is_empty() { continue }
+                let said = try { play(json.decode<Session>(line)?, folder)? } catch {
+                    json.Bad { at, wanted } => {
+                        std.sys.Stdio.eprintln("$at isn't $wanted")
+                        return 4
+                    }
+                    styles.Refused { problems } => {
+                        std.sys.Stdio.eprintln("${problems[0].file}:${problems[0].line}: ${problems[0].what}")
+                        return 5
+                    }
+                }
+                std.sys.Stdio.write_out("$said\n") ?? return 6
+            }
+        }
+    }
+    0
+}
+
+/// Plays one session, and gives what there was to see as a list in JSON.
+priv fn play(s: Session, folder: str) -> str needs { lines.Measure, std.sys.Fs, ui.WindowHost } fails { json.Bad, styles.Refused } {
+    let sheet = styles.read([styles.File { name: "a.css", text: s.css.clone() }])?
+    let fonts = [f.clone() for f in sheet.fonts]
+    let window = paint.native.open(paint.native.Opening {
+        title: "Trial", width: s.width, height: s.height, fonts, folder: folder.clone(), is_hidden: true
+    }) ?? return "null"
+    provide { host.Clipboard.Brief, std.sys.Clock.Test } {
+        let app = view.native.App<view.trial.State, view.trial.Msg, view.trial.Job> { draw: view.trial.draw, on: view.trial.on }
+        let families: Vec<str> = ["Katagami Text", "Katagami Mono"]
+        let p = Play { program: view.native.Program.new(app, view.trial.State {}, move window, move sheet, move families), names: Names.all() }
+        let out: Vec<json.Value> = []
+        for act in s.steps {
+            p.play_act(act)?
+            p.step()
+            out.push(json.Json.to_json(Seen.now(p.program, p.known)))
+            p.known = p.program.desk.state.log.len()
+        }
+        p.program.close()
+        json.list(move out).write()
+    }
+}
+
+/// Lets the program go on without waiting for anything else to happen.
+priv fn Play.step(mut p: Play) needs { host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
+    for _ in 0..2 {
+        p.post(ui.engine.EV_TICK, 0, 0, 0)
+        let _ = p.program.step { move ask, _, _ =>
+            match move ask {
+                .Height { .. } => .Height(60.0)
+                .Work(job) => .Back(move job)
+                _ => .Done
+            }
+        }
+        for errand in move p.program.errands() {
+            match errand {
+                .Begin { number, job: .Wait(text) } => p.program.done(number, .Late(text.clone()))
+                .Stop(_) => ()
+            }
+        }
+    }
+}
+priv fn Play.post(p: Play, kind: u32, a: i32, b: i32, mods: u32) needs { ui.WindowHost } {
+    let _ = p.program.screen.window.ui.post_event(kind, mods, a, b)
+}
+
+/// What `ui` calls the keys that are held.
+priv fn mods_of(shift: bool, ctrl: bool, alt: bool, meta: bool) -> u32 {
+    (if meta { 1u32 } else { 0 }) | (if shift { 2u32 } else { 0 }) | (if alt { 4u32 } else { 0 }) | (if ctrl { 8u32 } else { 0 })
+}
+priv const REPEATS: u32 = 16
+
+priv fn Play.play_act(mut p: Play, act: Act) needs { std.sys.Clock.TestControl, ui.WindowHost } fails { json.Bad } {
+    match act {
+        .Show { lines } => {
+            let all: Vec<view.trial.Line> = []
+            for line in lines { all.push(p.names.line(line)?) }
+            p.program.send(.Show(move all))
+        }
+        .Ask { want } => p.program.send(.Ask(want_of(want)?))
+        .Key { key, shift, ctrl, alt, meta, phase } => p.press(key, mods_of(shift, ctrl, alt, meta), phase)
+        .Mouse { what, at, x, y, button, clicks, shift, ctrl, alt, meta } => {
+            let corner = p.place_of(at) ?? paint.rect(0.0, 0.0, 0.0, 0.0)
+            let mods = mods_of(shift, ctrl, alt, meta) | (match button { 2 => 1u32, 1 => 2, _ => 0 }) << 16
+            let (left, top) = (((corner.x + x) * 16.0).to_i32(), ((corner.y + y) * 16.0).to_i32())
+            // Presses belong together only if there is no time between them.
+            if what == "down" && clicks == 1 { std.sys.Clock.TestControl.advance(std.time.millis(600)) }
+            p.post(match what { "down" => ui.engine.EV_DOWN, "up" => ui.engine.EV_UP, _ => ui.engine.EV_MOVE }, left, top, mods)
+        }
+        .Wheel { x, y } => p.post(ui.engine.EV_SCROLL, (-x * 16.0).to_i32(), (-y * 16.0).to_i32(), 0)
+        .Resize { width, height } => p.post(ui.engine.EV_RESIZE, (width * 16.0).to_i32(), (height * 16.0).to_i32(), 0)
+        .Wait { ms } => std.sys.Clock.TestControl.advance(std.time.millis(ms.to_i64()))
+        .Away => p.post(ui.engine.EV_BLUR, 0, 0, 0)
+        .Return => p.post(ui.engine.EV_FOCUS, 0, 0, 0)
+    }
+}
+priv fn Play.place_of(p: Play, id: str) -> Option<paint.Rect> {
+    if id.is_empty() { return .None }
+    let s: view view.native.Screen = p.program.screen
+    for i in 0..s.tree.nodes.len() { if s.tree.attr(i.to_u32(), .Id) == .Some(id.clone()) { return s.place(s.elements.of(i.to_u32())) } }
+    .None
+}
+
+/// Presses a key as the system tells of it: letters come as text, unless Command or Control is held.
+priv fn Play.press(p: Play, key: str, mods: u32, phase: str) needs { ui.WindowHost } {
+    let code = code_of(key)
+    if phase != "up" {
+        let again = if phase == "again" { REPEATS } else { 0 }
+        if chars.count(key) == 1 && key != " " && mods & 9 == 0 { p.post(ui.engine.EV_TEXT, 0, code, mods | again) } else { p.post(ui.engine.EV_KEY, code, 0, mods | again) }
+    }
+    if phase == "up" || phase == "press" { p.post(ui.engine.EV_KEY_UP, code, 0, mods) }
+}
+priv fn code_of(key: str) -> i32 {
+    match key {
+        "Tab" => 9, "Enter" => 13, "Escape" => 27, "Backspace" => 127, "Delete" => 0xF728
+        "ArrowUp" => 0xF700, "ArrowDown" => 0xF701, "ArrowLeft" => 0xF702, "ArrowRight" => 0xF703
+        "Home" => 0xF729, "End" => 0xF72B, "PageUp" => 0xF72C, "PageDown" => 0xF72D
+        _ => chars.at(key, 0).to_i32()
+    }
+}
