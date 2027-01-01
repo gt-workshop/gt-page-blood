@@ -1,0 +1,267 @@
+/// Tells readers what happens in a window, in the same words and the same order as Chrome does.
+namespace access.linux
+
+/// What they know already.
+struct Told {
+    has_begun: bool = false
+    is_in_front: bool = false
+    title: str = ""
+    focus: Option<Item> = .None
+    menu: Option<InMenu> = .None
+    selection: access.live.Selection = .{}
+    /// What is written in each thing of which they hear when that changes.
+    texts: Map<u32, Writing> = Map.new()
+}
+
+/// Tells those who have just come what they would have heard if they had been there when the window opened.
+fn Talk.greet(mut k: Talk, w: Window) {
+    if k.listeners.is_empty() { k.told.has_begun = false }
+    if k.told.has_begun || k.listeners.is_empty() || !w.is_loaded { return }
+    k.told = Told { has_begun: true, title: w.title.to_owned() }
+    for is_busy in [true, false] { k.tell_state(w, .Page, "busy", is_busy) }
+    k.tell_words(w, Event { of: .Page, class: "Document", major: "LoadComplete" }, w.title.to_owned())
+    k.follow_window(w)
+    for i in 0..w.live.entries.len() {
+        let at = i.to_u32()
+        if w.live.has(at) && w.tells_text(at) { k.told.texts.insert(at, w.writing(.Thing(at))) }
+    }
+    k.follow_selection(w)
+    k.follow_menus(w)
+    k.follow_focus(w)
+}
+
+/// Tells of everything that has happened since the last time. Gives what the window should do for those who have waited for it.
+pub fn Talk.tell_news(mut k: Talk, w: Window, news: access.live.News) -> Vec<access.live.Wish> {
+    let wishes: Vec<access.live.Wish> = []
+    let waiting = std.mem.take(mut k.waiting)
+    for i in 0..waiting.len() { wishes.append_move(k.answer(w, mut waiting[i])) }
+    let is_known = k.told.has_begun
+    k.greet(w)
+    if k.has_readers() && is_known { k.follow(w, news) }
+    wishes
+}
+priv fn Talk.follow(mut k: Talk, w: Window, news: access.live.News) {
+    k.follow_window(w)
+    // Readers have known the list of a `select` and all that is in there before it opened, and they hear of that before the focus goes
+    // into it.
+    let turned = [c.thing for c in news.changes if c.what is .Expanded | .Collapsed && w.is_select(c.thing)]
+    for at in turned { if w.open_list(at) is .Some(_) { k.tell_change(w, at, .Expanded) } }
+    for one in news.gone {
+        // What has the same number already is something else for readers.
+        if w.live.life(one.thing) != one.life { k.forget_one(one.thing, one.life) }
+        if w.teller(one.parent, turned) is .Some(of) { k.tell_child(w, of, "remove", one.place.to_i32(), path_in(.Thing(one.thing), one.life)) }
+    }
+    for at in w.with_other_texts(news) { k.compare_text(w, at) }
+    k.follow_selection(w)
+    k.follow_menus(w)
+    k.follow_focus(w)
+    for at in news.come {
+        let of = w.teller(w.live.parent(at), turned) ?? continue
+        if w.is_told(.Thing(at)) { k.tell_child(w, of, "add", w.index(.Thing(at)), w.path(.Thing(at))) }
+    }
+    for c in news.changes {
+        if c.thing == view.NOWHERE || !w.is_told(.Thing(c.thing)) || c.what is .Expanded && turned.contains(c.thing) { continue }
+        k.tell_change(w, c.thing, c.what)
+    }
+}
+/// Who tells that something has come into a thing or has left it. `turned` are those whose lists have just opened or closed.
+priv fn Window.teller(w: Window, thing: u32, turned: [u32]) -> Option<Item> {
+    if thing != view.NOWHERE && !w.live.has(thing) { return .None }
+    let of = w.holder(thing)
+    if of is .List(at) && turned.any({ one => one == at }) || !w.is_told(of) { .None } else { .Some(of) }
+}
+/// Whether readers know of it. They don't of what is in a button.
+priv fn Window.is_told(w: Window, of: Item) -> bool {
+    let .Thing(at) = of else { return true }
+    w.live.has(at) && w.shown(at) == at && !w.is_silent(at)
+}
+
+/// Whether people work in the window, and what it is called.
+priv fn Talk.follow_window(mut k: Talk, w: Window) {
+    if k.told.title != w.title {
+        k.told.title = w.title.to_owned()
+        k.tell_words(w, Event { of: .Frame, major: "PropertyChange", minor: "accessible-name" }, w.title.to_owned())
+    }
+    if k.told.is_in_front == w.outside.is_in_front { return }
+    k.told.is_in_front = w.outside.is_in_front
+    k.tell_window(w, .Frame, .None, w.outside.is_in_front)
+}
+priv fn Talk.tell_window(mut k: Talk, w: Window, of: Item, life: Option<u32>, is_in_front: bool) {
+    k.tell_words(w, Event { of, life, class: "Window", major: if is_in_front { "Activate" } else { "Deactivate" } }, w.name_of(of))
+    k.tell_simply(w, Event { of, life, major: "StateChanged", minor: "active", first: if is_in_front { 1 } else { 0 } })
+}
+
+/// What somebody does with the menus above the page. One that opens is a window in front of the other one for readers.
+priv fn Talk.follow_menus(mut k: Talk, w: Window) {
+    let (was, now) = (k.told.menu, w.in_menu())
+    if was == now { return }
+    k.told.menu = now
+    let stays = was is .Some(a) && now is .Some(b) && a.menu == b.menu
+    if was is .Some(old) {
+        if old.line is .Some(n) { k.tell_line(w, old.menu, n, false) }
+        if !stays { k.tell_closed(w, old) }
+    }
+    let .Some(open) = now else {
+        if w.outside.is_in_front { k.tell_window(w, .Frame, .None, true) }
+        // Where the keys go now is told anew.
+        k.told.focus = .None
+        return
+    }
+    if !stays {
+        k.tell_state(w, .Menu, "showing", true)
+        if was is .None { k.tell_window(w, .Frame, .None, false) }
+        k.tell_window(w, .Popup, .None, true)
+    }
+    if open.line is .Some(n) { k.tell_line(w, open.menu, n, true) }
+    if !stays { k.tell_state(w, .Name(open.menu), "checked", true) }
+}
+priv fn Talk.tell_line(mut k: Talk, w: Window, menu: u32, n: u32, is_chosen: bool) {
+    let life: Option<u32> = .Some(menu)
+    k.tell_simply(w, Event { of: .Line(n), life, major: "StateChanged", minor: "selected", first: if is_chosen { 1 } else { 0 } })
+    k.tell_simply(w, Event { of: .Menu, life, major: "SelectionChanged" })
+}
+priv fn Talk.tell_closed(mut k: Talk, w: Window, old: InMenu) {
+    let life: Option<u32> = .Some(old.menu)
+    k.tell_simply(w, Event { of: .Menu, life, major: "StateChanged", minor: "showing" })
+    k.tell_window(w, .Popup, life, false)
+    for of in [Item.Popup, .Menu] { k.forget_path(path_in(of, old.menu)) }
+    for n in 0..old.size { k.forget_path(path_in(.Line(n), old.menu)) }
+}
+
+priv fn Talk.follow_focus(mut k: Talk, w: Window) {
+    let now = w.in_keys()
+    // A menu that is open has all keys, and says itself which of its lines they are about.
+    if !w.outside.is_in_front || k.told.menu is .Some(_) || k.told.focus == .Some(now) { return }
+    if k.told.focus is .Some(before) { k.tell_state(w, before, "focused", false) }
+    k.told.focus = .Some(now)
+    k.tell_state(w, now, "focused", true)
+}
+
+/// Another selection is told by the closest thing that holds both of its ends, and the cursor by the one that it is in.
+priv fn Talk.follow_selection(mut k: Talk, w: Window) {
+    let (was, now) = (k.told.selection, w.live.selection)
+    if was == now { return }
+    k.told.selection = now
+    if now.head.of == view.NOWHERE || now.anchor.of == view.NOWHERE { return }
+    let around = now.head.of
+    while around != view.NOWHERE && !w.texts().is_in(now.anchor.of, around) { around = w.live.parent(around) }
+    let (both, head) = (w.with_text(around), w.with_text(now.head.of))
+    if was.anchor != was.head || w.selected_characters(w.writing(both)) is .Some(_) {
+        k.tell_words(w, Event { of: both, major: "TextSelectionChanged" }, "")
+    }
+    if was.head != now.head { k.tell_simply(w, Event { of: head, major: "TextCaretMoved", first: w.cursor(w.writing(head)) }) }
+}
+/// The closest thing around another one that tells of its text. Texts themselves leave that to what they are in.
+priv fn Window.with_text(w: Window, at: u32) -> Item {
+    let up = at
+    while up != view.NOWHERE && (w.is_text(.Thing(up)) || w.shown(up) != up) { up = w.live.parent(up) }
+    item_at(up)
+}
+
+/// Whether readers hear of a text as soon as it changes: one that people write, and one that is told without being asked.
+fn Window.tells_text(w: Window, at: u32) -> bool {
+    let s = w.live.thing(at).state
+    (s.is_editable && !s.is_read_only || w.live_around(at) is .Some(_)) && !w.is_text(.Thing(at)) && w.is_told(.Thing(at))
+}
+/// The things in which something else could be written now, each of them once.
+priv fn Window.with_other_texts(w: Window, news: access.live.News) -> Vec<u32> {
+    let all: Vec<u32> = []
+    for c in news.changes {
+        match c.what {
+            .Inside | .Written => all.push(c.thing)
+            .Named => if w.is_text(.Thing(c.thing)) { all.push(w.live.parent(c.thing)) }
+            _ => ()
+        }
+    }
+    for one in news.gone { all.push(one.parent) }
+    for at in news.come {
+        all.push(w.live.parent(at))
+        w.add_all_in(at, mut all)
+    }
+    let out: Vec<u32> = []
+    for at in all { if at != view.NOWHERE && w.live.has(at) && !out.contains(at) { out.push(at) } }
+    out
+}
+priv fn Window.add_all_in(w: Window, at: u32, mut out: Vec<u32>) {
+    if !w.is_text(.Thing(at)) { out.push(at) }
+    for one in w.live.children(at) { w.add_all_in(one, mut out) }
+}
+/// Tells what was taken out of a text and what was put in, as if that had happened at one place.
+priv fn Talk.compare_text(mut k: Talk, w: Window, at: u32) {
+    if !w.tells_text(at) { return }
+    let (of, now) = (Item.Thing(at), w.writing(.Thing(at)))
+    let was = k.told.texts.remove(at) ?? Writing { of }
+    let (from, old, new) = difference(was, now)
+    if old > from {
+        let gone = was.text[from..old].clone()
+        k.tell_words(w, Event { of, major: "TextChanged", minor: "delete", first: was.before(from), second: chars.count(gone).to_i32() }, gone)
+    }
+    if new > from {
+        let come = now.text[from..new].clone()
+        k.tell_words(w, Event { of, major: "TextChanged", minor: "insert", first: now.before(from), second: chars.count(come).to_i32() }, come)
+    }
+    k.told.texts.insert(at, now)
+}
+/// Where two texts begin to be different, and where that ends in each of them. Signs for other things are only the same if they
+/// stand for the same one.
+fn difference(was: Writing, now: Writing) -> (u64, u64, u64) {
+    let (a, b): (view str, view str) = (was.text, now.text)
+    let (things, others) = (was.signs(), now.signs())
+    let (from, signs) = (0u64, 0u64)
+    while from < a.len() && from < b.len() {
+        let c = chars.at(a, from)
+        if c != chars.at(b, from) { break }
+        if c == SIGN {
+            if signs >= things.len() || signs >= others.len() || things[signs] != others[signs] { break }
+            signs += 1
+        }
+        from += chars.width(c)
+    }
+    let (i, j, last) = (a.len(), b.len(), 0u64)
+    while i > from && j > from {
+        let c = chars.before(a, i)
+        if c != chars.before(b, j) { break }
+        if c == SIGN {
+            if last >= things.len() || last >= others.len() || things[things.len() - 1 - last] != others[others.len() - 1 - last] { break }
+            last += 1
+        }
+        i -= chars.width(c)
+        j -= chars.width(c)
+    }
+    (from, i, j)
+}
+/// The character that stands for another thing in a text.
+priv const SIGN: u32 = 0xFFFC
+priv fn Writing.signs(t: Writing) -> Vec<Item> { [one.item for one in t.parts if !one.is_text] }
+
+/// Tells of a change with the name that it has on Linux. Nobody there hears of the others.
+priv fn Talk.tell_change(mut k: Talk, w: Window, at: u32, what: access.live.What) {
+    let (of, t) = (Item.Thing(at), w.live.thing(at))
+    let s = t.state
+    match what {
+        // Chrome takes it out and puts it in again, because there is no word for that.
+        .Alert => {
+            let (around, place) = (w.around(of) ?? .Page, w.index(of))
+            for how in ["remove", "add"] { k.tell_child(w, around, how, place, w.path(of)) }
+        }
+        .Busy => k.tell_state(w, of, "busy", s.is_busy)
+        .Checked => k.tell_state(w, of, if is_pressed_in(t.role) { "pressed" } else { "checked" }, !(s.checked is .No))
+        .Collapsed => k.tell_state(w, of, "expanded", false)
+        .Expanded => k.tell_state(w, of, "expanded", true)
+        .Described => k.tell_words(w, Event { of, major: "PropertyChange", minor: "accessible-description" }, t.description)
+        .Enabled => {
+            for name in ["enabled", "sensitive"] { k.tell_state(w, of, name, !s.is_disabled) }
+            k.tell_state(w, of, "read-only", s.is_read_only && !s.is_disabled)
+        }
+        .Invalid => k.tell_state(w, of, "invalid-entry", s.is_invalid)
+        .Opened => k.tell_state(w, of, "showing", true)
+        .Named => k.tell_words(w, Event { of, major: "PropertyChange", minor: "accessible-name" }, t.name)
+        .Moved => {
+            let now = if t.range is .Some(r) { r.now } else { 0.0 }
+            k.tell(w, Event { of, major: "PropertyChange", minor: "accessible-value" }, "d") { mut v => v.number(now) }
+        }
+        .Picked | .Reached => if !(s.selected is .Never) { k.tell_state(w, of, "selected", s.selected is .Yes) }
+        .Selected => k.tell_simply(w, Event { of: w.holder(at), major: "SelectionChanged" })
+        .Active | .Inside | .Live | .LiveBegins | .Rows | .Chosen | .Written => ()
+    }
+}

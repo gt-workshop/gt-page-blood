@@ -1,0 +1,147 @@
+diff --git a/ui/ui_host_abi.h b/ui/ui_host_abi.h
+index 9f7b4ef..1a3f6f3 100644
+--- a/ui/ui_host_abi.h
++++ b/ui/ui_host_abi.h
+@@ -85,6 +85,10 @@
+ #define UI_ALERT_CONFIRM  1
+ // GT Page: what a finger on a touch screen does. ui_touch.h says what is in it.
+ #define UI_EV_TOUCH       22u
++// GT Page: a part of the unfinished text that the next UI_EV_PREEDIT is for, from a to b in bytes. mods
++// is what the input method of Windows says of it, as ATTR_INPUT or ATTR_TARGET_CONVERTED in imm.h, and
++// above the first eight bits its language, as LANG_JAPANESE in winnt.h.
++#define UI_EV_PART        23u
+ // blood_ui_show_alert flags: bits 0..=1 select style (3 is rejected), bit 2 marks the primary
+ // button destructive, and bit 3 replaces an active host-owned alert sheet on the same window.
+ #define UI_ALERT_STYLE_MASK          3uLL
+diff --git a/ui/win/shell_win.c b/ui/win/shell_win.c
+index 0c1c520..5aa4451 100644
+--- a/ui/win/shell_win.c
++++ b/ui/win/shell_win.c
+@@ -672,6 +672,7 @@ typedef struct WinShell {
+     UiImeCursor       ime_cursor;
+     UiImeBuf          ime_preedit;
+     UiImeCommitQueue  ime_commits;
++    uint32_t          ime_takes_before; // GT Page: see blood_win_take_before
+ 
+     // Reusable scratch buffers for lowering IconRun entries into TextRuns.
+     TextRun          *icon_runs;
+@@ -1638,6 +1639,14 @@ static bool sync_dcomp_swapchain(WinShell *s) {
+     return true;
+ }
+ 
++// GT Page: an edge of something in the window, in pixels. Chromium takes the pixel further outside, and of these the nearest
++// one further inside that is also a whole point (BlinkSpaceToEnclosedDIPs and DIPToScreenRect there).
++static LONG win_whole_points(double at, double es, bool is_end) {
++    const double close = 1e-3; // of a pixel, which a float may be off
++    if (is_end) return (LONG)ceil(floor(ceil(at * es - close) / es + close) * es - close);
++    return (LONG)floor(ceil(floor(at * es + close) / es - close) * es + close);
++}
++
+ static void sync_ime_windows(WinShell *s) {
+     if (!s || s->headless || !s->hwnd) return;
+     UiImeCursor cur;
+@@ -1648,11 +1657,18 @@ static void sync_ime_windows(WinShell *s) {
+ 
+     HIMC himc = ImmGetContext(s->hwnd);
+     if (!himc) return;
+-    float es = effective_scale(s);
+-    LONG px = (LONG)llround((double)cur.x * (double)es);
+-    LONG py = (LONG)llround((double)cur.y * (double)es);
+-    LONG pw = (LONG)llround((double)(cur.w > 1.0f ? cur.w : 1.0f) * (double)es);
+-    LONG ph = (LONG)llround((double)(cur.h > 1.0f ? cur.h : 16.0f) * (double)es);
++    // GT Page: the pixels that the place reaches into, as in Chromium, or a list of words hides the line above it.
++    double es = (double)effective_scale(s);
++    LONG px = win_whole_points((double)cur.x, es, false);
++    LONG py = win_whole_points((double)cur.y, es, false);
++    LONG pw = win_whole_points((double)cur.x + fmax((double)cur.w, 1.0), es, true) - px;
++    LONG ph = win_whole_points((double)cur.y + (cur.h > 1.0f ? (double)cur.h : 16.0), es, true) - py;
++    // What has been scrolled out of sight counts as being at that edge (AdjustToFit there), or the list would leave the window.
++    RECT room;
++    if (GetClientRect(s->hwnd, &room)) {
++        px = max(min(px, room.right - pw), 0);
++        py = max(min(py, room.bottom - ph), 0);
++    }
+ 
+     COMPOSITIONFORM cf;
+     memset(&cf, 0, sizeof(cf));
+@@ -1676,6 +1692,24 @@ static void sync_ime_windows(WinShell *s) {
+     ImmReleaseContext(s->hwnd, himc);
+ }
+ 
++// GT Page: tells in which parts an input method puts a text together, and what it says of each, before the text itself goes to
++// the window. An input method for Korean has none.
++static void win_tell_parts(WinShell *s, HIMC himc, const wchar_t *text, int len, uint64_t ts) {
++    DWORD edges[128];
++    uint8_t says[1024];
++    const LONG size = ImmGetCompositionStringW(himc, GCS_COMPCLAUSE, edges, sizeof(edges));
++    const LONG known = ImmGetCompositionStringW(himc, GCS_COMPATTR, says, sizeof(says));
++    const uint32_t language = PRIMARYLANGID(LOWORD((DWORD_PTR)GetKeyboardLayout(0)));
++    int32_t from = 0;
++    for (LONG i = 0; i + 1 < size / (LONG)sizeof(DWORD); i++) {
++        const DWORD begins = edges[i], ends = edges[i + 1];
++        if (begins >= ends || ends > (DWORD)len || (LONG)begins >= known) return;
++        const int32_t to = from + WideCharToMultiByte(CP_UTF8, 0u, text + begins, (int)(ends - begins), NULL, 0, NULL, NULL);
++        (void)push_event_shell(s, (HostEvent){ .kind = UI_EV_PART, .mods = says[begins] | language << 8, .a = from, .b = to, .t_ns = ts });
++        from = to;
++    }
++}
++
+ static void handle_ime_composition(WinShell *s, LPARAM lp) {
+     if (!s || !s->hwnd) return;
+     HIMC himc = ImmGetContext(s->hwnd);
+@@ -1760,6 +1794,7 @@ static void handle_ime_composition(WinShell *s, LPARAM lp) {
+                                     emit_preedit = true;
+                                 }
+                                 ReleaseSRWLockExclusive(&s->mu);
++                                if (emit_preedit) win_tell_parts(s, himc, wbuf, wc, ts); // GT Page
+ 
+                                 if ((lp & GCS_CURSORPOS) != 0) {
+                                     LONG wcur = ImmGetCompositionStringW(himc, GCS_CURSORPOS, NULL, 0u);
+@@ -1792,9 +1827,11 @@ static void handle_ime_composition(WinShell *s, LPARAM lp) {
+             emit_preedit = true;
+         }
+         if (emit_preedit) {
++            const uint32_t takes = pre_len ? s->ime_takes_before << 24 : 0u; // GT Page
++            s->ime_takes_before = 0u;
+             (void)push_event_shell(s, (HostEvent){
+                 .kind = UI_EV_PREEDIT,
+-                .mods = pre_len,
++                .mods = pre_len | takes,
+                 .a = (int32_t)byte_cur,
+                 .b = (int32_t)byte_cur,
+                 .t_ns = ts,
+@@ -2669,6 +2706,7 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
+ 
+         case WM_KEYUP:
+         case WM_SYSKEYUP: {
++            s->ime_takes_before = 0u; // GT Page: nothing has come of it
+             uint64_t ts = mono_ns();
+             uint32_t vk = (uint32_t)wp;
+             uint32_t mods = win_current_mods();
+@@ -3552,6 +3590,26 @@ void *blood_win_hwnd_for_host(uint64_t host) {
+     return ui_win_hwnd_for_host(host);
+ }
+ 
++// GT Page: has the program answer an event of this kind at once, such as for the text that an input method wants to convert again.
++// Says whether it could, which is only while it waits for events.
++bool blood_win_ask(uint64_t host, uint32_t kind) {
++    BORROW_SHELL(s, host);
++    if (!s || !tl_win_live_fn || tl_win_in_live_cb || ui_shell_core_is_closing(&s->core)) return false;
++    const HostEvent ev = {.kind = kind, .t_ns = mono_ns()};
++    const bool entered = ui_shell_core_live_enter(&s->core);
++    tl_win_in_live_cb = true;
++    const uint64_t handled = tl_win_live_fn(host, &ev, tl_win_live_ctx);
++    tl_win_in_live_cb = false;
++    if (entered) (void)ui_shell_core_live_leave(&s->core);
++    return handled != 0uLL;
++}
++// GT Page: the unfinished text that this key brings takes the place of so many UTF-16 units in front of the cursor, 255 at most.
++// Its event says so above the first 24 bits of mods, as on a Mac.
++void blood_win_take_before(uint64_t host, uint32_t units) {
++    BORROW_SHELL(s, host);
++    if (s) s->ime_takes_before = units;
++}
++
+ uint32_t blood_win_set_window_opacity(void *hwnd, float alpha) {
+     if (!hwnd || isnan(alpha)) return 0u;
+     if (alpha < 0.0f) alpha = 0.0f;

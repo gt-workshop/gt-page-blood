@@ -21,6 +21,10 @@ People sign in to GitHub with [GT Page's own GitHub App](../page/GITHUB.md#brows
 
 An app that is packaged without a signature keeps its secrets in the keychain under **GT Page Local**, one from `pnpm dev` under **GT Page Dev**, and a release under **GT Page**. So nobody who works on the app is asked about the secrets of the one they use. Each of the three also has a folder of that name for its documents and settings, so none of them touches what another one keeps. macOS knows an unsigned app by the hash of its program, and asks again about its own secrets after each change of that. What it has given once stays in memory until the app ends, so it asks at most once for each connected account.
 
+## When a mistake ends the app
+
+Blood then says which line of the code it was, and nobody reads that after a click. So the app keeps it in `errors.txt`, below a line about each start with the versions of the app and the system: in `~/Library/Application Support/GT Page` on a Mac, in `%APPDATA%\GT Page` on Windows, and in `~/.config/GT Page` on Linux, unless the desktop puts it into its journal, which `journalctl --user` shows. Ask for it when somebody says that the window was suddenly gone. Nothing of a document is in there, and it stays on the computer.
+
 ## Installers
 
 | For                | Command                                       | Files in `dist/downloads`                                    |
@@ -35,7 +39,7 @@ A Mac builds the programs for both kinds of Macs and of Linux. For Linux it need
 
 The program for Windows has to be built on Windows, and the files beside it on one of the others, because our compiler to JavaScript makes some of them. `pnpm build:desktop --resources=FOLDER` writes those files, and `pnpm package:desktop --resources=FOLDER` takes them. `--program=PATH` packs a program that is there already, on any computer.
 
-The app needs macOS 14.4, Windows 10 from version 1809 on, or a Linux with glibc 2.30, such as Ubuntu 20.04, Debian 11 and Red Hat 9. It runs on every processor that these systems run on, and draws with Metal, Direct3D 12 and Vulkan. A Linux without a driver for Vulkan gets one that comes along and draws with the processor: see [build/driver.ts](build/driver.ts).
+The app needs macOS 14.4, Windows 10 from version 1809 on, or a Linux with glibc 2.30, such as Ubuntu 20.04, Debian 11 and Red Hat 9. It runs on every processor that these systems run on, and draws with Metal, Direct3D 12 and Vulkan. A Linux without a driver for Vulkan gets one that comes along and draws with the processor: see [build/driver.ts](build/driver.ts). Videos play with what the system has for them. On Linux that is GStreamer, and where it isn't there, or has no part for a video, a link takes its place.
 
 [A workflow](../../.github/workflows/app.yml) does all of this on GitHub's computers. It makes the installers on each system, installs them, tries the installed app and removes it again. For a change it does so on the newest systems, and every night on the oldest ones as well. `gh workflow run app.yml --ref BRANCH` starts it for a branch, and the run keeps its installers for a week. Nobody has signed them, so they are only for trying out.
 

@@ -1,0 +1,139 @@
+/// The states of things, by the numbers that AT-SPI has for them.
+namespace access.linux
+
+priv const ACTIVE: u32 = 1
+priv const BUSY: u32 = 3
+priv const CHECKED: u32 = 4
+priv const EDITABLE: u32 = 7
+priv const ENABLED: u32 = 8
+priv const EXPANDABLE: u32 = 9
+priv const EXPANDED: u32 = 10
+priv const FOCUSABLE: u32 = 11
+priv const FOCUSED: u32 = 12
+priv const HORIZONTAL: u32 = 14
+priv const MODAL: u32 = 16
+priv const MULTI_LINE: u32 = 17
+priv const MULTISELECTABLE: u32 = 18
+priv const PRESSED: u32 = 20
+priv const SELECTABLE: u32 = 22
+priv const SELECTED: u32 = 23
+priv const SENSITIVE: u32 = 24
+priv const SHOWING: u32 = 25
+priv const SINGLE_LINE: u32 = 26
+priv const VERTICAL: u32 = 29
+priv const VISIBLE: u32 = 30
+priv const INDETERMINATE: u32 = 32
+priv const REQUIRED: u32 = 33
+priv const INVALID_ENTRY: u32 = 36
+priv const SUPPORTS_AUTOCOMPLETION: u32 = 37
+priv const SELECTABLE_TEXT: u32 = 38
+priv const CHECKABLE: u32 = 41
+priv const HAS_POPUP: u32 = 42
+priv const READ_ONLY: u32 = 43
+
+/// A bit for each state.
+@derive(Copy, Eq, Show)
+pub struct States { pub bits: u64 = 0 }
+fn States.add(mut s: States, state: u32) { s.bits = s.bits | 1u64 << state.to_u64() }
+fn States.add_if(mut s: States, state: u32, is_so: bool) { if is_so { s.add(state) } }
+pub fn States.has(s: States, state: u32) -> bool { s.bits >> state.to_u64() & 1 == 1 }
+
+pub fn Window.states(w: Window, of: Item) -> States {
+    let s = States {}
+    match of {
+        .Program => ()
+        .Frame | .Popup => {
+            s.add_if(ACTIVE, w.outside.is_in_front && (of is .Popup || w.in_menu() is .None))
+            for one in [ENABLED, SENSITIVE, SHOWING, VISIBLE] { s.add(one) }
+        }
+        .Bar | .Name(_) | .Menu | .Line(_) => {
+            for one in [ENABLED, SENSITIVE, SHOWING, VISIBLE] { s.add(one) }
+            s.add_if(VERTICAL, of is .Menu)
+            s.add_if(HAS_POPUP, of is .Name(_) | .Menu)
+            s.add_if(FOCUSED, w.in_keys() == of)
+            let is_item = of is .Line(_) && !w.name_of(of).is_empty()
+            s.add_if(FOCUSABLE, of is .Bar | .Name(_) || is_item)
+            s.add_if(SELECTABLE, is_item)
+            let .Some(open) = w.in_menu() else { return s }
+            if of is .Name(n) && n == open.menu { for one in [CHECKABLE, CHECKED] { s.add(one) } }
+            if of is .Line(n) && open.line == .Some(n) { for one in [FOCUSED, SELECTED] { s.add(one) } }
+        }
+        .Page => {
+            for one in [ENABLED, FOCUSABLE, SENSITIVE, SHOWING, VISIBLE] { s.add(one) }
+            s.add_if(FOCUSED, w.focus() is .Page)
+            s.add_if(BUSY, !w.is_loaded)
+        }
+        .List(_) => {
+            for one in [ENABLED, SENSITIVE] { s.add(one) }
+            for one in [SHOWING, VISIBLE] { s.add_if(one, !w.is_hidden(of)) }
+        }
+        .Thing(at) => w.add_states(at, mut s)
+    }
+    s
+}
+
+priv fn Window.add_states(w: Window, at: u32, mut out: States) {
+    let t = w.live.thing(at)
+    let s = t.state
+    let is_field = t.role.is_text_field() || t.role is .SpinButton && w.is_simple_field(at)
+    out.add_if(EXPANDABLE, !(s.expanded is .Never))
+    out.add_if(EXPANDED, s.expanded is .Yes)
+    out.add_if(EDITABLE, s.is_editable && !s.is_read_only)
+    out.add_if(FOCUSED, w.focus() == .Thing(at))
+    out.add_if(FOCUSABLE, w.live.can_focus(at))
+    out.add_if(HORIZONTAL, s.lies is .Across)
+    out.add_if(VERTICAL, s.lies is .Upright)
+    if !w.is_hidden(.Thing(at)) {
+        out.add(VISIBLE)
+        out.add_if(SHOWING, w.live.is_in_sight(at))
+    }
+    out.add_if(MULTISELECTABLE, s.allows_several)
+    out.add_if(REQUIRED, s.is_required)
+    out.add_if(INVALID_ENTRY, s.is_invalid)
+    out.add_if(ACTIVE, !(s.current is .Not))
+    out.add_if(HAS_POPUP, !(s.popup is .Nothing))
+    out.add_if(BUSY, s.is_busy)
+    out.add_if(MODAL, s.is_modal)
+    out.add_if(SELECTABLE, !(s.selected is .Never))
+    out.add_if(SELECTED, s.selected is .Yes)
+    if is_field {
+        out.add(SELECTABLE_TEXT)
+        out.add(if s.has_lines { MULTI_LINE } else { SINGLE_LINE })
+    }
+    out.add_if(INDETERMINATE, t.role is .Progress && t.range is .None)
+    out.add_if(SUPPORTS_AUTOCOMPLETION, !(s.suggests is .Nothing))
+    out.add_if(CHECKABLE, is_checkable(t))
+    match s.checked {
+        .Yes => out.add(if is_pressed_in(t.role) { PRESSED } else { CHECKED })
+        .Mixed => out.add(INDETERMINATE)
+        _ => ()
+    }
+    if s.is_disabled { return }
+    if can_be_read_only(t.role) && s.is_read_only { return out.add(READ_ONLY) }
+    out.add(ENABLED)
+    out.add(SENSITIVE)
+}
+/// Whether nobody sees it, because it is in a list that is closed and isn't what is chosen there, or is that list.
+fn Window.is_hidden(w: Window, of: Item) -> bool {
+    match of {
+        .List(at) => w.open_list(at) is .None
+        .Thing(at) => {
+            let t = w.live.thing(at)
+            t.role is .SelectOption && !(t.state.selected is .Yes) && w.around(of) is .Some(list) && list is .List(_) && w.is_hidden(list)
+        }
+        _ => false
+    }
+}
+
+/// Whether it can be checked. Chrome doesn't say so of a button that stays pressed in.
+fn is_checkable(t: access.Thing) -> bool { !(t.state.checked is .Never) && !is_pressed_in(t.role) }
+fn is_pressed_in(role: access.Role) -> bool { role is .ToggleButton }
+
+fn can_be_read_only(role: access.Role) -> bool {
+    match role {
+        .Checkbox | .ComboboxGroup | .ComboboxButton | .Select | .Grid | .GridCell | .ListBox | .MenuItemCheckbox => true
+        .MenuItemRadio | .Radio | .RadioGroup | .SearchField | .Slider | .SpinButton | .Switch | .TextField | .Combobox => true
+        .SelectList => true
+        _ => false
+    }
+}

@@ -40,6 +40,8 @@ static void add(Band *b, const BandPoint *p, int n) {
     cross(b, b->under, last, next);
     last = next;
   }
+  // Skia lets a curve end on an edge, and a straight line only start there.
+  if (n > 1 && (p[n].y == b->over || p[n].y == b->under)) reach(b, p[n].x);
 }
 
 void band_move(Band *b, BandPoint to) { b->start = b->last = to; }

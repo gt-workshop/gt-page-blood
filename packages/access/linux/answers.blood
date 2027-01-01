@@ -1,0 +1,377 @@
+/// Answers what the bus for accessibility asks about a window.
+namespace access.linux
+
+/// A value in an answer.
+@derive(Eq, Show)
+pub enum Value {
+    Words(str), Whole(i32), Count(u32), Small(i16), Number(f64), Flag(bool)
+    /// Something in the window, or nothing.
+    Item(Option<Item>)
+    /// The same as a link in the text around it.
+    Link(Item)
+    /// What holds all programs.
+    Desktop
+    /// The number that this program has there.
+    OwnNumber
+    Items(Vec<Item>), Texts(Vec<str>), Counts(Vec<u32>), Wholes(Vec<i32>)
+    Facts(Facts)
+    /// What people can do: the name, what it does and its keys, for each.
+    Acts(Vec<(str, str, str)>)
+    /// What a thing has to do with others.
+    Ties(Vec<(u32, Vec<Item>)>)
+    /// A place with its size, or a place only.
+    Place(paint.Rect), Spot(i32, i32)
+    /// Lists that are always empty here: what a reader could take over at once, and the parts of a text on a screen.
+    NoItems, NoRanges
+}
+
+/// The letters that the bus has for a kind of value.
+pub fn Value.kind(v: Value) -> view str {
+    match v {
+        .Words(_) => "s"
+        .Whole(_) | .OwnNumber => "i"
+        .Count(_) => "u"
+        .Small(_) => "n"
+        .Number(_) => "d"
+        .Flag(_) => "b"
+        .Item(_) | .Link(_) | .Desktop => "(so)"
+        .Items(_) => "a(so)"
+        .Texts(_) => "as"
+        .Counts(_) => "au"
+        .Wholes(_) => "ai"
+        .Facts(_) => "a{ss}"
+        .Acts(_) => "a(sss)"
+        .Ties(_) => "a(ua(so))"
+        .Place(_) => "(iiii)"
+        .Spot(_, _) => "(ii)"
+        .NoItems => "a((so)(so)(so)iiassusau)"
+        .NoRanges => "a(iisv)"
+    }
+}
+
+/// The answer to a question.
+@derive(Eq, Show)
+pub struct Reply {
+    pub values: Vec<Value> = []
+    /// The names of the values, for somebody who wants all properties. Each of them says its kind too.
+    pub names: Option<Vec<str>> = .None
+    /// Whether the only value says its kind, as a property does.
+    pub is_property: bool = false
+    /// What went wrong, by the name that the bus has for that.
+    pub failure: str = ""
+    /// What the window should do for them.
+    pub wishes: Vec<access.live.Wish> = []
+    /// The number that this program has from now on.
+    pub number: Option<i32> = .None
+}
+fn says(move values: Vec<Value>) -> Reply { Reply { values: move values } }
+fn fails(why: str) -> Reply { Reply { failure: "org.freedesktop.DBus.Error.$why" } }
+/// Says whether it does what somebody wants.
+fn does(move wish: Option<access.live.Wish>) -> Reply {
+    if move wish is .Some(it) { Reply { values: [.Flag(true)], wishes: [move it] } } else { says([.Flag(false)]) }
+}
+
+/// Answers a question. Its path says what it is about.
+pub fn Window.answer(w: Window, mut m: Message) -> Reply {
+    if m.face == PEER && m.member == "Ping" { return .{} }
+    // A reader that got things here would trust that it has all of them, and then it had to hear of each one that comes and goes.
+    if m.path == "/org/a11y/atspi/cache" && m.member == "GetItems" { return says([.NoItems]) }
+    let of = w.item_at_path(m.path) ?? return fails("UnknownObject")
+    let is_about_properties = m.face == PROPERTIES
+    let name = if is_about_properties { m.words() } else { m.face.clone() }
+    let faces: Vec<str> = if is_link(m.path) { [face("Hyperlink")] } else { w.faces(of) }
+    if !faces.contains(name) { return fails("UnknownMethod") }
+    let group = name[face("").len()..].clone()
+    if is_about_properties { return w.properties(of, group, mut m) }
+    let member = m.member.clone()
+    let reply: Option<Reply> = match group {
+        "Accessible" => w.about_thing(of, member, mut m)
+        "Action" => w.about_acts(of, member, mut m)
+        "Application" => about_program(member)
+        "Collection" => w.about_all(of, member, mut m)
+        "Component" => w.about_place(of, member, mut m)
+        "Document" => w.about_document(of, member, mut m)
+        "Hyperlink" | "Hypertext" => w.about_links(of, member, mut m)
+        "Image" => w.about_picture(of, member, mut m)
+        "Selection" => w.about_choices(of, member, mut m)
+        "Table" => w.about_table(of, member, mut m)
+        "TableCell" => w.about_cell(of, member)
+        "Text" => w.about_text(of, member, mut m)
+        _ => .None
+    }
+    reply ?? fails("UnknownMethod")
+}
+
+const PROPERTIES: str = "org.freedesktop.DBus.Properties"
+/// What everybody on the bus can be asked: whether they are still there.
+const PEER: str = "org.freedesktop.DBus.Peer"
+
+/// The properties of each group.
+priv fn names_of_properties(group: str) -> Vec<str> {
+    let names: [view str] = match group {
+        "Accessible" => ["Name", "Description", "Parent", "ChildCount", "Locale", "AccessibleId", "HelpText"]
+        "Action" => ["NActions"]
+        "Application" => ["ToolkitName", "Version", "AtspiVersion", "Id"]
+        "Document" => ["CurrentPageNumber", "PageCount"]
+        "Hyperlink" => ["NAnchors", "StartIndex", "EndIndex"]
+        "Image" => ["ImageDescription", "ImageLocale"]
+        "Selection" => ["NSelectedChildren"]
+        "Table" => ["NRows", "NColumns", "NSelectedRows", "NSelectedColumns", "Caption", "Summary"]
+        "TableCell" => ["ColumnSpan", "RowSpan", "Position", "Table"]
+        "Text" => ["CharacterCount", "CaretOffset"]
+        "Value" => ["MinimumValue", "MaximumValue", "MinimumIncrement", "CurrentValue", "Text"]
+        _ => []
+    }
+    [one.to_owned() for one in names]
+}
+priv fn Window.properties(w: Window, of: Item, group: str, mut m: Message) -> Reply {
+    if m.member == "GetAll" {
+        let names = names_of_properties(group)
+        let values = [w.property(of, group, one) ?? Value.Whole(0) for one in names]
+        return Reply { values: move values, names: .Some(move names) }
+    }
+    let name = m.words()
+    if m.member == "Get" {
+        let value = w.property(of, group, name) ?? return fails("UnknownProperty")
+        return Reply { values: [move value], is_property: true }
+    }
+    if m.member != "Set" { return fails("UnknownMethod") }
+    let kind = m.kind()
+    match name {
+        "Id" if kind == "i" => Reply { number: .Some(m.whole()) }
+        "CurrentValue" if kind == "d" => Reply { wishes: w.moves_to(of, m.number()) }
+        _ => fails("PropertyReadOnly")
+    }
+}
+priv fn Window.property(w: Window, of: Item, group: str, name: str) -> Option<Value> {
+    .Some(match group {
+        "Accessible" => match name {
+            "Name" => .Words(w.name_of(of))
+            "Description" => .Words(w.description_of(of))
+            "Parent" => if of is .Program { .Desktop } else { .Item(w.around(of)) }
+            "ChildCount" => .Whole(w.children(of).len().to_i32())
+            // No language of its own, so that readers take the voice that people have chosen.
+            "Locale" => .Words("C")
+            "AccessibleId" => .Words(if of is .Thing(at) { w.live.thing(at).id.clone() } else { "" })
+            "HelpText" => .Words("")
+            _ => return .None
+        }
+        "Action" => if name == "NActions" { .Whole(w.acts(of).len().to_i32()) } else { return .None }
+        "Application" => match name {
+            // Orca knows by this name how to go about what a browser shows.
+            "ToolkitName" => .Words("Chromium")
+            "Version" => .Words("1.0")
+            "AtspiVersion" => .Words("2.1")
+            "Id" => .OwnNumber
+            _ => return .None
+        }
+        "Document" => if name is "CurrentPageNumber" | "PageCount" { .Whole(-1) } else { return .None }
+        "Hyperlink" => {
+            let (from, to) = w.place_in_text(of)
+            match name { "NAnchors" => .Whole(1), "StartIndex" => .Whole(from), "EndIndex" => .Whole(to), _ => return .None }
+        }
+        "Image" => match name {
+            "ImageDescription" => .Words(w.description_of(of))
+            "ImageLocale" => .Words("")
+            _ => return .None
+        }
+        "Selection" => if name == "NSelectedChildren" { .Whole(w.chosen(of).len().to_i32()) } else { return .None }
+        "Table" => return w.table_property(of, name)
+        "TableCell" => return w.cell_property(of, name)
+        "Text" => match name {
+            "CharacterCount" => .Whole(w.writing(of).size())
+            "CaretOffset" => .Whole(w.cursor(w.writing(of)))
+            _ => return .None
+        }
+        "Value" => {
+            let .Thing(at) = of else { return .None }
+            let r = w.live.thing(at).range ?? access.Range { now: 0.0, least: 0.0, most: 0.0, step: 0.0 }
+            match name {
+                "MinimumValue" => .Number(r.least)
+                "MaximumValue" => .Number(r.most)
+                "MinimumIncrement" => .Number(r.step)
+                "CurrentValue" => .Number(r.now)
+                "Text" => .Words("")
+                _ => return .None
+            }
+        }
+        _ => return .None
+    })
+}
+
+fn Window.name_of(w: Window, of: Item) -> str {
+    match of {
+        .Program => w.outside.program.clone()
+        .Frame | .Page => w.title.to_owned()
+        .List(_) | .Bar | .Popup | .Menu => ""
+        .Name(_) | .Line(_) => if w.menu_line(of) is .Some(line) { line.name.clone() } else { "" }
+        .Thing(at) => w.live.thing(at).name.clone()
+    }
+}
+priv fn Window.description_of(w: Window, of: Item) -> str { if of is .Thing(at) { w.live.thing(at).description.clone() } else { "" } }
+
+priv fn Window.about_thing(w: Window, of: Item, member: str, mut m: Message) -> Option<Reply> {
+    .Some(says([match member {
+        "GetChildAtIndex" => {
+            let (at, all) = (m.whole(), w.children(of))
+            .Item(if at >= 0 && at.to_u64() < all.len() { .Some(all[at.to_u64()]) } else { .None })
+        }
+        "GetChildren" => .Items(w.children(of))
+        "GetIndexInParent" => .Whole(w.index(of))
+        "GetRelationSet" => .Ties(w.ties(of))
+        "GetRole" => .Count(w.kind_of(of).number)
+        "GetRoleName" | "GetLocalizedRoleName" => .Words(w.kind_of(of).name.to_owned())
+        "GetState" => {
+            let bits = w.states(of).bits
+            .Counts([bits.to_u32(), (bits >> 32).to_u32()])
+        }
+        "GetAttributes" => .Facts(w.attributes(of))
+        "GetApplication" => .Item(.Some(.Program))
+        "GetInterfaces" => .Texts(w.faces(of))
+        _ => return .None
+    }]))
+}
+
+priv fn about_program(member: str) -> Option<Reply> {
+    match member {
+        "GetLocale" => .Some(says([.Words("C")]))
+        // There is no way around the bus to this program.
+        "GetApplicationBusAddress" => .Some(says([.Words("")]))
+        _ => .None
+    }
+}
+
+priv fn Window.about_acts(w: Window, of: Item, member: str, mut m: Message) -> Option<Reply> {
+    let acts = w.acts(of)
+    if member == "GetActions" {
+        return .Some(says([.Acts([(one.clone(), "", "") for one in acts])]))
+    }
+    let number = m.whole()
+    let name = if number >= 0 && number.to_u64() < acts.len() { acts[number.to_u64()].clone() } else { "" }
+    .Some(match member {
+        "GetName" | "GetLocalizedName" => says([.Words(move name)])
+        // The keys would be those that a browser gives to an element with Alt, and nothing here has any.
+        "GetDescription" | "GetKeyBinding" => says([.Words("")])
+        "DoAction" => Reply { values: [.Flag(true)], wishes: if w.act(of, number) is .Some(wish) { [move wish] } else { [] } }
+        _ => return .None
+    })
+}
+
+priv fn Window.about_place(w: Window, of: Item, member: str, mut m: Message) -> Option<Reply> {
+    .Some(match member {
+        "GetExtents" => says([.Place(w.place(of, from_number(m.count())))])
+        "GetPosition" => {
+            let r = w.place(of, from_number(m.count()))
+            says([.Whole(r.x.to_i32()), .Whole(r.y.to_i32())])
+        }
+        "GetSize" => {
+            let r = w.place(of, .Screen)
+            says([.Whole(r.w.to_i32()), .Whole(r.h.to_i32())])
+        }
+        "Contains" | "GetAccessibleAtPoint" => {
+            let (x, y) = (m.whole().to_f64(), m.whole().to_f64())
+            let (x, y) = w.inside(of, from_number(m.count()), x, y)
+            let found: Option<Item> = if w.whole(of).holds(x, y) { .Some(w.hit(x, y)) } else { .None }
+            says([if member == "Contains" { .Flag(found is .Some(_)) } else { .Item(found) }])
+        }
+        // A window, and what is in one.
+        "GetLayer" => says([.Count(if of is .Frame | .Popup { 7 } else { 3 })])
+        "GetMDIZOrder" => says([.Small(0)])
+        "GetAlpha" => says([.Number(1.0)])
+        "GrabFocus" => does(w.give_focus(of))
+        "ScrollTo" | "ScrollToPoint" => w.reveals(of)
+        "SetExtents" | "SetPosition" | "SetSize" => says([.Flag(false)])
+        _ => return .None
+    })
+}
+fn Window.reveals(w: Window, of: Item) -> Reply {
+    let wishes: Vec<access.live.Wish> = if of is .Thing(at) { [.Reveal(w.live.target(at))] } else { [] }
+    Reply { values: [.Flag(true)], wishes: move wishes }
+}
+
+priv fn Window.about_document(w: Window, of: Item, member: str, mut m: Message) -> Option<Reply> {
+    let (facts, is_outside) = (Facts {}, of is .Program | .Frame || is_beside_page(of))
+    for (name, value) in [("DocType", "html"), ("MimeType", "text/html"), ("URI", ADDRESS), ("Title", w.title.to_owned())] {
+        facts.add(name, if is_outside { "" } else { value.clone() })
+    }
+    .Some(says([match member {
+        "GetLocale" => .Words("")
+        "GetAttributeValue" => .Words(facts.find(m.words()))
+        "GetAttributes" => .Facts(move facts)
+        _ => return .None
+    }]))
+}
+/// Where the page of the original comes from.
+priv const ADDRESS: str = "gtpage://app/"
+
+/// Where the sign for something is in the text of what it is in.
+priv fn Window.place_in_text(w: Window, of: Item) -> (i32, i32) {
+    let t = w.writing(w.around(of) ?? return (0, 0))
+    for p in t.parts { if p.item == of { return (t.before(p.from), t.before(p.to)) } }
+    (0, 0)
+}
+/// Everything in a text that isn't a text itself is a link for these questions.
+priv fn Window.about_links(w: Window, of: Item, member: str, mut m: Message) -> Option<Reply> {
+    .Some(says([match member {
+        "GetObject" => .Item(if m.whole() == 0 { .Some(of) } else { .None })
+        "GetURI" => .Words(match of {
+            .Thing(at) => if w.live.thing(at).role is .Link { w.live.thing(at).address.clone() } else { "" }
+            .Page => ADDRESS
+            _ => ""
+        })
+        "IsValid" => .Flag(true)
+        "GetNLinks" => .Whole(w.links_in(w.writing(of)).len().to_i32())
+        "GetLink" => {
+            let (at, links) = (m.whole(), w.links_in(w.writing(of)))
+            if at >= 0 && at.to_u64() < links.len() { .Link(links[at.to_u64()].item) } else { .Item(.None) }
+        }
+        "GetLinkIndex" => {
+            let (at, t) = (m.whole(), w.writing(of))
+            let byte = t.byte(at)
+            .Whole(if w.links_in(t).find_index({ p => p.from == byte }) is .Some(i) && at >= 0 { i.to_i32() } else { -1 })
+        }
+        _ => return .None
+    }]))
+}
+priv fn Window.links_in(_w: Window, t: Writing) -> Vec<Part> { [one for one in t.parts if !one.is_text] }
+
+priv fn Window.about_picture(w: Window, of: Item, member: str, mut m: Message) -> Option<Reply> {
+    .Some(match member {
+        "GetImageExtents" => says([.Place(w.place(of, from_number(m.count())))])
+        "GetImagePosition" => {
+            let r = w.place(of, from_number(m.count()))
+            says([.Whole(r.x.to_i32()), .Whole(r.y.to_i32())])
+        }
+        "GetImageSize" => {
+            let r = w.place(of, .Screen)
+            says([.Whole(r.w.to_i32()), .Whole(r.h.to_i32())])
+        }
+        _ => return .None
+    })
+}
+
+priv fn Window.about_choices(w: Window, of: Item, member: str, mut m: Message) -> Option<Reply> {
+    let (at, all, chosen) = (m.whole(), w.children(of), w.chosen(of))
+    let of_these = if member is "GetSelectedChild" | "DeselectSelectedChild" { chosen } else { all }
+    let one: Option<Item> = if at >= 0 && at.to_u64() < of_these.len() { .Some(of_these[at.to_u64()]) } else { .None }
+    .Some(match member {
+        "GetSelectedChild" => says([.Item(one)])
+        "IsChildSelected" => says([.Flag(one is .Some(it) && chosen.contains(it))])
+        "SelectChild" => does(w.choose(one ?? return .Some(says([.Flag(false)])), true))
+        "DeselectSelectedChild" | "DeselectChild" => does(w.choose(one ?? return .Some(says([.Flag(false)])), false))
+        // Nothing here takes all of its items at once.
+        "SelectAll" | "ClearSelection" => says([.Flag(false)])
+        _ => return .None
+    })
+}
+
+/// The steps that bring something to a number, as the arrow keys do.
+priv fn Window.moves_to(w: Window, of: Item, number: f64) -> Vec<access.live.Wish> {
+    let .Thing(at) = of else { return [] }
+    let .Some(r) = w.live.thing(at).range else { return [] }
+    if !(r.step > 0.0) || !number.is_finite() || !w.live.can_focus(at) { return [] }
+    let steps = ((std.num.clamp(number, r.least, r.most) - r.now) / r.step).round()
+    let target = w.live.target(at)
+    [if steps > 0.0 { .More(target) } else { .Less(target) } for _ in 0..std.num.min(steps.abs(), MOST_STEPS).to_u64()]
+}
+priv const MOST_STEPS: f64 = 1000.0
