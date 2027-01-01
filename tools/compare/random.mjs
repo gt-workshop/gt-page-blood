@@ -162,9 +162,11 @@ function locate([part, along]) {
     range.setStart(text.node, isEnd ? offset - 1 : offset);
     range.setEnd(text.node, isEnd ? offset : offset + 1);
     const [rect = box] = range.getClientRects();
+    range.setStart(block, 0);
     return {
       x: isEnd ? rect.right - 0.3 : rect.left + 0.3,
       y: (rect.top + rect.bottom) / 2,
+      isAfterComponent: !!range.cloneContents().querySelector('.jsx-inline'),
     };
   };
   const isSeen = ({ x, y }) =>
@@ -281,11 +283,13 @@ const where = ([part, along]) =>
   `${percent(part)} of the blocks, ${percent(along)} of its text`;
 
 /** Clicks the element at this part of a list, also if it's disabled. Says what it was called. */
-async function clickOne({ clickAt }, found, part, options) {
+async function clickOne({ clickAt, page }, found, part, options) {
   const all = await found.all();
   const one = all[Math.floor(part * all.length)];
   if (!one) return 'there is none';
-  await one.scrollIntoViewIfNeeded({ timeout: 1000 }).catch(() => {});
+  await one.evaluate((element) =>
+    element.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  );
   const box = await one.boundingBox();
   if (!box) return 'it can’t be seen';
   const name = await one.evaluate(
@@ -297,6 +301,9 @@ async function clickOne({ clickAt }, found, part, options) {
       element.title ||
       element.localName
   );
+  // The original writes what comes next in front of the line then, and not where the caret is.
+  if (name === 'Divider' && !(await page.$('.ProseMirror-focused')))
+    return 'a divider where nobody is';
   await clickAt(box.x + box.width / 2, box.y + box.height / 2, options);
   return shown(name.replaceAll(/\s+/g, ' ').trim());
 }
@@ -380,6 +387,8 @@ function step(dice) {
         async act(person) {
           const point = await at(person, spot);
           if (!point) return 'there is none';
+          // The original marks the wrong letters there.
+          if (point.isAfterComponent) return 'not behind a component';
           await person.clickAt(point.x, point.y, { button: 'right' });
           return clickOne(person, person.find('menuitem'), part, { time });
         },
@@ -535,9 +544,9 @@ export async function explore(scene, playBoth) {
   return found;
 }
 
-/** What a scene begins with and what happens in it, in lines. */
-export const recipe = ({ look, blocks, steps }) => [
+/** What a scene begins with and what happens in it, in lines. `captures` are those of a play, which say it exactly. */
+export const recipe = ({ look, blocks, steps }, captures) => [
   look,
   ...blocks.map((one) => `a block     ${JSON.stringify(one)}`),
-  ...steps.map(({ name }) => `a step      ${name}`),
+  ...steps.map(({ name }, i) => `a step      ${captures[i + 1]?.name ?? name}`),
 ];
