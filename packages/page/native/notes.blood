@@ -21,6 +21,8 @@ struct Notes {
     goes_up: bool = false
     /// The number of the one that has the focus.
     focus: Option<u64> = .None
+    /// So many more are drawn above and below those near what is seen.
+    more: u64 = 0
 }
 /// What decides where the lines of the notes are.
 @derive(Copy, Eq)
@@ -41,20 +43,24 @@ priv struct Sight {
     is_list: bool = false
 }
 
-/// Notes that are so near to what is seen have to be there. If one isn't, all up to [[AHEAD]] are drawn where somebody is
-/// scrolling to, so that this happens only now and then.
+/// Notes that are so near to what is seen should be there already. If one isn't, all up to [[AHEAD]] are drawn where somebody
+/// is scrolling to, so that this happens only now and then.
 priv const NEEDED: f64 = 200.0
 priv const AHEAD: f64 = 1000.0
+/// Somebody with a screen reader goes on to notes that nobody sees, and the window follows. So it finds many more of them, but
+/// not all of a long document, since each one makes typing slower.
+priv const HEARD: u64 = 100
 
 /// Comes before the program draws, which can have other notes now.
-fn Notes.follow(mut n: Notes, mut s: page.State, v: doc.native.View) {
+fn Notes.follow(mut n: Notes, mut s: page.State, v: doc.native.View, screen: view.native.Screen) {
+    n.more = if screen.fills_all() { HEARD } else { 0 }
     let is_other = n.heights.follow(s)
     if n.find_lines(s, v, n.found_for.from) || is_other { n.stack() }
     let _ = n.bring(mut s)
 }
-/// Comes after everything was painted, and is where it is now. Says whether the notes have to be drawn again, because others
-/// are near now, or because something above them or in them is higher or lower than it was. Those that nobody can see don't
-/// have to be right yet, because all below the window changes with every line that comes into sight.
+/// Comes after everything was painted, and is where it is now. Says whether the notes have to be drawn again before somebody
+/// sees that, because others are in sight now, or because something above them or in them is higher or lower than it was. Those
+/// that nobody can see don't have to be right yet, because all below the window changes with every line that comes into sight.
 fn Notes.look(mut n: Notes, mut s: page.State, v: doc.native.View, screen: view.native.Screen) -> bool {
     let document = screen.place(screen.named(page.editor.DOCUMENT)) ?? return false
     n.unseen.edge = -document.y
@@ -75,6 +81,11 @@ fn Notes.look(mut n: Notes, mut s: page.State, v: doc.native.View, screen: view.
     if is_other_height || is_other_line || was.gap != n.sight.gap || was.is_list != n.sight.is_list { n.stack() }
     n.focus = focus_in(s, screen, column)
     !n.is_right(page.editor.notes.drawn(s), now, document.bottom() - at.y) && n.bring(mut s)
+}
+
+/// Comes when somebody has seen that. Says whether notes have to be drawn that come into sight next.
+fn Notes.look_ahead(mut n: Notes, mut s: page.State) -> bool {
+    n.found_for.turn == s.editor.notes.turn && !n.has_enough(page.editor.notes.drawn(s), NEEDED, n.more / 2) && n.bring(mut s)
 }
 
 /// Finds out how far down the notes belong, if that can be somewhere else now. Says whether it is.
@@ -127,10 +138,18 @@ priv fn Notes.is_right(n: Notes, some: Vec<u64>, now: Vec<Stand>, end: f64) -> b
         let is_lowest = at + 1 == n.tops.len() && std.num.max(own.top, n.tops[at]) + own.height > end
         if is_lowest || n.sight.has(own.top, own.height) || n.sight.has(n.tops[at], own.height) { return false }
     }
-    n.has_enough(some)
+    n.has_enough(some, 0.0, 0)
 }
-/// Whether all notes that have to be there are among these.
-priv fn Notes.has_enough(n: Notes, some: Vec<u64>) -> bool { n.around(NEEDED, NEEDED).all { at => some.contains(at) } }
+/// Whether all notes that are at most this far from what somebody sees are among these, and those that are always there. There
+/// have to be so many `more` above and below them. All of them are in order.
+fn Notes.has_enough(n: Notes, some: Vec<u64>, reach: f64, more: u64) -> bool {
+    let i = 0u64
+    for at in n.around(reach, reach, more) {
+        while i < some.len() && some[i] < at { i += 1 }
+        if i == some.len() || some[i] != at { return false }
+    }
+    true
+}
 /// Places that are closer than this are the same. The layout cuts each to a part of a pixel.
 priv const CLOSE: f64 = 0.05
 priv fn Sight.has(s: Sight, top: f64, height: f64) -> bool { top < s.to && top + height > s.from }
@@ -138,7 +157,9 @@ priv fn Sight.has(s: Sight, top: f64, height: f64) -> bool { top < s.to && top +
 /// Lets the program draw the notes that have to be there, with the room above each. Says whether that is anything new.
 priv fn Notes.bring(mut n: Notes, mut s: page.State) -> bool {
     let some = page.editor.notes.drawn(s)
-    if !n.has_enough(some) || some.any({ at => at >= n.tops.len() }) { some = if n.goes_up { n.around(AHEAD, NEEDED) } else { n.around(NEEDED, AHEAD) } }
+    if !n.has_enough(some, NEEDED, n.more / 2) || some.any({ at => at >= n.tops.len() }) {
+        some = if n.goes_up { n.around(AHEAD, NEEDED, n.more) } else { n.around(NEEDED, AHEAD, n.more) }
+    }
     let end: f64 = 0.0
     let near: Vec<page.editor.notes.Near> = []
     for at in some {
@@ -147,20 +168,20 @@ priv fn Notes.bring(mut n: Notes, mut s: page.State) -> bool {
     }
     page.editor.notes.bring(mut s, move near)
 }
-/// The notes that are at most this far above and below what is seen, from the top, and those that have to be there in any
-/// case. The last one makes the column as high as it is, and somebody can go on with Tab from the one that has the focus.
-priv fn Notes.around(n: Notes, above: f64, below: f64) -> Vec<u64> {
+/// The notes that are at most this far above and below what is seen, from the top, so many more on both sides, and those that
+/// have to be there in any case. The last one makes the column as high as it is, and somebody can go on with Tab from the one
+/// that has the focus.
+fn Notes.around(n: Notes, above: f64, below: f64, more: u64) -> Vec<u64> {
     let count = n.tops.len()
     if count == 0 { return [] }
     let out: Vec<u64> = [0, count - 1]
     for at in n.heights.unknown { out.push(at) }
     if n.selected is .Some(at) { out.push(at) }
     if n.focus is .Some(at) { for i in (if at == 0 { 0 } else { at - 1 })..at + 2 { out.push(i) } }
-    let at = n.first_below(n.sight.from - above)
-    while at < count && n.tops[at] < n.sight.to + below {
-        out.push(at)
-        at += 1
-    }
+    let from = n.first_below(n.sight.from - above)
+    let to = from
+    while to < count && n.tops[to] < n.sight.to + below { to += 1 }
+    for at in from - std.num.min(from, more)..to + more { out.push(at) }
     out = [i for i in out if i < count]
     out.sort_u64()
     out.dedup()

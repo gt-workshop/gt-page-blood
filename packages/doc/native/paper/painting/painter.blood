@@ -13,12 +13,14 @@ pub struct Sight {
     pub selected: Option<(u64, u64)> = .None
     /// How much is left of the color that the stylesheet gives it, from 0 to 1.
     pub strength: f64 = 1.0
-    /// Whether the window is the one in which people work.
-    pub is_active: bool = true
+    /// The colors of what is selected where the stylesheet has none for that.
+    pub colors: styles.Selected = .{}
     /// The small picture in front of the description of one that can't be shown, by its number on the canvas.
     pub missing: Option<u32> = .None
     /// The words that are wrong, by their positions in the document.
     pub wrong: view spelling.Marks
+    /// Whether anything comes after the document on the page, such as the notes beside it.
+    pub is_followed: bool = false
 }
 
 /// What all parts of a document are painted with.
@@ -31,9 +33,13 @@ struct Brush {
     ink: styles.Color
     /// Where the last block starts that has a part in what is selected, if there is one.
     last_selected: Option<u64>
+    /// Where the last one starts that can be seen, if nothing comes after it on the page.
+    last_on_page: Option<u64>
 }
 
-/// A line around something, which is painted over everything else.
+/// A line around something, which is painted over everything else. Only what comes after a positioned element can cover the
+/// lines in that and its own, because a browser paints such an element as a whole. What comes after would need a position
+/// too, but in a document nothing else is close enough.
 @derive(Copy)
 struct Outline { at: paint.Rect, look: u32 }
 
@@ -41,15 +47,21 @@ struct Outline { at: paint.Rect, look: u32 }
 pub fn Paper.paint(s: Paper, mut c: paint.Canvas, looks: styles.Page, on: Sight) needs { lines.Measure } {
     let ink = if s.body is .Some(d) { looks.look_at(d.looks[d.elements.own.to_u64()]).style.ink.color } else { styles.BLACK }
     let last_selected: Option<u64> = if on.selected is .Some((_, to)) { s.root.last_before(0, to) } else { .None }
-    let b = Brush { looks, bodies: s.bench.bodies, known: s.bench.known, on, ink, last_selected }
+    let last_on_page: Option<u64> = if on.is_followed { .None } else { s.root.last_seen(0) }
+    let b = Brush { looks, bodies: s.bench.bodies, known: s.bench.known, on, ink, last_selected, last_on_page }
     let at = s.root.at.moved(on.x, on.y)
     let outlines: Vec<Outline> = []
     if s.body is .Some(body) { b.paint_box(mut c, body, body.elements.own, at, mut outlines) }
     b.paint_inside(mut c, s.root, at, 0, mut outlines)
-    for o in outlines {
-        let style: view styles.Style = looks.look_at(o.look).style
-        c.change(paint.Change { seen: style.paint.opacity }) { mut c => c.outline(o.at, style, on.scale) }
+    b.paint_outlines(mut c, mut outlines, 0)
+}
+/// Paints those from this one on, which are done then.
+priv fn Brush.paint_outlines(b: Brush, mut c: paint.Canvas, mut outlines: Vec<Outline>, from: u64) {
+    for o in outlines[from..] {
+        let style: view styles.Style = b.looks.look_at(o.look).style
+        c.change(paint.Change { seen: style.paint.opacity }) { mut c => c.outline(o.at, style, b.on.scale) }
     }
+    outlines.truncate(from)
 }
 
 /// How far something can be seen beyond its box, such as a shadow or an accent.
@@ -62,14 +74,16 @@ fn Brush.paint_inside(
     let (first, end) = all.between(Reach { from: b.on.seen.y - REACH - at.y, to: b.on.seen.bottom() + REACH - at.y })
     for i in first..end {
         let one: view Block = all.inside[i]
-        b.paint_block(mut c, one, one.at.moved(at.x, at.y), start + one.from, mut outlines)
+        if !one.is_gone { b.paint_block(mut c, one, one.at.moved(at.x, at.y), start + one.from, mut outlines) }
     }
 }
 fn Brush.paint_block(
     b: Brush, mut c: paint.Canvas, one: Block, at: paint.Rect, start: u64, mut outlines: Vec<Outline>
 ) needs { lines.Measure } {
     let .Some(body) = b.bodies.get(one.id) else { return }
-    c.begin_change(paint.Change { seen: b.looks.look_at(body.looks[body.elements.own.to_u64()]).style.paint.opacity })
+    let style: view styles.Style = b.looks.look_at(body.looks[body.elements.own.to_u64()]).style
+    let before = outlines.len()
+    c.begin_change(paint.Change { seen: style.paint.opacity })
     if one.role is .Cell { .. } { b.paint_cell(mut c, body, at, mut outlines) } else { b.paint_box(mut c, body, body.elements.own, at, mut outlines) }
     match body.holds {
         .Words(w) => {
@@ -85,7 +99,7 @@ fn Brush.paint_block(
             let own = body.elements.own
             b.paint_picture(mut c, body.elements.tree, own, one.node, body.looks[own.to_u64()], at)
         }
-        .Described(label) => b.paint_label(mut c, b.looks.look_at(body.looks[body.elements.own.to_u64()]).style, label, body.frame.inside(at))
+        .Described(label) => b.paint_label(mut c, body.looks[body.elements.own.to_u64()], label, body.frame.inside(at), false)
         .Blocks => {
             if body.marker is .Some(marker) { b.paint_marker(mut c, marker, body, one, at) }
             if body.nest is .Some(n) { for w in n.walls() { b.paint_box(mut c, body, w.node, w.at.moved(at.x, at.y), mut outlines) } }
@@ -94,6 +108,7 @@ fn Brush.paint_block(
         .Nothing => ()
     }
     c.end_change()
+    if !(style.frame.position is .Static) { b.paint_outlines(mut c, mut outlines, before) }
 }
 
 /// Paints the background and the border of an element.

@@ -69,7 +69,12 @@ export async function openChrome({ bars = false } = {}) {
       ? route.fulfill({ contentType, body })
       : route.fulfill({ status: 404 });
   });
-  return { open: () => openPage(context), close: () => browser.close() };
+  return {
+    open: () => openPage(context),
+    /** An empty page beside the others. */
+    blank: () => context.newPage(),
+    close: () => browser.close(),
+  };
 }
 
 async function openPage(context) {
@@ -95,7 +100,7 @@ async function openPage(context) {
         if (isPicture) seen.at(-1).picture = await takePicture(devtools);
         if (problems.length > 0)
           throw new Error(`The page failed: ${problems.join('; ')}`);
-        if (!goesOn(seen.at(-1), seen.length - 1)) break;
+        if (!(await goesOn(seen.at(-1), seen.length - 1))) break;
       }
       // Nothing stays pressed for the next session.
       await point(devtools, 'mouseReleased', mouse, { button: 'left' });
@@ -302,6 +307,7 @@ async function begin(css) {
   // Nothing comes of dragging text or a link here, but it says what a copy of it would be.
   window.addEventListener('dragstart', (event) => {
     window.copied = event.dataTransfer.getData('text/plain');
+    window.markup = event.dataTransfer.getData('text/html');
     if (!event.target.draggable || event.target.matches('a'))
       event.preventDefault();
   });
@@ -325,6 +331,10 @@ async function look() {
       !/^(checkbox|radio|range|file|hidden|button|submit|reset|color)$/.test(
         e.type
       ));
+  const isInField = () => {
+    const { isCollapsed, anchorNode, anchorOffset } = getSelection();
+    return isCollapsed && isField(anchorNode?.childNodes[anchorOffset]);
+  };
   const saysAll = () =>
     ![...document.querySelectorAll('input, select, textarea, [alt]')].some(
       (e) => getSelection().containsNode(e, true)
@@ -377,14 +387,11 @@ async function look() {
       .sort(),
     places,
     fields,
-    // What is selected on the page. A field says that by itself, and for the page that is a place without a length. Only a
+    // What is selected on the page. A field says that by itself, and for the page that is the place before the field. Only a
     // copy has what the controls say in between.
-    selected: getSelection().isCollapsed
-      ? ''
-      : saysAll()
-        ? String(getSelection())
-        : null,
+    selected: isInField() ? '' : saysAll() ? String(getSelection()) : null,
     copied: window.copied ?? null,
+    markup: window.markup ?? '',
     scrolled,
     log: news,
   };

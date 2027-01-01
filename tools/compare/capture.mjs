@@ -1,4 +1,5 @@
 // Everything there is to see, hear and find out about a page at one moment, as lines of text and a picture.
+import { listening } from './listening.mjs';
 import { noise } from './noise.mjs';
 import { readCopied } from './page/copied.mjs';
 
@@ -78,8 +79,9 @@ export async function capture({
     frames,
     accessibility: tree(nodes, leftOut, last),
     focus: [seen.focus],
-    // What a finger has touched looks as if a mouse were over it, until the next touch.
+    // What a finger has touched looks as if a mouse were over it, until the next touch. That explains a picture.
     pointed: hasFinger ? [seen.pointed] : [],
+    listening: hasFinger ? await listening(devtools) : [],
     selection: seen.selection,
     title: [seen.title],
     address: [seen.address],
@@ -101,9 +103,15 @@ export async function capture({
     name,
     picture: Buffer.from(data, 'base64'),
     parts: withoutChance(parts, origin),
-    // Two fingers have made the page larger.
-    isLarger: await page.evaluate(() => visualViewport.scale !== 1),
+    ...(await page.evaluate(howLarge)),
   };
+}
+
+/** Whether two fingers have made the page larger, and whether they had at an earlier moment. */
+function howLarge() {
+  const isLarger = visualViewport.scale !== 1;
+  window.__wasLarger ||= isLarger;
+  return { isLarger, wasLarger: window.__wasLarger };
 }
 
 /** Parts of a capture without what is another one each time. Random ids count by when they are met first. */

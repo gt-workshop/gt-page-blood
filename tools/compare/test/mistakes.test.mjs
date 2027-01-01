@@ -5,14 +5,12 @@ import { after, describe, test } from 'node:test';
 import { openBrowser } from '../browser.mjs';
 import { compare } from '../difference.mjs';
 import { few } from '../documents.mjs';
+import { isThere } from '../get.mjs';
 import { play } from '../play.mjs';
 import { breakIt } from './broken.mjs';
 
 const original = process.env.GT_PAGE_ORIGINAL ?? 'http://localhost:9464';
-const answers = await fetch(original).then(
-  (response) => response.ok,
-  () => false
-);
+const answers = await isThere(original);
 
 /** Opens the file menu, copies the document, downloads it and types a word. */
 const scene = {

@@ -1,14 +1,32 @@
 /// Lays out the document for its place in the window, and paints it there with the cursor.
 namespace doc.native
 
-/// Takes in where the element of the document is in the window.
+/// How high the document is, and the margins above and below it, which aren't in that.
+@derive(Copy, Eq)
+struct Extent { height: f64, above: f64, below: f64 }
+priv fn View.extent(v: View) -> Extent {
+    let above = v.paper.above()
+    Extent { height: v.paper.height() - above, above, below: v.paper.below() }
+}
+priv fn View.has_told_all(v: View) -> bool { v.told == .Some(v.extent()) }
+
+/// Takes in where the element of the document is in the window, as far as that knows the margin above it.
 priv fn View.take_place(mut v: View, screen: view.native.Screen, place: view.native.Place) {
-    let by = place.at.y - v.y
+    let above = if v.told is .Some(one) { one.above } else { 0.0 }
+    let by = place.at.y - above - v.y
     v.x = place.at.x
     v.move_by(by)
     v.seen = place.seen
+    v.is_behind = screen.is_away()
+    v.paper.set_focus(v.looks_focused())
     // A wheel can end a pixel earlier.
     if by.abs() >= 1.0 { v.goes_to_end = v.scroller(screen) is .Some(s) && s.at >= s.most - 1.0 }
+}
+/// Whether anything has a box after the document, in the order of the page.
+priv fn View.is_followed(v: View, screen: view.native.Screen) -> bool {
+    let plan = screen.layout.plan()
+    let i = plan.box_of(screen.elements.node(screen.named(v.name)))
+    i != view.NOWHERE && plan.boxes[i.to_u64()].end.to_u64() < plan.boxes.len()
 }
 
 /// Lays out what can be seen in a room that is this wide, and says how high the document is there.
@@ -19,14 +37,11 @@ pub fn View.fit(
     v.width = width
     let _ = v.measure_bars(mut screen, true)
     v.lay_out(p, mut screen, [])
-    let (height, below) = v.extent()
-    v.told = .Some((height, below))
-    screen.leave_below(below)
-    height
+    let now = v.extent()
+    v.told = .Some(now)
+    screen.leave_around(now.above, now.below)
+    now.height
 }
-/// How high the document is, and the margin below it.
-priv fn View.extent(v: View) -> (f64, f64) { (v.paper.height(), v.paper.below()) }
-priv fn View.has_told_all(v: View) -> bool { v.told == .Some(v.extent()) }
 /// Paints the document again. The window makes room for it first if it has become higher or lower.
 priv fn View.show_again(v: View, mut screen: view.native.Screen) {
     if v.has_told_all() { screen.repaint() } else { screen.lay_out_again() }
@@ -38,6 +53,8 @@ pub fn View.fit_again(
 ) needs { lines.Measure, std.sys.Fs } {
     // The window has been drawn again, so the element of the document may look different now.
     if v.width == 0.0 || !screen.is_settled() { return screen.lay_out_again() }
+    // The page may have been scrolled since it was painted.
+    if screen.guest_place(screen.elements.node(screen.named(v.name))) is .Some(place) { v.take_place(screen, place) }
     v.lay_out(p, mut screen, [])
     v.grant(p, mut screen)
     v.show_again(mut screen)
@@ -87,12 +104,11 @@ pub fn View.paint(
     if v.look_below(p, mut screen) is .Layout { v.lay_out(p, mut screen, []) }
     let sought = v.lay_out_sought(p, mut screen)
     if !v.has_told_all() { screen.lay_out_again() }
-    let s = v.shown.selection
-    let is_shown = screen.shows_selection(screen.named(v.name))
-    let selected: Option<(u64, u64)> = if !is_shown || s is .Node { .. } || s.is_empty() { .None } else { .Some((s.from(), s.to())) }
+    let selected = v.selected_text(screen)
     v.paper.paint(mut screen.canvas, screen.looks, doc.native.paper.Sight {
-        x: v.x, y: v.y, seen: v.seen, scale: screen.window.scale, selected, strength: v.strength, is_active: v.is_active
+        x: v.x, y: v.y, seen: v.seen, scale: screen.window.scale, selected, strength: v.strength, colors: screen.selected_colors()
         missing: v.photos.missing, wrong: v.proof.marks()
+        is_followed: v.is_followed(screen)
     })
     v.paint_bars(mut screen, sought)
     v.paint_composing(mut screen)
@@ -100,28 +116,31 @@ pub fn View.paint(
     v.tell_place(mut screen)
     if v.glide is .Some(_) { screen.wake(FRAME) }
 }
+/// The text that looks selected, by its positions. A component that is selected as a whole only has a line around it, unless
+/// there is a contrast theme: then a browser highlights its text whatever the stylesheet says, if somebody can edit it.
+priv fn View.selected_text(v: View, screen: view.native.Screen) -> Option<(u64, u64)> {
+    let s = v.shown.selection
+    if s.is_empty() || !screen.shows_selection(screen.named(v.name)) { return .None }
+    if s is .Node { .. } && !(v.shown.editable && screen.looks.contrast().is_on) { return .None }
+    .Some((s.from(), s.to()))
+}
 /// Goes on with what moves by itself, after the time that [[view.native.Screen.wake]] was told.
 pub fn View.tick(mut v: View, p: doc.Pool, mut screen: view.native.Screen) needs { lines.Measure, std.sys.Fs } {
     v.go_on(p, mut screen)
     v.show_again(mut screen)
 }
 
-/// How long the cursor can be seen, and then can't, in milliseconds.
-priv const BLINK: f64 = 500.0
-
 /// Paints the cursor, if it can be seen right now, and wakes up when that changes.
 priv fn View.paint_cursor(mut v: View, mut screen: view.native.Screen) {
     if !v.has_focus || !v.shown.editable || !v.shown.selection.is_empty() { return }
     let .Some((at, color)) = v.cursor_now(screen) else { return }
-    if !v.is_active { return }
-    let round = if screen.is_posed { 0.0 } else { std.f64.floor((screen.now - v.still_since) / BLINK) }
-    if !screen.is_posed { screen.wake(v.still_since + (round + 1.0) * BLINK - screen.now) }
-    if round % 2.0 == 0.0 { screen.canvas.fill(at, color) }
+    if screen.next_blink(v.still_since) is .Some(time) { screen.wake(time - screen.now) }
+    if screen.shows_cursor_since(v.still_since) { screen.canvas.fill(at, color) }
 }
 /// Where the cursor is in the window, and its color.
 fn View.cursor_now(v: View, screen: view.native.Screen) -> Option<(paint.Rect, styles.Color)> {
     let ends = v.hands.ends
-    let look = v.paper.look_at(ends.head.pos(), v.side_of(ends), mut [])?
+    let look = v.paper.look_at(screen.looks, ends.head.pos(), v.side_of(ends))?
     .Some((v.cursor_at(screen, ends)?, screen.looks.look_at(look).style.ink.color))
 }
 /// Where the cursor would be with other ends.
@@ -130,8 +149,8 @@ fn View.cursor_at(v: View, screen: view.native.Screen, ends: Ends) -> Option<pai
     let on = v.on_paper(screen)
     if on.cursor_at(place) is .Some(r) { return .Some(paint.between(r.left, r.top, r.right, r.bottom)) }
     let beside = match place.stop {
-        .Before(pos) => v.paper.cursor_beside(v.paper.block_at(pos)?, false, mut [])
-        .After(pos) => v.paper.cursor_beside(v.paper.block_before(pos)?, true, mut [])
+        .Before(pos) => v.paper.cursor_beside(screen.looks, v.paper.block_at(pos)?, false)
+        .After(pos) => v.paper.cursor_beside(screen.looks, v.paper.block_before(pos)?, true)
         _ => Option<paint.Rect>.None
     }
     .Some(beside?.moved(v.x, v.y))

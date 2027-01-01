@@ -1,0 +1,167 @@
+namespace layout
+
+priv const LOOKS: str = r#"
+h2, p, ul, pre { margin: 0 }
+.row { display: flex } .none { user-select: none } .gone { display: none } .half { width: 50% } .red { color: #f00 }
+"#
+
+/// A place that is written as what a text says, with a bar there.
+priv fn Laid.spot_at(l: Laid, said: str) -> Spot {
+    let at = said.find("|") ?? 0
+    let text = said.replace("|", "")
+    for i in 0..l.tree.nodes.len() { if l.tree.nodes[i].tag is .Text && l.tree.nodes[i].text == text { return Spot { node: i.to_u32(), at } } }
+    Spot { node: 0 }
+}
+/// What somebody copies from one place to another.
+priv fn Laid.copied(l: Laid, from: str, to: str) -> str { l.copied_up_to(from, l.spot_at(to)) }
+priv fn Laid.copied_up_to(l: Laid, from: str, to: Spot) -> str {
+    l.all.plan().html_in_passage(l.looks, l.scene, l.tree, Passage { from: l.spot_at(from), to })
+}
+/// The same without any styles, and with a bar for what stands for the end of a paragraph.
+priv fn Laid.bare(l: Laid, from: str, to: str) -> str { without_styles(l.copied(from, to)) }
+priv fn without_styles(copied: str) -> str {
+    let parts = std.text.split(copied, " style=\"")
+    let out = parts[0].clone()
+    for i in 1..parts.len() { out.push(parts[i][(parts[i].find("\"") ?? 0) + 1..]) }
+    out.replace(BREAK, "|")
+}
+
+priv fn screen(mut v: view.View<u32>) {
+    v.div("card") { mut v =>
+        v.say(.H2, "", "A title")
+        v.el(.P, "") { mut v =>
+            v.text("One ")
+            v.say(.Strong, "", "bold")
+            v.text(" word, ")
+            v.el(.A, "") { mut v =>
+                v.attr(.Href, "https://example.com/")
+                v.text("a link")
+            }
+        }
+        v.say(.P, "none", "Nobody selects it")
+        v.div("row") { mut v =>
+            v.say(.Strong, "", "Ada")
+            v.say(.Time, "", "9:10")
+        }
+        v.div("gone") { mut v => v.text("gone") }
+        v.el(.P, "") { mut v => v.button("") { mut v => v.text("Go") } }
+        v.el(.Ul, "") { mut v => for name in ["Salmon", "Trout"] { v.say(.Li, "", name) } }
+        v.el(.Pre, "") { mut v => v.text("let a\nlet b") }
+    }
+}
+
+test "a copy has the elements that it begins or ends in" {
+    provide { lines.Measure.Even } {
+        let l = laid(LOOKS) { mut v => screen(mut v) }?
+        assert l.bare("A ti|tle", "bo|ld") == "<h2>tle</h2><p>One <strong>bo</strong></p>"
+        assert l.bare("bo|ld", "9:|10") == "<p><strong>ld</strong> word, <a href=\"https://example.com/\">a link</a></p><div class=\"row\"><strong>Ada</strong><time>9:</time></div>"
+        // Inside of one block, only what makes it look like that comes along.
+        assert l.bare("|One ", "One| ") == "<span>One</span>"
+        assert l.bare("b|old", "bo|ld") == "<strong>o</strong>"
+        assert l.bare("a |link", "a link|") == "<a href=\"https://example.com/\">link</a>"
+        assert l.bare("A |title", "A ti|tle") == "<h2>ti</h2>"
+        assert l.bare("let| a\nlet b", "let a\nlet| b") == "<pre> a\nlet</pre>"
+        assert l.bare("|Salmon", "Salmon|") == "<ul><li>Salmon</li></ul>"
+    }
+}
+
+test "the end of a paragraph that is copied stands for itself" {
+    provide { lines.Measure.Even } {
+        let l = laid(LOOKS) { mut v => screen(mut v) }?
+        assert l.bare("|A title", "|One ") == "<h2>A title</h2>|"
+        assert l.bare("A title|", "One| ") == "|<span>One</span>"
+        assert l.bare("A title|", "|One ") == "|"
+        assert l.bare("A title|", "9:|10").starts_with("<p>|One <strong>bold</strong> word, ")
+        assert l.bare("9:|10", "|Go") == "<div class=\"row\"><time>10</time></div>|"
+        assert l.bare("|One ", "|Ada") == "<p>One <strong>bold</strong> word, <a href=\"https://example.com/\">a link</a></p><div class=\"row\"></div>|"
+    }
+}
+
+test "a copy that ends right behind a block has the element that begins there, with nothing in it" {
+    provide { lines.Measure.Even } {
+        let l = laid("$LOOKS .line { display: block }") { mut v =>
+            v.el(.P, "") { mut v =>
+                v.text("One")
+                v.say(.Span, "line", "two")
+                v.el(.I, "") { mut v => v.say(.B, "", "three") }
+                v.say(.Span, "line", "four")
+                v.text("five")
+            }
+            v.el(.P, "") { mut v => v.say(.I, "", "six") }
+        }?
+        assert l.bare("O|ne", "|three") == "<span>ne</span><span class=\"line\">two</span><i></i>|"
+        assert l.bare("f|our", "|five") == "<span class=\"line\">our</span><span></span>|"
+        // Nothing comes along of a block that begins there, and the place in front of that is the one in front of its text.
+        let second = Spot { node: l.spot_at("|six").node - 2 }
+        for to in [l.spot_at("|six"), second] { assert without_styles(l.copied_up_to("f|ive", to)) == "<p>ive</p>|" }
+    }
+}
+
+test "a copy begins with the label after the text where it starts, and ends with the one before the text where it ends" {
+    provide { lines.Measure.Even } {
+        let l = laid("$LOOKS .tag { display: inline-block }") { mut v =>
+            v.el(.P, "") { mut v =>
+                v.text("One")
+                v.say(.Span, "tag", "new")
+                v.text("two")
+            }
+        }?
+        assert l.bare("One|", "t|wo") == "<span class=\"tag\">new</span><span>t</span>"
+        assert l.bare("O|ne", "|two") == "<span>ne</span><span class=\"tag\">new</span>"
+    }
+}
+
+test "what stands there without a box is copied as by Chrome" {
+    provide { lines.Measure.Even } {
+        let l = laid("$LOOKS .as-it-is { display: contents } .unseen { visibility: hidden } .row li { display: flex } dd { margin: 0 }") { mut v =>
+            v.el(.Ul, "") { mut v =>
+                v.el(.Li, "") { mut v =>
+                    v.text("Seven")
+                    v.say(.Span, "unseen", "eight")
+                }
+            }
+            v.el(.Dl, "") { mut v => v.say(.Dd, "", "One") }
+            v.div("as-it-is") { mut v =>
+                v.el(.P, "") { mut v =>
+                    v.text("Two ")
+                    v.el(.Br, "") { mut _v => }
+                    v.text("three")
+                }
+            }
+            // Something hidden counts as what somebody can select, and so does a text without letters.
+            v.div("none") { mut v =>
+                v.say(.Span, "gone", "Four")
+                v.say(.Span, "", "five")
+                v.el(.Span, "") { mut v => v.text("") }
+            }
+            v.el(.Ul, "row") { mut v => v.say(.Li, "", "Six") }
+            v.div("") { mut v => v.el(.Br, "") { mut _v => } }
+        }?
+        // A blank line is copied with what is before it, even when the copy ends in front of it.
+        let blank = Spot { node: l.tree.nodes.len().to_u32() - 1 }
+        assert without_styles(l.copied_up_to("S|ix", blank)) == "<ul class=\"row\"><li>ix</li></ul><div><br></div>"
+        assert without_styles(l.copied_up_to("S|ix", Spot { node: blank.node - 1 })) == "<ul class=\"row\"><li>ix</li></ul><div><br></div>"
+        // Only what still looks like the item of a list brings the list along.
+        assert l.bare("|One", "One|") == "<span>One</span>" && l.bare("|Six", "Six|") == "<span>Six</span>"
+        assert l.bare("|Seven", "Seven|") == "<ul><li>Seven</li></ul>" && l.bare("S|even", "Seven|") == "<span>even</span>"
+        assert l.bare("t|hree", "S|ix") == "<p>hree</p><div class=\"none\"><span></span></div><ul class=\"row\"><li>S</li></ul>"
+        for end in ["Two| ", "Two |"] {
+            assert l.bare(end, "t|hree") == "<br><span>t</span>" && l.bare(end, "S|ix").starts_with("<p><br>three</p>")
+        }
+        assert l.bare("O|ne", "t|hree") == "<dl><dd>ne</dd></dl><div class=\"as-it-is\"><p>Two<br>t</p></div>"
+    }
+}
+
+test "what is copied looks as it did" {
+    provide { lines.Measure.Even } {
+        let l = laid(LOOKS) { mut v =>
+            v.div("red") { mut v =>
+                v.say(.P, "half", "Hill & <dale>")
+                v.say(.P, "", "Top")
+            }
+        }?
+        let around = "color: rgb(255, 0, 0); font-family: Times; font-size: 16px; font-style: normal; font-variant-ligatures: normal; font-weight: 400; letter-spacing: normal; text-align: start; text-indent: 0px; white-space: normal; font-variant-caps: normal; orphans: 2; text-transform: none; widows: 2; word-spacing: 0px; -webkit-text-stroke-width: 0px; "
+        assert l.copied("|Hill & <dale>", "Hill & |<dale>") == "<span style=\"${around}display: inline !important; float: none;\">Hill &amp;$SPACE</span>"
+        assert l.copied("Hill & |<dale>", "T|op") == "<p class=\"half\" style=\"margin: 0; width: 200px; $around\">&lt;dale&gt;</p><p style=\"margin: 0; $around\">T</p>"
+    }
+}

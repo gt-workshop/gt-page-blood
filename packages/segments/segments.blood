@@ -1,7 +1,7 @@
 /// Where the characters, words and sentences of a text begin and end for the people who read it. An emoji of several
 /// parts is one character, and `e` with an accent after it too. This follows Unicode's annex 29 with what ICU changes
-/// in it, so native code gives the answers of the browser's `Intl.Segmenter` for `en-US`, which JavaScript asks. Only
-/// the words of scripts without spaces are guesses, because ICU has dictionaries for those. See `unspaced.blood`.
+/// in it and Chromium in ICU, so native code gives the answers that `Intl.Segmenter` has for `en-US` in Chrome and in
+/// Electron. JavaScript asks the browser, and the website has no dictionary of ours.
 namespace segments
 
 @derive(Copy, Eq, Show)
@@ -21,11 +21,20 @@ pub struct Segment {
 /// js: Array.from(((kind) => Intl.Segmenter[kind] ??= new Intl.Segmenter("en-US", { granularity: kind === "Character" ? "grapheme" : kind.toLowerCase() }))(#1).segment(#0), (s) => ({ from: s.index, to: s.index + s.segment.length, isWord: s.isWordLike ?? false }))
 pub fn all(text: str, kind: Kind) -> Vec<Segment> {
     let out: Vec<Segment> = []
+    let ends: Vec<u64> = []
     let from: u64 = 0
     while from < text.len() {
-        let next = after(text, from, kind)
+        let (next, is_unspaced) = after(text, from, kind)
+        if is_unspaced {
+            divide(text, from, next.to, next.to, mut ends)
+            for end in ends {
+                out.push(Segment { from, to: end, is_word: next.is_word })
+                from = end
+            }
+            ends.clear()
+        }
+        out.push(Segment { from, ..next })
         from = next.to
-        out.push(next)
     }
     out
 }
@@ -34,23 +43,31 @@ pub fn all(text: str, kind: Kind) -> Vec<Segment> {
 /// js: ((text, i, kind) => { const s = (Intl.Segmenter[kind] ??= new Intl.Segmenter("en-US", { granularity: kind === "Character" ? "grapheme" : kind.toLowerCase() })).segment(text).containing(i); return s && { from: s.index, to: s.index + s.segment.length, isWord: s.isWordLike ?? false }; })(#0, #1, #2)
 pub fn at(text: str, i: u64, kind: Kind) -> Option<Segment> {
     if i >= text.len() { return .None }
-    let near = text.floor_char_boundary(i)
+    let place = text.floor_char_boundary(i)
+    if kind is .Word && chinese_word_at(text, place) is .Some(found) { return .Some(found) }
     let start = match kind {
-        .Character => character_start(text, near)
-        .Word => word_start(text, near)
-        .Sentence => sentence_start(text, near)
+        .Character => character_start(text, place)
+        .Word => word_start(text, place)
+        .Sentence => sentence_start(text, place)
     }
-    let found = after(text, start, kind)
-    while found.to <= i { found = after(text, found.to, kind) }
-    .Some(found)
+    let (found, is_unspaced) = after(text, start, kind)
+    while found.to <= i {
+        let (next, may_divide) = after(text, found.to, kind)
+        found = next
+        is_unspaced = may_divide
+    }
+    if !is_unspaced { return .Some(found) }
+    let ends: Vec<u64> = []
+    divide(text, found.from, found.to, place, mut ends)
+    .Some(found.part_at(place, ends))
 }
 
-/// The one that starts at `from`, where the one before it ends.
-priv fn after(text: str, from: u64, kind: Kind) -> Segment requires from < text.len() {
+/// The one that starts at `from`, where the one before it ends, and whether it can have several words without a space.
+priv fn after(text: str, from: u64, kind: Kind) -> (Segment, bool) requires from < text.len() {
     match kind {
-        .Character => Segment { from, to: character_end(text, from) }
+        .Character => (Segment { from, to: character_end(text, from) }, false)
         .Word => word_after(text, from)
-        .Sentence => Segment { from, to: sentence_end(text, from) }
+        .Sentence => (Segment { from, to: sentence_end(text, from) }, false)
     }
 }
 

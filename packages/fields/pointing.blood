@@ -30,11 +30,12 @@ pub fn Field.press(mut f: Field, x: f64, y: f64, clicks: u32, extends: bool) {
         let by: typing.Unit = if clicks == 2 { .Word } else { .Paragraph }
         let at = lines.Spot { at: spot.at }
         f.ends = Ends { anchor: f.unit_start(at, by), head: f.unit_end(at, by), by }
+        if by is .Word && f.system.habits().selects_spaces { f.ends.head = chars.skip(f.text, f.ends.head, chars.is_blank) }
     } else if clicks == 2 {
         // The second of two clicks leaves what the first one has selected.
     } else if extends {
         f.extend(spot)
-    } else if e.is_range() && spot.at >= e.from() && spot.at <= e.to() { f.mouse_does = .Waits } else {
+    } else if e.holds(spot.at) { f.mouse_does = .Waits } else {
         f.ends = Ends { side: spot.side, ..Ends.at(spot.at) }
     }
     f.begins = !f.ends.is_range()
@@ -46,17 +47,14 @@ pub fn Field.press(mut f: Field, x: f64, y: f64, clicks: u32, extends: bool) {
 priv fn Field.end_typing(mut f: Field, before: Ends) {
     if f.ends.anchor != before.anchor || f.ends.spot() != before.spot() { f.history.close() } else { f.ends.by = before.by }
 }
-/// So many milliseconds after the press, moving the mouse drags what is selected instead of selecting anew from where it is.
-priv const DRAG_DELAY: u64 = 150
-
 /// The mouse moves while its button is pressed, which it has been for so many milliseconds. `is_over` says whether it is over
 /// the field.
 pub fn Field.drag(mut f: Field, x: f64, y: f64, ms: u64, is_over: bool) {
     if f.mouse_does is .Nothing { return }
     f.mouse = Point { x, y }
     if f.mouse_does is .Waits {
-        // Nothing comes of dragging selected text.
-        if ms >= DRAG_DELAY { return }
+        // Once somebody has held selected text for a moment, they drag it, and nothing comes of that. Before, they select anew.
+        if ms >= f.system.habits().drag_delay { return }
         f.mouse_does = .Selects
         f.begins = true
     }
@@ -149,30 +147,40 @@ pub fn Field.release(mut f: Field, x: f64, y: f64) -> Done {
     f.mouse_does = .Nothing
     Done { is_used: true, has_selected: f.ends.is_range() }
 }
-/// Selects the word at a place, as the other button does, unless the place is in what is selected.
-pub fn Field.select_word(mut f: Field, x: f64, y: f64) {
+/// Somebody presses the button for a menu. That is about what is selected if the press is on it. Otherwise the word there is
+/// selected if it is `wrong`. On a Mac that can be any word, unless the cursor is there already, and elsewhere only the cursor
+/// goes there. Shift moves the end of what is selected instead, as it always does.
+pub fn Field.press_for_menu(mut f: Field, x: f64, y: f64, has_shift: bool, wrong: Option<(u64, u64)>) {
     let at = lines.Spot { at: f.spot_at(x, y).at }
-    if f.ends.is_range() && at.at >= f.ends.from() && at.at <= f.ends.to() { return }
-    f.select_words(f.unit_start(at, .Word), f.unit_end(at, .Word))
+    let (before, takes_words) = (f.ends, f.system.habits().selects_for_menu)
+    if has_shift || !takes_words && !before.holds(at.at) {
+        f.press(x, y, 1, has_shift)
+        let _ = f.release(x, y)
+    }
+    if f.ends.holds(at.at) { return }
+    if wrong is .Some((from, to)) { f.select_words(from, to) } else if takes_words && (before.is_range() || before.head != at.at) {
+        f.select_words(f.unit_start(at, .Word), f.unit_end(at, .Word))
+    }
 }
-/// Selects whole words, as the mouse does. Shift goes on word by word, and a space goes with them when they are deleted.
-pub fn Field.select_words(mut f: Field, from: u64, to: u64) {
+/// Selects whole words, as the mouse does. Shift goes on word by word.
+priv fn Field.select_words(mut f: Field, from: u64, to: u64) {
     let _ = f.select(from, to)
     f.ends.by = .Word
 }
 
 pub fn Field.spot_at(f: Field, x: f64, y: f64) -> lines.Spot {
-    // Above a single line is its start, and below it its end.
     let at = y + f.top - f.text_top()
+    if !f.system.habits().goes_to_ends { at = f.shown.into_lines(at) }
     let spot = f.shown.spot_at(x + f.left, at)
     // Both sides are the same place where the line doesn't go on.
     if f.shown.cursor(spot) == f.shown.cursor(.{ at: spot.at }) { spot.side = .After }
     spot
 }
 
-/// Extends what is selected to a place, unless that is where the cursor is. The end that is nearer to it moves, by the unit
-/// that the mouse has selected with.
+/// Extends what is selected to a place, unless that is where the cursor is, by the unit that the mouse has selected with. On a Mac,
+/// the end that is nearer to it moves, whatever keys have said.
 priv fn Field.extend(mut f: Field, spot: lines.Spot) {
+    if f.system.habits().has_direction { return f.follow(spot) }
     let (from, to, by) = (f.ends.from(), f.ends.to(), f.ends.by)
     if from == to && spot.at == from { return }
     let is_back = spot.at < from || spot.at <= to && chars.units(f.text[from..spot.at]) <= chars.units(f.text[spot.at..to])
@@ -202,7 +210,7 @@ priv fn Field.unit_end(f: Field, spot: lines.Spot, by: typing.Unit) -> u64 {
     if end < f.text.len() { end + 1 } else { end }
 }
 priv fn Field.word_around(f: Field, at: u64) -> segments.Segment {
-    typing.word_at(f.text, at) ?? segments.Segment { from: at, to: at, is_word: false }
+    segments.at(f.text, at, .Word) ?? segments.Segment { from: at, to: at, is_word: false }
 }
 /// Whether a place is at the end of the text, or of a line that goes on in the next one. The word before it counts there.
 priv fn Field.ends_line(f: Field, spot: lines.Spot) -> bool {

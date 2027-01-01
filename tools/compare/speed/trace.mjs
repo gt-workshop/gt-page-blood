@@ -50,7 +50,7 @@ function pieces(events) {
   return found;
 }
 
-export class Trace {
+class Trace {
   #events;
   #threads = new Map();
   #pieces = new Map();

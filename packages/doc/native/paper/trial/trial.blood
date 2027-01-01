@@ -1,12 +1,13 @@
-/// Lays documents out and prints where everything in them is.
+/// Lays documents out and prints where everything in them is. A question can also ask for a picture of its document.
 ///
 /// The arguments are a folder with the stylesheets and the fonts, and a file with questions, one in each line. The answers
-/// are lines too. See test/drawn.mjs, which writes one and reads the other.
+/// are lines too. See test/ours.mjs, which writes one and reads the other.
 namespace doc.native.paper.trial
 
 /// The fonts of GT Page, in the order of their numbers.
 priv const FAMILIES: [str; 2] = ["Katagami Text", "Katagami Mono"]
 priv const SHEETS: [str; 2] = ["styles.css", "mdx.css"]
+priv const EVERYWHERE: doc.native.paper.Reach = doc.native.paper.Reach { from: 0.0, to: 1.0e6 }
 
 pub fn main() -> u8 {
     provide { std.sys.SystemEnv, std.sys.SystemStdio, std.sys.SystemFs } {
@@ -14,17 +15,17 @@ pub fn main() -> u8 {
         if args.len() < 2 { return 2 }
         let folder = args[0].clone()
         let files: Vec<lines.native.File> = [
-            lines.native.File { family: 0, path: "$folder/KatagamiText-s.p.0pcx5ymlqbm5x.woff2" }
-            lines.native.File { family: 0, is_italic: true, path: "$folder/KatagamiText_Italic-s.p.2k9c1o9it6lv2.woff2" }
-            lines.native.File { family: 1, path: "$folder/KatagamiMono-s.3ab16mv8-q1q8.woff2" }
+            lines.native.File { family: 0, path: "$folder/fonts/KatagamiText-s.p.0pcx5ymlqbm5x.woff2" }
+            lines.native.File { family: 0, is_italic: true, path: "$folder/fonts/KatagamiText_Italic-s.p.2k9c1o9it6lv2.woff2" }
+            lines.native.File { family: 1, path: "$folder/fonts/KatagamiMono-s.3ab16mv8-q1q8.woff2" }
         ]
         let sheets = [styles.File { name: name.clone(), text: std.sys.Fs.read_text("$folder/$name") ?? "" } for name in SHEETS]
         let text = std.sys.Fs.read_text(args[1]) ?? return 3
-        provide { lines.native.CoreText, lines.native.Fonts(files) } {
+        provide { lines.native.CoreText, lines.native.Fonts(files), ui.WindowHost } {
             let out = ""
             for line in text.split("\n") {
                 if line.is_empty() { continue }
-                out.push(try { answered(line, sheets)? } catch {
+                out.push(try { answered(line, sheets, folder)? } catch {
                     json.Bad { at, wanted } => wrong("$wanted is missing at $at")
                     doc.Invalid.Type(name) => wrong("no $name")
                     doc.Invalid.Attribute { of, name } => wrong("$of has no $name")
@@ -44,10 +45,12 @@ priv fn wrong(what: str) -> str {
     out.put("wrong", json.text(what))
     out.done().write()
 }
-priv fn answered(text: str, sheets: [styles.File]) -> str
-needs { lines.Measure, std.sys.Stdio } fails { json.Bad, doc.Invalid, styles.Refused } {
+priv fn answered(text: str, sheets: [styles.File], folder: str) -> str
+needs { lines.Measure, std.sys.Fs, std.sys.Stdio, ui.WindowHost } fails { json.Bad, doc.Invalid, styles.Refused } {
     let q = question_of(text)?
-    let looks = styles.Page.new(styles.read(sheets)?)
+    let sheet = styles.read(sheets)?
+    let fonts = [f.clone() for f in sheet.fonts]
+    let looks = styles.Page.new(move sheet)
     for problem in looks.problems { std.sys.Stdio.eprintln("${problem.file}:${problem.line}: ${problem.what}") }
     let tree = tree_around(q)
     let scene = styles.Scene.new()
@@ -59,28 +62,28 @@ needs { lines.Measure, std.sys.Stdio } fails { json.Bad, doc.Invalid, styles.Ref
     let place = plan.room(looks, plan.box_of(node))
     let width = q.room ?? place.w
     let families = layout.Families { names: [name.clone() for name in FAMILIES] }
-    let paper = doc.native.paper.Paper.new(q.pool, doc.native.paper.What {
-        doc: q.doc, sets: q.sets.clone(), chosen: q.chosen, has_focus: q.has_focus
-    }, [
+    let paper = doc.native.paper.Paper.new(q.pool, doc.native.paper.What { doc: q.before ?? q.doc }, [
         doc.native.paper.Frame { of: .MdxComponent, class: "jsx-block", bar: "jsx-controls", body: "jsx-body" }
         doc.native.paper.Frame { of: .MdxSpan, class: "jsx-inline", bar: "jsx-controls", body: "jsx-body" }
     ])
     let around = doc.native.paper.Around { pool: q.pool, families, window: q.window }
     let outer = doc.native.paper.Outer { scene, tree, node }
+    if q.before is .Some(_) { fit_all(mut paper, mut looks, around, outer, width) }
+    paper.show(q.pool, doc.native.paper.What { doc: q.doc, sets: q.sets.clone(), chosen: q.chosen, has_focus: q.has_focus })
     let starts: Map<u32, u64> = Map.new()
     for c in paper.components() {
         starts.insert(c.id, c.pos)
         if q.dresses.get_cloned(c.pos) is .Some(dress) { let _ = paper.dress(c.id, dress) }
     }
     let began = std.perf.now_ns()
-    let seen = doc.native.paper.Reach { from: 0.0, to: 1.0e6 }
-    let _ = paper.fit(mut looks, around, outer, width, seen, [])
+    fit_all(mut paper, mut looks, around, outer, width)
     for n in paper.wanted_pictures() { tell_picture(q.pool, mut paper, n) }
     for w in paper.wanted_bars() {
         if starts.lookup(w.id) is .Some(pos) && q.bars.lookup(pos) is .Some(size) { let _ = paper.learn_bar(w, size) }
     }
-    let _ = paper.fit(mut looks, around, outer, width, seen, [])
+    fit_all(mut paper, mut looks, around, outer, width)
     let took = (std.perf.now_ns() - began).to_f64() / 1.0e6
+    if q.picture is .Some(file) { keep_picture(q, paper, looks, place, move fonts, folder, file) }
     let out = json.object()
     out.put("ms", json.number(took))
     out.put("left", json.number(place.x))
@@ -108,6 +111,13 @@ needs { lines.Measure, std.sys.Stdio } fails { json.Bad, doc.Invalid, styles.Ref
     out.put("elements", json.list([element_at(q, paper, x, y) for (x, y) in q.points]))
     out.put("hits", json.list([hit_at(q, paper, x, y) for (x, y) in q.points]))
     out.done().write()
+}
+/// Lays out all of it. Nobody has scrolled, so its start stays where it is.
+priv fn fit_all(
+    mut paper: doc.native.paper.Paper, mut looks: styles.Page, a: doc.native.paper.Around, outer: doc.native.paper.Outer, width: f64
+) needs { lines.Measure } {
+    paper.hold_start()
+    let _ = paper.fit(mut looks, a, outer, width, EVERYWHERE, [])
 }
 /// Says what a picture is, as in the browser of the test. One from Google has its size in its address, if it can be shown, and
 /// each of the others that can be shown is as large as the one in `test/page/pictures.mjs`.
@@ -154,13 +164,13 @@ priv const AROUND: [str; 8] = ["workspace", "body", "real-page", "page-workspace
 priv fn tree_around(q: Question) -> view.Tree {
     view.draw<Nothing> { mut v =>
         v.el(.Document, "") { mut v => v.attr(.DataTheme, if q.is_dark { "dark" } else { "light" }) }
-        put_in(mut v, 0)
+        put_in(mut v, 0, q.is_match)
     }
 }
-priv fn put_in(mut v: view.View<Nothing>, n: u64) {
-    if n < AROUND.len() { return v.div(AROUND[n]) { mut v => put_in(mut v, n + 1) } }
+priv fn put_in(mut v: view.View<Nothing>, n: u64, is_match: bool) {
+    if n < AROUND.len() { return v.div(AROUND[n]) { mut v => put_in(mut v, n + 1, is_match) } }
     v.div("writing-surface") { mut v =>
-        v.attr(.DataMatchSelected, "true")
+        if is_match { v.attr(.DataMatchSelected, "true") }
         v.style("--empty-body", "\"Start writing\"")
         v.foreign()
     }

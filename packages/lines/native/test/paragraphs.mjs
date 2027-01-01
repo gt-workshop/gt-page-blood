@@ -76,7 +76,20 @@ export const LANGUAGES = {
   korean: [
     '모든 인간은 태어날 때부터 자유로우며 그 존엄과 권리에 있어 동등하다.',
   ],
-  thai: ['มนุษย์ทั้งหลายเกิดมามีอิสระและเสมอภาคกันในเกียรติศักดิ์และสิทธิ'],
+  thai: [
+    'มนุษย์ทั้งหลายเกิดมามีอิสระและเสมอภาคกันในเกียรติศักดิ์และสิทธิ ต่างมีเหตุผลและมโนธรรม และควรปฏิบัติต่อกันด้วยเจตนารมณ์แห่งภราดรภาพ',
+    'เด็กๆ ชอบเล่นฟุตบอลในสนามทุกวัน กรุงเทพฯ มี 50 เขต และ iPhone ราคา 1,234.50 บาท (โดยประมาณ)',
+  ],
+  lao: [
+    'ມະນຸດເກີດມາມີສິດເສລີພາບ ແລະ ສະເໝີໜ້າກັນໃນທາງກຽດຕິສັກ ແລະ ທາງສິດດ້ວຍມະນຸດມີສະຕິສຳປັດຊັນຍະ(ຮູ້ດີຮູ້ຊົ່ວ)ແລະມີມະໂນທຳຈື່ງຕ້ອງປະພຶດຕົນຕໍ່ກັນໃນທາງພີ່ນ້ອງ.',
+  ],
+  khmer: [
+    'មនុស្សទាំងអស់ កើតមកមានសេរីភាព និងសមភាព ក្នុងផ្នែកសេចក្ដីថ្លៃថ្នូរនិងសិទ្ធិ។ មនុស្ស មានវិចារណញ្ញាណនិងសតិសម្បជញ្ញៈជាប់ពីកំណើត ហើយគប្បីប្រព្រឹត្ដចំពោះគ្នាទៅវិញទៅមកក្នុងស្មារតីភាតរភាពជាបងប្អូន។',
+  ],
+  burmese: [
+    'လူတိုင်းသည် တူညီ လွတ်လပ်သော ဂုဏ်သိက္ခာဖြင့် လည်းကောင်း၊ တူညီလွတ်လပ်သော အခွင့်အရေးများဖြင့် လည်းကောင်း၊ မွေးဖွားလာသူများ ဖြစ်သည်။',
+    'ကျွန်တော်သည်ကျောင်းတွင်မြန်မာစာကိုသင်ယူနေပါသည်။',
+  ],
   indic: [
     'सभी मनुष्यों को गौरव और अधिकारों के मामले में जन्मजात स्वतन्त्रता और समानता प्राप्त है।',
     'সমস্ত মানুষ স্বাধীনভাবে সমান মর্যাদা এবং অধিকার নিয়ে জন্মগ্রহণ করে।',
@@ -219,6 +232,8 @@ function soup(r, words) {
 /** What may be in the paragraphs, for runs that look for one kind of difference. */
 export const ALL = {
   languages: Object.keys(LANGUAGES),
+  /** Without the lines of our documentation between them. */
+  alone: false,
   odd: true,
   spans: true,
   boxes: true,
@@ -243,7 +258,7 @@ export const NONE = Object.fromEntries(
 
 function textOf(r, kinds) {
   const words = r.of(LINES).split(/\s+/);
-  const choices = [[6, () => r.of(LINES).trim()]];
+  const choices = kinds.alone ? [] : [[6, () => r.of(LINES).trim()]];
   if (kinds.odd)
     choices.push([2, () => soup(r, words)], [0.5, () => r.of(LONG)]);
   if (kinds.languages.length)
@@ -429,6 +444,15 @@ function partsOf(r, kinds, text, look, depth = 0) {
   return parts;
 }
 
+const widthOfSpace = ({ family, size, spacing }) =>
+  size * (family ? 0.625 : 0.25) + Math.max(spacing, 0);
+const widestSpace = (look, parts) =>
+  Math.max(
+    ...[look, ...parts.flatMap(({ open }) => open?.look ?? [])].map(
+      widthOfSpace
+    )
+  );
+
 /** A paragraph: its width, the rules for all of it, its look, its parts, and what is asked about it. */
 export function paragraphOf(r, kinds = ALL) {
   const look = lookOf(r, kinds);
@@ -448,7 +472,7 @@ export function paragraphOf(r, kinds = ALL) {
         [1, 'pretty'],
       ]);
   // Only texts of a few lines are balanced.
-  const width =
+  const wanted =
     balance !== 'auto' && r.chance(0.8)
       ? (length * look.size * 0.5) / r.between(1.2, 7)
       : r.mostly([
@@ -457,6 +481,11 @@ export function paragraphOf(r, kinds = ALL) {
           [5, r.between(200, 800)],
           [1, r.of([680, 720, 240])],
         ]);
+  // Where somebody writes, Chrome leaves a line empty behind a space at the
+  // start of a paragraph that is narrower than this space. None of ours is.
+  const width = kinds.moves
+    ? Math.max(wanted, widestSpace(look, parts))
+    : wanted;
   const questions = [];
   for (let n = 0; n < 6; n++)
     questions.push({

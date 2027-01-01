@@ -1,4 +1,5 @@
 // Plays sessions in Chrome and in our window, each until both differ.
+import { compareCopied } from '../../../../tools/compare/native/copied.mjs';
 import { differ } from '../../../../tools/compare/picture.mjs';
 import { openChrome } from './chrome.mjs';
 import { player } from './ours.mjs';
@@ -61,6 +62,22 @@ const once = (log) =>
 const placeOf = (one) =>
   one ? `${one.x} ${one.y} ${one.w} x ${one.h}` : 'nothing';
 
+/**
+ * Where whoever pastes what was copied as HTML gets something else. Chrome copies whole addresses, and a window has none of its
+ * own. A page says to a dialog with an attribute where it begins, which means nothing elsewhere.
+ */
+const compareMarkup = (theirs, ours, open) =>
+  compareCopied(
+    { 'text/html': theirs.markup?.replaceAll(' autofocus=""', '') },
+    {
+      'text/html': ours.markup?.replaceAll(
+        ' href="#',
+        ' href="http://localhost/#'
+      ),
+    },
+    open
+  );
+
 /** What a step is, in a few words. */
 export function nameOf(step) {
   const held = ['ctrl', 'alt', 'meta', 'shift'].filter((name) => step[name]);
@@ -100,13 +117,15 @@ export async function compare(
       const [n, session] = waiting.shift();
       let different = [];
       let before;
-      const theirs = await page.play(session, (seen, i) => {
+      const theirs = await page.play(session, async (seen, i) => {
         const step = session.steps[i];
         // By now Chrome has gone on with this by itself.
         if (step.goesOn) return true;
         // Where nothing is a stop, Tab stays in Chrome's own toolbar, and an app has none.
         if (seen.isOut && seen.focus === '') return false;
         const all = differences(seen, ours[n][i], step);
+        if (step.action === 'Copy' && seen.copied)
+          all.push(...(await compareMarkup(seen, ours[n][i], chrome.blank)));
         different = all.filter((what) => !isKnown(what, step, seen, before));
         before = seen;
         return all.length === 0;

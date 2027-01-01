@@ -16,6 +16,7 @@ import {
   writePage,
 } from '../report.mjs';
 import {
+  callsOf,
   FEW,
   groupTable,
   numbersOf,
@@ -42,23 +43,31 @@ const stopped = runs.flatMap((run) => run.stopped);
 const total = numbersOf(moments, stopped);
 const found = moments.filter(({ isSame, why }) => !isSame && !why);
 
-const headline = `${total.same} of ${total.moments} moments look the same in the native window`;
+const isHeard = runs.some((run) => run.isHeard);
+const calls = callsOf(isHeard);
+const headline = `${total.same} of ${total.moments} moments ${calls.same.toLowerCase()} in the native window`;
 const numbers = [
   total.slight &&
     `${total.slight} more hardly differ (nothing is elsewhere, and fewer than ${FEW} pixels are different)`,
   total.meant && `${total.meant} differ on purpose`,
-  `${total.count} boxes and texts, of which ${total.moved} are elsewhere`,
+  `${total.count} ${calls.things.toLowerCase()}, of which ${total.moved} are ${calls.others.toLowerCase()}`,
   `${runs.reduce((all, run) => all + run.scenes, 0)} scenes`,
   total.stopped && `${total.stopped} stopped early`,
-  `${total.middle.toFixed(2)}% of the pixels differ at all in the middle, ${total.most.toFixed(2)}% at most`,
+  !isHeard &&
+    `${total.middle.toFixed(2)}% of the pixels differ at all in the middle, ${total.most.toFixed(2)}% at most`,
   longest(runs),
 ].filter(Boolean);
 
-/** The same difference at another place, and as many or as few pixels at the same thing, are the same kind. */
+/**
+ * The same difference at another place, and as many or as few pixels at the same thing, are the same kind. So is the same
+ * of two things that a screen reader hears.
+ */
 const kindOf = (line) =>
-  line
-    .replace(/^\d+ pixels differ in [\d. -]+/, 'pixels')
-    .replaceAll(/-?\d+(?:\.\d+)?/g, '#');
+  isHeard
+    ? line.split(': ')[0]
+    : line
+        .replace(/^\d+ pixels differ in [\d. -]+/, 'pixels')
+        .replaceAll(/-?\d+(?:\.\d+)?/g, '#');
 const kinds = new Map();
 for (const one of found) {
   const { places, pixels } = wordsFor(one);
@@ -99,7 +108,7 @@ const inHtml = ([head, ...rows]) =>
     )
     .join('')}</table>`;
 
-const { head, rows } = groupTable(moments, stopped);
+const { head, rows } = groupTable(moments, stopped, calls);
 const tables = [
   { about: 'By group', table: [head, ...rows] },
   {

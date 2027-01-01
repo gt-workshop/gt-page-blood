@@ -72,12 +72,18 @@ export async function openChrome(scale = 2) {
       await page.evaluate(() => globalThis.tests.ready());
       return page;
     },
-    /** Shows the document for a seed. Gives it, as a question for ours, and where everything in it is. */
+    /**
+     * Shows the document for a seed, which a function makes here or one with this name in the page. Gives it, as a question
+     * for ours, and where everything in it is.
+     */
     async show(page, seed, kind = 'random') {
-      const question = await page.evaluate(
-        ([kind, seed]) => globalThis.tests[kind](seed),
-        [kind, seed]
-      );
+      const question =
+        typeof kind === 'function'
+          ? kind(seed)
+          : await page.evaluate(
+              ([kind, seed]) => globalThis.tests[kind](seed),
+              [kind, seed]
+            );
       return [question, await this.place(page, question)];
     },
     async place(page, question) {
@@ -87,6 +93,11 @@ export async function openChrome(scale = 2) {
       const size = { width, height, deviceScaleFactor: 0, mobile: false };
       await devtools.send('Emulation.setDeviceMetricsOverride', size);
       return page.evaluate((all) => globalThis.tests.show(all), question);
+    },
+    /** What can be seen of the page now, as a PNG. */
+    async picture() {
+      const { data } = await devtools.send('Page.captureScreenshot');
+      return Buffer.from(data, 'base64');
     },
     close: () => browser.close(),
   };

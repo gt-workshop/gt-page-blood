@@ -48,8 +48,8 @@ function locate({ text, nth, within }) {
   range.setEnd(...point(at + text.length, true));
   const start = range.startContainer.parentElement;
   const visible = start.getBoundingClientRect();
-  if (visible.top < 0 || visible.bottom > innerHeight)
-    start.scrollIntoView({ block: 'center' });
+  const hasScrolled = visible.top < 0 || visible.bottom > innerHeight;
+  if (hasScrolled) start.scrollIntoView({ block: 'center' });
   const rects = [...range.getClientRects()].filter((rect) => rect.width);
   if (!rects.length) return undefined;
   const plain = ({ left, right, top, bottom }) => ({
@@ -58,7 +58,7 @@ function locate({ text, nth, within }) {
     top,
     bottom,
   });
-  return { first: plain(rects[0]), last: plain(rects.at(-1)) };
+  return { first: plain(rects[0]), last: plain(rects.at(-1)), hasScrolled };
 }
 
 /** Whether a point is in text that is marked. Runs in the page. */
@@ -82,6 +82,14 @@ function focused() {
     element.title;
   const box = [x, y, width, height].map(Math.round).join(' ');
   return `${element.localName} ${JSON.stringify(name)} at ${box}`;
+}
+
+/** Whether all films have come to a place where they stay. They begin by themselves. Runs in the page. */
+function stands() {
+  return [...document.querySelectorAll('video')].every(
+    ({ error, paused, seeking, currentTime }) =>
+      error || (paused && !seeking && currentTime > 0)
+  );
 }
 
 export function person({
@@ -115,8 +123,14 @@ export function person({
   /** The place of a text, such as a word of the document. `side` is start, middle or end. */
   async function word(text, { nth = 0, within, side = 'middle' } = {}) {
     const started = performance.now();
-    for (;;) {
+    for (let isCalm = false; ; ) {
       const at = await page.evaluate(locate, { text, nth, within });
+      // A component gets its controls once it can be seen, and what is behind them moves.
+      if (at?.hasScrolled && !isCalm) {
+        await time.pass(0);
+        isCalm = true;
+        continue;
+      }
       if (at) {
         const { first, last } = at;
         if (side === 'start')
@@ -455,6 +469,26 @@ export function person({
 
     /** Only waits. */
     wait: (ms) => time.pass(ms),
+
+    /**
+     * Waits until no film runs any more and the controls in it stand still. Both go by the browser's own clock, and not by
+     * that of the page.
+     */
+    async watch(options) {
+      const hurry = (playbackRate) =>
+        devtools.send('Animation.setPlaybackRate', { playbackRate });
+      const rest = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      await hurry(1);
+      const started = performance.now();
+      while (!(await page.evaluate(stands))) {
+        if (performance.now() - started > PATIENCE)
+          throw new Error('The film never ends');
+        await rest(50);
+      }
+      await rest(700);
+      await hurry(0);
+      await after(options);
+    },
 
     /** Comes before a picture: nothing looks touched any more, and the page is calm. */
     async calm() {
