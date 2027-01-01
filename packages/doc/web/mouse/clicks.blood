@@ -1,0 +1,105 @@
+/// Clicks in the document: what they select, and when they have to do with a whole node.
+namespace doc.web
+
+/// How many clicks came one after the other, where a fourth one is like the third.
+@derive(Copy, Eq)
+priv enum Clicks { Once, Twice, Thrice }
+priv fn clicks_of(event: js.Event) -> Clicks {
+    let n = event.clicks()
+    if n >= 3 { .Thrice } else if n == 2 { .Twice } else { .Once }
+}
+
+pub fn View.on_mouse_down(v: View, event: js.Event) {
+    let now = v.now()
+    v.use { mut e => e.input.is_shift_down = event.shift() }
+    v.end_writing(false)
+    if v.use({ mut e => e.input.touched_at > now - 300 }) {
+        v.on_tap(event, now)
+        return
+    }
+    if v.press() is .Some(press) { press.let_go() }
+    let .Some(hit) = v.pos_at_point(event.x(), event.y()) else { return }
+    if event.button() != 0 || !v.is_editable() {
+        v.note_source(.Pointer)
+        return
+    }
+    if !v.has_focus() {
+        v.dom().focus_still()
+        // The browser can refuse that while a field elsewhere has the focus.
+        if js.focused() is .Some(n) && !n.contains(v.dom()) { n.blur() }
+    }
+    if !v.start_press(hit, event) { event.prevent() }
+}
+/// A document that nobody can edit only hears of a click once it is over.
+pub fn View.on_click(v: View, event: js.Event) {
+    if v.is_editable() { return }
+    let .Some(hit) = v.pos_at_point(event.x(), event.y()) else { return }
+    if clicks_of(event) is .Once && v.select_leaf(hit) { event.prevent() }
+}
+
+/// Selects the node under a click if nothing can be in it, such as a picture, and says whether it did.
+pub fn View.select_leaf(v: View, hit: Hit) -> bool {
+    let .Some(inside) = hit.inside else { return false }
+    let p = pool()
+    let .Some(n) = p.node_at(v.doc(), inside) else { return false }
+    if !p.type_of(n).is_atom() { return false }
+    let .Some(s) = p.select_node(v.doc(), inside) else { return false }
+    v.select_clicked(s)
+    true
+}
+/// Selects the innermost node under a click that can be selected. Another click then selects the one around it.
+pub fn View.select_around(v: View, hit: Hit) -> bool {
+    let .Some(inside) = hit.inside else { return false }
+    let p = pool()
+    let at = p.resolve(v.doc(), inside)
+    for up in 0..=at.depth {
+        let depth = at.depth + 1 - up
+        let n: Option<doc.Node> = if depth > at.depth { p.node_at(v.doc(), inside) } else { .Some(at.node(depth)) }
+        if !(n is .Some(node) && p.type_of(node).is_selectable()) { continue }
+        let .Some(s) = p.select_node(v.doc(), v.start_of_next(at, depth)) else { return false }
+        v.select_clicked(s)
+        return true
+    }
+    false
+}
+/// Where the node at a depth around a place starts, or the one around it if the node is selected already.
+priv fn View.start_of_next(v: View, at: doc.ResolvedPos, depth: u64) -> u64 {
+    if v.selection() is .Node { from, .. } {
+        let selected = pool().resolve(v.doc(), from)
+        let level = selected.depth
+        if level > 0 && depth >= level && at.before(level + 1) == from { return at.before(level) }
+    }
+    at.before(depth)
+}
+priv fn View.select_clicked(v: View, s: doc.Selection) {
+    if !v.is_known_focused() { v.focus() }
+    if v.selection() != s { v.make_selection(s, by_pointer: true) }
+}
+
+/// What a first click at a place selects: a node that nothing can be in, or else the cursor.
+priv fn range_of_click(d: doc.Node, hit: Hit) -> doc.Selection {
+    let p = pool()
+    if hit.inside is .Some(inside) && p.node_at(d, inside) is .Some(n) && p.type_of(n).is_atom()
+        && p.select_node(d, inside) is .Some(s) { return s }
+    let at = p.resolve(d, hit.pos)
+    p.selection_between(at, at, if hit.side < 0 { .Before } else { .After })
+}
+/// What a third click selects: the whole textblock, or a node that can be selected while the mouse hasn't moved.
+priv fn range_of_block(d: doc.Node, hit: Hit, can_be_node: bool) -> Option<doc.Selection> {
+    let p = pool()
+    let .Some(inside) = hit.inside else {
+        return if p.type_of(d).has_inline_content() { .Some(.Text { anchor: 0, head: p.content(d).size() }) }
+            else { .None }
+    }
+    let at = p.resolve(d, inside)
+    for up in 0..=at.depth {
+        let depth = at.depth + 1 - up
+        let n = if depth > at.depth { p.node_at(d, inside)? } else { at.node(depth) }
+        let start = at.before(depth)
+        if p.type_of(n).has_inline_content() {
+            return .Some(.Text { anchor: start + 1, head: start + 1 + p.content(n).size() })
+        }
+        if can_be_node && p.type_of(n).is_selectable() { return p.select_node(d, start) }
+    }
+    .None
+}

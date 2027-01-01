@@ -1,7 +1,7 @@
 /** How the pages for a sign-in are compared with the original. Nothing has to run for that. */
-import { readFile } from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
 import { createRequire } from 'node:module';
-import { extname, join } from 'node:path';
+import { join } from 'node:path';
 import type { BrowserContext, Frame, Route } from 'playwright-core';
 import { build } from '../build/build.ts';
 import { dist, root } from '../build/folders.ts';
@@ -11,10 +11,10 @@ const APP = 'http://127.0.0.1:9465';
 const ACCOUNTS = ['chatgpt', 'google', 'pangram'] as const;
 type Account = (typeof ACCOUNTS)[number];
 
-/** What either version brings along: its files, and the page at the end of a sign-in. */
+/** What either version brings along: its files, and the answer at the end of a sign-in. */
 type Version = {
   files: string;
-  end: (account: Account, connected: boolean) => Promise<string>;
+  end: (account: Account, connected: boolean) => Response;
 };
 
 const names = {
@@ -26,11 +26,21 @@ const names = {
 async function ours(): Promise<Version> {
   Object.assign(process.env, names);
   const { folder } = await build('signin', false, 'compare/ours');
-  const { signinHtml } = await import('#blood/site/site.js');
-  const year = new Date().getFullYear();
+  const { answerSignin } = await import('#blood/site/site.js');
+  const clock = {
+    now: () => performance.now(),
+    wall: () => ({ ns: Date.now() * 1e6 }),
+    zoneOffset: ({ ns }: { ns: number }) =>
+      -60 * new Date(ns / 1e6).getTimezoneOffset(),
+    sleep() {},
+  };
+  const random = { bytes: (count: number) => Array.from(randomBytes(count)) };
   return {
     files: join(folder, 'static'),
-    end: async (...said) => signinHtml(...said, 'nonce', year),
+    end(...said) {
+      const { status, headers, body } = answerSignin(...said, clock, random);
+      return new Response(body, { status, headers });
+    },
   };
 }
 
@@ -58,19 +68,15 @@ async function theirs(): Promise<Version> {
   });
   const { connectionCallback } = (await import(
     join(page, 'src/library/connectionPage.server.ts')
-  )) as { connectionCallback: (...said: unknown[]) => Response };
-  return { files, end: (...said) => connectionCallback(...said).text() };
+  )) as { connectionCallback: Version['end'] };
+  return { files, end: connectionCallback };
 }
 
 const versions = new Map<boolean, Promise<Version>>();
 
-const TYPES: Record<string, string> = {
-  '.css': 'text/css',
-  '.html': 'text/html; charset=utf-8',
-  '.jpg': 'image/jpeg',
-  '.js': 'text/javascript',
-  '.svg': 'image/svg+xml',
-  '.woff2': 'font/woff2',
+/** How the app answers a browser that asks for a file, with the rules on what its pages may load. */
+const { asset } = (await import(join(root, 'apps/desktop/src/assets.ts'))) as {
+  asset: (folder: string, url: URL, isBrowser: boolean) => Promise<Response>;
 };
 
 /** What happens on Google's page. The first letter of the code in its address says which of them. */
@@ -149,7 +155,14 @@ const lost = new WeakSet<Frame>();
 /** Answers a browser in the place of the app. */
 async function answer(route: Route, version: Version) {
   const request = route.request();
-  const { pathname } = new URL(request.url());
+  const url = new URL(request.url());
+  const { pathname } = url;
+  const send = async (response: Response) =>
+    route.fulfill({
+      status: response.status,
+      headers: Object.fromEntries(response.headers),
+      body: Buffer.from(await response.arrayBuffer()),
+    });
   if (pathname === '/google/claim') {
     const { claim } = request.postDataJSON() as { claim: string };
     const scene = claim[0]!;
@@ -173,15 +186,8 @@ async function answer(route: Route, version: Version) {
     await route.fulfill({ status: 204 });
   } else if (pathname.startsWith('/end/')) {
     const [account, end] = pathname.split('/').slice(2);
-    await route.fulfill({
-      contentType: TYPES['.html'],
-      body: await version.end(account as Account, end === 'connected'),
-    });
-  } else
-    await route.fulfill({
-      contentType: TYPES[extname(pathname)],
-      body: await readFile(join(version.files, pathname)),
-    });
+    await send(version.end(account as Account, end === 'connected'));
+  } else await send(await asset(version.files, url, true));
 }
 
 /** Plays the app for a browser, with our files or those of the original. */
@@ -195,6 +201,13 @@ export async function stage(context: BrowserContext, isOurs: boolean) {
   await context.addInitScript(() => {
     // A tab that was just opened could close itself before anyone sees it.
     window.close = () => undefined;
+    // What the page may not load is a difference too.
+    document.addEventListener('securitypolicyviolation', (event) =>
+      document.documentElement.setAttribute(
+        'blocked',
+        `${event.violatedDirective} ${event.blockedURI}`
+      )
+    );
   });
   await context.addInitScript(`(${google.toString()})(location.hash[1])`);
 }

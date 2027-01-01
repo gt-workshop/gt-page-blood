@@ -44,7 +44,7 @@ const ask = (site: string, { method = 'GET', path, headers, body }: Asked) =>
           // Pages are compared by how they look.
           if (type !== 'text/html')
             lines.push(Buffer.concat(parts).toString('utf8'));
-          done(lines.join('\n').trim());
+          done(lines.join('\n').trim().replaceAll(site, 'here'));
         });
       }
     )

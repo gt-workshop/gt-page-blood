@@ -1,0 +1,114 @@
+/// GT Page with one document, for tests that copy and paste in it.
+namespace page.editor.clipboard
+
+struct Editing {
+    s: page.State
+    /// What the view of the document had to do since [[Editing.asks]].
+    asked: Vec<str> = []
+    /// The work that waits for [[Editing.works]].
+    work: Vec<page.Job> = []
+}
+/// Opens a document with these blocks, with the cursor at its end.
+priv fn editing(build: |mut doc.Pool| -> Vec<doc.Node>) -> Editing {
+    let p = doc.Pool.new()
+    let content = p.to_json(p.node(.Doc(.Page), build(mut p)))
+    provide { host.Settings.Brief } {
+        let e = Editing { s: page.start(1440.0, false) }
+        e.s.now = 1000
+        let d = library.Document { id: "a", content, created_at: 0.0, updated_at: 0.0 }
+        e.tell(.Files(.Loaded(page.files.Loaded { entries: [library.Entry.of(d)], folders: [], is_ordered: false, active: "a" })))
+        e.selects({ now, p => p.selection_at_end(now.doc) })
+        e.s.editor.has_focus = true
+        e.asked = []
+        e
+    }
+}
+/// The blocks that Markdown stands for, without those of a title.
+priv fn blocks(mut p: doc.Pool, text: str) -> Vec<doc.Node> { p.nodes(p.content(doc.markdown.read(mut p, text))) }
+/// Opens a document that was written as Markdown.
+priv fn written(text: str) -> Editing { editing({ mut p => blocks(mut p, text) }) }
+/// Opens a document that only has a title.
+priv fn titled(text: str) -> Editing { editing({ mut p => [p.node(.Title, [p.words(text)])] }) }
+
+/// A clipboard that only has an ordinary text.
+priv fn text(text: str) -> host.Clip { host.Clip { text: text.clone() } }
+
+/// Tells GT Page that something has happened, and then that the person sees it.
+fn Editing.tell(mut e: Editing, move msg: page.Msg) {
+    let c = view.Commands<page.Msg, page.Job>.none()
+    page.on(mut e.s, move msg, mut c)
+    page.on(mut e.s, .Editor(.Settle), mut c)
+    e.gather(move c)
+}
+fn Editing.gather(mut e: Editing, move c: view.Commands<page.Msg, page.Job>) {
+    for work in move c.work {
+        match move work {
+            .Run(.Document(.Clipboard(.Cut))) => e.asked.push("cut")
+            .Run(.Document(.Clipboard(.Copy))) => e.asked.push("copy")
+            .Run(.Document(.Clipboard(.Html(html)))) => e.asked.push("HTML: $html")
+            .Run(.Document(.Clipboard(.Text(text)))) => e.asked.push("Text: $text")
+            .Run(.Clipboard(job)) => e.work.push(.Clipboard(move job))
+            .RunAs { job: .Link(.Read { page, .. }), .. } => e.asked.push("open ${page.url}")
+            _ => ()
+        }
+    }
+}
+/// Lets the computer do all work that waits.
+fn Editing.works(mut e: Editing) needs { host.Clipboard, std.tasks.Tasks } {
+    for job in move std.mem.replace(mut e.work, []) { if move job is .Clipboard(own) { e.tell(perform(move own)) } }
+}
+/// What the view of the document had to do since the last time.
+fn Editing.asks(mut e: Editing) -> str { std.text.join(std.mem.replace(mut e.asked, []), ", ") }
+
+/// Makes an edit. Says whether the command gives one.
+fn Editing.does(mut e: Editing, command: |doc.State, mut doc.Pool| -> Option<doc.Transaction>) -> bool {
+    let c = view.Commands<page.Msg, page.Job>.none()
+    let is_done = page.editor.carry_out(mut e.s, mut c, command)
+    e.gather(move c)
+    e.tell(.Editor(.Settle))
+    is_done
+}
+fn Editing.selects(mut e: Editing, choose: |doc.State, doc.Pool| -> doc.Selection) {
+    assert e.does { now, mut p =>
+        let tr = now.tr()
+        tr.set_selection(choose(now, p))
+        .Some(tr)
+    }
+}
+fn Editing.selects_text(mut e: Editing, anchor: u64, head: u64) { e.selects({ _, _ => .Text { anchor, head } }) }
+fn Editing.selects_all(mut e: Editing) { e.selects({ now, p => p.select_all(now.doc) }) }
+fn Editing.types(mut e: Editing, text: str) -> bool { e.does({ now, mut p => now.edit { tr => try tr.insert_text(mut p, text) } }) }
+fn Editing.undoes(mut e: Editing) -> bool { e.does({ now, mut p => now.undo(mut p) }) }
+fn Editing.redoes(mut e: Editing) -> bool { e.does({ now, mut p => now.redo(mut p) }) }
+
+/// Pastes what has these formats. Says whether it was something for the document.
+fn Editing.pastes(mut e: Editing, clip: host.Clip) -> bool { e.puts(Pasted { clip: clip.clone() }) }
+/// Pastes a slice, as the view does when it knows best.
+fn Editing.pastes_slice(mut e: Editing, build: |doc.State, mut doc.Pool| -> doc.Slice) -> bool {
+    let slice: Option<doc.Slice> = .None
+    let was = std.mem.take(mut e.s.editor.open)
+    if move was is .Some(o) {
+        slice = .Some(build(o.now, mut o.pool))
+        e.s.editor.open = .Some(move o)
+    }
+    e.puts(Pasted { clip: .{}, slice })
+}
+fn Editing.puts(mut e: Editing, move pasted: Pasted) -> bool {
+    let .Some(msg) = paste(mut e.s, move pasted) else { return false }
+    e.tell(move msg)
+    true
+}
+
+// What is there then.
+
+/// What the document says, such as `doc(paragraph("one ", strong("two")))`.
+fn Editing.said(e: Editing) -> str { e.look({ o => o.pool.show(o.now.doc) }) ?? "" }
+fn Editing.selected(e: Editing) -> Option<doc.Selection> { e.look({ o => o.now.selection }) }
+fn Editing.is_at_end(e: Editing) -> bool { e.look({ o => o.now.selection == o.pool.selection_at_end(o.now.doc) }) ?? false }
+fn Editing.is_mdx(e: Editing) -> bool { e.look({ o => o.pool.format(o.now.doc) == .Mdx }) ?? false }
+/// The document with all its attributes.
+fn Editing.json(e: Editing) -> str { e.look({ o => o.pool.to_json(o.now.doc).write() }) ?? "" }
+fn Editing.look<T>(e: Editing, read: |page.editor.Open| -> T) -> Option<T> {
+    let .Some(o) = e.s.editor.open else { return .None }
+    .Some(read(o))
+}
