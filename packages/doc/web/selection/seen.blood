@@ -1,0 +1,112 @@
+/// What the view knows about the selection of the page. Reading that is slow in some browsers, so it is only read when it
+/// can have changed.
+namespace doc.web
+
+priv struct Seen {
+    ends: Ends = Ends {}
+    /// The focus and the selection are in the view. Nothing else here means anything otherwise.
+    is_active: bool = false
+    /// The selection of the page is that of the document.
+    is_written: bool = false
+    /// Whatever the browser does to the selection is undone.
+    is_held: bool = false
+    /// What ends it that the view hears when the selection changes.
+    stops: Vec<js.Fn<fn() -> ()>> = []
+}
+
+/// Where a selection of the page starts, and where it was moved to. Both are missing when there is none.
+@derive(Copy)
+pub struct Ends {
+    anchor: Option<js.Node> = .None
+    anchor_offset: u64 = 0
+    focus: Option<js.Node> = .None
+    focus_offset: u64 = 0
+}
+priv fn Ends.is(a: Ends, b: Ends) -> bool {
+    is_same_node(a.anchor, b.anchor) && a.anchor_offset == b.anchor_offset
+        && is_same_node(a.focus, b.focus) && a.focus_offset == b.focus_offset
+}
+priv fn is_same_node(a: Option<js.Node>, b: Option<js.Node>) -> bool { js.expr("(#0 === #1)", pure: true) }
+/// Whether nothing is between both ends. Some browsers say so when something is.
+pub fn Ends.is_empty(e: Ends) -> bool {
+    let .Some(focus) = e.focus else { return false }
+    let .Some(anchor) = e.anchor else { return false }
+    is_same_spot(Spot { node: focus, offset: e.focus_offset }, Spot { node: anchor, offset: e.anchor_offset })
+}
+
+/// Whether the cursor is in the view.
+pub fn View.has_focus(v: View) -> bool { v.dom().is_focused() }
+
+/// The selection of the page as it is now.
+pub fn View.read_ends(v: View) -> Ends {
+    if !v.dom().is_connected() { return Ends {} }
+    let .Some(s) = js.selection() else { return Ends {} }
+    Ends { anchor: s.anchor(), anchor_offset: s.anchor_offset(), focus: s.focus(), focus_offset: s.focus_offset() }
+}
+/// The same if it is in the view, and the view has the focus when people can edit there.
+pub fn View.own_ends(v: View) -> Option<Ends> {
+    if v.is_editable() && !v.has_focus() { return .None }
+    let ends = v.read_ends()
+    if v.has_ends(ends) { .Some(ends) } else { .None }
+}
+pub fn View.has_ends(v: View, e: Ends) -> bool {
+    let .Some(anchor) = e.anchor else { return false }
+    // Firefox refuses to say anything about what CSS has made.
+    let found = js.attempt { =>
+        holds(v.dom(), anchor) && (v.is_editable() || e.focus is .Some(focus) && holds(v.dom(), focus))
+    }
+    found is .Ok(true)
+}
+
+/// Starts to hear when the selection changes, and looks at it a first time.
+pub fn View.watch_selection(v: View) {
+    let stop = js.document().listen("selectionchange", false) { _ => v.on_selection_change() }
+    v.use { mut e => e.seen.stops.push(stop) }
+    let _ = v.read_selection()
+}
+priv fn View.on_selection_change(v: View) {
+    if v.use({ mut e => e.seen.is_held }) && v.has_focus() {
+        v.write_selection(false)
+        return
+    }
+    if v.read_selection() { v.look(false) }
+}
+/// Undoes what the browser does to the selection for a moment.
+pub fn View.hold_selection(v: View) {
+    v.use { mut e => e.seen.is_held = true }
+    let _ = js.after(50) { => v.use { mut e => e.seen.is_held = false } }
+}
+
+/// Looks at the selection of the page, and says whether somebody has changed it.
+pub fn View.read_selection(v: View) -> bool {
+    let .Some(ends) = v.own_ends() else {
+        v.use { mut e =>
+            e.seen.is_active = false
+            e.seen.ends = Ends {}
+        }
+        return false
+    }
+    let is_known = v.use { mut e => e.seen.ends.is(ends) && e.seen.is_active && e.seen.is_written }
+    if is_known { return false }
+    v.use { mut e =>
+        e.seen.is_active = true
+        e.seen.ends = ends
+        e.seen.is_written = false
+    }
+    true
+}
+/// Takes the selection of the page for the right one.
+pub fn View.accept_selection(v: View, ends: Ends) {
+    v.use { mut e =>
+        e.seen.ends = ends
+        e.seen.is_written = true
+    }
+}
+/// The focus has left the view.
+pub fn View.leave_selection(v: View) {
+    v.use { mut e =>
+        e.seen.ends = Ends {}
+        e.seen.is_active = false
+        e.seen.is_written = false
+    }
+}

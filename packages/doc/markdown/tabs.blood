@@ -1,0 +1,200 @@
+/// Tabs: a component `Tabs` in which every child is a tab.
+namespace doc.markdown
+
+pub struct Tabs {
+    pub labels: Vec<str>
+    /// Whether tabs can be renamed, added and removed. They can't when JavaScript in the source says what they are.
+    pub can_edit: bool
+}
+
+/// The tabs in a component, or nothing when it isn't a group of them.
+pub fn tabs(p: doc.Pool, n: doc.Node) -> Option<Tabs> {
+    let g = group_of(p, n)?
+    .Some(Tabs { labels: g.labels, can_edit: g.can_edit })
+}
+
+/// A group of tabs with what its tags say.
+priv struct Group {
+    element: doc.Element
+    tag: TabTag
+    panels: Vec<TabTag>
+    labels: Vec<str>
+    can_edit: bool
+}
+/// The attributes in a tag that say what tabs are called.
+priv struct TabTag {
+    /// Those that are there once, as text: `items` in the tag of the group, or `value`, `label` and `title`.
+    props: Vec<Prop>
+    /// Whether nothing else could say it.
+    is_plain: bool
+}
+
+priv fn group_of(p: doc.Pool, n: doc.Node) -> Option<Group> {
+    let .MdxComponent(element) = p.kind(n) else { return .None }
+    if element.name != "Tabs" || element.close.is_empty() || p.count(n) == 0 { return .None }
+    let tag = TabTag.of(element)
+    let can_edit = tag.is_plain
+    let panels: Vec<TabTag> = []
+    let labels: Vec<str> = []
+    let items = tag.items() ?? []
+    for i in 0..p.count(n) {
+        let .MdxComponent(one) = p.kind(p.child(n, i)) else { return .None }
+        if one.close.is_empty() || !is_tab(one.name) { return .None }
+        let panel = TabTag.of(one)
+        can_edit = can_edit && panel.is_plain
+        labels.push(if i < items.len() { items[i].clone() } else { panel.shown() ?? texts.number(i + 1) })
+        panels.push(panel)
+    }
+    if tag.has("items") && items.len() != panels.len() { can_edit = false }
+    .Some(Group { element: element.clone(), tag, panels, labels, can_edit })
+}
+
+priv fn is_tab(name: str) -> bool { name == "Tab" || name == "Tabs.Tab" || name == "TabItem" }
+
+priv fn TabTag.of(element: doc.Element) -> TabTag {
+    let tag = TabTag { props: [], is_plain: true }
+    let .Some(props) = props_in(element) else { return TabTag { props: [], is_plain: false } }
+    for given in move props {
+        let .Some(one) = given else { tag.is_plain = false; continue }
+        if !(one.name == "items" || one.name == "value" || one.name == "label" || one.name == "title") { continue }
+        if tag.has(one.name) || !is_text(one) { tag.is_plain = false } else { tag.props.push(one) }
+    }
+    tag
+}
+/// Whether an attribute is set to a text, or `items` to a list of them, and none is empty.
+priv fn is_text(one: Prop) -> bool {
+    match one.value {
+        .Some(.Text(name)) => one.name != "items" && !name.is_empty()
+        .Some(.Texts(names)) => !names.contains("")
+        _ => false
+    }
+}
+priv fn TabTag.get(t: TabTag, name: str) -> Option<Prop> {
+    for one in t.props { if one.name == name { break .Some(one.clone()) } } else { .None }
+}
+priv fn TabTag.has(t: TabTag, name: str) -> bool { t.get(name) is .Some(_) }
+priv fn TabTag.items(t: TabTag) -> Option<Vec<str>> {
+    if (t.get("items")?).value is .Some(.Texts(names)) { .Some(names.clone()) } else { .None }
+}
+/// The attribute that is shown as the name of a panel. `value` can be what a program calls it.
+priv fn TabTag.label(t: TabTag) -> Option<Prop> {
+    if t.get("label") is .Some(one) { return .Some(one) }
+    if t.get("title") is .Some(one) { return .Some(one) }
+    t.get("value")
+}
+priv fn TabTag.shown(t: TabTag) -> Option<str> {
+    if (t.label()?).value is .Some(.Text(name)) { .Some(name.clone()) } else { .None }
+}
+
+/// Whether another tab can have this name.
+priv fn Group.accepts(g: Group, label: str) -> bool { g.can_edit && is_name(label) && !g.labels.contains(label) }
+
+/// The group with these tabs in it and their names in its own tag, when that has them.
+priv fn Group.with(g: Group, mut p: doc.Pool, labels: Vec<str>, panels: doc.Fragment) -> doc.Node {
+    let element = g.element.clone()
+    if g.tag.get("items") is .Some(items) {
+        let names = std.text.join([json.text(label).write() for label in labels], ", ")
+        element.open = "${element.open[0..items.from]}items={[$names]}${element.open[items.to..]}"
+    }
+    p.node_with(.MdxComponent(element), panels)
+}
+
+/// The group with another name for a tab, or nothing when it can't have that.
+pub fn rename_tab(mut p: doc.Pool, n: doc.Node, index: u64, label: str) -> Option<doc.Node> {
+    let g = group_of(p, n)?
+    if !g.accepts(label) || index >= g.panels.len() { return .None }
+    let panel = p.child(n, index)
+    let .MdxComponent(element) = p.kind(panel) else { return .None }
+    let open = element.open.clone()
+    if g.panels[index].label() is .Some(one) {
+        // When the group names its tabs, this can be a name for programs, which stays.
+        if g.panels[index].shown() is .Some(name) && name == g.labels[index] {
+            open = "${open[0..one.from]}${attribute(one.name, label)}${open[one.to..]}"
+        }
+    } else if !g.tag.has("items") {
+        open = "${open[0..open.len() - 1]} ${attribute("value", label)}>"
+    }
+    let panels = p.content(n)
+    if open != element.open {
+        let other = with_open(element, open)
+        let content = p.content(panel)
+        panels = p.replace_child(panels, index, p.node_with(.MdxComponent(other), content))
+    }
+    let labels = g.labels.clone()
+    labels[index] = label.clone()
+    .Some(g.with(mut p, labels, panels))
+}
+
+/// The group with one more tab at its end, which is made like its first one.
+pub fn add_tab(mut p: doc.Pool, n: doc.Node, label: str) -> Option<doc.Node> {
+    let g = group_of(p, n)?
+    if !g.accepts(label) { return .None }
+    let .MdxComponent(first) = p.kind(p.child(n, 0)) else { return .None }
+    let name = first.name.clone()
+    let shown = (if g.panels[0].label() is .Some(one) { one.name } else { "" }).clone()
+    let fields = if shown.is_empty() { "" } else { " ${attribute(shown, label)}" }
+    let needs_value = if shown.is_empty() { !g.tag.has("items") } else { shown != "value" && g.panels[0].has("value") }
+    if needs_value { fields.push(" ${attribute("value", label)}") }
+    let element = doc.Element {
+        name: name.clone(), open: "<$name$fields>", close: "</$name>", compact: first.compact, indented: first.indented
+    }
+    let empty = p.node(.Paragraph, [])
+    let panels = [p.child(n, i) for i in 0..p.count(n)]
+    panels.push(p.node(.MdxComponent(element), [empty]))
+    let labels = g.labels.clone()
+    labels.push(label.clone())
+    let content = p.fragment(panels)
+    .Some(g.with(mut p, labels, content))
+}
+
+/// The group without one of its tabs. The last one stays.
+pub fn remove_tab(mut p: doc.Pool, n: doc.Node, index: u64) -> Option<doc.Node> {
+    let g = group_of(p, n)?
+    let count = p.count(n)
+    if !g.can_edit || index >= count || count == 1 { return .None }
+    let content = p.fragment([p.child(n, i) for i in 0..count if i != index])
+    .Some(g.with(mut p, [g.labels[i].clone() for i in 0..count if i != index], content))
+}
+
+/// An edit that closes a tab, and the tab that is shown then.
+pub struct ClosedTab { pub tr: doc.Transaction, pub active: u64 }
+
+/// Closes a tab of the group at a position while the tab `active` is shown. Only the one panel goes away, so that the
+/// cursor stays where it is in the others, and it takes one step to undo.
+pub fn close_tab(state: doc.State, mut p: doc.Pool, pos: u64, index: u64, active: u64) -> Option<ClosedTab> {
+    let n = p.node_at(state.doc, pos)?
+    let next = remove_tab(mut p, n, index)?
+    let shown = if index < active { active - 1 } else { std.num.min(active, p.count(next) - 1) }
+    let from = pos + 1
+    for i in 0..index { from += p.size(p.child(n, i)) }
+    let tr = (try without_panel(state, mut p, pos, next, from, from + p.size(p.child(n, index)))).ok()?
+    if index == active {
+        let start = if shown == index { from } else { from - p.size(p.child(next, shown)) }
+        tr.set_selection(p.selection_near(p.resolve(tr.doc, start + 1)))
+    }
+    .Some(ClosedTab { tr, active: shown })
+}
+/// The edit that deletes a panel between two positions, and that gives the group at `pos` the tag of another one.
+priv fn without_panel(
+    state: doc.State, mut p: doc.Pool, pos: u64, group: doc.Node, from: u64, to: u64
+) -> doc.Transaction fails { doc.ReplaceError } {
+    let tr = state.tr()
+    tr.close_history = true
+    tr.delete(mut p, from, to)?
+    let kind = p.kind(group).to_owned()
+    let is_same = p.node_at(tr.doc, pos) is .Some(n) && p.kind(n) == kind
+    if !is_same { tr.set_node_markup(mut p, pos, kind)? }
+    tr
+}
+
+/// Where something starts and ends from left to right.
+@derive(Copy)
+pub struct Extent { pub left: f64, pub right: f64 }
+
+/// How far to scroll a row of tabs to show one of them. Only the row scrolls, not the page.
+pub fn tab_scroll(row: Extent, tab: Extent) -> f64 {
+    let left = tab.left - row.left
+    let right = tab.right - row.right
+    if left < 0.0 { return if right > 0.0 { 0.0 } else { left } }
+    if right > 0.0 { std.num.min(left, right) } else { 0.0 }
+}

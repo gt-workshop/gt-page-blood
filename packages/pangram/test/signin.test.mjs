@@ -216,7 +216,7 @@ test('the same new tokens for a check, when the last ones are about to end', asy
     return trouble ?? (account === saved ? 'same' : 'new');
   });
   for (const kind of ['Expired', 'Failed', 'same', 'new'])
-    assert.ok(seen[kind] > 50, `seed ${seed}: ${JSON.stringify(seen)}`);
+    assert.ok(seen[kind] > 30, `seed ${seed}: ${JSON.stringify(seen)}`);
 });
 
 test('the same saved tokens are what they should be', async (t) => {

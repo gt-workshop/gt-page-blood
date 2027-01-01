@@ -1,0 +1,147 @@
+namespace doc.markdown
+
+/// A document with these blocks, written as Markdown.
+priv fn written(mut p: doc.Pool, move blocks: Vec<doc.Node>) -> str {
+    let root = p.node(.Doc(.Page), move blocks)
+    assert(is_sound(p, root))
+    write(p, root, .Markdown)
+}
+priv fn words_with(mut p: doc.Pool, text: str, move marks: Vec<doc.Mark>) -> doc.Node {
+    let set = p.mark_set(move marks)
+    p.text_node(text, set)
+}
+priv fn plain_line(mut p: doc.Pool, text: str) -> doc.Node {
+    let words = p.words(text)
+    p.node(.Paragraph, [words])
+}
+
+test "text stays what it is, with its marks" {
+    let p = doc.Pool.new()
+    let link: doc.Mark = .Link { href: "https://example.org/an article_(1)", title: .None }
+    let title = p.words("A [draft] 🌊")
+    let heading = p.words("Résumé")
+    let line: Vec<doc.Node> = [
+        p.words("Read "), words_with(mut p, "this ", [link.clone()]), words_with(mut p, "draft", [link, .Strong])
+        words_with(mut p, " now ", [.Em]), words_with(mut p, "soon", [.Strike]), p.words(" or ")
+        words_with(mut p, "later", [.Underline]), p.node(.HardBreak, []), p.words("1. *Literal* <b>")
+    ]
+    let blocks: Vec<doc.Node> = [p.node(.Title, [title]), p.node(.Heading(2), [heading]), p.node(.Paragraph, move line)]
+    let text = written(mut p, move blocks)
+    let first = "# A \\[draft\\] 🌊\n\n## Résumé\n\nRead [this **draft**](https://example.org/an%20article_%281%29) *now* "
+    assert(text == "$first~~soon~~ or <u>later</u>  \n1\\. \\*Literal\\* \\<b\\>")
+}
+test "sizes are HTML, and JSX in MDX" {
+    let p = doc.Pool.new()
+    let line: Vec<doc.Node> = [words_with(mut p, "Here ", [.FontSize(14.5)]), words_with(mut p, "now", [.Strong, .FontSize(14.5)])]
+    let n = p.node(.Paragraph, move line)
+    let text = "<span style=\"font-size: 14.5pt\">Here </span>**<span style=\"font-size: 14.5pt\">now</span>**"
+    assert(write(p, n, .Markdown) == text)
+    let small = words_with(mut p, "Small", [.FontSize(10.0)])
+    assert(write(p, p.node(.Paragraph, [small]), .Mdx) == "<span style={{fontSize: \"10pt\"}}>Small</span>")
+}
+test "lists, quotes and dividers" {
+    let p = doc.Pool.new()
+    let nested = p.node(.ListItem, [plain_line(mut p, "nested")])
+    let items: Vec<doc.Node> = [
+        p.node(.ListItem, [plain_line(mut p, "first")])
+        p.node(.ListItem, [plain_line(mut p, "next"), p.node(.BulletList, [nested])])
+    ]
+    let quote = p.node(.Blockquote, [plain_line(mut p, "a"), plain_line(mut p, "b")])
+    let blocks: Vec<doc.Node> = [p.node(.OrderedList(9.0), move items), p.node(.HorizontalRule, []), quote]
+    assert(written(mut p, move blocks) == "9. first\n10. next\n\n    - nested\n\n---\n\n> a\n>\n> b")
+}
+test "code with backquotes in it" {
+    let p = doc.Pool.new()
+    let inline = p.node(.Paragraph, [words_with(mut p, "a`b", [.Code])])
+    let lines = p.words("```\n**raw**")
+    let blocks: Vec<doc.Node> = [inline, p.node(.CodeBlock(""), [lines])]
+    assert(written(mut p, move blocks) == "``a`b``\n\n````\n```\n**raw**\n````")
+}
+test "pictures are at the end, once each, and addresses that aren't safe go away" {
+    let p = doc.Pool.new()
+    let sky = p.node(.Image { src: "data:image/png;base64,ABCD", alt: .Some("sky"), title: .None }, [])
+    let plain = words_with(mut p, "plain", [.Link { href: "javascript:alert(1)", title: .None }])
+    let blocks: Vec<doc.Node> = [sky, p.node(.Paragraph, [plain]), sky]
+    let root = p.node(.Doc(.Page), move blocks)
+    let text = "![sky][image-1]\n\nplain\n\n![sky][image-1]\n\n[image-1]: data:image/png;base64,ABCD"
+    assert(write(p, root, .Markdown) == text)
+    assert(!has_landscape(p, root))
+    let view = p.node(.Image { src: LANDSCAPE, alt: .Some("View"), title: .None }, [])
+    let page = p.node(.Doc(.Page), [view])
+    assert(has_landscape(p, page))
+    assert(write(p, page, .Markdown) == "![View][image-1]\n\n[image-1]: /landscape.svg")
+    assert(write_with(p, page, .Mdx, "https://a.b/c d") == "![View][image-1]\n\n[image-1]: https://a.b/c%20d")
+    assert(write(p, page, .Source) == "![View](/landscape.svg)")
+}
+test "text that looks like MDX is text in MDX" {
+    let p = doc.Pool.new()
+    let line: Vec<doc.Node> = [p.words("export this {example} <Tag> & "), words_with(mut p, "{value}", [.Code])]
+    let code = p.words("const c = <Tag />;")
+    let blocks: Vec<doc.Node> = [p.node(.Paragraph, move line), p.node(.CodeBlock("tsx title=\"example.tsx\""), [code])]
+    let root = p.node(.Doc(.Mdx), move blocks)
+    let text = write(p, root, .Mdx)
+    assert(text == "&#101;xport this \\{example\\} \\<Tag\\> & `{value}`\n\n```tsx title=\"example.tsx\"\nconst c = <Tag />;\n```")
+    assert(p.eq(mdx_sample(mut p, text), root))
+}
+
+/// Reads a file and writes it, which has to give the same text, and returns the document.
+priv fn there_and_back(mut p: doc.Pool, text: str) -> doc.Node {
+    let root = mdx_sample(mut p, text)
+    assert(write(p, root, .Mdx) == text)
+    root
+}
+priv fn two_tabs() -> str {
+    lines_of([
+        "<Tabs items={['npm', 'yarn']}>", "  <Tab value=\"npm\">", "    ```bash", "    npm install package", "    ```"
+        "  </Tab>", "", "  <Tab value=\"yarn\">", "    ```bash", "    yarn add package", "    ```", "  </Tab>", "</Tabs>"
+    ])
+}
+
+test "an edit in a tab changes nothing else in its source" {
+    let p = doc.Pool.new()
+    let text = two_tabs()
+    let root = there_and_back(mut p, text)
+    let group = p.child(root, 0)
+    assert(write(p, group, .Mdx) == text)
+    let second = "<Tab value=\"yarn\">\n  ```bash\n  yarn add package\n  ```\n</Tab>"
+    assert(write(p, p.child(group, 1), .Mdx) == second)
+    let state = doc.State.new(p, root)
+    let tr = state.tr()
+    let start = 3 + "npm install ".len()
+    assert((try tr.insert_text_at(mut p, "example", start, start + "package".len())) is .Ok(_))
+    let expected = text.replace("npm install package", "npm install example")
+    assert(write(p, tr.doc, .Mdx) == expected)
+    assert(p.eq(tr.doc, mdx_sample(mut p, expected)))
+}
+test "marks around a component aren't in its source, and new words in it are words" {
+    let tag = "<Ui.Badge tone={ok ? \"yes\" : \"no\"}>{label} *here*</Ui.Badge>"
+    let p = doc.Pool.new()
+    let root = there_and_back(mut p, "Read **$tag** now.")
+    let span = p.child(p.child(root, 0), 1)
+    assert(p.type_of(span) is .MdxSpan)
+    assert(write(p, span, .Mdx) == tag)
+    let words = p.words("copy {1} <Two>")
+    let changed = p.with_content(span, p.fragment([words]))
+    assert(write(p, changed, .Mdx) == tag.replace("{label} *here*", "copy \\{1\\} \\<Two\\>"))
+}
+test "fragments and attributes in several lines stay as they are" {
+    let p = doc.Pool.new()
+    let _ = there_and_back(mut p, "<>\n  <Card\n    onClick={() => { throw new Error() }}\n  >\n    A **title**\n  </Card>\n</>")
+    let _ = there_and_back(mut p, "<Example {...props} />")
+    let _ = there_and_back(mut p, "<Empty>\n\n</Empty>")
+    let _ = there_and_back(mut p, "<Note>Read <Link href={url}>more</Link>.</Note>")
+}
+test "a component in one line gets room for more" {
+    let p = doc.Pool.new()
+    let card = p.child(there_and_back(mut p, "<Card title=\"Title\">Body</Card>"), 0)
+    let more = plain_line(mut p, "More")
+    let both = p.with_content(card, p.fragment([p.child(card, 0), more]))
+    let text = write(p, both, .Mdx)
+    assert(text == "<Card title=\"Title\">\n\nBody\n\nMore\n\n</Card>")
+    assert(p.count(p.child(there_and_back(mut p, text), 0)) == 2)
+    // One without an end gets that too.
+    let leaf = p.child(there_and_back(mut p, "<X data={obj} />"), 0)
+    let filled = write(p, p.with_content(leaf, p.fragment([more])), .Mdx)
+    assert(filled.ends_with("</X>"))
+    assert(p.text_content(there_and_back(mut p, filled)) == "More")
+}

@@ -1,0 +1,309 @@
+/// What is left when the app is stopped, or the power fails, in the middle of a change. Blood's simulated disk cuts each
+/// change before and after every write, and then forgets what wasn't on the disk yet, in several ways.
+namespace library.native
+
+priv const PLACE: str = "/documents"
+@derive(Copy, Eq, Show)
+priv enum Work { Begin, Add, Edit, Shorten, Rename, List, FirstVersion, Version, LastVersion, Delete, DeleteAlone, Replace, ReplaceAlone }
+
+priv const ALL: [Work; 13] = [.Begin, .Add, .Edit, .Shorten, .Rename, .List, .FirstVersion, .Version, .LastVersion, .Delete, .DeleteAlone, .Replace, .ReplaceAlone]
+priv fn is_removal(w: Work) -> bool { w is .Delete | .DeleteAlone | .Replace | .ReplaceAlone }
+
+priv fn begin_with(w: Work) needs { std.sys.Fs, std.sys.Clock } fails { library.NotKept } {
+    if w == .Begin { return }
+    provide { Folder(PLACE) } {
+        library.Store.save(document("a", "old", 1.0))?
+        if !(w is .Replace | .ReplaceAlone) { library.Store.save(document("b", "b", 2.0))? }
+        if !(w is .FirstVersion | .DeleteAlone | .ReplaceAlone) {
+            for text in ["1", "2"] { let _ = library.Store.snapshot(document("a", text, 1.0))? }
+        }
+    }
+    if w == .LastVersion {
+        let lines = [json.encode(document("a", "${i + 1}", i.to_f64())) for i in 0..2 * library.MOST_VERSIONS]
+        replace("$PLACE/versions/a.jsonl", "${std.text.join(lines, "\n")}\n")?
+    }
+    if w == .List { remove("$PLACE/list")? }
+}
+priv fn change(w: Work) needs { std.sys.Fs, std.sys.Clock } fails { library.NotKept } {
+    if w == .Shorten {
+        let s = Shelf { places: Places { folder: PLACE }, most: 0 }
+        s.save(document("a", "new", 3.0))?
+        return
+    }
+    provide { Folder(PLACE) } { change_in(w)? }
+}
+priv fn change_in(w: Work) needs { library.Store } fails { library.NotKept } {
+    match w {
+        .Begin | .Edit | .Shorten => library.Store.save(document("a", "new", 3.0))?
+        .Add => library.Store.save(document("c", "new", 3.0))?
+        .Rename => library.Store.save(library.Document { title: "Title", ..document("a", "old", 3.0) })?
+        .List => { let _ = library.Store.list()? }
+        .FirstVersion | .Version | .LastVersion => { let _ = library.Store.snapshot(document("a", "new", 1.0))? }
+        .Delete | .DeleteAlone => { let _ = library.Store.remove("a", true, .None)? }
+        .Replace | .ReplaceAlone => { let _ = library.Store.remove("a", true, .Some(document("c", "new", 3.0)))? }
+    }
+}
+
+/// All there is to see when the app starts again: the documents by what the list and their files say, and their versions.
+priv fn seen() -> str needs { std.sys.Fs, std.sys.Clock } fails { library.NotKept } { provide { Folder(PLACE) } { look()? } }
+priv fn look() -> str needs { library.Store } fails { library.NotKept } {
+    let out = ""
+    for e in library.Store.list()? {
+        let .Some(d) = library.Store.read(e.document.id)? else { return "a document of the list isn't there" }
+        if d.listed(library.Facts.of(d)) != e.document.listed(e.facts) { return "the list doesn't say what is in a document" }
+        out.push("${d.id}=${e.name}/${library.plain_text(d.content)} ")
+    }
+    for id in ["a", "b", "c"] {
+        let all = library.Store.versions(id)?
+        if !all.is_empty() { out.push("$id has ${all.len()} from ${library.plain_text(all[all.len() - 1].content)} to ${library.plain_text(all[0].content)} ") }
+    }
+    out
+}
+/// What there was before, and what there is after.
+priv fn either(w: Work) -> (str, str) {
+    match w {
+        .Begin => ("", "a=new/new ")
+        .Add => ("b=b/b a=old/old a has 2 from 1 to 2 ", "c=new/new b=b/b a=old/old a has 2 from 1 to 2 ")
+        .Edit | .Shorten => ("b=b/b a=old/old a has 2 from 1 to 2 ", "a=new/new b=b/b a has 2 from 1 to 2 ")
+        .Rename => ("b=b/b a=old/old a has 2 from 1 to 2 ", "a=Title/old b=b/b a has 2 from 1 to 2 ")
+        .List => ("b=b/b a=old/old a has 2 from 1 to 2 ", "b=b/b a=old/old a has 2 from 1 to 2 ")
+        .FirstVersion => ("b=b/b a=old/old ", "b=b/b a=old/old a has 1 from new to new ")
+        .Version => ("b=b/b a=old/old a has 2 from 1 to 2 ", "b=b/b a=old/old a has 3 from 1 to new ")
+        .LastVersion => ("b=b/b a=old/old a has 25 from 26 to 50 ", "b=b/b a=old/old a has 25 from 27 to new ")
+        .Delete => ("b=b/b a=old/old a has 2 from 1 to 2 ", "b=b/b ")
+        .DeleteAlone => ("b=b/b a=old/old ", "b=b/b ")
+        .Replace => ("a=old/old a has 2 from 1 to 2 ", "c=new/new ")
+        .ReplaceAlone => ("a=old/old ", "c=new/new ")
+    }
+}
+
+priv fn stopped(n: library.NotKept) -> std.sys.IoError { std.sys.io(.Invalid, if n is .Refused { detail } { detail } else { "" }) }
+/// Remembers the first thing that was wrong.
+priv service Witness {
+    fn tell(text: str)
+    fn told() -> str
+}
+priv layer Witness.First: Witness {
+    let first: std.sync.Mutex<str> = std.sync.Mutex.new("")
+    fn tell(text: str) { first.with { mut f => if f.is_empty() { f = text.clone() } } }
+    fn told() -> str { first.with { mut f => f.clone() } }
+}
+/// `is_late` is for a disk where a sync only keeps the order, as on a Mac: the newest changes can be missing then, even
+/// those that were synced.
+priv layer Cuts(w: Work, is_late: bool): std.sim.CutSweepTarget needs { std.sys.Fs, std.sim.Disk, std.sys.Clock, Witness } {
+    fn setup() fails { std.sys.IoError } {
+        std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
+        try { begin_with(w)? } catch { n => fail stopped(n) }
+        std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0, ordered_volatile: is_late, subsector_tear: is_late })
+    }
+    fn run() fails { std.sys.IoError } { try { change(w)? } catch { n => fail stopped(n) } }
+    fn verify() -> bool fails { std.sys.IoError } {
+        let wrong = try { what_is_wrong(w)? } catch { n => "$n" }
+        if !wrong.is_empty() { Witness.tell(wrong) }
+        wrong.is_empty()
+    }
+}
+priv fn what_is_wrong(w: Work) -> str needs { std.sys.Fs, std.sys.Clock } fails { library.NotKept } {
+    let (before, after) = either(w)
+    let now = seen()?
+    if now != before && now != after { return "there is $now" }
+    // What was mended stays as it is, and the folder can be used again.
+    let again = seen()?
+    if again != now { return "first there was $now, and then $again" }
+    provide { Folder(PLACE) } {
+        library.Store.save(document("z", "z", 9.0))?
+        if names()?.starts_with("z") { "" } else { "nothing can be saved any more" }
+    }
+}
+priv fn sweep() needs { std.sim.Disk, std.sim.CutSweepTarget, Witness, std.test.Asserts } fails { std.sys.IoError } {
+    let result = std.sim.sim_fs_cut_sweep()?
+    std.test.assert_eq(Witness.told(), result.first_bad(), (0u64, false))
+    assert result.baseline() && result.passed()
+    // Every change writes, puts in place and syncs at least once.
+    assert result.edges() >= 3 && result.checks() > 100
+}
+
+test "a first document is there or not" { provide { std.sys.Clock.Fixed, std.sim.SimDisk, std.sys.SimFs, Witness.First, Cuts(.Begin, false) } { sweep()? } }
+test "a new document is there or not" { provide { std.sys.Clock.Fixed, std.sim.SimDisk, std.sys.SimFs, Witness.First, Cuts(.Add, false) } { sweep()? } }
+test "an edit is there or not" { provide { std.sys.Clock.Fixed, std.sim.SimDisk, std.sys.SimFs, Witness.First, Cuts(.Edit, false) } { sweep()? } }
+test "an edit is there or not when the list is written anew" { provide { std.sys.Clock.Fixed, std.sim.SimDisk, std.sys.SimFs, Witness.First, Cuts(.Shorten, false) } { sweep()? } }
+test "another title is there or not" { provide { std.sys.Clock.Fixed, std.sim.SimDisk, std.sys.SimFs, Witness.First, Cuts(.Rename, false) } { sweep()? } }
+test "the list can be made again at any time" { provide { std.sys.Clock.Fixed, std.sim.SimDisk, std.sys.SimFs, Witness.First, Cuts(.List, false) } { sweep()? } }
+test "a first version is there or not" { provide { std.sys.Clock.Fixed, std.sim.SimDisk, std.sys.SimFs, Witness.First, Cuts(.FirstVersion, false) } { sweep()? } }
+test "another version is there or not" { provide { std.sys.Clock.Fixed, std.sim.SimDisk, std.sys.SimFs, Witness.First, Cuts(.Version, false) } { sweep()? } }
+test "another version is there or not when old ones go" { provide { std.sys.Clock.Fixed, std.sim.SimDisk, std.sys.SimFs, Witness.First, Cuts(.LastVersion, false) } { sweep()? } }
+test "a document goes with its versions or stays with them" { provide { std.sys.Clock.Fixed, std.sim.SimDisk, std.sys.SimFs, Witness.First, Cuts(.Delete, false) } { sweep()? } }
+test "a document without versions goes or stays" { provide { std.sys.Clock.Fixed, std.sim.SimDisk, std.sys.SimFs, Witness.First, Cuts(.DeleteAlone, false) } { sweep()? } }
+test "another document takes the place of the last or doesn't" { provide { std.sys.Clock.Fixed, std.sim.SimDisk, std.sys.SimFs, Witness.First, Cuts(.Replace, false) } { sweep()? } }
+
+test "another document takes the place of the last without versions or doesn't" { provide { std.sys.Clock.Fixed, std.sim.SimDisk, std.sys.SimFs, Witness.First, Cuts(.ReplaceAlone, false) } { sweep()? } }
+
+test "nothing breaks on a disk that only keeps the order" {
+    for w in ALL { provide { std.sys.Clock.Fixed, std.sim.SimDisk, std.sys.SimFs, Witness.First, Cuts(w, true) } { sweep()? } }
+}
+
+// Failures.
+
+/// What a disk can't do once: write or sync, read, give or remove a name, or find room for more than some bytes.
+@derive(Copy, Eq, Show)
+priv enum Fault { Write, Read, Name, Room }
+priv const SOME: [Fault; 3] = [.Write, .Read, .Name]
+priv fn Fault.at(f: Fault, n: u64) -> std.sim.SimFsFaults {
+    match f {
+        .Write => std.sim.SimFsFaults { eio_at: n, space: 0, drop_dirty_on_sync_eio: true }
+        .Read => std.sim.SimFsFaults { eio_at: 0, space: 0, read_eio_at: n }
+        .Name => std.sim.SimFsFaults { eio_at: 0, space: 0, meta_eio_at: n }
+        .Room => std.sim.SimFsFaults { eio_at: 0, space: n * 50 }
+    }
+}
+priv fn no_faults() needs { std.sim.Disk } { std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 }) }
+/// How often the disk has done this so far. It counts by itself, but only shows it when something fails.
+priv fn Fault.count(f: Fault) -> u64 needs { std.sys.Fs, std.sim.Disk } fails { std.sys.IoError } {
+    if f != .Write { std.sys.Fs.write("/probe", [])? }
+    std.sim.Disk.faults(f.at(1000))
+    let n: u64 = 1000
+    while n > 0 && f.works() { n -= 1 }
+    no_faults()
+    n - 1
+}
+priv fn Fault.works(f: Fault) -> bool needs { std.sys.Fs } {
+    match f {
+        .Write | .Room => (try std.sys.Fs.write("/probe", [])).is_ok()
+        .Read => (try std.sys.Fs.read("/probe")).is_ok()
+        .Name => (try std.sys.Fs.stat("/probe")).is_ok()
+    }
+}
+
+/// What someone does after a change, in the same app, before the next one starts.
+@derive(Copy, Eq, Show)
+priv enum Then { Edit, Delete }
+
+/// Lets one step of a change after another fail, and then tries again. Gives how many steps there were.
+priv fn try_failing(w: Work, f: Fault, then: Then) -> u64 needs { std.sys.Fs, std.sim.Disk, std.sys.Clock, std.test.Asserts } fails { std.sys.IoError, library.NotKept } {
+    begin_again(w)?
+    let from = if f == .Room { 0 } else { f.count()? }
+    begin_again(w)?
+    provide { Folder(PLACE) } { change_in(w)? }
+    let to = if f == .Room { 400 } else { f.count()? }
+    let failures: u64 = 0
+    for n in from + 1..to + 1 {
+        begin_again(w)?
+        std.sim.Disk.faults(f.at(n))
+        if fails_once(w, n, then)? { failures += 1 } else if f == .Room { break }
+    }
+    failures
+}
+priv fn begin_again(w: Work) needs { std.sys.Fs, std.sim.Disk, std.sys.Clock } fails { std.sys.IoError, library.NotKept } {
+    let _ = std.sim.Disk.run(.Reset)?
+    begin_with(w)?
+}
+priv fn fails_once(w: Work, n: u64, then: Then) -> bool needs { std.sys.Fs, std.sim.Disk, std.sys.Clock, std.test.Asserts } fails { library.NotKept } {
+    let (before, after) = either(w)
+    provide { Folder(PLACE) } {
+        let result = try change_in(w)
+        no_faults()
+        let now = look()?
+        if result is .Ok(_) {
+            std.test.assert_eq("$w, failing $n, in the same app", now, after)
+            go_on(then)?
+            return false
+        }
+        // A document that someone couldn't delete stays.
+        if now != before { std.test.assert_eq("$w, failing $n, in the same app", now, if is_removal(w) { before } else { after }) }
+        std.test.assert_eq("$w, failing $n, in the next app", seen()?, now)
+        change_in(w)?
+        std.test.assert_eq("$w, failing $n, again", look()?, after)
+        true
+    }
+}
+/// What is done in the meantime stays, even if something is left to do for the next app.
+priv fn go_on(then: Then) needs { library.Store, std.sys.Fs, std.sys.Clock, std.test.Asserts } fails { library.NotKept } {
+    if then == .Edit { library.Store.save(document("c", "later", 4.0))? } else { let _ = library.Store.remove("c", true, .None)? }
+    let now = look()?
+    std.test.assert_eq("later", seen()?, now)
+    std.test.assert_eq("later", (now.contains("c=later/later "), now.contains("c=new")), (then == .Edit, false))
+}
+test "a change that can't write changes nothing, and can be tried again" {
+    provide { std.sys.Clock.Fixed, std.sim.SimDisk, std.sys.SimFs } { for w in ALL { assert try_failing(w, .Write, .Edit)? >= 2 } }
+}
+test "a change that can't read changes nothing, and can be tried again" {
+    provide { std.sys.Clock.Fixed, std.sim.SimDisk, std.sys.SimFs } { for w in ALL { assert try_failing(w, .Read, .Edit)? >= 2 } }
+}
+test "a change that can't name or remove a file changes nothing, and can be tried again" {
+    provide { std.sys.Clock.Fixed, std.sim.SimDisk, std.sys.SimFs } { for w in ALL { assert try_failing(w, .Name, .Edit)? >= 2 } }
+}
+test "a change for which the disk has no room changes nothing, and can be tried again" {
+    provide { std.sys.Clock.Fixed, std.sim.SimDisk, std.sys.SimFs } { for w in [Work.Begin, .Add, .Edit, .Version, .Replace] { assert try_failing(w, .Room, .Edit)? >= 2 } }
+}
+test "a document that someone deletes doesn't come back with what was left to do" {
+    provide { std.sys.Clock.Fixed, std.sim.SimDisk, std.sys.SimFs } { for w in [Work.Replace, .ReplaceAlone] { for f in SOME { let _ = try_failing(w, f, .Delete)? } } }
+}
+
+// Another app.
+
+/// Stops one app after each step of a change, and does this with the other. Gives how many steps there were.
+priv fn stop_after(w: Work, n: u64, is_before: bool) -> bool needs { std.sys.Fs, std.sim.Disk, std.sys.Clock } fails { std.sys.IoError } {
+    let _ = std.sim.Disk.run(.Cut { at: n, before: is_before })?
+    let _ = try change(w)
+    let was_stopped = std.sim.Disk.run(.CutState)? is .Cut { hit: true, .. }
+    let _ = std.sim.Disk.run(.Cut { at: 0, before: false })?
+    was_stopped
+}
+/// Stops one app before and after each step of a change, while another goes on that had read the list.
+priv fn try_stopping(w: Work) -> u64 needs { std.sys.Fs, std.sim.Disk, std.sys.Clock, std.test.Asserts } fails { std.sys.IoError, library.NotKept } {
+    let (before, after) = either(w)
+    for n in 1..100 { for is_before in [true, false] {
+        begin_again(w)?
+        provide { Folder(PLACE) } {
+            if !(w is .Begin | .List) { let _ = library.Store.list()? }
+            if !stop_after(w, n, is_before)? { return n }
+            let now = look()?
+            if now != before { std.test.assert_eq("$w, stopped at $n", now, after) }
+            library.Store.save(document("z", "z", 9.0))?
+            std.test.assert_eq("$w, stopped at $n, later", seen()?, look()?)
+        }
+    } }
+    0
+}
+test "what an app leaves unfinished is noticed by another that goes on" {
+    provide { std.sys.Clock.Fixed, std.sim.SimDisk, std.sys.SimFs } { for w in ALL { assert try_stopping(w)? > 2 } }
+}
+
+/// Stops an app after each step of a change, lets one step fail while the next one finishes it, and goes on with that.
+priv fn try_twice(w: Work, f: Fault) needs { std.sys.Fs, std.sim.Disk, std.sys.Clock, std.test.Asserts } fails { std.sys.IoError, library.NotKept } {
+    for n in 1..100 {
+        begin_again(w)?
+        if !stop_after(w, n, false)? { return }
+        let from = f.count()?
+        begin_again(w)?
+        let _ = stop_after(w, n, false)?
+        provide { Folder(PLACE) } { library.Store.save(document("c", "later", 4.0))? }
+        let to = f.count()?
+        for m in from + 1..to + 1 {
+            begin_again(w)?
+            let _ = stop_after(w, n, false)?
+            std.sim.Disk.faults(f.at(m))
+            finish_later(w, "$w, stopped at $n, failing $f $m")?
+        }
+    }
+}
+priv fn finish_later(w: Work, what: str) needs { std.sys.Fs, std.sim.Disk, std.sys.Clock, std.test.Asserts } fails { library.NotKept } {
+    let (before, after) = either(w)
+    provide { Folder(PLACE) } {
+        // Someone can save something at once, and what is left to do must not undo it.
+        let result = try library.Store.save(document("c", "later", 4.0))
+        no_faults()
+        let now = look()?
+        std.test.assert_eq("$what, in the next app", seen()?, now)
+        let edit = "c=later/later "
+        let has_edit = now.starts_with(edit)
+        if result is .Ok(_) { std.test.assert_eq(what, has_edit, true) }
+        let (one, other) = if has_edit { ("$edit$before", "$edit${after.replace("c=new/new ", "")}") } else { (before, after) }
+        if now != one { std.test.assert_eq(what, now, other) }
+    }
+}
+test "what is left unfinished twice is still finished" {
+    // The others change one file.
+    let works: [Work; 5] = [.Edit, .Shorten, .Delete, .Replace, .ReplaceAlone]
+    provide { std.sys.Clock.Fixed, std.sim.SimDisk, std.sys.SimFs } { for w in works { for f in SOME { try_twice(w, f)? } } }
+}

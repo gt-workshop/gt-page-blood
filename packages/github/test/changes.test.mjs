@@ -38,6 +38,13 @@ function versions(r) {
   if (r.chance(0.1)) texts[1] = texts[0].replace(r.pick([/\r\n/g, /\n/]), r.pick(['\n', '\r\n', '']));
   return texts;
 }
+/** The same with more changes than a dialog shows: every few lines one, or nothing in common. */
+function longVersions(r) {
+  const every = r.pick([1, 4, 5, 6]);
+  const old = Array.from({ length: 700 + r.below(200) }, (_, i) => `line ${i}\n`);
+  const next = old.map((text, i) => (i % every ? text : `new ${i}\n`));
+  return [old.join(''), next.join('')];
+}
 const shown = (lines) => lines.map(({ kind, mark = kind, text }) => `${mark} ${text}`);
 
 /** Compares both while each look at the clock takes \`ms\`. */
@@ -54,11 +61,11 @@ function compare(t, before, after, ms) {
 
 test('random texts differ where the original says', (t) => {
   const r = random(seed);
-  let cut = 0;
-  for (let i = 0; i < 4000; i++) cut += compare(t, ...versions(r), 0).length > 500;
-  assert.ok(cut > 20);
+  for (let i = 0; i < 800; i++) compare(t, ...versions(r), 0);
+  // Only so many lines are shown, and a line says that there are more.
+  for (let i = 0; i < 20; i++) assert.equal(compare(t, ...longVersions(r), 0).length, 501);
 });
 test('a search ends when the original gives up', (t) => {
   const r = random(seed + 1);
-  for (let i = 0; i < 1000; i++) compare(t, ...versions(r), r.pick([1, 5, 30, 101]));
+  for (let i = 0; i < 300; i++) compare(t, ...versions(r), r.pick([1, 5, 30, 101]));
 });

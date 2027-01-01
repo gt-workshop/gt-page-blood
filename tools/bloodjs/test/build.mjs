@@ -2,7 +2,6 @@
 // other should be.
 import { execFileSync } from 'node:child_process';
 import {
-  cpSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -13,6 +12,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { copyPackages, folder, workspaceOf } from './packages.mjs';
 
 const compiler = execFileSync(
   fileURLToPath(new URL('../bloodjs', import.meta.url)),
@@ -22,30 +22,6 @@ const compiler = execFileSync(
 const env = { ...process.env, BLOOD_STD_STORE: join(dirname(compiler), 'std') };
 const dir = mkdtempSync(join(tmpdir(), 'bloodjs-'));
 after(() => rmSync(dir, { recursive: true }));
-
-const packages = fileURLToPath(new URL('../../../packages', import.meta.url));
-
-const folder = (name) => name.replaceAll('.', '/');
-
-/** These packages and all packages of ours that they use. */
-function withTheirs(names, all = new Set()) {
-  for (const name of names) {
-    if (all.has(name)) continue;
-    all.add(name);
-    const manifest = readFileSync(
-      join(packages, folder(name), 'package.blood'),
-      'utf8'
-    );
-    const deps = [
-      ...manifest.matchAll(/Dep\s*\{[^}]*?name:\s*"([^"]+)"[^}]*/g),
-    ];
-    withTheirs(
-      deps.filter(([dep]) => !dep.includes('source:')).map(([, dep]) => dep),
-      all
-    );
-  }
-  return all;
-}
 
 let count = 0;
 /**
@@ -63,24 +39,14 @@ export async function build(
 ) {
   const cwd = join(dir, `p${count++}`);
   mkdirSync(join(cwd, 'demo'), { recursive: true });
-  const deps = [...withTheirs(['js', ...uses])];
-  for (const dep of deps)
-    cpSync(join(packages, folder(dep)), join(cwd, folder(dep)), {
-      recursive: true,
-    });
-  // Blood's own packages, such as `crypto`, have to be locked.
-  cpSync(join(packages, '../package.lock'), join(cwd, 'package.lock'));
-  const members = ['demo', ...deps].map((name) => `"${folder(name)}"`);
+  const { members, deps } = copyPackages(['js', ...uses], cwd, '[.Scheduler]');
   writeFileSync(
     join(cwd, 'workspace.blood'),
-    `Workspace { members: [${members.join(', ')}] }\n`
+    workspaceOf(['demo', ...members])
   );
-  const wants = deps
-    .map((name) => `Dep { name: "${name}", caps: [.Scheduler] }`)
-    .join(', ');
   writeFileSync(
     join(cwd, 'demo/package.blood'),
-    `Package { name: "demo", deps: [${wants}] }\n`
+    `Package { name: "demo", deps: [${deps}] }\n`
   );
   for (const [name, code] of Object.entries({ demo: source, ...more })) {
     const file = join(cwd, folder(name), `${name.split('.').at(-1)}.blood`);

@@ -1,0 +1,265 @@
+namespace chatgpt
+
+/// The app with an account that gets fixes.
+priv fn connected_world() -> World needs { Around } {
+    let w = World.start()
+    w.connect(true)
+    w
+}
+/// Shows the document and lets ChatGPT take its mark away.
+fn World.fix(mut w: World) needs { Around } {
+    w.show("one", [quickly()])
+    w.wait(2000)
+    w.answer("")
+    w.answer("")
+}
+priv const NO_FIX: str = r#""replacement":null"#
+priv const DECLINE: str = r#""decision":"decline","original":null,"replacement":null"#
+
+test "a fix is drafted, tried, reviewed and saved before anybody sees it" { provide { Around } {
+    let w = connected_world()
+    w.show("one", [quickly()])
+    w.wait(899)
+    assert asked_of(MODELS).is_empty() && w.card(0) == "waiting"
+    w.wait(1)
+    assert w.asked() == ["quickly"] && w.model() == "gpt-6.2-sol" && w.card(0) == "drafting"
+    w.answer("slowly")
+    assert w.asked() == ["slowly? english.adverb"] && w.model() == "gpt-6.2-sol" && w.card(0) == "reviewing"
+    w.reply([r#""decision":"revise","original":null,"replacement":"""#])
+    assert w.asked() == ["?"] && asked_of(MODELS).len() == 1
+    w.held = ["Keep"]
+    w.answer("")
+    assert w.card(0) == "reviewing" && (host.Files.read(FIXES_FILE) ?? .None) is .None
+    w.let_go("Keep")
+    assert w.card(0) == "We left." && asked_of(RESPONSES).len() == 3
+    // The next time it needs neither a request nor a good token.
+    for (method, url) in [(host.Method.Get, MODELS), (host.Method.Post, TOKENS), (host.Method.Post, RESPONSES)] {
+        host.Stock.put(host.Turn { method, url: url.clone(), answer: .Err(.Unreachable { detail: "private-network" }) })
+    }
+    let count = host.Asked.requests().len()
+    w.wait(3600000)
+    w.restart()
+    w.show("two", [quickly()])
+    assert w.card(0) == "We left."
+    w.wait(15000)
+    assert host.Asked.requests().len() == count
+    // In another sentence it isn't the same passage.
+    w.write([adverb(0, "We ", "quickly", " ran.")])
+    assert w.card(0) == "waiting"
+    w.wait(2000)
+    assert w.card(0) == "failed" && host.Asked.requests().len() == count + 1
+} }
+
+test "the model that the person chose writes the fixes, as long as there is one" { provide { Around } {
+    let w = connected_world()
+    w.choose(true, "gpt-6-luna")
+    w.show("one", [quickly()])
+    w.wait(900)
+    assert w.model() == "gpt-6-luna"
+    w.answer("")
+    assert w.model() == "gpt-6-luna" && w.asked() == ["?"]
+    host.Stock.put(host.Turn.new(.Get, MODELS, 200, r#"{"models": [{"slug": "other", "display_name": "Other", "visibility": "list"}]}"#))
+    w.restart()
+    w.show("one", [quickly()])
+    w.wait(900)
+    assert w.asked().is_empty() && w.state.card(0) == .Some(.Failed(.Model))
+    w.choose(true, "")
+    w.wait(900)
+    assert w.model() == "other"
+} }
+
+test "another model, a pause and signing out forget the fixes" { provide { Around } {
+    let w = connected_world()
+    for way in 0..3u32 {
+        w.fix()
+        assert w.card(0) == "We left." && (host.Files.read(FIXES_FILE) ?? .None) is .Some
+        match way {
+            0 => w.choose(true, "gpt-6-luna")
+            1 => w.choose(false, "gpt-6-luna")
+            _ => w.sign_out()
+        }
+        assert (host.Files.read(FIXES_FILE) ?? .None) is .None
+        if way == 1 { w.choose(true, "gpt-6-luna") }
+        if way == 2 { w.connect(true) }
+        w.restart()
+        w.show("one", [quickly()])
+        assert w.card(0) == "waiting"
+    }
+} }
+
+test "only decisions that are final are saved" { provide { Around } {
+    for (replies, card) in [
+        ([NO_FIX, NO_FIX], "nothing"), ([r#""replacement":"""#, DECLINE], "nothing")
+        // A decision that doesn't fit the draft ends this try alone.
+        ([r#""replacement":"""#, r#""decision":"approve","original":null,"replacement":"other""#], "waiting")
+        // The checks speak against it, which another sentence beside it can cause.
+        ([r#""replacement":"slowly""#, DECLINE], "waiting")
+    ] {
+        let w = connected_world()
+        w.show("one", [quickly()])
+        w.wait(900)
+        for reply in replies { w.reply([reply.clone()]) }
+        assert w.card(0) == "nothing" && w.asked().is_empty()
+        w.restart()
+        w.show("one", [quickly()])
+        assert w.card(0) == card
+        w.choose(false, "")
+        w.sign_out()
+    }
+} }
+
+test "a refusal beside other sentences leaves the first fix as it is" { provide { Around } {
+    let w = connected_world()
+    w.fix()
+    w.editor.bad.push(("We left", "difficulty.hard"))
+    w.write([Mark { paragraph: 7, ..quickly() }])
+    w.wait(15000)
+    assert w.asked() == ["? difficulty.hard"]
+    w.reply([DECLINE])
+    assert w.card(0) == "nothing"
+    w.restart()
+    w.editor.bad = []
+    w.show("one", [quickly()])
+    assert w.card(0) == "We left."
+} }
+
+/// A long document with more passages than ChatGPT can be asked about in a minute. One has waited for ten seconds less.
+priv fn full_minute() -> World needs { Around } {
+    let w = connected_world()
+    w.editor.page.size = 40000
+    w.show("one", [adverb(i, "Group $i ", "quickly", " left.") for i in 0..30u32])
+    for i in 0..24u32 {
+        w.tell(.Want(i))
+        assert w.asked() == ["quickly"]
+        w.reply([NO_FIX])
+        if i == 0 { w.wait(10000) }
+    }
+    w
+}
+
+test "24 requests go out in any minute, and the rest waits" { provide { Around } {
+    let w = full_minute()
+    w.tell(.Want(24))
+    w.tell(.Want(25))
+    assert w.asked().is_empty() && w.card(24) == "drafting" && w.card(25) == "queued"
+    // Nothing else has to wait for that.
+    w.tell(.Press)
+    assert w.state.settings_window() is .Some
+    w.tell(.Settings(.Close))
+    w.wait(49999)
+    assert w.asked().is_empty()
+    w.wait(1)
+    assert w.asked() == ["quickly"]
+    w.reply([NO_FIX])
+    assert w.card(24) == "nothing" && w.card(25) == "drafting" && w.asked().is_empty()
+    w.wait(9999)
+    assert w.asked().is_empty()
+    w.wait(1)
+    assert w.asked() == ["quickly"] && asked_of(RESPONSES).len() == 25
+} }
+
+test "a request that nobody waits for any more takes no room" { provide { Around } {
+    let w = full_minute()
+    let marks = w.editor.page.marks.clone()
+    for i in 24..28u32 {
+        w.tell(.Want(i))
+        assert w.card(i) == "drafting" && w.has_timer(ROOM)
+        // The person dismisses the comment.
+        marks = [m.clone() for m in marks if m.id != i]
+        w.write(marks.clone())
+        assert w.card(i) == "none" && w.asked().is_empty() && !w.has_timer(ROOM)
+    }
+    w.tell(.Want(28))
+    w.wait(50000)
+    assert w.asked() == ["quickly"] && asked_of(RESPONSES).len() == 24
+    // The time that OpenAI has for an answer starts only now.
+    w.wait(119999)
+    assert w.asked() == ["quickly"] && w.card(28) == "drafting"
+    w.wait(1)
+    assert w.asked().is_empty() && w.state.card(28) == .Some(.Failed(.Stopped))
+    w.tell(.Want(28))
+    assert w.asked() == ["quickly"]
+} }
+
+test "whatever makes a request worthless stops it" { provide { Around } {
+    for way in 0..6u32 {
+        let w = connected_world()
+        w.show("one", [quickly()])
+        w.wait(900)
+        w.answer("")
+        assert w.asked() == ["?"]
+        let id = if w.state.request is .Some(r) { r.id } else { 0 }
+        match way {
+            0 => w.write([])
+            1 => w.show("two", [quickly()])
+            2 => w.choose(true, "gpt-6-luna")
+            3 => w.choose(false, "")
+            4 => w.sign_out()
+            _ => w.tell(.Open { document: "one", can_fix: false })
+        }
+        assert w.asked().is_empty() && !w.has_timer(PATIENCE)
+        // An answer that is there already counts for nothing.
+        w.tell(.Done(.Suggested { id, token: "access", replies: .Ok([.Approved { draft: to("") }]) }))
+        assert w.card(0) != "We left." && (host.Files.read(FIXES_FILE) ?? .None) is .None
+        if way < 4 { w.sign_out() }
+    }
+} }
+
+test "a choice that can't be saved ends the request, and leaves the fixes" { provide { Around } {
+    let w = connected_world()
+    w.fix()
+    w.write([quickly(), carefully()])
+    w.wait(15000)
+    assert w.asked() == ["carefully"]
+    host.Guard.lock(false, true)
+    w.choose(false, "")
+    assert w.state.settings_window() is .Some(own) && !own.error.is_empty() && w.asked().is_empty()
+    w.wait(60000)
+    assert w.card(0) == "We left." && w.state.card(1) == .Some(.Failed(.Stopped)) && w.asked().is_empty()
+} }
+
+test "opening the settings doesn't disturb the fixes" { provide { Around } {
+    let w = connected_world()
+    w.wait(3600000)
+    host.Stock.put(host.Turn.new(.Post, TOKENS, 200, given([("access_token", .Some(json.text("renewed")))])))
+    w.held = ["Renew"]
+    w.show("one", [quickly()])
+    w.wait(900)
+    w.tell(.Press)
+    assert w.has_job("Renew") && w.state.button().title == LOADING && w.card(0) == "drafting"
+    w.let_go("Renew")
+    assert w.state.settings_window() is .Some && w.asked() == ["quickly"] && asked_of(TOKENS).len() == 2
+} }
+
+test "nothing of a document is sent before somebody allows it" { provide { Around } {
+    let w = World.start()
+    w.show("one", [quickly()])
+    w.tell(.Want(0))
+    w.sign_in()
+    w.wait(15000)
+    assert w.card(0) == "none" && asked_of(MODELS).is_empty()
+    w.tell(.Setup(.Leave))
+    w.tell(.Open { document: "one", can_fix: false })
+    w.wait(15000)
+    w.tell(.Want(0))
+    assert asked_of(MODELS).is_empty() && w.card(0) == "none"
+    w.tell(.Open { document: "one", can_fix: true })
+    w.wait(900)
+    assert w.asked() == ["quickly"]
+} }
+
+test "a comment says why there is no fix, and doesn't repeat what OpenAI said" { provide { Around } {
+    let w = connected_world()
+    w.show("one", [quickly(), carefully()])
+    w.wait(900)
+    host.Stock.put(host.Turn.new(.Post, RESPONSES, 429, "private-detail"))
+    w.send()
+    assert w.state.card(0) == .Some(.Failed(.Limit)) && w.state.card(1) == .Some(.Failed(.Limit)) && w.asked().is_empty()
+    w.wait(60000)
+    assert asked_of(RESPONSES).len() == 1 && w.label() == SETTINGS && w.error().is_empty()
+    w.tell(.Want(1))
+    assert w.asked() == ["carefully"]
+    w.answer("")
+    w.answer("")
+    assert w.card(1) == "He read." && w.card(0) == "failed"
+} }

@@ -35,13 +35,39 @@ struct Change {
 fn Change.shift(c: Change, offset: u64) -> u64 requires offset >= c.was_to { offset - c.was_to + c.to }
 
 fn Change.between(before: str, after: str) -> Change {
-    let limit = std.num.min(before.len(), after.len())
-    let from: u64 = 0
-    while from < limit && before.byte(from) == after.byte(from) { from += 1 }
-    let tail: u64 = 0
-    while tail < limit - from && before.byte(before.len() - 1 - tail) == after.byte(after.len() - 1 - tail) { tail += 1 }
-    let to = line_end(after, after.len() - tail)
+    let from = same_start(before, after)
+    let to = line_end(after, after.len() - same_end(before, after, from))
     Change { from: line_start(after, from), to, was_to: before.len() - (after.len() - to) }
+}
+
+/// How much of two texts is compared at once, which is much faster than one letter after another.
+priv const BLOCK: u64 = 1024
+
+/// How long both texts are the same from the start.
+priv fn same_start(a: str, b: str) -> u64 {
+    let most = std.num.min(a.len(), b.len())
+    let n: u64 = 0
+    while most - n > BLOCK {
+        let end = a.floor_char_boundary(n + BLOCK)
+        if !b.is_char_boundary(end) || a[n..end] != b[n..end] { break }
+        n = end
+    }
+    while n < most && a.byte(n) == b.byte(n) { n += 1 }
+    n
+}
+/// How long both texts are the same at the end, without what is the same at the start.
+priv fn same_end(a: str, b: str, start: u64) -> u64 {
+    let most = std.num.min(a.len(), b.len()) - start
+    let n: u64 = 0
+    // A block can be a little longer, because it begins with a whole character.
+    while most - n > 2 * BLOCK {
+        let from = a.floor_char_boundary(a.len() - n - BLOCK)
+        let other = b.len() - (a.len() - from)
+        if !b.is_char_boundary(other) || a[from..a.len() - n] != b[other..b.len() - n] { break }
+        n = a.len() - from
+    }
+    while n < most && a.byte(a.len() - 1 - n) == b.byte(b.len() - 1 - n) { n += 1 }
+    n
 }
 
 /// Where the line starts that `i` is in.
@@ -58,11 +84,13 @@ priv fn line_end(text: str, i: u64) -> u64 {
 }
 
 /// How many words there are from `from` to `to`, where a word is anything between spaces.
-priv fn words(text: str, from: u64, to: u64) -> u64 {
+priv fn words(text: str, from: u64, to: u64) -> u64 { words_until(text, from, to, std.u64.MAX) }
+/// The same, but it stops at `most`.
+priv fn words_until(text: str, from: u64, to: u64, most: u64) -> u64 {
     let n: u64 = 0
     let in_word = false
     let i = from
-    while i < to {
+    while i < to && n < most {
         let c = chars.at(text, i)
         let is_space = chars.is_space(c)
         if !is_space && !in_word { n += 1 }
@@ -97,14 +125,19 @@ priv fn excerpt(text: str, c: Change) -> Span {
 
 /// The part of a text to check after a change, or nothing when it has to be checked as a whole.
 priv fn part_of(text: str, c: Change) -> Option<Span> {
-    let total = words(text, 0, text.len())
-    if total < WHOLE_WORDS { return .None }
     let part = excerpt(text, c)
-    if words(text, part.from, part.to).to_f64() <= total.to_f64() * LARGEST_SHARE { .Some(part) } else { .None }
+    let count = words(text, part.from, part.to)
+    // With so many others, a part of this size is small enough.
+    let most = std.num.max(WHOLE_WORDS, count / 4 + 2)
+    let total = count + words_until(text, 0, part.from, most) + words_until(text, part.to, text.len(), most)
+    if total >= WHOLE_WORDS && count.to_f64() <= total.to_f64() * LARGEST_SHARE { .Some(part) } else { .None }
 }
 
 /// The part of `text` to check after the last check, or nothing when it has to be checked as a whole.
-pub fn part_to_check(last: Option<Scan>, text: str) -> Option<Span> { if last is .Some(scan) { part_of(text, Change.between(scan.text, text)) } else { .None } }
+pub fn part_to_check(last: Option<Scan>, text: str) -> Option<Span> {
+    let .Some(scan) = last else { return .None }
+    part_of(text, Change.between(scan.text, text))
+}
 
 /// What holds before the next check is done, and what that can change.
 pub fn Scan.plan(s: Scan, text: str) -> Plan {
@@ -128,7 +161,10 @@ pub fn Scan.plan(s: Scan, text: str) -> Plan {
 }
 
 /// The passages in what hasn't changed, for when a check fails or is stopped.
-pub fn Scan.remaining(s: Scan, text: str) -> Vec<Passage> { if s.text == text { s.passages.clone() } else { combined(text, s, Change.between(s.text, text), []) } }
+pub fn Scan.remaining(s: Scan, text: str) -> Vec<Passage> {
+    if s.text == text { return s.passages.clone() }
+    combined(text, s, Change.between(s.text, text), [])
+}
 
 /// The check that is finished once `found` is known for `part` of a text, or for all of it.
 pub fn Scan.after(last: Option<Scan>, text: str, part: Option<Span>, move found: Vec<Passage>) -> Scan {
@@ -160,7 +196,9 @@ priv fn combined(text: str, last: Scan, c: Change, fresh: Vec<Passage>) -> Vec<P
             add(mut pieces, text, Passage { from, to: c.shift(p.to), ..p }, side)
         }
     }
-    for p in fresh { add(mut pieces, text, Passage { from: std.num.max(p.from, c.from), to: std.num.min(p.to, c.to), ..p }, .Some(.New)) }
+    for p in fresh {
+        add(mut pieces, text, Passage { from: std.num.max(p.from, c.from), to: std.num.min(p.to, c.to), ..p }, .Some(.New))
+    }
     pieces.sort_by_key({ p => p.passage.from })
     joined(text, pieces)
 }
@@ -178,7 +216,8 @@ priv fn joined(text: str, pieces: Vec<Piece>) -> Vec<Passage> {
         if n > 0 && connects(text, out[n - 1], next) {
             let prior = out[n - 1].passage
             let to = std.num.max(prior.to, next.passage.to)
-            out[n - 1] = Piece { passage: Passage { from: prior.from, to, confidence: lower(prior.confidence, next.passage.confidence) }, side: .Some(.New) }
+            let confidence = lower(prior.confidence, next.passage.confidence)
+            out[n - 1] = Piece { passage: Passage { from: prior.from, to, confidence }, side: .Some(.New) }
         } else {
             out.push(next)
         }
