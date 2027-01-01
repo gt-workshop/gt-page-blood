@@ -9,6 +9,10 @@
 /// ```
 namespace view.native
 
+/// What a window needs of the computer from one step to the next. Everything that leads from [[Program.step]] to its parts asks
+/// for this, so a service that one of them begins to need only has to be added here, and to `Unseen` for the tests.
+pub layer Host = { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Fs, ui.WindowHost }
+
 @derive(Copy)
 pub struct App<S, Msg, Job> {
     /// Says what the window shows for a state.
@@ -96,28 +100,33 @@ pub fn Program.can_lose<S, Msg: std.Storable, Job: std.Storable>(p: Program<S, M
 /// in any case. It gives what [[Program.go_on]] gives.
 pub fn Program.step<S, Msg: std.Storable, Job: std.Storable>(
     mut p: Program<S, Msg, Job>, most: f64, ask: |move Ask<Job>, mut Desk<S, Msg, Job>, mut Screen| -> Answer<Job>
-) -> Vec<ui.engine.HostEvent> needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
+) -> Vec<ui.engine.HostEvent> needs { Host } {
     let ms = p.get_ready(most, ask)
     let events = p.screen.wait(ms)
     p.go_on(events, ask)
 }
-/// The first part of a step: shows what has changed. It gives the milliseconds that the window can wait then.
+/// The first part of a step: shows what has changed. It gives the milliseconds that the window can wait then. While the display
+/// still has the last picture, this leaves the rest of the window for later, so that somebody sees a letter as soon as possible.
 pub fn Program.get_ready<S, Msg: std.Storable, Job: std.Storable>(
     mut p: Program<S, Msg, Job>, most: f64, ask: |move Ask<Job>, mut Desk<S, Msg, Job>, mut Screen| -> Answer<Job>
-) -> u64 needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
+) -> u64 needs { Host } {
     p.wake(ask)
+    if p.desk.waiting.is_empty() && p.screen.is_behind() && p.screen.held_up_until() is .Some(_) { return p.pause(most) }
     p.catch_up(ask)
     // Somebody can have used the app's menus since the last step.
     p.work_off(ask)
     p.wind_up(ask)
     p.show(ask)
+    p.pause(most)
+}
+priv fn Program.pause<S, Msg: std.Storable, Job: std.Storable>(p: Program<S, Msg, Job>, most: f64) -> u64 {
     std.f64.ceil(p.time_left(most)).to_u64()
 }
 /// The last part of a step: goes on with what has happened, and shows what came of it. It gives the events that aren't about
 /// what the window shows, such as that somebody wants to close it, and the keys that nobody had a use for.
 pub fn Program.go_on<S, Msg: std.Storable, Job: std.Storable>(
     mut p: Program<S, Msg, Job>, events: Vec<ui.engine.HostEvent>, ask: |move Ask<Job>, mut Desk<S, Msg, Job>, mut Screen| -> Answer<Job>
-) -> Vec<ui.engine.HostEvent> needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
+) -> Vec<ui.engine.HostEvent> needs { Host } {
     let others: Vec<ui.engine.HostEvent> = []
     p.wake(ask)
     if p.screen.do_wishes() { p.work_off(ask) }
@@ -146,8 +155,9 @@ pub fn Program.is_calm<S, Msg: std.Storable, Job: std.Storable>(p: Program<S, Ms
 /// How long the window can wait before something has to be done, in milliseconds.
 pub fn Program.time_left<S, Msg: std.Storable, Job: std.Storable>(p: Program<S, Msg, Job>, most: f64) -> f64 {
     // Somebody has to begin the work before anybody waits for what comes of it.
-    if p.desk.is_waited_for() || !p.errands.is_empty() || !(p.screen.stale is .Nothing) { return 0.0 }
+    if !p.errands.is_empty() || !p.desk.waiting.is_empty() { return 0.0 }
     let next = p.screen.now + most
+    if p.desk.is_waited_for() || p.screen.is_behind() { next = std.num.min(next, p.screen.held_up_until() ?? return 0.0) }
     for t in p.timers { next = std.num.min(next, t.at) }
     if p.screen.alarm is .Some(at) { next = std.num.min(next, at) }
     if p.screen.next_change() is .Some(at) { next = std.num.min(next, at) }
@@ -433,10 +443,11 @@ fn Program.find<S, Msg: std.Storable, Job: std.Storable>(
     let .Found(at) = ask(.Find { place, from, to }, mut p.desk, mut p.screen) else { return .None }
     .Some(at)
 }
-/// Shows what has changed.
+/// Shows what has changed, unless the display still has the last picture.
 priv fn Program.show<S, Msg: std.Storable, Job: std.Storable>(
     mut p: Program<S, Msg, Job>, ask: |move Ask<Job>, mut Desk<S, Msg, Job>, mut Screen| -> Answer<Job>
 ) needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Fs, ui.WindowHost } {
+    if p.screen.held_up_until() is .Some(_) { return }
     for _ in 0..MOST_LOOKS {
         p.paint(ask)
         // Only now it is known how every element looks. What comes next can bring others.
