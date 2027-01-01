@@ -183,6 +183,39 @@ const rules = {
   ].map((code) =>
     telling(`const o = Object.preventExtensions({ a: 1 }); ${code}`)
   ),
+  'errors in loops over things that want to be closed': [
+    'try { for (const a of list(1)) for (const b of list(2)) throw 3 } catch (e) { found.push(e) }',
+    'try { const [a] = list(1), [b] = null } catch (e) { found.push(e.name) }',
+    'try { [found.none.a] = list(1) } catch (e) { found.push(e.name) }',
+    'for (const a of list(1)) { try { for (const b of list(2)) throw 3 } catch (e) { found.push(e); continue } finally { break } }',
+    'try { try { for (const a of list(1)) throw 2 } finally { found.push(3) } } catch (e) { found.push(e) }',
+    'try { for (const a of list(1)) try { throw 2 } finally { for (const b of list(3)) throw 4 } } catch (e) { found.push(e) }',
+    'out: for (const a of list(1)) for (const b of list(2)) { try { continue out } finally { if (found.length > 3) break out } }',
+    'const go = function* () { try { for (const a of list(1)) yield a } catch (e) { yield e } }, g = go(); g.next(); found.push(g.throw(2).value)',
+    'for (const a of list(1, () => { throw 2 })) break',
+    'try { for (const a of list(1, () => { throw 2 })) throw 3 } catch (e) { found.push(e) }',
+    'try { for (const a of list(1, () => 2)) break } catch (e) { found.push(e.name) }',
+  ].map((code) =>
+    telling(`const list = (name, close = () => ({})) => ({
+      [Symbol.iterator]: () => ({ next: () => ({ value: name }), return() { found.push(name); return close() } }),
+    }); ${code}`)
+  ),
+  'everything that a rule sees is `this` at its top': [
+    [
+      'const top = () => this; const detect = () => top().marks; this.marks = [{ start: 0, end: 1 }]',
+      text,
+    ],
+    ['const detect = () => (() => this === globalThis ? [] : null)()', text],
+    [
+      'this.detect = () => eval("(() => this)()") === globalThis ? [] : null',
+      text,
+    ],
+    [
+      'const detect = function () { return (() => this)() === undefined ? [] : null }',
+      text,
+    ],
+    ['class detect { static { this.a = 1 } }', text],
+  ],
   'nothing but the text': [
     ...['first document', 'second document'].map((text) => [
       `function detect(text) {
