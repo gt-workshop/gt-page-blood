@@ -15,8 +15,8 @@
 #include <time.h>
 #include <unistd.h>
 
-// What `ui` has for this: the window by its number in X11, or 0 under Wayland, and what wakes the program.
-uint64_t blood_linux_x11_window(void);
+// What `ui` has for this: the window by its number in X11, or 0 under Wayland, and what wakes the program. Tests have no window.
+__attribute__((weak)) uint64_t blood_linux_x11_window(void);
 void blood_linux_wake_ui(void);
 uint64_t blood_ui_watch_fd(uint64_t host, int32_t fd, uint32_t event_kind);
 uint64_t blood_ui_rearm_fd(uint64_t watch);
@@ -149,7 +149,7 @@ static void find_corner(int32_t *left, int32_t *top) {
   static bool has_tried;
   static int64_t last;
   static int32_t x, y;
-  uint32_t window = (uint32_t)blood_linux_x11_window();
+  uint32_t window = blood_linux_x11_window ? (uint32_t)blood_linux_x11_window() : 0;
   struct timespec now;
   clock_gettime(CLOCK_MONOTONIC, &now);
   int64_t time = (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;

@@ -1,0 +1,77 @@
+/// A finger covers more than one point, so a tap just beside a small button is meant for that. It counts as in Chromium
+/// (`touch_adjustment.cc` in `third_party/blink/renderer/core/page`), and a pen counts where its tip is:
+///
+/// - The finger has a square around its middle that is as wide as the finger, but at least 20 points and at most 32.
+/// - Everything in there that answers to taps could be meant, but nothing that is around something else of this kind. So a button
+///   in a row that can be tapped comes before the row, also where the middle of the finger is beside the button.
+/// - Of those, it is the one of which more is in the square and which is closer to the middle.
+/// - The tap is where the middle of the finger is if that is on it, and otherwise in the middle of what is in the square.
+namespace view.native
+
+/// Something below a finger that could be meant: a box of an element, and the element there that answers to taps.
+@derive(Copy)
+priv struct Candidate { at: paint.Rect, element: u32, answers: u32 }
+
+/// How wide the square is at least and at most, in points of the system.
+priv const SMALLEST_SQUARE: f64 = 20.0
+priv const LARGEST_SQUARE: f64 = 32.0
+
+/// The place for which a finger counts whose middle is at this one.
+fn Screen.aimed(s: Screen, x: f64, y: f64) -> (f64, f64) {
+    let .Some(wide) = s.touch.wide else { return (x, y) }
+    if s.bar_at(s.below(x, y), x, y) is .Some(_) { return (x, y) }
+    let (point, pixel) = (1.0 / s.window.zoom, 1.0 / s.window.scale)
+    let side = std.num.clamp(wide, SMALLEST_SQUARE, LARGEST_SQUARE) * point
+    let square = on_pixels(paint.rect(x - side / 2.0, y - side / 2.0, side, side), pixel)
+    let all = s.targets_in(square)
+    let (best, lowest): (Option<u64>, f64) = (.None, 0.0)
+    for i in 0..all.len() {
+        let t = all[i]
+        if all.any({ one => one.answers != t.answers && s.is_within(one.answers, t.answers) }) { continue }
+        let missed = miss(on_pixels(t.at, pixel), square, x, y)
+        // Of two that are as good, the one that is deeper in the page comes first, and then the one in front.
+        if best is .Some(b) && (missed > lowest || missed == lowest && s.depth_of(t.element) <= s.depth_of(all[b].element)) { continue }
+        best = .Some(i)
+        lowest = missed
+    }
+    let .Some(b) = best else { return (x, y) }
+    let at = on_pixels(all[b].at, pixel)
+    if at.holds(x, y) { return (x, y) }
+    let part = at.shared(square)
+    (((part.x + part.w / 2.0) / pixel).floor() * pixel, ((part.y + part.h / 2.0) / pixel).floor() * pixel)
+}
+/// How many elements are around one, with itself.
+priv fn Screen.depth_of(s: Screen, element: u32) -> u64 { s.from_outside(element).len() }
+/// Everything that could be meant in a square, from the front to the back.
+priv fn Screen.targets_in(s: Screen, square: paint.Rect) -> Vec<Candidate> {
+    let out: Vec<Candidate> = []
+    for spot in s.canvas.find_all(square) {
+        let element = s.usable(spot.of)
+        let answers = element
+        while answers != view.NOWHERE && !s.answers_taps(answers) { answers = s.around(answers) }
+        if answers != view.NOWHERE { out.push(Candidate { at: spot.at, element, answers }) }
+    }
+    out.reverse()
+    move out
+}
+/// Whether an element does something with a tap, or looks different below the mouse. Text that somebody can write in does too.
+priv fn Screen.answers_taps(s: Screen, element: u32) -> bool {
+    let .Some(n) = s.node(element) else { return false }
+    // In a browser, a button looks pressed even when it is off.
+    if n.tag is .Button { return true }
+    if n.tag is .Input | .Select | .Textarea { return !s.is_off(element) }
+    let (node, control) = (s.elements.node(element), if n.tag is .Label { s.control_of(element) } else { view.NOWHERE })
+    n.foreign && !s.is_only_read(node) || s.listens(element, .Click) || s.can_press_into(element) || s.looks.asks_for_mouse(s.scene, node)
+        || control != view.NOWHERE && !s.is_off(control)
+}
+/// How badly a finger has hit a box, from 0 up: how much less of it is in the square than there could be, and how far it is away.
+priv fn miss(at: paint.Rect, square: paint.Rect, x: f64, y: f64) -> f64 {
+    let (right, down) = (x - std.num.clamp(x, at.x, at.right()), y - std.num.clamp(y, at.y, at.bottom()))
+    let part = at.shared(square)
+    let most = std.num.min(at.w, square.w) * std.num.min(at.h, square.h)
+    1.0 - part.w * part.h / std.num.max(most, 1.0) + (right * right + down * down) / (0.25 * (square.w * square.w + square.h * square.h))
+}
+/// A box with all pixels that it has a part of.
+priv fn on_pixels(r: paint.Rect, pixel: f64) -> paint.Rect {
+    paint.between((r.x / pixel).floor() * pixel, (r.y / pixel).floor() * pixel, (r.right() / pixel).ceil() * pixel, (r.bottom() / pixel).ceil() * pixel)
+}
