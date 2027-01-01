@@ -1,12 +1,9 @@
-// GT Page on two desks, the original's and ours, each with a Google Drive of its own. What is pressed in the original is what
-// ours is told.
+// The original's GT Page on a desk of its own, with everything that it shows of Google Docs.
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { document, Event, window } from './browser.mjs';
-import { ours } from './app.mjs';
 import { load } from './original.mjs';
-import { connect } from './line.mjs';
 
-const originals = await load(true);
+export const originals = await load(true);
 const { schema, localDocuments, UserError, libraryErrors } = originals;
 const CONFIG = {
   clientId: 'client',
@@ -15,9 +12,9 @@ const CONFIG = {
   appId: 'project',
 };
 /** Content with all attributes, so that one that is left out because it's the usual one makes no difference. */
-const whole = (content) => content && schema.nodeFromJSON(content).toJSON();
+export const whole = (content) =>
+  content && schema.nodeFromJSON(content).toJSON();
 const text = (node) => node?.textContent ?? '';
-export { connect, originals };
 /** The requests that look at a document together, for everything that one of them does. */
 const look = new AsyncLocalStorage();
 
@@ -39,6 +36,7 @@ export class Original {
     };
     this.client = new originals.GoogleClient(CONFIG, true);
     this.#joinLooks();
+    this.#dropLateComments();
     this.shown = originals.show(this.root, this.client, this.page);
     drive.time.saveLast(this.shown.integration.session);
   }
@@ -72,6 +70,21 @@ export class Original {
           });
       };
     }
+  }
+
+  /**
+   * Comments that come after their document was closed. The original would take the next one for changed and load it once
+   * more. Ours doesn't hear them any more.
+   */
+  #dropLateComments() {
+    const ask = this.client.comments.bind(this.client);
+    this.client.comments = async (id) => {
+      const { discussion } = this.google;
+      const threads = await ask(id);
+      if (this.google.discussion !== discussion)
+        throw new TypeError('Failed to fetch');
+      return threads;
+    };
   }
 
   async #fetch(url, { method = 'GET', headers, body, signal }) {
@@ -243,114 +256,5 @@ export class Original {
       dialog: this.#dialog(),
       link: this.#link(),
     };
-  }
-}
-
-/** Ours, which is told what happens and says what to do. */
-export class Ours {
-  log = [];
-  #app = ours.start(true);
-  #timers = new Map();
-  /** The jobs that have a name, and whether the person is asked something in them. */
-  #jobs = new Map();
-  constructor(drive) {
-    this.drive = drive;
-    globalThis.googleRoom = () => drive.keep();
-    globalThis.googleWindow = {
-      revoke: (value) => drive.revoke({ value }),
-      ask: async (task) => {
-        const asked = JSON.parse(task);
-        const { id, session, failure } = await drive.ask({
-          ...asked,
-          session: this.#session(asked.session),
-        });
-        // What the page in the browser sends has to be right, which the layer of the app checks.
-        const isOver = session && session.expires <= Date.now();
-        if (session)
-          this.#timers.set(
-            session.expires,
-            setTimeout(
-              () => this.tell({ $: 'Covered', _0: this.isCovered }),
-              session.expires - Date.now()
-            )
-          );
-        return JSON.stringify(
-          isOver
-            ? { failure: 'browser' }
-            : { id, failure, token: session?.value, expires: session?.expires }
-        );
-      },
-    };
-  }
-  end() {
-    for (const timer of this.#timers.values()) clearTimeout(timer);
-  }
-  note = (...what) => this.log.push(JSON.stringify([Date.now(), ...what]));
-  /** The token with the time that it was given until. */
-  #session = (value) => value && { value, expires: this.#ends.get(value) };
-  #ends = new Map();
-
-  isCovered = false;
-  tell(msg) {
-    if (msg.$ === 'Covered') this.isCovered = msg._0;
-    ours.tell(this.#app, msg, Date.now());
-    this.#carryOut();
-  }
-  edit(content) {
-    ours.edit(this.#app, JSON.stringify(content), Date.now());
-    this.#carryOut();
-  }
-  paste(link) {
-    const isOpening = ours.paste(this.#app, link, Date.now());
-    this.#carryOut();
-    return isOpening;
-  }
-  tellLinks(msg) {
-    ours.tellLinks(this.#app, msg, Date.now());
-    this.#carryOut();
-  }
-  #carryOut() {
-    for (let ask; (ask = ours.nextAsk(this.#app)) !== undefined; )
-      this.#does[ask.$ ?? ask](ask);
-  }
-  #does = {
-    Do: ({ _0: job }) => void this.#run(job),
-    DoAs: ({ name, job }) => {
-      this.#does.Stop({ _0: name });
-      void this.#run(job, name);
-    },
-    Stop: ({ _0: name }) => {
-      if (this.#jobs.delete(name)) this.drive.note('cancel', []);
-    },
-    After: ({ name, ms, msg }) => {
-      clearTimeout(this.#timers.get(name));
-      const set = () =>
-        this.#timers.set(
-          name,
-          setTimeout(() => this.tell(msg), ms)
-        );
-      if (msg._0 === 'Save') this.drive.time.last(set);
-      else set();
-    },
-    Forget: ({ _0: name }) => clearTimeout(this.#timers.get(name)),
-    Show: () => this.note('show'),
-    Left: () => this.note('left'),
-    ShowCopy: ({ _0: copy }) =>
-      this.note('copy', copy.title, whole(copy.content)),
-    Link: ({ _0: msg }) => this.tellLinks(msg),
-  };
-  async #run(job, name) {
-    const own = {};
-    if (name) this.#jobs.set(name, own);
-    const msg = await ours.perform(job);
-    if (name && this.#jobs.get(name) !== own) return;
-    if (name) this.#jobs.delete(name);
-    const token = msg._0?.what?.grant?.token;
-    if (token) this.#ends.set(token.secret(), token.until);
-    this.tell(msg);
-  }
-  state() {
-    const { content, ...state } = JSON.parse(ours.shown(this.#app));
-    return { ...state, ...(content && { content: whole(content) }) };
   }
 }
