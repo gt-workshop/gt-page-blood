@@ -83,6 +83,20 @@ export function encode({ width, height, pixels }) {
   ]);
 }
 
+/** A part of a PNG file, as a PNG: where it begins and how large it is, in pixels. */
+export function crop(file, { x, y, width, height }) {
+  const all = decode(file);
+  const [left, top] = [Math.max(0, x), Math.max(0, y)];
+  const wide = Math.min(all.width, x + width) - left;
+  const high = Math.min(all.height, y + height) - top;
+  const pixels = Buffer.alloc(wide * high * 4);
+  for (let row = 0; row < high; row++) {
+    const from = ((top + row) * all.width + left) * 4;
+    all.pixels.copy(pixels, row * wide * 4, from, from + wide * 4);
+  }
+  return encode({ width: wide, height: high, pixels });
+}
+
 /**
  * Where two pictures differ: how many pixels, how many of those so much that a person could see it, within which box
  * and by how much at most. `shown` is the new one, pale, with every other pixel in red. No difference is too small,

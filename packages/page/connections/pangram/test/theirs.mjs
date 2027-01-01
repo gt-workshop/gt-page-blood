@@ -1,6 +1,9 @@
 // The original as somebody has it on their computer. Its main process, its connection, its checks and its screens are as they
 // are. Only the editor shows nothing.
-import { resource } from '../../../../../apps/desktop/src/pangramAuth.ts';
+import {
+  issuer,
+  resource,
+} from '../../../../../apps/desktop/src/pangramAuth.ts';
 import { appOrigin } from '../../../../../apps/page/src/library/platform.ts';
 import { state } from '../../../../doc/test/original.mjs';
 import { marksOf } from '../../../../grading/test/marks.mjs';
@@ -62,6 +65,8 @@ globalThis.Worker = class extends SlowWorker {
   }
 };
 const SETTINGS = { target: { hard: 10, veryHard: 14 }, disabled: [] };
+/** Where the original gets its tokens. */
+const tokens = `${issuer}/oauth2/token`;
 
 /** The view of a document, as far as its plugins see it. `tell` hears when something has changed. */
 class View {
@@ -145,10 +150,14 @@ export class TheirComputer extends TheirMain {
     );
     this.screen.html();
   }
-  /** Whether its window can be loaded again without losing what it does with the account. */
+  /**
+   * Whether its window can be loaded again without losing what it does with the account. The next check would have to wait for
+   * tokens that are still on their way, and ours only looks every 50 ms whether they are there.
+   */
   get canReload() {
     const isChecking = this.asked.at(-1)?.url === resource;
-    return !this.isSigningIn && (!this.#asks.size || isChecking);
+    const isRenewing = [...this.waiting].some(({ url }) => url === tokens);
+    return !this.isSigningIn && !isRenewing && (!this.#asks.size || isChecking);
   }
   /**
    * Whether the page doesn't know yet what the main process does: that a sign-in is over, or that it checks nothing any more,
