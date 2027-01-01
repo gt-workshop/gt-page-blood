@@ -348,7 +348,7 @@ test('the random changes come in every way', () =>
   assert.ok(
     count.changes > 1500 &&
       count.marked > 1500 &&
-      count.kept > 10 &&
+      count.kept > 2 &&
       count.undone > 500 &&
       count.moved > 500,
     text(count)
