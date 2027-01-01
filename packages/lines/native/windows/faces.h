@@ -30,6 +30,8 @@ struct Face {
   bool is_italic, has_no_kerning, has_no_ligatures;
   // Whether the letters are made bold or slanted, because the system has no such font.
   bool is_thickened, is_leaned;
+  // Whether they are drawn in grey at once, as Chrome does for the arrows of scroll bars, and not in stripes that become grey.
+  bool is_grey;
   // Whether the font has pictures of its letters in this size. Chrome takes those, and letters are whole pixels wide then.
   bool has_pictures;
   // Whether no letter changes another one.
@@ -78,10 +80,10 @@ float size_of_pictures(const Face *face);
 enum { MOST_AXES = 16 };
 // What the name of a font for a window asks for. It has the font's file, and behind a `#` the number of the font in it and what
 // DirectWrite has made up of its style, if it is one of the system, its place on every axis if it has some, whether its letters
-// are made bold or slanted here, and the space between them, counted in sizes of the font.
+// are made bold or slanted here or drawn in grey at once, and the space between them, counted in sizes of the font.
 typedef struct {
   char path[2048];
-  bool is_of_system, is_thickened, is_leaned;
+  bool is_of_system, is_thickened, is_leaned, is_grey;
   uint32_t index, made_up, axis_count;
   Axis axes[MOST_AXES];
   float spacing;
