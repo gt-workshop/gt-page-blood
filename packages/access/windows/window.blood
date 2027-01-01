@@ -16,6 +16,8 @@ pub struct Window {
     pub above: f64 = 0.0
     /// Where everything can be pointed at, by the numbers of the nodes.
     pub spots: view paint.Canvas
+    /// The menus above the page, if the window has them.
+    pub menus: Option<view access.live.Menus> = .None
     /// What somebody has selected for reading, see [[Heard.reading]].
     pub reading: Option<access.texts.Range> = .None
 }
@@ -31,28 +33,74 @@ pub enum Item {
     Page
     /// A thing by its number.
     Thing(u32)
+    /// The bar with the menus above the page, and one of the names in it.
+    Bar, Name(u32)
+    /// The menu that is open, and one of its lines.
+    Menu, Line(u32)
 }
 priv const FIRST: u64 = 3
+/// No page has that many things. The system keeps 31 bits of it.
+priv const MENUS: u64 = 0x7000_0000
+/// The part of a number that says what it is, and how often a number can begin anew before it comes again. The system has them as
+/// numbers with room for 53 bits.
+priv const OWN: u64 = 1 << 32
+priv const LIVES: u64 = 1 << 20
 
-/// The number that stands for something in the system. It is the same for as long as the thing is there.
-pub fn Item.number(item: Item) -> u64 {
-    match item { .Frame => 0, .Pane => 1, .Page => 2, .Thing(at) => FIRST + at.to_u64() }
+/// The number that stands for something in the system. It is the same for as long as the thing is there, and nothing else has it
+/// later: programs keep what they have found for as long as they want, and would write into another field then.
+pub fn Window.number(w: Window, of: Item) -> u64 {
+    let own = match of {
+        .Frame => 0
+        .Pane => 1
+        .Page => 2
+        .Thing(at) => FIRST + at.to_u64()
+        .Bar => MENUS
+        .Menu => MENUS + 1
+        .Name(n) => MENUS + 2 + 2 * n.to_u64()
+        .Line(n) => MENUS + 3 + 2 * n.to_u64()
+    }
+    own + w.life_of(of).to_u64() % LIVES * OWN
 }
-/// What a number from the system stands for.
-pub fn item_of(number: u64) -> Item {
-    match number {
+/// What a number from the system stands for. Nothing once that is gone.
+pub fn Window.item(w: Window, number: u64) -> Option<Item> {
+    let own = number % OWN
+    let item: Item = match own {
         0 => .Frame
         1 => .Pane
         2 => .Page
-        _ => .Thing(std.num.min(number - FIRST, view.NOWHERE.to_u64()).to_u32())
+        MENUS => .Bar
+        _ if own < MENUS => .Thing((own - FIRST).to_u32())
+        _ if own == MENUS + 1 => .Menu
+        _ => {
+            let n = ((own - MENUS - 2) / 2).to_u32()
+            if own % 2 == 0 { .Name(n) } else { .Line(n) }
+        }
     }
+    if w.has(item) && w.number(item) == number { .Some(item) } else { .None }
 }
 /// A thing, or the page for [[view.NOWHERE]], and the other way round.
 fn item_at(thing: u32) -> Item { if thing == view.NOWHERE { .Page } else { .Thing(thing) } }
 fn thing_of(item: Item) -> u32 { if item is .Thing(at) { at } else { view.NOWHERE } }
 
 /// Whether something is still there.
-pub fn Window.has(w: Window, item: Item) -> bool { if item is .Thing(at) { w.live.has(at) } else { true } }
+pub fn Window.has(w: Window, item: Item) -> bool {
+    match item {
+        .Frame | .Pane | .Page => true
+        .Thing(at) => w.live.has(at)
+        .Bar => w.menus is .Some(bar) && !bar.names.is_empty()
+        .Menu => w.in_menu() is .Some(_)
+        .Name(_) | .Line(_) => w.menu_line(item) is .Some(_)
+    }
+}
+
+/// How many others had its number before. The lines of each menu have another one, because their numbers are the same.
+fn Window.life_of(w: Window, of: Item) -> u32 {
+    match of {
+        .Thing(at) => w.live.life(at)
+        .Menu | .Line(_) => if w.in_menu() is .Some(menu) { menu.of } else { 0 }
+        _ => 0
+    }
+}
 
 /// The ways from one item to another, as Windows numbers them.
 @derive(Copy, Eq, Show, std.arena.Ordinal)
@@ -63,8 +111,9 @@ pub enum Way { Up, Next, Previous, First, Last }
 pub fn Window.go(w: Window, from: Item, way: Way) -> Option<Item> {
     match from {
         .Frame => if way is .First | .Last { .Some(.Pane) } else { .None }
-        .Pane => match way { .Up => .Some(.Frame), .First | .Last => .Some(.Page), _ => .None }
-        .Page => if way is .Up { .Some(.Pane) } else if way is .First | .Last { w.edge_of(view.NOWHERE, way is .Last) } else { .None }
+        .Pane => if way is .Up { .Some(.Frame) } else if way is .First | .Last { w.go_beside_page(from, way) } else { .None }
+        .Page if way is .First | .Last => w.edge_of(view.NOWHERE, way is .Last)
+        .Page | .Bar | .Name(_) | .Menu | .Line(_) => w.go_beside_page(from, way)
         .Thing(at) => match way {
             .Up => .Some(item_at(w.live.parent(at)))
             .First | .Last => if w.is_end(at) { .None } else { w.edge_of(at, way is .Last) }
@@ -174,6 +223,7 @@ fn is_clickable(t: access.Thing) -> bool {
 
 /// What has the focus: the chosen item of a list while the focus is in its field, and the page when nothing has it.
 pub fn Window.focus(w: Window) -> Item {
+    if w.focus_in_menus() is .Some(item) { return item }
     let at = w.live.focused()
     if at == view.NOWHERE { .Page } else { .Thing(w.found(at)) }
 }
@@ -181,13 +231,16 @@ pub fn Window.focus(w: Window) -> Item {
 /// What somebody points at, in pixels from the corner of the window.
 pub fn Window.hit(w: Window, left: f64, top: f64) -> Item {
     let (x, y) = w.in_page(left, top)
+    if w.hit_in_menus(x, y) is .Some(item) { return item }
     let at = w.live.thing_at(w.spots.find(x, y) ?? return .Page)
     if at == view.NOWHERE { return .Page }
     .Thing(w.found(w.live.innermost_at(at, x, y)))
 }
 
 /// Where something is, in pixels from the corner of the window. What is scrolled away is there too.
-fn Window.place(w: Window, of: Item) -> paint.Rect { w.in_pixels(if of is .Thing(at) { w.live.whole(at) } else { w.live.window }) }
+fn Window.place(w: Window, of: Item) -> paint.Rect {
+    w.in_pixels(if of is .Thing(at) { w.live.whole(at) } else if is_of_menus(of) { w.place_in_menus(of) } else { w.live.window })
+}
 /// All pixels that something touches.
 fn Window.in_pixels(w: Window, r: paint.Rect) -> paint.Rect {
     let (left, top) = (std.f64.floor(r.x * w.scale + access.live.NOISE), std.f64.floor((r.y + w.above) * w.scale + access.live.NOISE))

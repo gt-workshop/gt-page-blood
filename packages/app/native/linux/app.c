@@ -20,6 +20,7 @@ uint64_t blood_ui_set_visible(uint64_t window, uint64_t visible);
 uint64_t blood_ui_set_min_size(uint64_t window, float width, float height);
 float blood_ui_ui_scale(uint64_t window);
 void blood_linux_attend(uint64_t window);
+void blood_linux_front(uint64_t window, const char *token);
 void blood_linux_minimize(uint64_t window);
 void blood_linux_maximize(uint64_t window);
 bool blood_linux_is_full(uint64_t window);
@@ -43,6 +44,9 @@ void gt_app_follow(void) {
   setsid();
 }
 void gt_app_let_front(void) {}
+// A window of Wayland comes to the front with what the desktop has given to whoever was started, and that only once.
+static char token[1024];
+void gt_app_take_token(const uint8_t *text, size_t size) { snprintf(token, sizeof token, "%.*s", (int)size, (const char *)text); }
 
 void gt_app_menus(uint64_t window, const uint8_t *rows, size_t size, int64_t show, int64_t quit) {
   (void)window, (void)rows, (void)size, (void)show, (void)quit;
@@ -92,7 +96,10 @@ void gt_app_frame(uint64_t window, double width, double height, double least_wid
   float zoom = blood_ui_ui_scale(window);
   blood_ui_set_min_size(window, (float)least_width / zoom, (float)least_height / zoom);
 }
-void gt_app_front(uint64_t window) { blood_ui_set_visible(window, 1); }
+void gt_app_front(uint64_t window) {
+  blood_linux_front(window, token);
+  token[0] = 0;
+}
 void gt_app_icon(uint64_t window, const uint8_t *icon, size_t size) { blood_linux_set_icon(window, icon, (uint32_t)(size / 4)); }
 // `ui` doesn't know when the desktop has put it away.
 bool gt_app_is_seen(uint64_t window) { return (void)window, true; }
@@ -170,7 +177,8 @@ static char *copy(const uint8_t *bytes, size_t size) {
 bool gt_app_ask(uint64_t window, const uint8_t *message, size_t message_size, const uint8_t *detail, size_t detail_size,
                 const uint8_t *stay, size_t stay_size, const uint8_t *go, size_t go_size) {
   if (!is_loaded()) return false;
-  gt_app_front(window);
+  // The question has to stay in front of it.
+  blood_ui_set_visible(window, 1);
   char *texts[] = {copy(message, message_size), copy(detail, detail_size), copy(stay, stay_size), copy(go, go_size)};
   int answer = show_dialog(WARNING, texts[0], texts[1], texts[2], texts[3]);
   for (size_t i = 0; i < 4; i++) free(texts[i]);

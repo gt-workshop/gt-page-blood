@@ -19,6 +19,8 @@ void blood_ui_wait(uint64_t ms);
 uint64_t blood_ui_set_visible(uint64_t window, uint64_t visible);
 // In settings.c: colors, devices and the size of text may be different now.
 void gt_app_look_again(void);
+// Says that the start of the app went well.
+void gt_app_settle(void);
 // In again.c: an input method wants to make another word of a finished one.
 LRESULT gt_app_convert(uint64_t window, WPARAM what, LPARAM with);
 
@@ -46,6 +48,7 @@ bool gt_app_bring_driver(const uint8_t *folder, size_t size) { return (void)fold
 void gt_app_forget_driver(void) {}
 // Only the program that somebody has just started may say who comes to the front.
 void gt_app_let_front(void) { AllowSetForegroundWindow(ASFW_ANY); }
+void gt_app_take_token(const uint8_t *token, size_t size) { (void)token, (void)size; }
 
 void gt_app_wake(void) { blood_win_wake_ui(); }
 // Our window shows by itself what there is to say about what is below the pointer. See `Screen.show_tips`.
@@ -75,37 +78,8 @@ void gt_app_menus(uint64_t window, const uint8_t *rows, size_t size, int64_t sho
 }
 void gt_app_allow(const uint8_t *lines, size_t count) { (void)lines, (void)count; }
 int64_t gt_app_next(void) { return -1; }
-
-// Takes what comes before the next mark, and goes on behind it.
-static char *take(char **rest, char mark) {
-    char *own = *rest, *end = strchr(own, mark);
-    *rest = end ? end + 1 : own + strlen(own);
-    if (end) *end = 0;
-    return own;
-}
-// Opens a menu with such rows at a place of the window, and waits until somebody has chosen one of them or gone elsewhere. Gives
-// its number, or -1.
-int64_t gt_app_open_menu(uint64_t number, const uint8_t *rows, size_t size, double x, double y) {
-    HWND window = blood_win_hwnd_for_host(number);
-    char *text = calloc(size + 1, 1), *rest = text;
-    if (!window || !text) return free(text), -1;
-    memcpy(text, rows, size);
-    HMENU menu = CreatePopupMenu();
-    for (UINT_PTR line = 1; *rest; line++) {
-        char *row = take(&rest, '\n');
-        // What it says comes after four other things.
-        for (int i = 0; i < 4; i++) take(&row, '\t');
-        wchar_t *label = wide(row, strlen(row));
-        AppendMenuW(menu, *row ? MF_STRING : MF_SEPARATOR, line, label);
-        free(label);
-    }
-    free(text);
-    double scale = GetDpiForWindow(window) / 96.0;
-    POINT at = {(LONG)(x * scale), (LONG)(y * scale)};
-    ClientToScreen(window, &at);
-    int line = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, at.x, at.y, window, NULL);
-    DestroyMenu(menu);
-    return line - 1;
+int64_t gt_app_open_menu(uint64_t window, const uint8_t *rows, size_t size, double x, double y) {
+    return (void)window, (void)rows, (void)size, (void)x, (void)y, -1;
 }
 
 // The window.
@@ -155,6 +129,8 @@ static LRESULT CALLBACK hear(HWND window, UINT message, WPARAM one, LPARAM two) 
     case WM_SYSCOLORCHANGE:
     case WM_SETTINGCHANGE:
     case WM_DEVICECHANGE: gt_app_look_again(); break;
+    // Windows ends the app after this.
+    case WM_ENDSESSION: if (one) gt_app_settle(); break;
     }
     return CallWindowProcW(original, window, message, one, two);
 }

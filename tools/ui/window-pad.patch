@@ -1,0 +1,154 @@
+diff --git a/ui/linux/gt_page_pad.h b/ui/linux/gt_page_pad.h
+new file mode 100644
+index 0000000..d4bd791
+--- /dev/null
++++ b/ui/linux/gt_page_pad.h
+@@ -0,0 +1,55 @@
++// GT Page: two fingers on a touchpad. When they let go while they move, the program lets the page slide on, and that ends as soon
++// as they are back, also if they only rest there. As Chromium, the window hears of the latter from zwp_pointer_gestures_v1, if the
++// desktop has its third version. Otherwise it ends with the next move.
++
++static const struct wl_interface gt_rest;
++static const struct wl_interface *gt_for_others[3];
++static const struct wl_interface *gt_for_rest[] = { &gt_rest, &wl_pointer_interface };
++static const struct wl_interface *gt_for_resting[] = { NULL, NULL, &wl_surface_interface, NULL };
++static const struct wl_message gt_pads_asks[] = {
++    { "get_swipe_gesture", "no", gt_for_others }, { "get_pinch_gesture", "no", gt_for_others }, { "release", "2", gt_for_others },
++    { "get_hold_gesture", "3no", gt_for_rest },
++};
++static const struct wl_message gt_rest_asks[] = { { "destroy", "3", gt_for_others } };
++static const struct wl_message gt_rest_tells[] = { { "begin", "3uuou", gt_for_resting }, { "end", "3uui", gt_for_others } };
++static const struct wl_interface gt_pads = { "zwp_pointer_gestures_v1", 3, 4, gt_pads_asks, 0, NULL };
++static const struct wl_interface gt_rest = { "zwp_pointer_gesture_hold_v1", 3, 1, gt_rest_asks, 2, gt_rest_tells };
++enum { GT_PADS = 3, GT_PADS_RELEASE = 2, GT_PADS_REST = 3, GT_REST_DESTROY = 0 };
++
++// When something was that a desktop says in milliseconds, which count as CLOCK_MONOTONIC does. Several steps can wait while the
++// program draws. If all of them were now, the fingers would seem to be very fast.
++static uint64_t gt_time_of(uint32_t ms) {
++    uint64_t now = mono_ns();
++    uint32_t late = (uint32_t)(now / 1000000u) - ms;
++    return late < 1000u ? now - late * 1000000uLL : now;
++}
++
++static void gt_rest_begins(void *d, struct wl_proxy *p, uint32_t serial, uint32_t t, struct wl_surface *sf, uint32_t fingers) {
++    (void)p; (void)serial; (void)sf; (void)fingers;
++    LinuxShell *s = d;
++    if (!s->ptr_inside) return;
++    uint32_t mods = xkb_mods(s->xkb_st) | UI_WHEEL_PRECISE | UI_WHEEL_PHASE_MAY_BEGIN << UI_WHEEL_PHASE_SHIFT;
++    ui_linux_push(s, (HostEvent){ .kind = EV_SCROLL, .mods = mods, .t_ns = gt_time_of(t) });
++}
++static void gt_rest_ends(void *d, struct wl_proxy *p, uint32_t serial, uint32_t t, int32_t is_cancelled) {
++    (void)d; (void)p; (void)serial; (void)t; (void)is_cancelled;
++}
++static const struct {
++    void (*begin)(void *, struct wl_proxy *, uint32_t, uint32_t, struct wl_surface *, uint32_t);
++    void (*end)(void *, struct wl_proxy *, uint32_t, uint32_t, int32_t);
++} gt_rest_l = { gt_rest_begins, gt_rest_ends };
++
++static void gt_hear_rest(LinuxShell *s) {
++    if (!s->pads || !s->wl_ptr || s->rest) return;
++    s->rest = wl_proxy_marshal_flags(s->pads, GT_PADS_REST, &gt_rest, GT_PADS, 0, NULL, s->wl_ptr);
++    if (s->rest) wl_proxy_add_listener(s->rest, (void (**)(void))&gt_rest_l, s);
++}
++static void gt_forget_rest(LinuxShell *s) {
++    if (s->rest) wl_proxy_marshal_flags(s->rest, GT_REST_DESTROY, NULL, GT_PADS, WL_MARSHAL_FLAG_DESTROY);
++    s->rest = NULL;
++}
++static void gt_pads_drop(LinuxShell *s) {
++    gt_forget_rest(s);
++    if (s->pads) wl_proxy_marshal_flags(s->pads, GT_PADS_RELEASE, NULL, GT_PADS, WL_MARSHAL_FLAG_DESTROY);
++    s->pads = NULL;
++}
+diff --git a/ui/linux/shell_linux.h b/ui/linux/shell_linux.h
+index f042de3..2ca2e0e 100644
+--- a/ui/linux/shell_linux.h
++++ b/ui/linux/shell_linux.h
+@@ -209,6 +209,8 @@ typedef struct LinuxShell {
+     int32_t               axis_discrete_x;
+     double                axis_x, axis_y;
+     bool                  axis_fingers, axis_stops, axis_runs;
++    uint32_t              axis_ms; // GT Page: when the desktop said that
++    struct wl_proxy      *pads, *rest; // GT Page: see gt_page_pad.h
+ 
+     // Keyboard: xkbcommon state, and key repeat on Wayland (X11 repeats on its own).
+     struct xkb_context   *xkb_ctx;
+diff --git a/ui/linux/wayland_linux.c b/ui/linux/wayland_linux.c
+index eee5b59..17f6e83 100644
+--- a/ui/linux/wayland_linux.c
++++ b/ui/linux/wayland_linux.c
+@@ -829,6 +829,7 @@ static const struct wl_keyboard_listener kbd_l = {
+ };
+ 
+ #include "gt_page_pointers.h" // GT Page
++#include "gt_page_pad.h"
+ 
+ // The compositor accepts only the latest enter serial, even for the default arrow.
+ static bool apply_cursor(LinuxShell *s, uint32_t kind) {
+@@ -927,6 +928,7 @@ static void ptr_frame(void *d, struct wl_pointer *p) {
+     double dy = s->axis_discrete_y != 0 ? -(double)s->axis_discrete_y * 120.0 : s->axis_y;
+     bool moves = dx != 0.0 || dy != 0.0, ends = s->axis_stops && s->axis_runs && !moves;
+     uint32_t flags = s->axis_fine ? UI_WHEEL_PRECISE : UI_WHEEL_NOTCH;
++    uint64_t at = s->axis_fingers || ends ? gt_time_of(s->axis_ms) : mono_ns();
+     if (s->axis_fingers || ends) {
+         uint32_t phase = ends ? UI_WHEEL_PHASE_ENDED : s->axis_runs ? UI_WHEEL_PHASE_CHANGED : UI_WHEEL_PHASE_BEGAN;
+         flags |= phase << UI_WHEEL_PHASE_SHIFT;
+@@ -937,14 +939,14 @@ static void ptr_frame(void *d, struct wl_pointer *p) {
+     s->axis_fine = s->axis_fingers = s->axis_stops = false;
+     if ((!moves && !ends) || !s->ptr_inside) return;
+     ui_linux_push(s, (HostEvent){
+-        .kind = EV_SCROLL, .mods = xkb_mods(s->xkb_st) | flags, .a = clamp_fp16(dx), .b = clamp_fp16(dy), .t_ns = mono_ns(),
++        .kind = EV_SCROLL, .mods = xkb_mods(s->xkb_st) | flags, .a = clamp_fp16(dx), .b = clamp_fp16(dy), .t_ns = at,
+     });
+ }
+ // Wayland scrolls down by positive points; EV_SCROLL uses content-motion sign, 120 pt/notch on Linux.
+ // GT Page: a notch is 10 of Wayland's, and fingers count the same as in Chromium.
+ static void ptr_axis(void *d, struct wl_pointer *p, uint32_t t, uint32_t axis, wl_fixed_t v) {
+-    (void)t;
+     LinuxShell *s = d;
++    s->axis_ms = t; // GT Page
+     double by = -wl_fixed_to_double(v) * 12.0;
+     if (axis == WL_POINTER_AXIS_VERTICAL_SCROLL) s->axis_y += by;
+     else if (axis == WL_POINTER_AXIS_HORIZONTAL_SCROLL) s->axis_x += by;
+@@ -957,8 +959,9 @@ static void ptr_source(void *d, struct wl_pointer *p, uint32_t source) {
+     s->axis_fine = s->axis_fingers || source == WL_POINTER_AXIS_SOURCE_CONTINUOUS;
+ }
+ static void ptr_stop(void *d, struct wl_pointer *p, uint32_t t, uint32_t axis) {
+-    (void)p; (void)t; (void)axis;
++    (void)p; (void)axis;
+     ((LinuxShell *)d)->axis_stops = true;
++    ((LinuxShell *)d)->axis_ms = t;
+ }
+ static void ptr_discrete(void *d, struct wl_pointer *p, uint32_t axis, int32_t v) {
+     (void)p;
+@@ -1023,6 +1026,7 @@ static void release_wl_pointer(LinuxShell *s) {
+     if (s->ptr_inside) pointer_left(s);
+     if (s->cur_dev) { wp_cursor_shape_device_v1_destroy(s->cur_dev); s->cur_dev = NULL; }
+     if (!s->wl_ptr) return;
++    gt_forget_rest(s); // GT Page
+     if (s->wl_seat_ver >= 3u) wl_pointer_release(s->wl_ptr);
+     else wl_pointer_destroy(s->wl_ptr);
+     s->wl_ptr = NULL;
+@@ -1042,6 +1046,7 @@ static void seat_caps(void *d, struct wl_seat *seat, uint32_t caps) {
+         if (!s->wl_ptr) {
+             s->wl_ptr = wl_seat_get_pointer(seat);
+             if (s->wl_ptr) wl_pointer_add_listener(s->wl_ptr, &ptr_l, s);
++            gt_hear_rest(s); // GT Page
+         }
+     } else if (s->wl_ptr) {
+         release_wl_pointer(s);
+@@ -1424,6 +1429,7 @@ static void reg_global(void *d, struct wl_registry *reg, uint32_t name, const ch
+     if (strcmp(iface, wl_shm_interface.name) == 0) s->shm_name = name; // GT Page: only bound if somebody needs it
+     if (!s->namer && strcmp(iface, gt_namer.name) == 0) s->namer = wl_registry_bind(reg, name, &gt_namer, 1);
+     if (!s->starter && strcmp(iface, gt_starter.name) == 0) s->starter = wl_registry_bind(reg, name, &gt_starter, 1);
++    if (!s->pads && ver >= GT_PADS && strcmp(iface, gt_pads.name) == 0) s->pads = wl_registry_bind(reg, name, &gt_pads, GT_PADS);
+     // Freeze role before s->wl_surf exists; Wayland forbids changing a surface's role.
+     if (s->is_panel && !s->wl_surf && !state->manager && strcmp(iface, zwlr_layer_shell_v1_interface.name) == 0) {
+         state->manager = wl_registry_bind(reg, name, &zwlr_layer_shell_v1_interface, ver < 4u ? ver : 4u);
+@@ -1574,6 +1580,7 @@ UI_LINUX_INTERNAL void teardown_wayland(LinuxShell *s) {
+     gt_scale_drop(&s->namer);
+     gt_token_drop(&s->own_token);
+     gt_scale_drop(&s->starter);
++    gt_pads_drop(s);
+     if (s->wl_surf) { wl_surface_destroy(s->wl_surf); s->wl_surf = NULL; }
+     release_wl_keyboard(s);
+     release_wl_pointer(s);
