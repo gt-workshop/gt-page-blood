@@ -1,5 +1,6 @@
 /** Compiles the program of the app, which is `app.native.main` in `packages`. */
 import { join } from 'node:path';
+import { LINUX_PROGRAM, NAME } from './about.ts';
 import { root } from './folders.ts';
 import { linuxCompiler } from './linux.ts';
 import { run, runWith } from './run.ts';
@@ -20,6 +21,13 @@ export type Computer = keyof typeof TARGETS;
 
 /** What this computer is. */
 export const HERE = `${process.platform}-${process.arch}` as Computer;
+
+/** Where the program is in an app for this computer. */
+export function programIn(app: string) {
+  if (process.platform === 'darwin') return join(app, 'Contents/MacOS', NAME);
+  const isWindows = process.platform === 'win32';
+  return join(app, isWindows ? `${NAME}.exe` : LINUX_PROGRAM);
+}
 
 /**
  * Builds the packages as they are now. `ALONE=app.native pnpm build` builds
