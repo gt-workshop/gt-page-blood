@@ -1,7 +1,9 @@
 // Google, made up: its sign-in, its window with files, Drive and Docs, as far as the editor uses them.
 //
 // A scene says `google: { files: [file('river', 'Rivers', [line('The river was high.')])] }`. Its `play` gets the same
-// Google as `google`, and can change a document the way another person does.
+// Google as `google`, and can change a document the way another person does. In the app the sign-in and the window with
+// files are in the browser beside it, so there the scene does what the person does in the browser.
+import { SignIn } from './app/sign-in.mjs';
 import { START } from './time.mjs';
 
 const MIME = 'application/vnd.google-apps.document';
@@ -275,7 +277,7 @@ function scripts(mime) {
             async setVisible() {
               document.body.append(box);
               const files = await ask(
-                'https://docs.google.com/picker',
+                'https://content.googleapis.com/picker',
                 options
               );
               for (const { id, name, type = mime } of files)
@@ -330,9 +332,11 @@ export const begin =
 export const AT = {
   signIn: 'https://accounts.google.com/gsi/client',
   consent: 'https://accounts.google.com/o/oauth2/*',
+  /** Only the app asks here itself. */
+  token: 'https://oauth2.googleapis.com/token',
   revoke: 'https://oauth2.googleapis.com/revoke*',
   picker: 'https://apis.google.com/js/api.js',
-  files: 'https://docs.google.com/picker*',
+  files: 'https://content.googleapis.com/picker*',
   docs: 'https://docs.googleapis.com/*',
   drive: 'https://www.googleapis.com/*',
 };
@@ -358,8 +362,17 @@ export function configure(text) {
   return configured === text ? undefined : configured;
 }
 
-export class Google {
+/** What the person gives the editor when they sign in. */
+export const SESSION = {
+  access_token: 'test-token',
+  token_type: 'Bearer',
+  expires_in: 3600,
+  scope: 'https://www.googleapis.com/auth/drive.file',
+};
+
+export class Google extends SignIn {
   constructor({ files = [], others = [] }) {
+    super();
     /** The files that the person may give to the editor. Those that aren't documents are `others`. */
     this.files = structuredClone(files).map((one) => ({
       version: 1,
@@ -370,11 +383,9 @@ export class Google {
     this.sites = {
       [AT.signIn]: script('signIn'),
       [AT.picker]: script('files'),
-      [AT.consent]: json({
-        access_token: 'test-token',
-        expires_in: 3600,
-        scope: 'https://www.googleapis.com/auth/drive.file',
-      }),
+      [AT.consent]: json(SESSION),
+      [AT.token]: ({ body }) =>
+        this.isSame(new URLSearchParams(body)) ? json(SESSION) : refusal(400),
       [AT.revoke]: json({ successful: true }),
       [AT.files]: ({ url }) =>
         json(

@@ -201,6 +201,17 @@ export function still({ start, seed, without }) {
       'exportKey',
     ])
       watch(SubtleCrypto.prototype, name);
+  // The browser only calls a request finished when the page has read all of the answer. Some look at nothing but the
+  // status, so read a copy for them.
+  const { fetch } = window;
+  window.fetch = async (...args) => {
+    const answer = await fetch(...args);
+    void answer
+      .clone()
+      .arrayBuffer()
+      .catch(() => {});
+    return answer;
+  };
   watch(HTMLImageElement.prototype, 'decode');
   watch(window, 'createImageBitmap');
   for (const name of [
@@ -286,6 +297,9 @@ export function still({ start, seed, without }) {
         return write.apply(this, args);
       };
     }
+
+  // ---- A page in the browser beside the app may close itself. It stays, so that there is something to see.
+  window.close = () => void window.__still.hints.push('the page closes itself');
 
   // ---- The browser draws a hint at a field with a wrong value by itself, outside of the page and on the real clock.
   // The page only decides on its text, so note that, and don't let the hint be drawn.
