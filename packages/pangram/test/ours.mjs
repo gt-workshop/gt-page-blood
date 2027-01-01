@@ -14,7 +14,7 @@ export class Ours {
   pages = [];
   /** `services` are the network, the clock and chance, and `blood` has `start`, `on`, `perform` and what the screens show. */
   static async make(blood, folder, keychain, services) {
-    const ours = new Ours();
+    const ours = new this();
     const { BloodError } = await import(
       pathToFileURL(join(folder, 'blood-runtime.js')).href
     );

@@ -1,0 +1,140 @@
+namespace page.editor.mdx
+
+/// The bar of a component: its texts, with the class or the kind of what they are in.
+priv fn bar_of(p: page.Person, id: u32) -> str {
+    let t = p.tree()
+    let at = t.nodes.find_index { n => n.name == bar_name(id) } ?? return ""
+    let out: Vec<str> = []
+    for i in at..t.nodes[at].end.to_u64() {
+        let n = t.nodes[i]
+        if n.tag == .Text { out.push(n.text.clone()) }
+        if n.tag == .Strong { out.push("strong") }
+        if n.tag == .A { out.push("a ${t.attr(i.to_u32(), .Href) ?? ""}") }
+        if n.tag is .Input | .Textarea { out.push("{${t.attr(i.to_u32(), .Value) ?? ""}}") }
+        if n.tag == .Button && t.attr(i.to_u32(), .AriaLabel) is .Some(label) { out.push("($label)") }
+    }
+    std.text.join(out, " ")
+}
+
+test "other components have a grip, their tag, and their source" {
+    provide { page.Desk, library.Store.Brief([written("a", "<Steps kind=\"short\" {...rest}>\n  One.\n</Steps>\n\n<>\n  Two.\n</>\n\n<Line />")]) } {
+        let p = open_all()
+        std.test.assert_eq_str("", bar_of(p, 0), "(Select or drag component) Steps kind=\"short\" {...rest} (Edit JSX source) (Component actions)")
+        std.test.assert_eq_str("", bar_of(p, 1), "(Select or drag component) Fragment (Edit JSX source) (Component actions)")
+        std.test.assert_eq_str("", bar_of(p, 2), "(Select or drag component) Line (Edit JSX source) (Component actions)")
+        assert p.press("Steps kind=\"short\" {...rest}") || p.press("Edit JSX source")
+        assert p.s.has_dialog() && p.html_of("dialog-heading").contains("Edit “Steps” source")
+    }
+}
+
+test "the grip selects a component, and its menu deletes it" {
+    provide { page.Desk, library.Store.Brief([written("a", "One.\n\n<Steps>\n  Two.\n</Steps>")]) } {
+        let p = open_all()
+        let t = p.tree()
+        let grip = (t.nodes.find_index({ n => n.class == "jsx-grip" }) ?? 0).to_u32()
+        for (kind, pointer) in [(view.Event.Kind.MouseDown, view.Pointer {}), (.Click, view.Pointer { keyboard: true })] {
+            select(mut p, 1, 1)
+            let _ = p.asks()
+            assert p.does(t, grip, kind, .Pointer(pointer))
+            assert p.s.editor.open is .Some(o) && o.now.selection is .Node { from: 6, .. }
+            std.test.assert_eq_str("", p.asks(), "focus document")
+        }
+        // Another button does nothing, and a click only gives the document the focus.
+        select(mut p, 1, 1)
+        let _ = p.asks()
+        assert p.does(t, grip, .MouseDown, .Pointer(view.Pointer { button: 2 })) && p.asks().is_empty()
+        assert p.does(t, grip, .Click, .Pointer(view.Pointer {})) && p.asks() == "focus document"
+        assert p.s.editor.open is .Some(o) && o.now.selection.head() == 1
+        assert p.press("Component actions") && p.press("Delete")
+        std.test.assert_eq_str("", source_of(p), "One.")
+        assert p.press("Undo (⌘Z)") && source_of(p).contains("<Steps>")
+    }
+}
+
+test "a component in a line is a button that opens its source" {
+    provide { page.Desk, library.Store.Brief([written("a", "Press <Key name=\"x\">it</Key> now.")]) } {
+        let p = open_all()
+        std.test.assert_eq_str("", bar_of(p, 0), "(Edit JSX source) Key")
+        assert p.press("Edit JSX source") && p.html_of("dialog-heading").contains("Edit “Key” source")
+    }
+}
+
+test "a card shows its title, its link and its description, which can be typed over" {
+    provide { page.Desk, library.Store.Brief([written("a", "<Card title=\"Snow\" href=\"https://snow.example/a\" description=\"Cold.\" />\n\n<Card title=\"Ice\" />")]) } {
+        let p = open_all()
+        std.test.assert_eq_str("", bar_of(p, 0), "a https://snow.example/a Snow   Cold. (Component actions)")
+        std.test.assert_eq_str("", bar_of(p, 1), "strong Ice (Component actions)")
+        let _ = p.asks()
+        assert p.press("Cold.") && p.asks() == "select mdx-0-field"
+        assert p.types("Card description", " Very cold. ") && p.keys("mdx-0-field", view.Key { key: "Enter" })
+        std.test.assert_eq_str("", p.asks(), "focus menu mdx-0")
+        assert source_of(p).contains("description=\"Very cold.\"") && p.press("Undo (⌘Z)")
+        // No description, or the same one, changes nothing.
+        for text in ["", "Cold. "] {
+            assert p.press("Cold.") && p.types("Card description", text) && p.keys("mdx-0-field", view.Key { key: "Enter" })
+            assert source_of(p).contains("description=\"Cold.\"") && !p.s.editor.tools.can_undo
+        }
+        assert p.press("Component actions") && p.press("Rename")
+        std.test.assert_eq_str("", bar_of(p, 0), "{Snow} (Component actions)  Rename  Edit JSX source  Delete".replace("  ", " "))
+    }
+}
+
+test "accordions and folders start as their tag says, and open for the cursor" {
+    let source = "<Accordions>\n  <Accordion title=\"One\">\n    First.\n  </Accordion>\n\n  <Accordion title=\"Two\" defaultOpen>\n    Second.\n  </Accordion>\n</Accordions>\n\n<Files>\n  <Folder name=\"src\">\n    <File name=\"a.ts\" />\n  </Folder>\n</Files>"
+    provide { page.Desk, library.Store.Brief([written("a", source)]) } {
+        let p = open_all()
+        std.test.assert_eq_str("", closed(p), "1 4")
+        assert p.press("One") && closed(p) == "4" && p.press("Two") && closed(p) == "2 4"
+        let _ = p.press("One")
+        std.test.assert_eq_str("", closed(p), "1 2 4")
+        let .Some(o) = p.s.editor.open else { assert false }
+        let first = places(o.pool, o.now.doc)[1] + 3
+        select(mut p, first, first)
+        std.test.assert_eq_str("", closed(p), "2 4")
+        // With another source it starts over, and the cursor in it opens it.
+        p.tell(does(2, .Source))
+        assert p.types("MDX source", "<Accordion title=\"Two\">\n  Second.\n</Accordion>") && p.submits()
+        std.test.assert_eq_str("", closed(p), "4")
+        assert p.press("Two") && closed(p) == "2 4" && p.press("Undo (⌘Z)")
+        std.test.assert_eq_str("", closed(p), "4")
+    }
+}
+/// The numbers of the components that are closed.
+priv fn closed(p: page.Person) -> str { std.text.join(["${c.id}" for c in p.s.editor.mdx.components if !c.is_open], " ") }
+
+test "a file is a button that opens its menu" {
+    provide { page.Desk, library.Store.Brief([written("a", "<Files>\n  <File name=\"a.ts\" />\n</Files>")]) } {
+        let p = open_all()
+        std.test.assert_eq_str("", bar_of(p, 0), "(Component actions)")
+        std.test.assert_eq_str("", bar_of(p, 1), "(a.ts) a.ts")
+        assert p.press("a.ts") && p.press("Rename") && p.types("Name", "b.ts")
+        std.test.assert_eq_str("", bar_of(p, 1), "{b.ts} (Component actions) Rename Edit JSX source Delete")
+        assert p.keys("mdx-1-field", view.Key { key: "Enter" }) && source_of(p).contains("<File name=\"b.ts\" />")
+    }
+}
+
+test "a callout has its title, and no name without one" {
+    provide { page.Desk, library.Store.Brief([written("a", "<Callout type=\"warn\" title=\"Ice\">\n  Thin.\n</Callout>\n\n<Callout>\n  Snow.\n</Callout>")]) } {
+        let p = open_all()
+        std.test.assert_eq_str("", bar_of(p, 0), "strong Ice (Component actions)")
+        std.test.assert_eq_str("", bar_of(p, 1), "(Component actions)")
+        p.tell(.Ui(.OpenMenu { name: menu_name(1), from_end: false }))
+        std.test.assert_eq_str("", bar_of(p, 1), "(Component actions) Edit JSX source Delete")
+    }
+}
+
+test "a video is only fetched when someone plays it" {
+    provide { page.Desk, library.Store.Brief([written("a", "<Video src=\"https://video.example:8443/a.mp4\" />")]) } {
+        let p = open_all()
+        std.test.assert_eq_str("", bar_of(p, 0), "Play video from video.example:8443 (Component actions)")
+        assert p.press("Play video from video.example:8443")
+        let t = p.tree()
+        let at = (t.nodes.find_index({ n => n.tag == .Video }) ?? assert false).to_u32()
+        assert t.attr(at, .Src) == .Some("https://video.example:8443/a.mp4") && t.attr(at, .Autoplay) is .Some(_) && p.does(t, at, .Error, .Plain)
+        std.test.assert_eq_str("", bar_of(p, 0), "a https://video.example:8443/a.mp4 The video didn’t play. Open it in a new tab. (Component actions)")
+        // Another video starts over.
+        p.tell(does(0, .Source))
+        assert p.types("MDX source", "<Video src=\"https://video.example/b.mp4\" />") && p.submits()
+        std.test.assert_eq_str("", bar_of(p, 0), "Play video from video.example (Component actions)")
+    }
+}

@@ -1,0 +1,79 @@
+// One view in a page of its own, which a person uses. Ours and the original's are in two pages that look the same.
+import { pass } from './time.mjs';
+import { schema } from 'app/editor/schema.ts';
+import { Chance, randomDocument } from '../../../test/random.mjs';
+import { copy, instead, paste, randomClipboard, randomForeign } from './clipboard.mjs';
+import { randomFeatures, randomLongDocument } from './draw.mjs';
+import { Ours } from './ours.mjs';
+import { selected } from './places.mjs';
+import { Theirs } from './theirs.mjs';
+
+let view;
+
+/** What the view has asked the program since somebody looked, and what the program does itself in the next step. */
+let told = [];
+let taken = '';
+export function take(what) {
+  taken = what;
+}
+const program = {
+  event({ type }) {
+    told.push(type);
+    return taken === type;
+  },
+  paste(slice, isPlain, formats) {
+    // A clipboard is empty once its event is over.
+    told.push(`paste ${JSON.stringify([slice, isPlain, formats.filter(([, text]) => text)])}`);
+    return taken === 'paste';
+  },
+  copied(slice) {
+    told.push(`copied ${JSON.stringify(slice)}`);
+    return taken === 'copied' ? instead() : slice;
+  },
+};
+
+// Without a focus, some keys would scroll the window, and how far depends on how fast the computer is.
+addEventListener('keydown', (event) => event.target === document.body && event.preventDefault());
+
+const VIEWS = { ours: Ours, theirs: Theirs };
+/** Shows a document in the place of the last one: a random one for a seed, or that of `json`. */
+export async function start(kind, { seed = 1, json, editable = true, isMarked = true }) {
+  const c = new Chance(seed);
+  const doc = json ? schema.nodeFromJSON(json) : c.is(0.5) ? randomDocument(c) : randomLongDocument(c);
+  const marks = isMarked ? randomFeatures(c, doc) : [];
+  // The original breaks when its view is gone before the end of what it has put off.
+  await pass(1000);
+  told = [];
+  view?.destroy();
+  document.activeElement?.blur();
+  document.getSelection().removeAllRanges();
+  document.body.replaceChildren(document.createElement('div'));
+  const root = document.body.firstChild;
+  view = new VIEWS[kind](root, doc, { editable, marks, program });
+  return String(doc);
+}
+/** What there is to see and to know some time after something was done, and where the document is in the window. */
+export async function look(ms = 30) {
+  await pass(ms);
+  const { doc, selection, storedMarks } = view.state;
+  const asked = told.join('\n');
+  told = [];
+  const { left, top, width, height } = view.dom.getBoundingClientRect();
+  return {
+    box: { left, top, width, height: Math.min(height, 700) },
+    document: JSON.stringify(schema.nodeFromJSON(doc.toJSON?.() ?? doc)),
+    selection: JSON.stringify(selection),
+    'marks for the next text': JSON.stringify(storedMarks ?? null),
+    html: view.dom.outerHTML,
+    'selection of the page': selected(view.dom),
+    focus: String(document.activeElement === view.dom),
+    'what it asked': asked,
+  };
+}
+/** Copies or cuts what is selected. */
+export const copySelected = (type) => copy(view.dom, type);
+/** Pastes something random. */
+export function pasteRandom(seed) {
+  const c = new Chance(seed);
+  return paste(view.dom, randomClipboard(c), randomForeign(c));
+}

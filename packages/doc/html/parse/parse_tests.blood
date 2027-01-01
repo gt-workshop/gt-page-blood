@@ -1,0 +1,100 @@
+namespace doc.html
+
+/// What is in an element in short, such as `p[class=a]("one" br())`.
+priv fn content_of(t: Tree, n: u64) -> str {
+    let out = ""
+    let at = t.first(n)
+    while at is .Some(i) {
+        if !out.is_empty() { out.push(" ") }
+        match t.sort(i) {
+            .Element => {
+                out.push(t.name(i))
+                for a in t.attributes(i) { out.push("[${a.name}=${a.value}]") }
+                out.push("(${content_of(t, i)})")
+            }
+            .Text => out.push("\"${t.text(i)}\"")
+            .Comment => out.push("<!--${t.text(i)}-->")
+        }
+        at = t.next(i)
+    }
+    out
+}
+priv fn parsed(html: str) -> str { content_of(parse(html), ROOT) }
+
+test "elements that are left open end where they have to" {
+    assert(parsed("<p>one<p>two<ul><li>a<li>b</ul>c") == r#"p("one") p("two") ul(li("a") li("b")) "c""#)
+    assert(parsed("<dl><dt>a<dd>b<dt>c</dl><h1>d<h2>e</h1>f") == r#"dl(dt("a") dd("b") dt("c")) h1("d") h2("e") "f""#)
+    assert(parsed("<select><option>a<option>b</select><br/><hr>") == r#"select(option("a") option("b")) br() hr()"#)
+    assert(parsed("a</p></b></nothing></br>") == r#""a" p() br()"#)
+    assert(parsed("<p>a<div>b</p>c</div>") == r#"p("a") div("b" p() "c")"#)
+}
+
+test "marks go on until their own end" {
+    assert(parsed("<p><b>one<p>two</b>three") == r#"p(b("one")) p(b("two") "three")"#)
+    assert(parsed("<b><i>a</b>b</i>c") == r#"b(i("a")) i("b") "c""#)
+    assert(parsed("<b>a<div>b</b>c</div>") == r#"b("a") div(b("b") "c")"#)
+    assert(parsed("<a href=x>a<a href=y>b") == r#"a[href=x]("a") a[href=y]("b")"#)
+    // Only three equal marks come back.
+    assert(parsed("<p><u><u><u><u><u>a<p>b") == r#"p(u(u(u(u(u("a")))))) p(u(u(u("b"))))"#)
+}
+
+test "what can't be in a table goes before it" {
+    assert(parsed("<table>x<tr><td>a<td>b</table>c") == r#""x" table(tbody(tr(td("a") td("b")))) "c""#)
+    assert(parsed("<table> <b>x<tr><td>a") == r#"b("x") table(" " tbody(tr(td("a"))))"#)
+    let inner = r#"table(tbody(tr(th("c"))))"#
+    let all = "table(caption(\"a\") colgroup(col()) tbody(tr(td(\"b\" $inner))))"
+    assert(parsed("<table><caption>a<col><td>b<table><th>c") == all)
+    assert(parsed("<td>a</td><tr>b") == r#""ab""#)
+    assert(content_of(parse_in("<td>a<tr>b", "template"), ROOT) == r#"td("a") "b""#)
+    assert(content_of(parse_in("<td>a<tr><td>b", "tbody"), ROOT) == r#"tr(td("a")) tr(td("b"))"#)
+}
+
+test "characters have names and numbers" {
+    assert(parsed("&lt;b&gt; &amp;amp; &nbsp;&#8217;&#x1F33F;") == "\"<b> &amp; \u{a0}\u{2019}\u{1f33f}\"")
+    assert(parsed("&NotEqualTilde;") == "\"\u{2242}\u{338}\"")
+    // Old names end without a semicolon, and some numbers mean what they did on Windows.
+    assert(parsed("&copy 1 &notit; &ampx &none; &; &#; &#150;&#0;") == "\"© 1 ¬it; &x &none; &; &#; –\u{fffd}\"")
+    assert(parsed("<a href='?a=1&copy=2&amp;lt=3&lt;&copy'>x") == r#"a[href=?a=1&copy=2&lt=3<©]("x")"#)
+}
+
+test "attributes can be written in many ways" {
+    let all = r#"p[a=1][b=x y][c=z/][d=][é="]()"#
+    assert(parsed("<P A=1\n b = \"x y\" c='z/' d A=2 é='\"'>") == all)
+    assert(parsed(r#"<p a=1 b="x y"c=z/ d/é=&quot;>"#) == all)
+    assert(parsed("a < b <3 <") == r#""a < b <3 <""#)
+    assert(parsed(r#"a<p b="c"#) == r#""a""#)
+}
+
+test "comments, styles and scripts say nothing" {
+    assert(parsed("a<!-- <p> -->b<!doctype html><!x><?y?></>c") == r#""a" <!-- <p> --> "b" <!--x--> <!--?y?--> "c""#)
+    assert(parsed("<!--a--!>b<!-->c<!--d") == r#"<!--a--> "b" <!----> "c" <!--d-->"#)
+    assert(parsed("<style><p></style><script>'<b>'</script>a") == r#"style("<p>") script("'<b>'") "a""#)
+    // A script in a comment in a script doesn't end that one.
+    assert(parsed("<script><!--<script></script>--></script>a") == r#"script("<!--<script></script>-->") "a""#)
+    assert(parsed("<title>&lt;<b></title><textarea>\n\n&lt;</textarea>") == "title(\"<<b>\") textarea(\"\n<\")")
+    assert(parsed("<template><td>a</template>b") == r#"template() "b""#)
+}
+
+test "pictures and formulas have elements of their own" {
+    assert(parsed("<svg viewBox=x><path/><g/>a</svg>b") == r#"svg[viewbox=x](path() g() "a") "b""#)
+    assert(parsed("<svg><g><p>a") == r#"svg(g()) p("a")"#)
+    assert(parsed("<svg><foreignObject><p>a</p></foreignObject></svg>b") == r#"svg(foreignobject(p("a"))) "b""#)
+    assert(parsed("<svg><![CDATA[<p>]]></svg><![CDATA[<p>]]>") == r#"svg("<p>") <!--[CDATA[<p--> "]]>""#)
+    // An end tag that isn't for anything in a picture is one for HTML.
+    assert(content_of(parse_in("<form><svg></form></svg><form>", "table"), ROOT) == "form() svg() form()")
+}
+
+test "line breaks are all the same" {
+    assert(parsed("a\r\nb\rc\0") == "\"a\nb\nc\"")
+    assert(parsed("<pre>\n\na</pre>") == "pre(\"\na\")")
+}
+
+test "elements can be in each other very deeply" {
+    let t = parse(std.text.repeat("<div>", 2000))
+    let (depth, at): (u64, Option<u64>) = (0, .Some(ROOT))
+    while at is .Some(n) { at = t.first(n); depth += 1 }
+    assert(depth == 513)
+    assert(t.count() == 2001)
+    // What goes out of a table in a template is still in the template.
+    assert(parse("${std.text.repeat("<div>", 600)}<template><tr><p>a").text_in(ROOT).is_empty())
+}

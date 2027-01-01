@@ -1,0 +1,140 @@
+/// What the box of an element becomes on a canvas.
+namespace paint
+
+priv const LINE: styles.Color = styles.Color { r: 0.0, g: 0.0, b: 0.0, a: 0.1 }
+
+/// The fills of a canvas, in their order.
+priv fn fills(c: Canvas) -> Vec<Fill> {
+    let out: Vec<Fill> = []
+    for m in c.marks { if m is .Fill(f) { out.push(f.clone()) } }
+    out
+}
+priv fn same(n: f64) -> styles.Edges<f64> { styles.Edges<f64> { top: n, right: n, bottom: n, left: n } }
+priv fn same_color(n: styles.Color) -> styles.Edges<styles.Color> {
+    styles.Edges<styles.Color> { top: n, right: n, bottom: n, left: n }
+}
+
+test "boxes share, join and shrink" {
+    let a = rect(0.0, 0.0, 10.0, 10.0)
+    let b = rect(5.0, -5.0, 10.0, 10.0)
+    assert a.shared(b) == rect(5.0, 0.0, 5.0, 5.0)
+    assert a.joined(b) == rect(0.0, -5.0, 15.0, 15.0)
+    assert a.meets(b) && !a.meets(rect(10.0, 0.0, 1.0, 1.0))
+    assert a.holds(0.0, 9.9) && !a.holds(10.0, 5.0)
+    assert a.within(styles.Edges<f64> { top: 1.0, right: 2.0, bottom: 3.0, left: 4.0 }) == rect(4.0, 1.0, 4.0, 6.0)
+}
+
+test "a box is on whole pixels" {
+    assert rect(0.3, 0.6, 9.9, 0.5).snapped(2.0) == rect(0.5, 0.5, 9.5, 0.5)
+    assert rect(0.3, 0.6, 9.9, 0.5).snapped(1.0) == rect(0.0, 1.0, 10.0, 0.0)
+}
+
+test "a border is part of the background's mark when all sides are alike" {
+    let c = Canvas.new()
+    let style = styles.Style {}
+    style.frame.border = same(1.0)
+    style.paint.border_color = same_color(LINE)
+    style.paint.background = styles.WHITE
+    style.paint.radius.top_left = styles.px(6.0)
+    c.dress(rect(0.0, 0.0, 20.0, 10.0), style, 2.0)
+    let all = fills(c)
+    assert all.len() == 1 && all[0].line == 1.0 && all[0].line_color == LINE && all[0].corners.top_left == 6.0
+}
+
+test "other borders are boxes of their own" {
+    let c = Canvas.new()
+    let style = styles.Style {}
+    style.frame.border = styles.Edges<f64> { top: 1.0, right: 0.0, bottom: 1.5, left: 3.0 }
+    style.paint.border_color = same_color(LINE)
+    c.dress(rect(0.0, 0.0, 20.0, 10.0), style, 2.0)
+    let all = [f.at for f in fills(c)]
+    assert all == [rect(0.0, 0.0, 20.0, 1.0), rect(0.0, 8.5, 20.0, 1.5), rect(0.0, 1.0, 3.0, 7.5)]
+    // With one pixel to a point, half a point is left out.
+    assert lines_of(style.frame.border, 1.0).bottom == 1.0 && line_of(0.2, 1.0) == 1.0
+}
+
+test "corners never overlap" {
+    let all = styles.Corners { top_left: styles.px(20.0), top_right: styles.px(20.0), bottom_right: styles.px(5.0) }
+    let c = corners_of(all, rect(0.0, 0.0, 30.0, 20.0))
+    assert c.top_left == 15.0 && c.top_right == 15.0 && c.bottom_right == 3.75 && c.bottom_left == 0.0
+    let half = styles.Length { part: 0.5 }
+    let circle = styles.Corners { top_left: half, top_right: half, bottom_right: half, bottom_left: half }
+    assert corners_of(circle, rect(0.0, 0.0, 30.0, 20.0)) == round(10.0)
+}
+
+test "shadows: the first is over the others, and one without a blur is a line" {
+    let c = Canvas.new()
+    let style = styles.Style {}
+    style.paint.radius.top_left = styles.px(8.0)
+    style.paint.shadows = [
+        styles.Shadow { spread: 1.0, color: LINE }
+        styles.Shadow { y: 4.0, blur: 12.0, color: styles.BLACK }
+        styles.Shadow { y: -2.0, color: styles.WHITE, inside: true }
+    ]
+    c.dress(rect(0.0, 0.0, 20.0, 10.0), style, 2.0)
+    assert c.marks.len() == 3
+    assert c.marks[0] is .Shadow(s) && s.y == 4.0 && s.blur == 12.0
+    let all = fills(c)
+    assert all[0].at == rect(-1.0, -1.0, 22.0, 12.0) && all[0].line == 1.0 && all[0].corners.top_left == 9.0
+    assert all[1].at == rect(0.0, 8.0, 20.0, 2.0) && all[1].color == styles.WHITE
+}
+
+test "the line around an element follows its corners" {
+    let c = Canvas.new()
+    let style = styles.Style {}
+    style.paint.radius.top_left = styles.px(6.0)
+    style.paint.outline = styles.Outline { width: 2.0, offset: 1.0, color: LINE }
+    c.outline(rect(10.0, 10.0, 20.0, 10.0), style, 2.0)
+    let all = fills(c)
+    assert all[0].at == rect(7.0, 7.0, 26.0, 16.0) && all[0].line == 2.0
+    assert all[0].corners.top_left == 9.0 && all[0].corners.top_right == 0.0
+}
+
+test "text is kept together, and clips end" {
+    let c = Canvas.new()
+    c.clip(rect(0.0, 0.0, 5.0, 5.0), round(0.0)) { mut c =>
+        c.text("one", 0.0, 10.0, 20.0, 0, 13.0, styles.BLACK)
+        c.text("", 0.0, 10.0, 0.0, 0, 13.0, styles.BLACK)
+    }
+    c.text("two", 0.0, 10.0, 20.0, 0, 13.0, styles.BLACK)
+    assert c.marks.len() == 4 && c.words == "onetwo"
+    assert c.marks[2] is .End
+    assert c.marks[3] is .Text(t) && c.words_of(t) == "two"
+}
+
+test "a shadow that has moved to a side is seen there too" {
+    let c = Canvas.new()
+    let style = styles.Style {}
+    style.paint.shadows = [styles.Shadow { x: -5.0, blur: 15.0, color: LINE }]
+    c.dress(rect(100.0, 0.0, 20.0, 10.0), style, 2.0)
+    assert c.marks[0] is .Shadow(s) && s.at.x == 95.0
+    let all = fills(c)
+    assert all.len() == 10 && all[0].at == rect(95.0, 0.0, 0.5, 10.0) && all[9].at.right() == 100.0
+    // Half of it is at the edge of the shadow, and more inside.
+    assert std.f64.abs(all[0].color.a - 0.05) < 0.002
+    assert std.f64.abs(all[9].color.a - 0.1 * 0.7365) < 0.002
+}
+
+test "changes are applied from the inside out" {
+    let c = Canvas.new()
+    c.change(Change { seen: 0.5, behind: .Some(styles.WHITE) }) { mut c =>
+        c.change(scaled(2.0, 10.0, 10.0)) { mut c =>
+            c.fill(rect(10.0, 10.0, 5.0, 5.0), styles.BLACK, 1.0)
+            c.text("a", 11.0, 12.0, 6.0, 0, 13.0, LINE)
+        }
+    }
+    c.fill(rect(0.0, 0.0, 1.0, 1.0), styles.BLACK)
+    let all = fills(c)
+    assert all[0].at == rect(10.0, 10.0, 10.0, 10.0) && all[0].corners == round(2.0)
+    assert all[0].color == styles.Color { r: 0.5, g: 0.5, b: 0.5 }
+    assert all[1].color == styles.BLACK
+    assert c.marks[1] is .Text(t) && t.x == 12.0 && t.baseline == 14.0 && t.scale == 2.0 && t.color.a == 0.1
+}
+
+test "the same font has the same number" {
+    let fonts = Fonts {}
+    let a = styles.Letters { family: "Katagami Text", size: 13.5, spacing: -0.135 }
+    let b = styles.Letters { family: "Katagami Text", size: 15.0, spacing: -0.15 }
+    assert fonts.number(Font.of(a)) == 0 && fonts.number(Font.of(b)) == 0
+    assert fonts.number(Font { family: "Katagami Text", weight: 550 }) == 1
+}

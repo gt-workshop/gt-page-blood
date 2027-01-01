@@ -11,6 +11,7 @@ export const SOURCE = realpathSync(
   fileURLToPath(new URL('../../../apps/page/src', import.meta.url))
 );
 const { build } = createRequire(join(SOURCE, 'main.tsx'))('esbuild');
+const find = createRequire(import.meta.url);
 const dir = mkdtempSync(join(tmpdir(), 'page-original-'));
 after(() => rmSync(dir, { recursive: true }));
 
@@ -18,6 +19,10 @@ after(() => rmSync(dir, { recursive: true }));
 const LIBRARIES =
   /^(react(-dom)?(\/.*)?|prosemirror-(model|state|history|transform))$/;
 const SCHEMA = join(SOURCE, 'editor/schema.ts');
+/** The last grader in TypeScript, which is there without being built. */
+const GRADER = fileURLToPath(
+  new URL('../../../node_modules/gt-grader-typescript/dist/', import.meta.url)
+);
 const once = {
   name: 'once',
   setup({ onResolve }) {
@@ -25,11 +30,20 @@ const once = {
       path: pathToFileURL(realpathSync(path)).href,
       external: true,
     });
+    onResolve({ filter: /^gt-grader(\/plugins)?$/ }, ({ path }) => ({
+      path: join(GRADER, path === 'gt-grader' ? 'index.js' : 'plugins.js'),
+    }));
     onResolve({ filter: LIBRARIES }, ({ path, importer }) =>
       share(
         createRequire(importer)
           .resolve(path)
           .replace(/\.cjs$/, '.js')
+      )
+    );
+    // Its grader is the last version in TypeScript, which ours is compared with too. It doesn't have to be built first.
+    onResolve({ filter: /^gt-grader(\/plugins)?$/ }, ({ path }) =>
+      share(
+        find.resolve(path.replace('gt-grader', 'gt-grader-typescript'))
       )
     );
     onResolve({ filter: /\/schema(\.ts)?$/ }, ({ path, resolveDir }) => {
@@ -50,7 +64,8 @@ export async function original(contents, { folder = '.', define = {} } = {}) {
     stdin: { contents, resolveDir, sourcefile, loader: 'tsx' },
     bundle: true,
     format: 'esm',
-    platform: 'node',
+    // Libraries are the ones that a browser gets.
+    platform: 'neutral',
     mainFields: ['module', 'main'],
     jsx: 'automatic',
     logLevel: 'error',
@@ -65,8 +80,11 @@ export async function original(contents, { folder = '.', define = {} } = {}) {
 
 /** What says that the original runs as the app. */
 export const AS_APP = {
-  'import.meta.env.GT_PAGE_DESKTOP': '"true"',
+  'import.meta.env': JSON.stringify({ GT_PAGE_DESKTOP: 'true' }),
   location: JSON.stringify({ origin: 'gtpage://app' }),
-  // Dialogs go to the end of the page.
-  document: JSON.stringify({ body: { nodeType: 1 } }),
+  // Dialogs go to the end of the page, and the editor looks at its styles to find out which browser it is.
+  document: JSON.stringify({
+    body: { nodeType: 1 },
+    documentElement: { style: {} },
+  }),
 };

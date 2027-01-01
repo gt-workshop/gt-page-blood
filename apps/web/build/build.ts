@@ -36,6 +36,15 @@ export async function build(name: string, quick: boolean, folder = name) {
   const fonts = new Fonts(files, site.letters, (address, content) =>
     output.file(address, content)
   );
+  /** One stylesheet out of several, in this order. */
+  const sheet = async (styles: string[]) =>
+    fonts.split(await join(styles, file));
+  for (const [address, styles] of Object.entries(site.sheets ?? {})) {
+    const content = await sheet(styles);
+    const made = hashed(address, content);
+    output.file(made, content);
+    names.set(address, made);
+  }
 
   const served: Files = {
     file,
@@ -74,8 +83,7 @@ export async function build(name: string, quick: boolean, folder = name) {
   const trimmed = new Map<string[], string>();
   const style = async ({ styles, markup }: Page) => {
     const key = styles.join();
-    const whole =
-      sheets.get(key) ?? join(styles, file).then((css) => fonts.split(css));
+    const whole = sheets.get(key) ?? sheet(styles);
     sheets.set(key, whole);
     if (markup) {
       const own = trimmed.get(markup) ?? trim(await whole, markup);

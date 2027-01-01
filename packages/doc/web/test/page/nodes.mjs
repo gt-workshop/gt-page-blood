@@ -1,5 +1,7 @@
 // Nodes and selections of the original as ours. What two of its documents share, two of ours share too, because the views
 // keep what is drawn for a node that is still the same one.
+import { Slice } from 'prosemirror-model';
+import { schema } from 'app/editor/schema.ts';
 import * as trial from 'ours';
 
 const marksOf = new Map();
@@ -28,6 +30,9 @@ export const ourSlice = ({ content, openStart, openEnd }) => ({
   openStart,
   openEnd,
 });
+
+/** One of ours as the original has it. */
+export const theirSlice = (slice) => Slice.fromJSON(schema, JSON.parse(trial.writeSlice(slice)));
 
 export function ourSelection(selection) {
   const { type, anchor, head } = selection.toJSON();

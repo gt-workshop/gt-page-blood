@@ -162,6 +162,135 @@ const HEADS = [
   ...['> -\n> [x] ', '- -\n  [x] ', '1.\n   [ ]\n   ', '- [\n  ', '- [\n  ] '],
 ];
 
+/** What can be between two words of a module, where a blank line may end it. */
+const GAPS = [
+  ...Array(12).fill(' '),
+  ...['\n', '\n', '\n\n', '\n\n', '\n\n\n', '\r\n\r\n', '\n \t\n'],
+  ...[' // a\n', ' // a\n\n', '/* a */', '/*\n\n*/', '\n\n/* a\n\n */\n\n'],
+];
+const VALUES = words('a b.c 1 "d" \'e\' `f` /[g]/ true null () => a a++ !a');
+
+/** Random lines of `import` and `export`. They are right most of the time. */
+class Modules {
+  constructor(chance) {
+    this.chance = chance;
+    this.names = 0;
+  }
+  name() {
+    return this.chance.is(0.97) ? `n${this.names++}` : 'a';
+  }
+  /** The words of a value. They are apart where a gap can be. */
+  value(depth = 3) {
+    const { chance } = this;
+    if (!depth || chance.is(0.25)) return [chance.pick(VALUES)];
+    const inner = () => this.value(depth - 1);
+    const many = () => chance.some(6, () => [...inner(), ',']).flat();
+    return chance.pick([
+      () => ['[', ...many(), ']'],
+      () => [
+        '{',
+        ...chance.some(6, () => ['a', ':', ...inner(), ',']).flat(),
+        '}',
+      ],
+      () => ['(', ...inner(), ')'],
+      () => ['(', 'a', ',', 'b', ')', '=>', '(', ...inner(), ')'],
+      () => ['async', 'a =>', '{', ...this.body(depth), '}'],
+      () => [...inner(), chance.pick(words('+ / && ?? , < in')), ...inner()],
+      () => ['(', ...inner(), ')', '?', ...inner(), ':', ...inner()],
+      () => ['a', '(', ...many(), ')', '.', 'b', '[', ...inner(), ']'],
+      () => ['`a\n\n${', ...inner(), '}', '\n\nb`'],
+      () => [
+        '<A',
+        'b',
+        '=',
+        '{',
+        ...inner(),
+        '}',
+        '>',
+        'c',
+        '{',
+        ...inner(),
+        '}',
+        '</A',
+        '>',
+      ],
+      () => ['<A', '{', '...a', '}', '/>'],
+      () => ['function', '(', 'a', ')', '{', ...this.body(depth), '}'],
+      () => ['class', 'extends', 'a', '{', 'b', '=', ...inner(), ';', '}'],
+      () => ['new', 'a', '.', 'b'],
+    ])();
+  }
+  body(depth) {
+    return this.chance
+      .some(4, () => ['let', this.name(), '=', ...this.value(depth - 1), ';'])
+      .flat();
+  }
+  statement() {
+    const { chance } = this;
+    const name = this.name();
+    return chance.pick([
+      () => ['import', name, 'from', '"a"'],
+      () => [
+        'import',
+        '{',
+        'b',
+        'as',
+        name,
+        ',',
+        this.name(),
+        '}',
+        'from',
+        '"a"',
+      ],
+      () => ['import', '*', 'as', name, 'from', '"a"'],
+      () => ['export const', name, '=', ...this.value()],
+      () => ['export const', name, '=', ...this.value()],
+      () => ['export let', name, ',', this.name(), '=', ...this.value()],
+      () => ['export default', ...this.value()],
+      () => ['export function', name, '(', 'a', ')', '{', ...this.body(3), '}'],
+      () => [
+        'export class',
+        name,
+        'extends',
+        'a',
+        '{',
+        'b',
+        '(',
+        ')',
+        '{',
+        '}',
+        '}',
+      ],
+      () => ['export', '{', chance.pick(['a', 'n0', 'n1']), 'as', name, '}'],
+      () => ['export', '*', 'from', '"a"'],
+      () => ['export', '{', 'a', 'as', name, '}', 'from', '"b"'],
+    ])();
+  }
+  /** Puts gaps between words, and only spaces between the first two. */
+  join(parts, gaps) {
+    const gap = (i) => (i > 1 ? this.chance.pick(gaps) : i ? ' ' : '');
+    return parts.map((part, i) => gap(i) + part).join('');
+  }
+  text() {
+    const { chance } = this;
+    let out = '';
+    for (let i = 1 + chance.below(5); i > 0; i--) {
+      const parts = this.statement();
+      if (chance.is(0.06)) parts.splice(chance.below(parts.length + 1), 1);
+      out += this.join(parts, chance.is(0.3) ? [' '] : GAPS);
+      out += chance.pick(['\n', '\n', ';\n', '; ', '\n\n', '\n\n']);
+    }
+    return out;
+  }
+  /** A value with gaps that stay in a paragraph. */
+  code() {
+    const parts = this.value();
+    if (this.chance.is(0.1))
+      parts.splice(this.chance.below(parts.length + 1), 1);
+    return this.join(parts, [' ', ' ', '', '\n', '/* } */', ' // }\n']);
+  }
+}
+
 /** Random texts for one way of reading. */
 export class Texts {
   constructor(chance, way) {
@@ -226,6 +355,36 @@ export class Texts {
     return `${open}>${body}${end()}</${name}>`;
   }
 
+  /** A module, and sometimes something else before and after it. */
+  module() {
+    const { chance } = this;
+    const text = new Modules(chance).text();
+    const before = chance.is(0.2) ? `${this.blocks()}\n\n` : '';
+    return before + text + (chance.is(0.5) ? `\n\n${this.blocks()}` : '');
+  }
+
+  /** JavaScript in every place that has braces for it, also in a quote or a list. */
+  script() {
+    const { chance } = this;
+    const modules = new Modules(chance);
+    const code = () => modules.code();
+    const text = chance.pick([
+      () => `{${code()}}`,
+      () => `a {${code()}} b`,
+      () => `<A b={${code()}} c/>`,
+      () => `a <A b={${code()}}>{${code()}}</A>`,
+      () => `<A {...${code()}} c>d</A>`,
+      () => `a <A {...${code()}}/> {${code()}}`,
+      () => `<A {${code()}, ${code()}}/>`,
+      () => `<A {a: ${code()}, ${code()}}/>`,
+    ])();
+    const start = chance.pick(['', '', '', '> ', '- ', '1. ']);
+    const next = { '> ': '> ', '- ': '  ', '1. ': '   ' }[start] ?? '';
+    return (
+      start + text.replace(/\n/g, () => `\n${chance.is(0.97) ? next : ''}`)
+    );
+  }
+
   /** A table or other blocks with such text in them. */
   mixed() {
     const { chance } = this;
@@ -244,6 +403,8 @@ export class Texts {
 
   any() {
     const share = this.chance.next();
+    if (this.hasElements && share > 0.95) return this.module();
+    if (this.hasElements && share > 0.9) return this.script();
     if (this.hasElements && share > 0.7) return this.element();
     if (share < 0.3) return this.blocks();
     return share < 0.75 ? this.inline() : this.mixed();

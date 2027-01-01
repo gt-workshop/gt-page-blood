@@ -19,6 +19,7 @@ Read the Blood section of [the root instructions](../AGENTS.md) first. This page
 | `doc.web`                                      | The view in which people edit a document in a browser                                      |
 | `markdown`                                     | Markdown, GFM, front matter and MDX as a tree with positions                               |
 | `highlight`                                    | Colors for code                                                                            |
+| `highlight.web`, `highlight.native`            | Find them in a worker, and with the files of the app                                       |
 | `script`                                       | A JavaScript parser and a small interpreter for saved rules                                |
 | `library`, `library.web`, `library.native`     | The documents on this machine: saving, versions, folders, links                            |
 | `library.files`                                | Documents from the files that people have, and as files                                    |
@@ -28,6 +29,7 @@ Read the Blood section of [the root instructions](../AGENTS.md) first. This page
 | `view`                                         | A screen as a tree of typed elements                                                       |
 | `view.dom`, `view.native`                      | Run a program with such screens in a page, and in a window                                 |
 | `styles`                                       | Reads our stylesheets and works out how an element looks, for the window                   |
+| `paint`, `paint.native`                        | What a window shows, as plain data, and the window that shows it                           |
 | `icons`                                        | Icons                                                                                      |
 | `page`, `page.web`                             | GT Page: its state, its messages and its screens, and how it starts in a browser           |
 | `site`, `site.web`, `site.node`, `site.google` | The other pages of gt.page, what its server answers, and the page that signs in to Google  |

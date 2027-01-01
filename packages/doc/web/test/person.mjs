@@ -1,0 +1,146 @@
+// A person who does the same in our view and in the original's, with real keys and a real mouse.
+
+/** The part of two texts in which they differ, with a bit around it. */
+function onlyOther(a, b) {
+  let start = 0;
+  while (start < a.length && a[start] === b[start]) start++;
+  let end = 0;
+  while (end < Math.min(a.length, b.length) - start && a.at(-1 - end) === b.at(-1 - end)) end++;
+  return [a, b].map((text) => `..${text.slice(Math.max(0, start - 80), text.length - end + 40)}..`);
+}
+
+/** Both views, each in a page of its own. */
+export class Both {
+  constructor(pages) {
+    this.pages = pages;
+    this.story = [];
+    this.errors = [];
+    pages.forEach((page, i) =>
+      page.on('pageerror', (error) => this.errors.push(`${i ? 'the original' : 'ours'}: ${error.stack}`))
+    );
+  }
+  static async open(browser, open, script) {
+    return new Both(await Promise.all([0, 1].map(() => open(browser, script))));
+  }
+  /** Shows a document in both, in the place of the one before. */
+  async show(options) {
+    this.story = [];
+    const shown = await Promise.all(
+      this.pages.map((page, i) =>
+        page.evaluate(([kind, options]) => tests.start(kind, options), [i ? 'theirs' : 'ours', options])
+      )
+    );
+    this.story.push(shown[1]);
+    await this.compare('it was shown');
+  }
+  /** Does something in both, and compares what came out of it after a while. */
+  async do(name, act, ms = 30) {
+    this.story.push(`${name}, and ${ms} ms`);
+    const answers = await Promise.all(this.pages.map(act));
+    await this.compare(name, answers, ms);
+  }
+  async compare(after, answers = [], ms = 30) {
+    const seen = await Promise.all(this.pages.map((page) => page.evaluate((ms) => tests.look(ms), ms)));
+    const [ours, theirs] = seen.map(({ box, ...one }, i) => ({ ...one, answer: JSON.stringify(answers[i] ?? null) }));
+    this.box = seen[1].box;
+    if (this.errors.length) throw new Error(`After ${after}, an error in ${this.errors[0]}`);
+    for (const what in theirs) if (ours[what] !== theirs[what]) throw new Error(this.tell(after, what, ours, theirs));
+    this.last = theirs;
+  }
+  /** Says what is different, and what came before it. */
+  tell(after, what, ours, theirs) {
+    const [a, b] = onlyOther(ours[what], theirs[what]);
+    const others = Object.keys(theirs).filter((name) => name !== what && ours[name] !== theirs[name]);
+    return [
+      `After ${after}, the ${what} differs${others.length ? ` (and ${others.join(', ')})` : ''}:`,
+      ...[`  ours     ${a}`, `  original ${b}`, '  Before that'],
+      ...Object.entries(this.last ?? {}).map(([name, value]) => `    ${name}: ${value}`),
+      ...['  What was done', ...this.story.slice(-15).map((deed) => `    ${deed}`)],
+    ].join('\n');
+  }
+  close() {
+    return Promise.all(this.pages.map((page) => page.close()));
+  }
+}
+
+const TYPED = ['a', 'b', 'x', ' ', '.', '1'];
+const KEYS = [
+  ...['Enter', 'Enter', 'Shift+Enter', 'Backspace', 'Backspace', 'Delete', 'Tab', 'Shift+Tab'],
+  ...['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'],
+  ...['Shift+ArrowLeft', 'Shift+ArrowRight', 'Shift+ArrowUp', 'Shift+ArrowDown'],
+  ...['Alt+ArrowLeft', 'Alt+ArrowRight', 'Alt+ArrowUp', 'Alt+ArrowDown', 'Alt+Shift+ArrowLeft', 'Alt+Shift+ArrowRight'],
+  ...['Meta+ArrowLeft', 'Meta+ArrowRight', 'Meta+ArrowUp', 'Meta+ArrowDown', 'Meta+Shift+ArrowRight'],
+  ...['Alt+Backspace', 'Meta+Backspace', 'Alt+Delete', 'Shift+Backspace', 'Control+h', 'Control+d', 'Control+k'],
+  ...['Meta+z', 'Meta+z', 'Meta+Shift+z', 'Meta+b', 'Meta+i', 'Meta+a', 'Escape'],
+];
+
+/** Something that a person could do next: what it is called, and what does it. The document is in this box. */
+export function randomDeed(c, box, kinds) {
+  const kind = c.pick(kinds);
+  if (kind === 'type') {
+    const text = Array.from({ length: 1 + c.below(4) }, () => c.pick(TYPED)).join('');
+    return [`typing "${text}"`, (page) => page.keyboard.type(text)];
+  }
+  if (kind === 'key') {
+    const key = c.pick(KEYS);
+    return [key, (page) => page.keyboard.press(key)];
+  }
+  if (kind === 'copy') return randomCopy(c);
+  if (kind === 'paste') return randomPaste(c);
+  const points = [0, 1].map(() => [box.left + c.next() * box.width, box.top + c.next() * box.height]);
+  return kind === 'click' ? randomClick(c, points[0]) : dragOver(...points);
+}
+/** How long the person waits after that, in milliseconds. */
+export const randomPause = (c) => c.pick([0, 5, 25, 30, 60, 250, 700]);
+
+const rounded = (point) => point.map((n) => n.toFixed(1)).join(', ');
+/** Does something while keys are held. */
+async function holding(page, keys, act) {
+  for (const key of keys) await page.keyboard.down(key);
+  const answer = await act();
+  for (const key of keys) await page.keyboard.up(key);
+  return answer;
+}
+function randomClick(c, point) {
+  const clickCount = c.pick([1, 1, 1, 2, 3]);
+  const held = c.pick([[], [], [], ['Shift'], ['Meta']]);
+  return [
+    `${clickCount} clicks at ${rounded(point)} with ${held}`,
+    (page) => holding(page, held, () => page.mouse.click(...point, { clickCount })),
+  ];
+}
+const dragOver = (from, to) => [
+  `dragging from ${rounded(from)} to ${rounded(to)}`,
+  async (page) => {
+    await page.mouse.move(...from);
+    await page.mouse.down();
+    await page.mouse.move((from[0] + to[0]) / 2, (from[1] + to[1]) / 2);
+    await page.mouse.move(...to);
+    await page.mouse.up();
+  },
+];
+/** Does something for which the program may take over, as `taken` says. */
+const taking = (taken, name, ...args) => (page) =>
+  page.evaluate(
+    ([taken, name, args]) => {
+      tests.take(taken);
+      const answer = tests[name](...args);
+      tests.take('');
+      return answer;
+    },
+    [taken, name, args]
+  );
+function randomCopy(c) {
+  const type = c.pick(['copy', 'copy', 'cut']);
+  const taken = c.pick(['', '', '', 'copied', type]);
+  return [`${type}, where the program takes "${taken}"`, taking(taken, 'copySelected', type)];
+}
+function randomPaste(c) {
+  const seed = c.below(2 ** 31);
+  const taken = c.pick(['', '', '', 'paste']);
+  const held = c.is(0.2) ? ['Shift'] : [];
+  return [
+    `pasting ${seed} with ${held}, where the program takes "${taken}"`,
+    (page) => holding(page, held, () => taking(taken, 'pasteRandom', seed)(page)),
+  ];
+}

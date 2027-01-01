@@ -1,0 +1,70 @@
+/// LevelDB's tables: files with many keys and their values, in blocks that are compressed.
+namespace library.native.electron
+
+priv const FOOT: u64 = 48
+priv const MAGIC: u64 = 0xdb4775248b80fb57
+/// The most that one value may be when it isn't compressed.
+const MOST: u64 = 1 << 28
+
+/// Where a block is in its file.
+@derive(Copy)
+struct Block { from: u64, size: u64 }
+priv fn read_block(mut r: std.bytes.Reader) -> Block fails { Broken } { Block { from: varint(mut r)?, size: varint(mut r)? } }
+
+/// Everything that a table says about its keys. A block that is damaged is left out.
+fn read_table(data: [u8], table: u64) -> Vec<Item> fails { Broken } {
+    if data.len() < FOOT || std.bytes.load_u64_le(data, data.len() - 8) != MAGIC { fail Broken {} }
+    let r = std.bytes.Reader.new(data[data.len() - FOOT..])
+    let _filters = read_block(mut r)?
+    let blocks = unpacked(data, read_block(mut r)?)?
+    let out: Vec<Item> = []
+    for place in read_entries(blocks)? {
+        let r = std.bytes.Reader.new(blocks[place.from..place.from + place.size])
+        let block = read_block(mut r)?
+        for e in entries_at(data, block) { out.push(item_of(e, table, block)?) }
+    }
+    out
+}
+priv fn entries_at(data: [u8], block: Block) -> Vec<Entry> { try { read_entries(unpacked(data, block)?)? } catch { Broken {} => [] } }
+/// A key ends with eight bytes about the change that made it.
+priv fn item_of(e: Entry, table: u64, block: Block) -> Item fails { Broken } {
+    if e.key.len() < 8 { fail Broken {} }
+    let size = e.key.len() - 8
+    let about = std.bytes.load_u64_le(e.key, size)
+    let place: Place = if about % 256 == 1 { .Inside { table, block, from: e.from, size: e.size } } else { .Gone }
+    Item { key: e.key[0..size].to_vec(), order: about / 256, place }
+}
+
+/// The bytes of a block, which are followed by how they are compressed and a checksum.
+fn unpacked(data: [u8], b: Block) -> Vec<u8> fails { Broken } {
+    if b.size > data.len() || b.from > data.len() - b.size || data.len() - b.size - b.from < 5 { fail Broken {} }
+    let end = b.from + b.size
+    if std.bytes.load_u32_le(data, end + 1) != snappy.masked_crc32c(data[b.from..end + 1]) { fail Broken {} }
+    match data[end] {
+        0 => data[b.from..end].to_vec()
+        1 => snappy.decompress(data[b.from..end], MOST) ?? fail Broken {}
+        _ => fail Broken {}
+    }
+}
+
+/// A key, and where its value is in the block.
+priv struct Entry { key: Vec<u8>, from: u64, size: u64 }
+/// What is in a block. A key only has what isn't the same as in the one before it. At the end are places to begin from.
+priv fn read_entries(block: [u8]) -> Vec<Entry> fails { Broken } {
+    if block.len() < 4 { fail Broken {} }
+    let places = std.bytes.load_u32_le(block, block.len() - 4).to_u64()
+    if places > block.len() / 4 - 1 { fail Broken {} }
+    let r = std.bytes.Reader.new(block[0..block.len() - 4 - 4 * places])
+    let out: Vec<Entry> = []
+    let key: Vec<u8> = []
+    while !r.is_empty() {
+        let (same, more, size) = (varint(mut r)?, varint(mut r)?, varint(mut r)?)
+        if same > key.len() { fail Broken {} }
+        key.truncate(same)
+        key.push_bytes(r.take(more) ?? fail Broken {})
+        let from = r.pos()
+        r.skip(size) ?? fail Broken {}
+        out.push(Entry { key: key.clone(), from, size })
+    }
+    out
+}

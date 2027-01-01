@@ -1,0 +1,210 @@
+/// HTML as a row of texts, tags and comments.
+namespace doc.html
+
+/// One part of HTML.
+enum Part {
+    Text(str)
+    Start(Tag)
+    /// An end tag, of which only the name counts.
+    End(str)
+    Comment(str)
+}
+struct Tag {
+    /// The name in small letters.
+    name: str
+    attributes: Vec<Attribute> = []
+    /// Whether it ends with `/>`. That only counts in pictures and formulas.
+    is_closed: bool = false
+}
+
+struct Scanner {
+    html: str
+    at: u64 = 0
+    /// Whether there are characters with the number 0 in it.
+    has_zeros: bool
+}
+fn Scanner.new(move html: str) -> Scanner { Scanner { has_zeros: html.contains("\0"), html } }
+/// A part of it in which zeros become the sign for what can't be read.
+fn Scanner.part(s: Scanner, from: u64, to: u64) -> str {
+    let part = s.html[from..to].clone()
+    if s.has_zeros { without_zeros(part) } else { part }
+}
+priv fn without_zeros(text: str) -> str { std.text.replace(text, "\0", "\u{fffd}") }
+
+/// The next part, if there is one. In pictures and formulas, text can also be in `<![CDATA[ .. ]]>`.
+fn Scanner.next(mut s: Scanner, in_foreign: bool) -> Option<Part> {
+    while s.at < s.html.len() {
+        let to = markup_start(s.html, s.at)
+        if to > s.at { return .Some(.Text(s.text(to))) }
+        if chars.has_at(s.html, s.at, "</>") { s.at += 3; continue }
+        let c = chars.at(s.html, s.at + 1)
+        if is_ascii_letter(c) {
+            s.at += 1
+            return .Some(.Start(s.tag()?))
+        }
+        if c == '/' && is_ascii_letter(chars.at(s.html, s.at + 2)) {
+            s.at += 2
+            return .Some(.End(s.tag()?.name))
+        }
+        if in_foreign && chars.has_at(s.html, s.at, "<![CDATA[") {
+            let text = s.take_until("]]>", s.at + 9)
+            if text.is_empty() { continue }
+            return .Some(.Text(move text))
+        }
+        if chars.has_at(s.html, s.at, "<!--") { return .Some(.Comment(s.comment())) }
+        // Anything else that starts like a tag is a comment too. Only `<?` belongs to what it says.
+        let text = s.take_until(">", if c == '?' { s.at + 1 } else { s.at + 2 })
+        if c == '!' && std.text.ascii_lower_str(text).starts_with("doctype") { continue }
+        return .Some(.Comment(move text))
+    }
+    .None
+}
+
+/// Where the first `<` is from `from` on that isn't just a character, or the end.
+priv fn markup_start(html: str, from: u64) -> u64 {
+    let at = from
+    loop {
+        at = find_from(html, "<", at) ?? { return html.len() }
+        let c = chars.at(html, at + 1)
+        if is_ascii_letter(c) || c == '!' || c == '?' || c == '/' && at + 2 < html.len() { return at }
+        at += 1
+    }
+}
+/// Takes the text up to `to`, and what comes after a `</>`, of which nothing is left.
+fn Scanner.text(mut s: Scanner, to: u64) -> str {
+    let out = decoded(s.html[s.at..to].clone(), false)
+    s.at = to
+    while chars.has_at(s.html, s.at, "</>") {
+        let end = markup_start(s.html, s.at + 3)
+        out.push(decoded(s.html[s.at + 3..end].clone(), false))
+        s.at = end
+    }
+    out
+}
+/// Takes what is from `from` up to an end, and the end too. Without one it is all that is left.
+fn Scanner.take_until(mut s: Scanner, end: str, from: u64) -> str {
+    let to = find_from(s.html, end, from)
+    s.at = if to is .Some(i) { i + end.len() } else { s.html.len() }
+    s.part(from, to ?? s.html.len())
+}
+
+/// Takes the tag whose name is next. `.None` when the HTML ends in it, because then nothing of it counts.
+fn Scanner.tag(mut s: Scanner) -> Option<Tag> {
+    let end = name_end(s.html, s.at)
+    let tag = Tag { name: std.text.ascii_lower_str(s.part(s.at, end)) }
+    s.at = end
+    loop {
+        let c = chars.at(s.html, s.at)
+        if c == chars.END { return .None }
+        if c == '>' { s.at += 1; return .Some(tag) }
+        tag.is_closed = c == '/'
+        if c == '/' || is_white(c) { s.at += 1; continue }
+        let a = s.attribute()?
+        // The first one with a name counts.
+        if !tag.attributes.any({ other => other.name == a.name }) { tag.attributes.push(move a) }
+    }
+}
+/// Where the name of a tag ends.
+priv fn name_end(html: str, from: u64) -> u64 {
+    chars.skip(html, from, { c => c != '>' && c != '/' && c != chars.END && !is_white(c) })
+}
+/// Takes an attribute. `.None` when the HTML ends in it.
+fn Scanner.attribute(mut s: Scanner) -> Option<Attribute> {
+    // A name can start with a `=`, but can't have one in it.
+    let first = s.at + chars.width(chars.at(s.html, s.at))
+    let end = chars.skip(s.html, first, { c => c != '=' && c != '>' && c != '/' && c != chars.END && !is_white(c) })
+    let name = std.text.ascii_lower_str(s.part(s.at, end))
+    let equals = chars.skip(s.html, end, is_white)
+    if chars.at(s.html, equals) != '=' {
+        s.at = end
+        return .Some(Attribute { name, value: "" })
+    }
+    s.at = chars.skip(s.html, equals + 1, is_white)
+    let quote = chars.at(s.html, s.at)
+    let value = if quote == '"' || quote == '\'' {
+        let to = find_from(s.html, if quote == '"' { "\"" } else { "'" }, s.at + 1)?
+        let inside = s.part(s.at + 1, to)
+        s.at = to + 1
+        inside
+    } else {
+        let to = chars.skip(s.html, s.at, { c => c != '>' && c != chars.END && !is_white(c) })
+        let word = s.part(s.at, to)
+        s.at = to
+        word
+    }
+    .Some(Attribute { name, value: decoded(value, true) })
+}
+
+/// Takes a comment.
+fn Scanner.comment(mut s: Scanner) -> str {
+    let from = s.at + 4
+    for short in [">", "->"] {
+        if chars.has_at(s.html, from, short) { s.at = from + short.len(); return "" }
+    }
+    let at = from
+    loop {
+        at = find_from(s.html, "--", at) ?? { break }
+        for end in ["-->", "--!>"] {
+            if chars.has_at(s.html, at, end) { s.at = at + end.len(); return s.part(from, at) }
+        }
+        at += 1
+    }
+    s.at = s.html.len()
+    let text = s.part(from, s.html.len())
+    for end in ["--!", "--", "-"] { if text.ends_with(end) { return text[0..text.len() - end.len()].clone() } }
+    text
+}
+
+/// Takes the text in an element that has no other elements in it, and its end tag. Without one it is all that is left.
+fn Scanner.raw_text(mut s: Scanner, name: str) -> str {
+    let from = s.at
+    let end = if name == "script" { script_end(s.html, from) } else { end_tag_from(s.html, name, from) }
+    let text = s.part(from, end)
+    s.at = s.html.len()
+    if end < s.html.len() {
+        s.at = end + 2
+        let _ = s.tag()
+    }
+    text
+}
+/// Takes all that is left.
+fn Scanner.rest(mut s: Scanner) -> str {
+    let text = s.part(s.at, s.html.len())
+    s.at = s.html.len()
+    text
+}
+priv fn end_tag_from(html: str, name: str, from: u64) -> u64 {
+    let at = from
+    loop {
+        at = find_from(html, "</", at) ?? { return html.len() }
+        if is_tag_at(html, at + 2, name) { return at }
+        at += 2
+    }
+}
+/// Whether a tag with this name is at `i`, after its `<` or `</`.
+priv fn is_tag_at(html: str, i: u64, name: str) -> bool {
+    let end = name_end(html, i)
+    end < html.len() && end - i == name.len() && std.text.eq_ignore_ascii_case(html[i..end], name)
+}
+/// Where the `</script>` is that ends a script. One that belongs to a `<script>` in a comment doesn't count.
+priv fn script_end(html: str, from: u64) -> u64 {
+    let at = from
+    let (in_comment, in_script) = (false, false)
+    while at < html.len() {
+        if in_comment && chars.has_at(html, at, "-->") {
+            in_comment = false
+            in_script = false
+        } else if !in_comment && chars.has_at(html, at, "<!--") {
+            in_comment = true
+            // The same lines can end it, as in `<!-->`.
+            at += 1
+        } else if in_comment && !in_script && html.byte(at) == '<' && is_tag_at(html, at + 1, "script") {
+            in_script = true
+        } else if chars.has_at(html, at, "</") && is_tag_at(html, at + 2, "script") {
+            if !in_script { return at }
+            in_script = false
+        }
+        at += chars.width(chars.at(html, at))
+    }
+    html.len()
+}
