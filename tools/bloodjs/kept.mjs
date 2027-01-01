@@ -118,7 +118,8 @@ function take(lock) {
   }
   return false;
 }
-function isAlive(pid) {
+/** Whether a process is still there. */
+export function isAlive(pid) {
   // Its owner hasn't written it yet.
   if (!pid) return true;
   try {
