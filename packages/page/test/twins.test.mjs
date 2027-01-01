@@ -98,13 +98,18 @@ const ONLY_IN_THE_APP =
   /^request .*?url: https:\/\/(?:api\.github|[\w.-]+\.(?:openai|authkit|pangram))\./m;
 
 test('a website never asks for an account that only the app has', async () => {
-  const seeds = [4, 5].map((i) => seed + i);
-  await Promise.all(
-    seeds.map(async (seed, i) => {
-      const given = i % 2 ? 'any' : '';
-      const said = await play({ seed, steps: 400, given, isWebsite: true });
-      assert.match(said, /^request /m);
-      assert.doesNotMatch(said, ONLY_IN_THE_APP);
-    })
-  );
+  // Now and then somebody asks for nothing in a whole life, and that proves nothing.
+  let asking = 0;
+  for (let life = 4; life < 20 && asking < 2; life++) {
+    const given = life % 2 ? 'any' : '';
+    const said = await play({
+      seed: seed + life,
+      steps: 400,
+      given,
+      isWebsite: true,
+    });
+    if (/^request /m.test(said)) asking++;
+    assert.doesNotMatch(said, ONLY_IN_THE_APP);
+  }
+  assert.equal(asking, 2);
 });
