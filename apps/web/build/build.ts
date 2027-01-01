@@ -32,6 +32,12 @@ export async function build(name: string, quick: boolean, folder = name) {
     return made;
   };
   for (const [address, path] of files) output.file(address, readFileSync(path));
+  for (const [address, styles] of Object.entries(site.sheets ?? {})) {
+    const content = await join(styles, file);
+    const made = hashed(address, content);
+    output.file(made, content);
+    names.set(address, made);
+  }
 
   const constants = (await site.constants?.(file)) ?? {};
   const options = { constants, minify: !quick };

@@ -9,6 +9,8 @@ export type Site = {
   scripts: Record<string, string>;
   /** Files that are served as they are: their address, and where they come from. */
   files: () => Promise<Map<string, string>>;
+  /** Stylesheets that a script adds to a page later: an address for `file`, and what each is made of. */
+  sheets?: Record<string, string[]>;
   /** What the code can use by name, because only the build knows it. */
   constants?: (file: Made['file']) => Promise<Record<string, unknown>>;
   /** The pages, once the scripts and files have their names. */
