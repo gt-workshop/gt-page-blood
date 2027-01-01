@@ -114,6 +114,7 @@ function randomDeed(c, box, kind) {
   if (kind === 'allow') return seeded(c, 'allowing to edit', 'allow', c.is(0.7));
   const points = [0, 1].map(() => [box.left + c.next() * box.width, box.top + c.next() * box.height]);
   if (kind === 'drop') return randomDrop(c, points[0]);
+  if (kind === 'tap') return [`a tap at ${rounded(points[0])}`, (page) => page.touchscreen.tap(...points[0])];
   if (kind === 'move' && box.grips.length) return dragOver(c.pick(box.grips), points[1], c.is(0.3) ? ['Alt'] : []);
   return kind === 'click' ? randomClick(c, points[0]) : dragOver(...points);
 }

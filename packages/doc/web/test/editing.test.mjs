@@ -10,19 +10,19 @@ import { Both, Broken, use } from './person.mjs';
 const seed = Number(process.env.SEED ?? Math.floor(Math.random() * 2 ** 32));
 const times = Number(process.env.TIMES ?? 1);
 const names = (process.env.BROWSERS ?? 'chrome').split(',');
-const DEEDS = (
-  process.env.DEEDS ??
-  'type,type,type,key,key,key,key,click,click,copy,paste,drag,move,drop,compose,compose,insert,correct,mark,allow'
-).split(',');
+/** What people do everywhere, and what they only do in some browsers. Chrome alone lets a test use an input method. */
+const DEEDS = 'type,type,type,key,key,key,key,click,click,copy,paste,drag,move,drop,insert,correct,mark,allow'.split(',');
+const OTHERS = { chrome: ['compose', 'compose'], android: ['compose', 'compose', 'compose', 'tap', 'tap'], iphone: ['tap', 'tap'] };
+const deedsIn = (name) => process.env.DEEDS?.split(',') ?? [...DEEDS, ...(OTHERS[name] ?? [])];
 /** How many documents there are, how many at a time, and how much is done to each. */
 const [DOCUMENTS, AT_ONCE, STEPS] = [process.env.SEED ? 1 : 80 * times, 4, 20];
 console.log(`SEED=${seed}`);
 
 const script = await bundle('person.mjs');
 /** Edits one document at random. */
-async function edit(both, own) {
+async function edit(browser, both, own) {
   await both.show({ seed: own });
-  await use(both, new Chance(own), DEEDS, STEPS);
+  await use(both, new Chance(own), deedsIn(browser.name), STEPS);
 }
 /** Edits documents until none is left, and gives what went wrong. */
 async function editAll(browser, seeds, broken) {
@@ -31,7 +31,7 @@ async function editAll(browser, seeds, broken) {
   while (seeds.length) {
     const own = seeds.shift();
     try {
-      await edit(both, own);
+      await edit(browser, both, own);
     } catch (error) {
       (error instanceof Broken ? broken : wrong).push(`SEED=${own}\n${error.message}`);
       await both.close();
