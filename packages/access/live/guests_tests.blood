@@ -1,9 +1,10 @@
 /// What a guest shows is told like everything else in the window, and only what changes is told again.
 namespace access.live
 
-/// A block of a document, with these words in its paragraphs. One with a bar is a component, and has something to press.
+/// A block of a document, with these words in its paragraphs. One with a bar is a component, and has something to press. It can
+/// also be a group of tabs, with this name for the open one.
 @derive(Eq)
-priv struct Block { id: u32, words: Vec<str>, has_bar: bool = false }
+priv struct Block { id: u32, words: Vec<str>, has_bar: bool = false, tab: str = "" }
 
 /// The element around the whole document, which starts each tree of a guest.
 priv fn draw_whole(mut v: view.View<u32>, body: |mut view.View<u32>| -> ()) {
@@ -19,7 +20,10 @@ priv fn Block.tree(b: Block) -> view.Tree {
         if !b.has_bar { return v.say(.P, "", b.words[0]) }
         v.div("") { mut v =>
             v.div("") { mut v => v.attr(.Contenteditable, "false") }
-            v.div("") { mut v => for word in b.words { v.say(.P, "", word) } }
+            v.div("") { mut v =>
+                if !b.tab.is_empty() { v.role("tabpanel"); v.label(b.tab) }
+                for word in b.words { v.say(.P, "", word) }
+            }
         }
     } })
 }
@@ -32,7 +36,8 @@ priv fn visit_of(blocks: [Block], told: |Block| -> bool) -> Visit {
     for i in 0..blocks.len() {
         let b = blocks[i]
         c.order.push(Standing { section: b.id, x: 0.0, y: i.to_f64() * 100.0 })
-        if b.has_bar { c.bars.push(Bar { name: "bar ${b.id}", section: b.id, node: 2 }) }
+        let opens = if b.tab.is_empty() { view.NOWHERE } else { 3u32 }
+        if b.has_bar { c.bars.push(Bar { name: "bar ${b.id}", section: b.id, node: 2, opens }) }
         if !told(b) { continue }
         let t = b.tree()
         let count = t.nodes.len()
@@ -58,6 +63,14 @@ priv fn Register.open(mut r: Register, blocks: [Block], name: str = "Before") {
         for b in blocks { if b.has_bar { v.el(.Inside, "") { mut v =>
             v.name("bar ${b.id}")
             v.button("") { mut v => v.text("Edit ${b.id}") }
+            if !b.tab.is_empty() {
+                v.div("") { mut v =>
+                    v.role("tablist")
+                    for name in ["Other", b.tab] {
+                        v.button("") { mut v => v.role("tab"); v.bool(.AriaSelected, name == b.tab); v.text(name) }
+                    }
+                }
+            }
         } } }
     })
     let looks = [if n.tag is .Inside { access.Look { flow: .Block } } else { access.plain_look(n.tag) } for n in t.nodes]
@@ -65,7 +78,7 @@ priv fn Register.open(mut r: Register, blocks: [Block], name: str = "Before") {
     let _ = r.show(t, move found, view.NOWHERE)
 }
 
-/// Everything in the window, with its place and how much can be read in it.
+/// Everything in the window, with its place, how much can be read in it, and what it has to do with others.
 priv fn Register.all(r: Register, at: u32 = view.NOWHERE) -> str {
     let out = ""
     for i in 0..r.children(at).len() {
@@ -73,7 +86,8 @@ priv fn Register.all(r: Register, at: u32 = view.NOWHERE) -> str {
         let e = r.entry(one)
         assert e.parent == at && e.place.to_u64() == i
         let size = r.size(one)
-        out.push("(${e.thing.role} ${e.thing.name} ${size.bytes} ${r.seen(one).y}${r.all(one)})")
+        let ties = std.text.join(["${tie.why} ${r.thing(tie.to).name}" for tie in e.ties], ",")
+        out.push("(${e.thing.role} ${e.thing.name} ${e.thing.named_by} ${size.bytes} ${r.seen(one).y} $ties${r.all(one)})")
     }
     out.replace("Role.", "")
 }
@@ -101,6 +115,21 @@ test "what the window draws for a block is in that block" {
     assert gone.contains(two) && !r.has(two) && r.read(view.NOWHERE) == "Alone"
 }
 
+test "a tab that the window draws and what it opens in a block lead to each other" {
+    let r = Register {}
+    let blocks = [Block { id: 1, words: ["Inside"], has_bar: true, tab: "Second" }]
+    r.open(blocks)
+    let _ = r.visit(visit_of(blocks, { _ => true }))
+    let panel = r.parent(r.parent(r.named("Inside")))
+    let tab = r.tied(panel, .Name)[0]
+    assert r.thing(tab).role is .Tab && r.thing(tab).name == "Second" && r.tied(tab, .Controls) == [panel]
+    assert r.thing(panel).role is .TabPanel && r.thing(panel).named_by is .Related
+    // While somebody types its name, there is a field in the place of the tab.
+    blocks[0].tab = ""
+    r.open(blocks)
+    assert r.thing(panel).named_by is .Given && r.tied(panel, .Name).is_empty()
+}
+
 test "a guest that changes is told as if all of it was new" (seed: u64) {
     let dice = std.rand.seeded(seed)
     let r = Register {}
@@ -120,7 +149,8 @@ test "a guest that changes is told as if all of it was new" (seed: u64) {
                 }
                 _ => {
                     next += 1
-                    blocks.insert(at, Block { id: next, words: ["a$next ", "b"], has_bar: dice.below(2) == 0 }) ?? ()
+                    let tab = if dice.below(2) == 0 { "tab $next" } else { "" }
+                    blocks.insert(at, Block { id: next, words: ["a$next ", "b"], has_bar: dice.below(2) == 0, tab: move tab }) ?? ()
                     let _ = changed.insert(next)
                 }
             }
