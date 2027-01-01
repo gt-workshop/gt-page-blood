@@ -253,6 +253,8 @@ void gt_app_front(uint64_t number) {
 }
 // Nobody does while it is in the taskbar.
 bool gt_app_is_seen(uint64_t number) { return !IsIconic(blood_win_hwnd_for_host(number)); }
+// Only videos ask for that, and nobody plays them here yet.
+bool gt_app_fills_screen(uint64_t number) { return (void)number, false; }
 // Whether the computer has a connection.
 bool gt_app_is_online(void) {
     DWORD kind;
