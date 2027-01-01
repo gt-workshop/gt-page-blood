@@ -26,11 +26,13 @@ export const preferred = ({ forcedColors, colorScheme, reducedMotion }) => ({
   still: reducedMotion === 'reduce',
 });
 
-/**
- * Where a window on Linux finds what draws it. A computer without a graphics card has no driver for one, and the app brings
- * one along that draws with the processor. Here every window takes that, so that pictures are the same on all computers.
- */
-function driverIn(resources) {
+/** What a window that nobody sees has to be told on this system, so that it is like every other one. */
+function surroundings(resources) {
+  // Otherwise its letters have no colored edges, whatever Windows says.
+  if (HERE === 'windows') return { BLOOD_UI_CLEARTYPE: '1' };
+  if (HERE !== 'linux') return {};
+  // A computer without a graphics card has no driver for one, and the app brings one along that draws with the processor.
+  // Here every window takes that, so that pictures are the same on all computers.
   const folder = join(resources, 'vulkan');
   const driver = join(folder, 'vk_swiftshader_icd.json');
   return {
@@ -76,7 +78,7 @@ export class NativeWindow {
         env: {
           ...process.env,
           TZ: 'America/New_York',
-          ...(HERE === 'linux' && driverIn(resources)),
+          ...surroundings(resources),
         },
       }
     );

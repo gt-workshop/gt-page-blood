@@ -20,10 +20,10 @@ const RETURN = 13;
 const MODIFIERS = 14;
 const RELEASE = 18;
 
-const HELD = { Meta: 1, Shift: 2, Alt: 4, Control: 8 };
-/** The key that shortcuts have on this computer, which scenes call Mod. */
-const withMod = (keys) =>
-  keys.replaceAll('Mod', HERE === 'mac' ? 'Meta' : 'Control');
+/** The keys that somebody can hold down. The first number is for the one that shortcuts have here, which scenes call Mod. */
+const [SHORTCUT, OTHER] =
+  HERE === 'mac' ? ['Meta', 'Control'] : ['Control', 'Meta'];
+const HELD = { Mod: 1, [SHORTCUT]: 1, Shift: 2, Alt: 4, [OTHER]: 8 };
 /** Two fingers begin to scroll. In the browser each step of a scene does that anew. */
 const BEGINS = 2 << 16;
 /** A key that comes again because it is held down. */
@@ -212,7 +212,7 @@ export function person({ open, keep, world, size, media }) {
   /** Does something while keys are held down, which the window hears of by themselves, before and after that. */
   async function holding(names, act) {
     const before = held;
-    for (const name of names ?? []) held |= HELD[withMod(name)] ?? 0;
+    for (const name of names ?? []) held |= HELD[name] ?? 0;
     const isHeld = held !== before;
     if (isHeld) await window.post(MODIFIERS, held);
     await act();
@@ -258,7 +258,7 @@ export function person({ open, keep, world, size, media }) {
 
   /** Presses a key, or several together such as Mod+b. `more` is what else is to be said of it. */
   async function strike(combination, more = 0) {
-    const names = withMod(combination)
+    const names = combination
       .split(/\+(?=.)/)
       .map((name) => (name === '' ? '+' : name));
     const key = names.pop();
@@ -370,13 +370,13 @@ export function person({ open, keep, world, size, media }) {
       await after(options);
     },
     async keyDown(key) {
-      const mod = HELD[withMod(key)];
+      const mod = HELD[key];
       if (mod) return window.post(MODIFIERS, (held |= mod));
       await strike(key, down.has(key) ? AGAIN : 0);
       down.add(key);
     },
     async keyUp(key) {
-      const mod = HELD[withMod(key)];
+      const mod = HELD[key];
       if (mod) return window.post(MODIFIERS, (held &= ~mod));
       down.delete(key);
       await release(key);

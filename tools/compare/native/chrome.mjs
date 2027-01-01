@@ -12,10 +12,14 @@ const require = createRequire(
   new URL('../../../apps/web/package.json', import.meta.url)
 );
 const { chromium } = require('playwright-core');
-/** Where the browser is that Playwright starts when nobody sees it. */
+/**
+ * The browser that nobody sees. The small one has letters of its own everywhere but on a Mac. The full one asks the system how
+ * they look, as the app's does.
+ */
+const BROWSER = HERE === 'mac' ? 'chromium-headless-shell' : 'chromium';
 const pathOfBrowser = () =>
   require('playwright-core/lib/coreBundle')
-    .registry.registry.findExecutable('chromium-headless-shell')
+    .registry.registry.findExecutable(BROWSER)
     .executablePath();
 
 /** Runs in the page: whether nothing in it has the focus. */
@@ -39,17 +43,6 @@ function countAsWindow({ mouse }) {
   };
 }
 
-/** What a browser on this system has to be told, because nobody sees it or because time stands still. */
-const ownArguments = (scale) => [
-  // Its wheel and its keys scroll in movements that take some time, on the real clock.
-  ...(HERE === 'mac' ? [] : ['--disable-smooth-scrolling']),
-  // On a desktop, letters lie on the pixels as they are if those are fine, and a little straightened otherwise. A browser
-  // without a window doesn't ask the desktop, and straightens them as much as it can.
-  ...(HERE === 'linux'
-    ? [`--font-render-hinting=${scale > 1 ? 'none' : 'slight'}`]
-    : []),
-];
-
 /**
  * A browser that draws so many pixels for each point, such as two, as a Mac's own display has them. When it only pretends
  * to, which is what Playwright makes of a scale, letters have other edges. It has no scroll bars, or some that stay.
@@ -57,6 +50,7 @@ const ownArguments = (scale) => [
 export async function openBrowser(scale = 2, hasBars = false) {
   const browser = await chromium.launch({
     headless: true,
+    channel: BROWSER,
     ...(hasBars && {
       executablePath: withBars(pathOfBrowser()),
       ignoreDefaultArgs: ['--hide-scrollbars'],
@@ -67,7 +61,8 @@ export async function openBrowser(scale = 2, hasBars = false) {
       // Tabs as people have them in Chrome now. This browser is ahead of that, and its tabs go further.
       '--disable-blink-features=TabStopThresholdCh',
       '--host-resolver-rules=MAP localhost localhost, MAP * ~NOTFOUND',
-      ...ownArguments(scale),
+      // A wheel and keys scroll in movements there that take some time, on the real clock.
+      ...(HERE === 'mac' ? [] : ['--disable-smooth-scrolling']),
     ],
   });
   const clipboard = await openClipboard(browser);
