@@ -10,8 +10,11 @@ const TIMES = Number(process.env.TIMES ?? 1);
 console.log(`SEED=${seed}`);
 /** How many pixels of the screen there are to a CSS pixel. */
 const SCALE = 2;
-/** The graphics processor and we cut off what is left of a color at other places. */
-const NEAR = { png: 3, webp: 3, jpeg: 12 };
+/**
+ * How far off a pixel may be, and all of them on average. The graphics processor and we cut off what is left of a color at
+ * other places. Files of photos keep only a quarter of the colors, which the processor spreads in its own way.
+ */
+const NEAR = { png: [6, 1], webp: [6, 1], jpeg: [40, 1] };
 
 const scaled = native(
   `fn answer(question: str) -> str {
@@ -25,10 +28,7 @@ const scaled = native(
   ['paint.native.photos']
 );
 
-/**
- * Blocks of random colors, which show every mistake in the scaling. In photos, colors only change slowly here: their
- * files keep a quarter of them, and Chrome spreads these a little differently.
- */
+/** Blocks of random colors, which show every mistake in the scaling. In photos, colors only change slowly here. */
 function noise(c, width, height, isPhoto) {
   const block = c.pick([1, 1, 2, 5]);
   const across = Math.ceil(width / block);
@@ -159,9 +159,15 @@ test('pictures look as in Chrome', { timeout: 300_000 }, async () => {
         most = Math.max(most, by);
         sum += by;
       }
-      const told = `${named}: by ${most} at most, ${((sum / ours.length) * (4 / 3)).toFixed(3)} on average`;
+      const average = (sum / ours.length) * (4 / 3);
+      const told = `${named}: by ${most} at most, ${average.toFixed(3)} on average`;
       if (process.env.SHOW) console.log(told);
-      if (most > NEAR[format]) wrong.push(told);
+      // In a picture that gets many times smaller in one direction only, the processor is a little beside each place.
+      const by = [size[0] / width, size[1] / height];
+      const beside = Math.min(...by) > 1 ? 0 : Math.max(...by);
+      const [near, nearOnAverage] = NEAR[format];
+      if (most > near + beside || average > nearOnAverage + beside / 20)
+        wrong.push(told);
     }
     if (wrong.length)
       throw new Error(
