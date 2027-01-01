@@ -11,6 +11,7 @@ process.on('message', ({ name, width, height }) => {
     width,
     height,
     useContentSize: true,
+    show: false,
     webPreferences: {
       partition: name,
       nodeIntegration: false,
@@ -21,6 +22,12 @@ process.on('message', ({ name, width, height }) => {
     },
   });
   window.removeMenu();
+  // It takes the keys from nobody. Playwright lets its page believe to have them.
+  window.showInactive();
+  // Nobody looks at what is saved, and the question where to would stay open.
+  window.webContents.session.on('will-download', (event) =>
+    event.preventDefault()
+  );
   window.loadURL(`about:blank#${name}`);
 });
 // Waiting for this here would take forever: Electron isn't ready before all of this file has run.

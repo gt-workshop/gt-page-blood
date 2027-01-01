@@ -186,14 +186,17 @@ export function person({
 
   /**
    * Lets the window have the keys or not. Without a window on the screen, the browser only takes them away from one that
-   * is minimized, which still shows everything here.
+   * is minimized, which still shows everything here. Electron can't do that, and its windows only believe to have them.
    */
   async function turn(isOn) {
-    const { windowId } = await devtools.send('Browser.getWindowForTarget');
-    await devtools.send('Browser.setWindowBounds', {
-      windowId,
-      bounds: { windowState: isOn ? 'normal' : 'minimized' },
-    });
+    const window = await devtools
+      .send('Browser.getWindowForTarget')
+      .catch(() => undefined);
+    if (window)
+      await devtools.send('Browser.setWindowBounds', {
+        windowId: window.windowId,
+        bounds: { windowState: isOn ? 'normal' : 'minimized' },
+      });
     await devtools.send('Emulation.setFocusEmulationEnabled', {
       enabled: isOn,
     });
