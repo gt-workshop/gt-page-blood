@@ -30,6 +30,8 @@ pub struct Program<S, Msg, Job> {
     priv errands: Vec<Errand<Job>> = []
     /// The number of the last work that was started.
     priv last_work: u32 = 0
+    /// When the guest goes on with what it does in its spare time, if any of that is left.
+    priv spare: Option<f64> = .None
     /// Whether it is changing its state or the window right now. What it hears meanwhile waits until that is done.
     priv is_busy: bool = false
 }
@@ -117,8 +119,19 @@ pub fn Program.get_ready<S, Msg: std.Storable, Job: std.Storable>(
     p.work_off(ask)
     p.wind_up(ask)
     p.show(ask)
+    p.give_time(ask)
     p.pause(most)
 }
+/// Lets the guest do something that nobody waits for, if that keeps nobody waiting.
+priv fn Program.give_time<S, Msg: std.Storable, Job: std.Storable>(
+    mut p: Program<S, Msg, Job>, ask: |move Ask<Job>, mut Desk<S, Msg, Job>, mut Screen| -> Answer<Job>
+) {
+    p.spare = .None
+    if p.screen.is_behind() || p.time_left(FREE) < FREE { return }
+    if ask(.Spare, mut p.desk, mut p.screen) is .Later(ms) { p.spare = .Some(p.screen.now + ms) }
+}
+/// How long nothing may be due for that, in milliseconds. It is a little more than the guest takes.
+priv const FREE: f64 = 3.0
 priv fn Program.pause<S, Msg: std.Storable, Job: std.Storable>(p: Program<S, Msg, Job>, most: f64) -> u64 {
     std.f64.ceil(p.time_left(most)).to_u64()
 }
@@ -151,7 +164,8 @@ priv fn Program.wake<S, Msg: std.Storable, Job: std.Storable>(
 /// Whether nothing is left to do until somebody does something or time passes. So many pieces of its work only wait for
 /// somebody else, and don't count.
 pub fn Program.is_calm<S, Msg: std.Storable, Job: std.Storable>(p: Program<S, Msg, Job>, waiting: u64) -> bool {
-    p.running.len() <= waiting && p.errands.is_empty() && !p.desk.is_waited_for() && p.screen.stale is .Nothing
+    let is_idle = !(p.spare is .Some(at) && at <= p.screen.now)
+    p.running.len() <= waiting && p.errands.is_empty() && !p.desk.is_waited_for() && p.screen.stale is .Nothing && is_idle
 }
 /// How long the window can wait before something has to be done, in milliseconds.
 pub fn Program.time_left<S, Msg: std.Storable, Job: std.Storable>(p: Program<S, Msg, Job>, most: f64) -> f64 {
@@ -160,6 +174,7 @@ pub fn Program.time_left<S, Msg: std.Storable, Job: std.Storable>(p: Program<S, 
     let next = p.screen.now + most
     if p.desk.is_waited_for() || p.screen.is_behind() { next = std.num.min(next, p.screen.held_up_until() ?? return 0.0) }
     for t in p.timers { next = std.num.min(next, t.at) }
+    if p.spare is .Some(at) { next = std.num.min(next, at) }
     if p.screen.alarm is .Some(at) { next = std.num.min(next, at) }
     if p.screen.next_change() is .Some(at) { next = std.num.min(next, at) }
     if p.screen.window.next_frame() is .Some(at) { next = std.num.min(next, at) }

@@ -1,0 +1,128 @@
+/// Lays out what nobody has seen yet while nothing else happens, so that everything is at its right place once the window
+/// rests. Each block is laid out as a copy, and nothing shows that before the copies come into the document, all at once.
+namespace doc.native.paper
+
+/// Copies of outermost blocks, with the places of everything in them.
+struct Far {
+    done: Vec<Block> = []
+    /// The one that is so large that it takes several turns, as far as it is done, and how far down the last one began.
+    open: Option<Block> = .None
+    began: f64 = 0.0
+}
+
+/// What is left to do after [[Paper.look_further]].
+@derive(Copy, Eq, Show)
+pub enum Left {
+    /// Everything is known.
+    Nothing
+    /// Some of it still has to be laid out.
+    Blocks
+    /// The paper has to be laid out once more, and then everything is where it belongs.
+    Places
+}
+
+/// How much of a large block is laid out at once.
+priv const PIECE: f64 = 600.0
+/// When there are so many copies, they come into the document, whatever is left.
+priv const MOST_COPIES: u64 = 2_000
+
+/// Lays out some of what nobody has seen yet, beginning near what somebody sees, until `is_over` says that this is enough.
+/// Only the places are kept of it. All is for the room that the paper has had last.
+pub fn Paper.look_further(
+    mut s: Paper, mut looks: styles.Page, a: Around, outer: Outer, width: f64, is_over: || -> bool
+) -> Left needs { lines.Measure } {
+    let .Some(body) = s.body.take() else { return .Nothing }
+    let is_right = body.made_for.room == width && body.is_known(looks) && looks.stands(body.scene, outer.scene, outer.node)
+    let left: Left = if is_right { s.lay_out_far(mut looks, a, body, is_over) } else { .Nothing }
+    s.body = .Some(move body)
+    left
+}
+priv fn Paper.lay_out_far(mut s: Paper, mut looks: styles.Page, a: Around, body: Body, is_over: || -> bool) -> Left needs { lines.Measure } {
+    let first = first_below(s.root.inside, s.seen.from)
+    let front = Front { up: first, down: first }
+    let .Some(next) = front.next(s.root.inside, s.seen) else { return s.left_far() }
+    // What is known of the blocks near the window stays as it is, and nobody else counts what is done here.
+    let (bodies, makes, shifts) = (std.mem.replace(mut s.bench.bodies, .{}), s.bench.makes, s.bench.shifts)
+    let (pictures, bars) = s.bench.known.take_wishes()
+    let sets = doc.decorations.lend(s.what.sets)
+    let above = Above { sets, chosen: s.what.chosen, dresses: s.dresses }
+    let marks = doc.decorations.on_children(sets)
+    let inner = Outer { scene: body.scene, tree: body.elements.tree, node: body.elements.inside }
+    let room = body.frame.room(body.made_for.room)
+    let left: Left = loop {
+        let c = s.far.copy_of(s.root.inside[next])
+        let from = c.first_unknown()
+        // Whatever can't be reached like that comes with all that is left of the block.
+        let to = if c.at.h > PIECE && from > s.far.began { from + PIECE } else { std.f64.INFINITY }
+        s.far.began = from
+        c.fit(mut s.bench, mut looks, a, inner, above, above.over(a.pool, s.root, next, marks), s.root.beside(next), room, Reach { from: from - 1.0, to })
+        s.bench.bodies = .{}
+        // A guess is better than a picture without a size. The controls of a component are mostly as high as without anything
+        // in them, so nobody has to draw them for this.
+        let is_guess = !s.bench.known.take_wishes().0.is_empty()
+        if is_guess || c.is_known() || to == std.f64.INFINITY {
+            s.root.inside[next].is_done = true
+            if !is_guess { s.far.done.push(move c) }
+            if s.far.done.len() == MOST_COPIES { break .Places }
+            next = front.next(s.root.inside, s.seen) ?? break s.left_far()
+        } else { s.far.open = .Some(move c) }
+        if is_over() { break .Blocks }
+    }
+    s.bench.bodies = move bodies
+    s.bench.makes = makes
+    s.bench.shifts = shifts
+    s.bench.known.wanted_pictures = move pictures
+    s.bench.known.wanted_bars = move bars
+    left
+}
+/// What is left when every block is done.
+priv fn Paper.left_far(s: Paper) -> Left { if s.far.done.is_empty() { .Nothing } else { .Places } }
+
+/// The copy of a block with which it goes on.
+priv fn Far.copy_of(mut f: Far, b: Block) -> Block {
+    match move f.open.take() {
+        .Some(c) if c.id == b.id && c.node == b.node && c.room == b.room => c
+        _ => {
+            f.began = std.f64.NEG_INFINITY
+            b.clone()
+        }
+    }
+}
+/// Brings the copies into the document. What is below each of these blocks can be somewhere else then.
+fn Paper.take_far(mut s: Paper) {
+    if s.far.done.is_empty() { return }
+    let copies: Map<u32, Block> = Map.new()
+    for c in move std.mem.take(mut s.far.done) { let _ = copies.put(c.id, move c) }
+    s.bench.shifts += 1
+    for i in 0..s.root.inside.len() {
+        // A block that has changed since, or has got another room, isn't done any more.
+        if !s.root.inside[i].is_done { continue }
+        let .Some(c) = move copies.remove(s.root.inside[i].id) else { continue }
+        c.from = s.root.inside[i].from
+        c.is_done = true
+        c.shift = s.bench.shifts
+        s.root.inside[i] = move c
+    }
+}
+
+/// How far somebody has come who looks for blocks that aren't laid out, above and below what is seen.
+@derive(Copy)
+priv struct Front { up: u64, down: u64 }
+/// The next of these blocks that isn't, and is closest to what is seen.
+priv fn Front.next(mut f: Front, all: Vec<Block>, seen: Reach) -> Option<u64> {
+    while f.up > 0 && (all[f.up - 1].is_done || all[f.up - 1].is_known()) { f.up -= 1 }
+    while f.down < all.len() && (all[f.down].is_done || all[f.down].is_known()) { f.down += 1 }
+    if f.up == 0 { return if f.down < all.len() { .Some(f.down) } else { .None } }
+    let is_above = f.down == all.len() || seen.from - all[f.up - 1].at.bottom() < all[f.down].at.y - seen.to
+    .Some(if is_above { f.up - 1 } else { f.down })
+}
+
+/// Whether everything that is shown of a block has been laid out.
+fn Block.is_known(b: Block) -> bool {
+    b.is_exact || b.is_gone || b.is_sized && !b.is_whole() && (b.is_closed || b.inside.all { c => c.is_known() })
+}
+/// How far down in a block the first thing is that hasn't.
+priv fn Block.first_unknown(b: Block) -> f64 {
+    for c in b.inside { if !c.is_known() { return c.at.y + c.first_unknown() } }
+    0.0
+}
