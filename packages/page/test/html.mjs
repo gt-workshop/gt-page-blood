@@ -17,19 +17,22 @@ export function plain(html) {
     .replace(/<\/(path|line|rect|circle)>/g, '')
     .replace(/<(\w+)((?: [\w:-]+="[^"]*")*) ?\/?>/g, (_, tag, given) => {
       const all = [...given.matchAll(/ ([\w:-]+)="([^"]*)"/g)]
-        // React leaves out the last semicolon of a style.
-        .map(([, name, value]) => [name.toLowerCase(), value.replace(/;$/, '')])
-        // What a list holds is compared by itself, and some pictures have a mark for styles that GT Page doesn't have.
+        // React leaves out the last semicolon of a style, and the unit of a zero.
+        .map(([, name, value]) => [
+          name.toLowerCase(),
+          value.replace(/;$/, '').replace(/:0px(?=;|$)/g, ':0'),
+        ])
+        // What a list holds is compared by itself, some pictures have a mark for styles that GT Page doesn't have, and no
+        // class is as good as an empty one.
         .filter(([name]) => name !== 'selected' && name !== 'data-slot')
+        .filter(([name, value]) => name !== 'class' || value)
         .sort(([a], [b]) => (a < b ? -1 : 1))
         .map(([name, value]) => {
           // What the choices of one list have in common is made up like an id.
           const isGroup = name === 'name' && given.includes(' type="radio"');
-          const ids = isGroup
-            ? [value]
-            : HOLDS_IDS.test(name) && value.split(' ');
-          const own = ids ? ids.map(numbered).join(' ') : value;
-          return ` ${name}="${own}"`;
+          if (isGroup) return ` ${name}="${numbered(value)}"`;
+          if (!HOLDS_IDS.test(name)) return ` ${name}="${value}"`;
+          return ` ${name}="${value.split(' ').map(numbered).join(' ')}"`;
         });
       return `\n<${tag}${all.join('')}>`;
     });

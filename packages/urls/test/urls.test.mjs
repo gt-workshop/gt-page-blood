@@ -161,7 +161,7 @@ test('a name has one direction in each part, and joiners where a script needs th
     'a 1 - _ é ß Ω я א ב ּ ا ب ر ز ة ء ـ ً َ ٱ ٠ ٩ ۰ ۵ ܐ ܒ ܪ ߊ ߫ 𐡀 𞤀 𞤣 𞥐 क ् ि ष ക ് া ক ্ ᠠ ᠨ ꡀ ꡲ ่ ก ၀ 日 ー ・ · ٪ ؟ 😀 👩 ️ ֿ ̈ ͏ ᮪ 𑁆 xn--1-zhc xn-- .'.split(
       ' '
     );
-  pieces.push('\u200c', '\u200d', '\u200c', '\u200d', '.');
+  pieces.push('\u200c', '\u200d', '\u200c', '\u200d', '\u200c\u200c', '.');
   const any = () => {
     // Any character of the scripts with rules of their own, or of them all.
     const [from, to] = pick([

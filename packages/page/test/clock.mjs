@@ -12,7 +12,12 @@ const next = setImmediate;
 export class Clock extends Time {
   constructor(t) {
     super(START);
-    t.after(() => this.end());
+    const real = Date;
+    globalThis.Date = dateOf(this);
+    t.after(() => {
+      globalThis.Date = real;
+      this.end();
+    });
     t.mock.method(performance, 'now', () => this.now);
     t.mock.method(timers, 'setTimeout', async (ms, value, options) => {
       await wait(ms, options?.signal);
@@ -33,10 +38,19 @@ export class Clock extends Time {
   service = {
     now: () => (this.now - START) * 1e6 + 1e9,
     wall: () => ({ ns: BigInt(this.now) * 1_000_000n }),
-    zoneOffset: () => 0,
+    zoneOffset: ({ ns }) =>
+      new Date(Number(ns) / 1e6).getTimezoneOffset() * -60,
     sleep() {},
   };
 }
+/** A `Date` that is made with the time of this clock, unless it is told which one. */
+const dateOf = (clock) =>
+  class extends Date {
+    constructor(...parts) {
+      super(...(parts.length ? parts : [clock.now]));
+    }
+    static now = () => clock.now;
+  };
 /** Waits for a while, or until somebody stops it. */
 export function wait(ms, signal) {
   return new Promise((done, fail) => {
