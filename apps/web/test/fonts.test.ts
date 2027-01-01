@@ -132,6 +132,9 @@ async function compare({ part, whole, all, texts, styles }: Compared) {
         different.push(first + all[i]!);
   }
 
+  // Linux moves the edges of letters onto pixels, and how far depends on what else the font has. It leaves text alone
+  // that is turned a little, and what is compared here is the shapes.
+  pen.setTransform(1, 0.001, 0, 1, 0, 0);
   const draw = (font: string, text: string) => {
     pen.clearRect(0, 0, canvas.width, canvas.height);
     pen.font = font;
