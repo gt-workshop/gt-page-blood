@@ -55,10 +55,13 @@ export const scenes = [
   {
     name: 'a theme comes and goes',
     stored: { documents: mixed() },
-    async play({ select, click, prefer, capture }) {
+    async play({ select, press, click, prefer, capture }) {
       await select('repaired', 'the plan');
       await prefer({ forcedColors: 'active' });
       await capture('it comes');
+      // Behind a dialog Chrome goes on showing what is selected until it draws that again, as it does for another theme.
+      // From then on nothing looks selected, even after the dialog has closed. Our window doesn't copy that.
+      await press('ArrowRight');
       await click('button', 'Settings');
       await prefer({ forcedColors: 'none' });
       await capture('it goes while a dialog is open');

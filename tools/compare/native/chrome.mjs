@@ -114,11 +114,15 @@ function creep(isOn) {
 /**
  * Runs in the page, and makes Chrome draw everything again. While something becomes larger or smaller, as a menu that
  * opens, it has its letters on whole pixels. Chrome leaves them there, up to half a pixel beside their place, until
- * something about them changes. What changes here can't be seen on a screen.
+ * something about them changes. What changes here can't be seen on a screen. What is behind an open dialog stays as it
+ * is: people still see there what they have selected, and Chrome would no longer draw it.
  */
 function drawAnew(isOn) {
   const sheet = (window.__anew ??= new CSSStyleSheet());
-  sheet.replaceSync(isOn ? '* { print-color-adjust: exact !important }' : '');
+  const all = document.querySelector(':modal') ? ':modal, :modal *' : '*';
+  sheet.replaceSync(
+    isOn ? `${all} { print-color-adjust: exact !important }` : ''
+  );
   if (!document.adoptedStyleSheets.includes(sheet))
     document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
 }
