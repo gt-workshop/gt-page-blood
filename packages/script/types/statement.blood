@@ -1,0 +1,297 @@
+/// Statements.
+namespace script.types
+
+/// Reads the whole program.
+priv fn program(mut p: Parser) -> () {
+    if p.source.starts_with("#!") {
+        p.at = chars.skip(p.source, 2, { c => c != chars.END && !script.syntax.ends_line(c) })
+    }
+    scan(mut p)
+    statements_up_to(mut p, .End)
+    p.scopes.push(Scope { start: 0, end: p.tokens.len(), is_function: true })
+}
+
+/// Reads statements, and the token that ends them.
+priv fn statements_up_to(mut p: Parser, close: Kind) -> () {
+    while !eat(mut p, close) && !p.is_wrong { statement(mut p, .InList) }
+}
+
+/// Reads statements in braces, which belong to `group`.
+priv fn inner_block(mut p: Parser, is_function: bool, group: u32) -> () {
+    let first = p.tokens.len()
+    p.depth += 1
+    expect(mut p, .BraceL)
+    if group != 0 { set_group(mut p, group) }
+    statements_up_to(mut p, .BraceR)
+    if group != 0 { set_group(mut p, group) }
+    end_scope(mut p, first, is_function)
+}
+priv fn block(mut p: Parser) -> () { inner_block(mut p, false, 0) }
+
+/// Where a statement stands.
+@derive(Copy, Eq)
+priv enum StatementPlace {
+    /// Among others, where something can be declared
+    InList
+    /// After an `if` or the head of a loop
+    Alone
+}
+
+priv fn statement(mut p: Parser, where_it_is: StatementPlace) -> () {
+    descend(mut p)
+    decorators(mut p)
+    if !is_const_enum(mut p) && !keyword_statement(mut p, where_it_is) { expression_statement(mut p) }
+    p.nested -= 1
+}
+
+/// Reads a statement that starts with a word or a mark of its own. Without one it reads nothing.
+priv fn keyword_statement(mut p: Parser, where_it_is: StatementPlace) -> bool {
+    match p.kind {
+        .Break | .Continue => {
+            next(mut p)
+            if !ends(mut p) {
+                any_name(mut p)
+                semicolon(mut p)
+            }
+        }
+        .Debugger => {
+            next(mut p)
+            semicolon(mut p)
+        }
+        .Do => {
+            next(mut p)
+            statement(mut p, .Alone)
+            expect(mut p, .While)
+            condition(mut p)
+            let _ = eat(mut p, .Semicolon)
+        }
+        .For => for_statement(mut p)
+        .Function => {
+            if kind_ahead(mut p) == .Dot { return false }
+            if where_it_is == .Alone { wrong(mut p) }
+            let start = p.start
+            next(mut p)
+            function(mut p, start, .Declared)
+        }
+        .Class => {
+            if where_it_is == .Alone { wrong(mut p) }
+            class(mut p, .Declared)
+        }
+        .If => {
+            next(mut p)
+            condition(mut p)
+            statement(mut p, .Alone)
+            if eat(mut p, .Else) { statement(mut p, .Alone) }
+        }
+        .Return => {
+            next(mut p)
+            if !ends(mut p) {
+                expressions(mut p, .Anywhere)
+                semicolon(mut p)
+            }
+        }
+        .Switch => switch_statement(mut p)
+        .Throw => {
+            next(mut p)
+            expressions(mut p, .Anywhere)
+            semicolon(mut p)
+        }
+        .Try => try_statement(mut p)
+        .Let | .Const => {
+            if where_it_is == .Alone { wrong(mut p) }
+            variables(mut p, true)
+        }
+        .Var => variables(mut p, false)
+        .While => {
+            next(mut p)
+            condition(mut p)
+            statement(mut p, .Alone)
+        }
+        .BraceL => block(mut p)
+        .Semicolon => next(mut p)
+        .Export | .Import => {
+            if kind_ahead(mut p) is .ParenL | .Dot { return false }
+            let is_import = p.kind == .Import
+            next(mut p)
+            if is_import { import_statement(mut p) } else { export_statement(mut p) }
+        }
+        .Name => return named_statement(mut p)
+        _ => return false
+    }
+    true
+}
+
+/// Reads a statement that starts with a name such as `async` or `using`, if it is one of these.
+priv fn named_statement(mut p: Parser) -> bool {
+    if p.word == .Async {
+        let start = p.start
+        let here = place(p)
+        next(mut p)
+        if p.kind != .Function || can_end(p) {
+            go_back(mut p, here)
+            return false
+        }
+        next(mut p)
+        function(mut p, start, .Declared)
+    } else if p.word == .Using && !before_line(p) && kind_ahead(mut p) == .Name {
+        variables(mut p, true)
+    } else if is_await_using(mut p) {
+        next(mut p)
+        variables(mut p, true)
+    } else {
+        return false
+    }
+    true
+}
+/// Whether a declaration with `await using` starts here.
+priv fn is_await_using(mut p: Parser) -> bool {
+    if p.word != .Await { return false }
+    let here = place(p)
+    next(mut p)
+    let found = p.word == .Using && !after_line(p)
+    if found {
+        next(mut p)
+        found = p.kind == .Name && !after_line(p)
+    }
+    go_back(mut p, here)
+    found
+}
+
+/// Reads an expression, or what starts with a single name: a label, or a declaration such as `type T = U`.
+priv fn expression_statement(mut p: Parser) -> () {
+    let first = p.tokens.len()
+    expressions(mut p, .Anywhere)
+    if p.tokens.len() != first + 1 || p.tokens[first].kind != .Name { return semicolon(mut p) }
+    if eat(mut p, .Colon) { return statement(mut p, .InList) }
+    let word = p.tokens[first].word
+    if !declaration_after(mut p, word) { semicolon(mut p) }
+}
+
+/// An expression in parentheses, such as the condition of an `if`.
+priv fn condition(mut p: Parser) -> () {
+    expect(mut p, .ParenL)
+    expressions(mut p, .Anywhere)
+    expect(mut p, .ParenR)
+}
+
+priv fn switch_statement(mut p: Parser) -> () {
+    next(mut p)
+    condition(mut p)
+    p.depth += 1
+    let first = p.tokens.len()
+    expect(mut p, .BraceL)
+    while p.kind != .BraceR && !p.is_wrong {
+        if p.kind is .Case | .Default {
+            let has_value = p.kind == .Case
+            next(mut p)
+            if has_value { expressions(mut p, .Anywhere) }
+            expect(mut p, .Colon)
+        } else {
+            statement(mut p, .InList)
+        }
+    }
+    next(mut p)
+    end_scope(mut p, first, false)
+}
+
+priv fn try_statement(mut p: Parser) -> () {
+    next(mut p)
+    block(mut p)
+    if eat(mut p, .Catch) {
+        let first = p.tokens.len()
+        let has_name = p.kind == .ParenL
+        if has_name {
+            p.depth += 1
+            next(mut p)
+            target(mut p, true)
+            type_if_any(mut p)
+            expect(mut p, .ParenR)
+        }
+        block(mut p)
+        if has_name { end_scope(mut p, first, false) }
+    }
+    if eat(mut p, .Finally) { block(mut p) }
+}
+
+// Variables.
+
+/// Reads the word of a declaration and what it declares.
+priv fn variables(mut p: Parser, in_block: bool) -> () {
+    next(mut p)
+    declared(mut p, in_block, .Anywhere)
+    semicolon(mut p)
+}
+priv fn declared(mut p: Parser, in_block: bool, spot: Spot) -> () {
+    loop {
+        target(mut p, in_block)
+        variable_type(mut p)
+        if p.kind == .Equals {
+            let equals = p.tokens.len()
+            next(mut p)
+            expression(mut p, spot)
+            set_end(mut p, equals)
+        }
+        if !eat(mut p, .Comma) { return }
+    }
+}
+/// The type of a variable, which can have a `!` in front of it.
+priv fn variable_type(mut p: Parser) -> () {
+    let was_type = start_type(mut p, 0)
+    if !after_line(p) { let _ = eat(mut p, .Bang) }
+    type_if_any(mut p)
+    p.is_type = was_type
+}
+
+// Loops with `for`.
+
+priv fn for_statement(mut p: Parser) -> () {
+    p.depth += 1
+    let first = p.tokens.len()
+    next(mut p)
+    let is_await = eat_word(mut p, .Await)
+    expect(mut p, .ParenL)
+    if p.kind == .Semicolon {
+        if is_await { wrong(mut p) }
+        for_rest(mut p)
+    } else if declares_in_head(mut p) {
+        next(mut p)
+        // The word is gone by now, so that `var` counts as `let`.
+        let in_block = p.kind != .Var
+        declared(mut p, in_block, .Head)
+        if starts_for_in(p) { for_in(mut p, is_await) } else { for_rest(mut p) }
+    } else {
+        expressions(mut p, .Head)
+        if starts_for_in(p) {
+            for_in(mut p, is_await)
+        } else {
+            if is_await { wrong(mut p) }
+            for_rest(mut p)
+        }
+    }
+    end_scope(mut p, first, false)
+}
+/// Whether the head of the loop declares something. The `await` of `await using` is taken.
+priv fn declares_in_head(mut p: Parser) -> bool {
+    if is_await_using(mut p) {
+        next(mut p)
+        return true
+    }
+    p.kind is .Var | .Let | .Const || p.word == .Using && ahead(mut p).word != .Of
+}
+priv fn starts_for_in(p: Parser) -> bool { p.kind == .In || p.word == .Of }
+/// The rest of `for (a in b)` and `for (a of b)`
+priv fn for_in(mut p: Parser, is_await: bool) -> () {
+    if !is_await || p.word == .Of { next(mut p) }
+    expressions(mut p, .Anywhere)
+    expect(mut p, .ParenR)
+    statement(mut p, .Alone)
+}
+/// The rest of `for (a; b; c)`
+priv fn for_rest(mut p: Parser) -> () {
+    expect(mut p, .Semicolon)
+    if p.kind != .Semicolon { expressions(mut p, .Anywhere) }
+    expect(mut p, .Semicolon)
+    if p.kind != .ParenR { expressions(mut p, .Anywhere) }
+    expect(mut p, .ParenR)
+    statement(mut p, .Alone)
+}

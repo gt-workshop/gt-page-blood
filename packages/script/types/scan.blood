@@ -1,0 +1,290 @@
+/// Cuts the text into tokens, one at a time as the parser asks for them.
+namespace script.types
+
+/// Goes on to the next token.
+priv fn next(mut p: Parser) -> () {
+    keep_token(mut p)
+    scan(mut p)
+}
+/// The same in a template, where the next token can be text.
+priv fn next_in_template(mut p: Parser) -> () {
+    keep_token(mut p)
+    p.start = p.at
+    read_template(mut p)
+}
+priv fn keep_token(mut p: Parser) -> () {
+    p.tokens.push(Token { kind: p.kind, word: p.word, start: p.start, end: p.end, is_type: p.is_type })
+    if p.left > 0 { p.left -= 1 } else { give_up(mut p) }
+}
+
+/// Reads the next token, wherever `p.at` is.
+priv fn scan(mut p: Parser) -> () {
+    skip_space(mut p)
+    p.start = p.at
+    if p.at < p.source.len() { return read_token(mut p) }
+    // Nobody can go on for long after the end.
+    let n = p.tokens.len()
+    if n >= 2 && p.tokens[n - 2].start >= p.source.len() && p.tokens[n - 1].start >= p.source.len() { wrong(mut p) }
+    set_token(mut p, .End)
+}
+
+/// Makes what was read since `p.start` the current token.
+priv fn set_token(mut p: Parser, kind: Kind) -> () {
+    p.end = p.at
+    p.kind = kind
+    p.word = .Nothing
+}
+/// The same for a token of `length` ASCII characters that starts at `p.at`.
+priv fn set_mark(mut p: Parser, kind: Kind, length: u64) -> () {
+    p.at += length
+    set_token(mut p, kind)
+}
+
+/// The character `ahead` ASCII characters after the current one.
+priv fn peek(p: Parser, ahead: u64) -> u32 { chars.at(p.source, p.at + ahead) }
+priv fn is_digit(c: u32) -> bool { c >= '0' && c <= '9' }
+
+priv fn read_token(mut p: Parser) -> () {
+    let c = peek(p, 0)
+    if starts_word(c) || c == '\\' || c == '@' && peek(p, 1) == '@' { return read_word(mut p) }
+    match c {
+        '#' => set_mark(mut p, .Hash, 1)
+        '.' => read_dot(mut p)
+        '(' => set_mark(mut p, .ParenL, 1)
+        ')' => set_mark(mut p, .ParenR, 1)
+        ';' => set_mark(mut p, .Semicolon, 1)
+        ',' => set_mark(mut p, .Comma, 1)
+        '[' => set_mark(mut p, .BracketL, 1)
+        ']' => set_mark(mut p, .BracketR, 1)
+        '{' => set_mark(mut p, .BraceL, 1)
+        '}' => set_mark(mut p, .BraceR, 1)
+        ':' => if peek(p, 1) == ':' { set_mark(mut p, .DoubleColon, 2) } else { set_mark(mut p, .Colon, 1) }
+        '?' => read_question(mut p)
+        '@' => set_mark(mut p, .At, 1)
+        '`' => set_mark(mut p, .Backquote, 1)
+        '"' | '\'' => read_text(mut p, c)
+        '/' => set_op(mut p, .Slash, 1)
+        '%' | '*' => read_product(mut p, c)
+        '|' | '&' => read_bar(mut p, c)
+        '^' => set_op(mut p, .BitXor, 1)
+        '+' | '-' => if peek(p, 1) == c {
+            set_mark(mut p, .Update, 2)
+        } else {
+            set_op(mut p, if c == '+' { .Plus } else { .Minus }, 1)
+        }
+        '<' => read_less(mut p)
+        '>' => read_greater(mut p)
+        '=' | '!' => read_equals(mut p, c)
+        '~' => set_mark(mut p, .Tilde, 1)
+        _ => if is_digit(c) { read_number(mut p) } else { wrong(mut p) }
+    }
+}
+
+/// An operator, which assigns when a `=` follows.
+priv fn set_op(mut p: Parser, kind: Kind, length: u64) -> () {
+    if peek(p, length) == '=' { set_mark(mut p, .Assign, length + 1) } else { set_mark(mut p, kind, length) }
+}
+
+priv fn read_dot(mut p: Parser) -> () {
+    if is_digit(peek(p, 1)) { return read_fraction(mut p) }
+    if peek(p, 1) == '.' && peek(p, 2) == '.' { set_mark(mut p, .Dots, 3) } else { set_mark(mut p, .Dot, 1) }
+}
+
+priv fn read_product(mut p: Parser, c: u32) -> () {
+    let is_power = c == '*' && peek(p, 1) == '*'
+    let length: u64 = if is_power { 2 } else { 1 }
+    // `*=>` isn't `*=` with a `>` after it.
+    if peek(p, length) == '=' && peek(p, 2) != '>' { return set_mark(mut p, .Assign, length + 1) }
+    set_mark(mut p, if is_power { .Power } else if c == '*' { .Star } else { .Percent }, length)
+}
+
+priv fn read_bar(mut p: Parser, c: u32) -> () {
+    let is_or = c == '|'
+    if peek(p, 1) == c { return set_op(mut p, if is_or { .Or } else { .And }, 2) }
+    if is_or && peek(p, 1) == '>' { return set_mark(mut p, .Pipe, 2) }
+    set_op(mut p, if is_or { .BitOr } else { .BitAnd }, 1)
+}
+
+/// In a type, `<<` opens two lists of types.
+priv fn read_less(mut p: Parser) -> () {
+    if peek(p, 1) != '<' {
+        if peek(p, 1) == '=' { set_mark(mut p, .OrEqual, 2) } else { set_mark(mut p, .Less, 1) }
+    } else if peek(p, 2) == '=' {
+        set_mark(mut p, .Assign, 3)
+    } else if p.is_type {
+        set_mark(mut p, .Less, 1)
+    } else {
+        set_mark(mut p, .ShiftLeft, 2)
+    }
+}
+/// In a type, each `>` closes a list of types.
+priv fn read_greater(mut p: Parser) -> () {
+    if p.is_type { return set_mark(mut p, .Greater, 1) }
+    if peek(p, 1) == '>' { return set_op(mut p, .ShiftRight, if peek(p, 2) == '>' { 3 } else { 2 }) }
+    if peek(p, 1) == '=' { set_mark(mut p, .OrEqual, 2) } else { set_mark(mut p, .Greater, 1) }
+}
+/// Reads a `>` again that was read as part of a type and comes after it.
+priv fn read_greater_again(mut p: Parser) -> () {
+    if p.kind != .Greater { return }
+    p.at -= 1
+    read_greater(mut p)
+}
+/// Makes two of a `<<` that opens two lists of types.
+priv fn split_shift(mut p: Parser) -> () {
+    if p.kind != .ShiftLeft { return }
+    p.at -= 1
+    set_token(mut p, .Less)
+}
+
+priv fn read_equals(mut p: Parser, c: u32) -> () {
+    if peek(p, 1) == '=' { return set_mark(mut p, .Equality, if peek(p, 2) == '=' { 3 } else { 2 }) }
+    if c == '!' { return set_mark(mut p, .Bang, 1) }
+    if peek(p, 1) == '>' { set_mark(mut p, .Arrow, 2) } else { set_mark(mut p, .Equals, 1) }
+}
+
+priv fn read_question(mut p: Parser) -> () {
+    if peek(p, 1) == '?' { return set_op(mut p, .Coalesce, 2) }
+    // `a?.5:b` is a choice.
+    if peek(p, 1) == '.' && !is_digit(peek(p, 2)) { set_mark(mut p, .QuestionDot, 2) } else { set_mark(mut p, .Question, 1) }
+}
+
+// Words.
+
+/// Whether a word can go on with `c`. Beyond ASCII, everything but spaces can be in a word.
+priv fn continues_word(c: u32) -> bool {
+    if c >= 128 { return c != chars.END && !chars.is_space(c) }
+    (c | 0x20) >= 'a' && (c | 0x20) <= 'z' || is_digit(c) || c == '$' || c == '_'
+}
+priv fn starts_word(c: u32) -> bool { continues_word(c) && !is_digit(c) }
+
+priv fn read_word(mut p: Parser) -> () {
+    let start = p.at
+    p.at = chars.skip(p.source, start, { c => c >= 'a' && c <= 'z' })
+    // The last word of a text is always a name.
+    if peek(p, 0) != chars.END && !continues_word(peek(p, 0)) {
+        let word = p.source[start..p.at].clone()
+        if keyword(word) is .Some(kind) { return set_token(mut p, kind) }
+        let found = meaning(word)
+        if found != .Nothing {
+            set_token(mut p, .Name)
+            p.word = found
+            return
+        }
+    }
+    skip_word(mut p)
+    while peek(p, 0) == '@' && peek(p, 1) == '@' {
+        p.at += 2
+        skip_word(mut p)
+    }
+    set_token(mut p, .Name)
+}
+
+/// Goes to the end of a word, with its escapes.
+priv fn skip_word(mut p: Parser) -> () {
+    loop {
+        p.at = chars.skip(p.source, p.at, continues_word)
+        if peek(p, 0) != '\\' { return }
+        skip_escape(mut p)
+        if peek(p, 0) == '{' {
+            p.at = chars.skip(p.source, p.at, { c => c != '}' && c != chars.END })
+            if peek(p, 0) == '}' { p.at += 1 }
+        }
+    }
+}
+/// Goes on after a backslash and the character behind it.
+priv fn skip_escape(mut p: Parser) -> () {
+    p.at += 1
+    if p.at < p.source.len() { p.at += chars.width(peek(p, 0)) }
+}
+
+// Numbers and texts.
+
+priv fn read_number(mut p: Parser) -> () {
+    if peek(p, 0) == '0' && (peek(p, 1) is 'x' | 'X' | 'o' | 'O' | 'b' | 'B') {
+        p.at = chars.skip(p.source, p.at + 2, {
+            c => is_digit(c) || (c | 0x20) >= 'a' && (c | 0x20) <= 'f' || c == '_'
+        })
+        return end_number(mut p)
+    }
+    skip_digits(mut p)
+    read_fraction(mut p)
+}
+priv fn read_fraction(mut p: Parser) -> () {
+    if peek(p, 0) == '.' {
+        p.at += 1
+        skip_digits(mut p)
+    }
+    if peek(p, 0) is 'e' | 'E' {
+        p.at += 1
+        if peek(p, 0) is '+' | '-' { p.at += 1 }
+        skip_digits(mut p)
+    }
+    if peek(p, 0) == 'm' { set_mark(mut p, .Decimal, 1) } else { end_number(mut p) }
+}
+priv fn end_number(mut p: Parser) -> () {
+    if peek(p, 0) == 'n' { set_mark(mut p, .BigInt, 1) } else { set_token(mut p, .Number) }
+}
+priv fn skip_digits(mut p: Parser) -> () { p.at = chars.skip(p.source, p.at, { c => is_digit(c) || c == '_' }) }
+
+priv fn read_text(mut p: Parser, quote: u32) -> () {
+    p.at += 1
+    loop {
+        let c = peek(p, 0)
+        if c == chars.END { return wrong(mut p) }
+        if c == quote { return set_mark(mut p, .Text, 1) }
+        if c == '\\' { skip_escape(mut p) } else { p.at += chars.width(c) }
+    }
+}
+
+/// Reads the text of a template, or what stands between two of its texts.
+priv fn read_template(mut p: Parser) -> () {
+    loop {
+        let c = peek(p, 0)
+        if c == chars.END { return wrong(mut p) }
+        if c == '`' || c == '$' && peek(p, 1) == '{' {
+            if p.at > p.start || p.kind != .Template { return set_token(mut p, .Template) }
+            return if c == '`' { set_mark(mut p, .Backquote, 1) } else { set_mark(mut p, .DollarBrace, 2) }
+        }
+        if c == '\\' { skip_escape(mut p) } else { p.at += chars.width(c) }
+    }
+}
+
+/// Reads a `/` or `/=` again, which turned out to start a regular expression.
+priv fn read_regex(mut p: Parser) -> () {
+    if p.kind == .Assign { p.at -= 1 }
+    let in_class = false
+    loop {
+        let c = peek(p, 0)
+        if c == chars.END { return wrong(mut p) }
+        if c == '/' && !in_class { break }
+        if c == '[' { in_class = true } else if c == ']' { in_class = false }
+        if c == '\\' { skip_escape(mut p) } else { p.at += chars.width(c) }
+    }
+    p.at += 1
+    skip_word(mut p)
+    set_token(mut p, .Regex)
+}
+
+// Spaces and comments.
+
+priv fn skip_space(mut p: Parser) -> () {
+    p.at = after_space(p.source, p.at)
+    // A comment without an end is still there.
+    if peek(p, 0) == '/' && peek(p, 1) == '*' { wrong(mut p) }
+}
+
+/// Where the spaces and comments that start at `from` end. A comment without an end is none.
+priv fn after_space(source: str, from: u64) -> u64 {
+    let at = from
+    loop {
+        at = chars.skip(source, at, chars.is_space)
+        if chars.at(source, at) != '/' { return at }
+        match chars.at(source, at + 1) {
+            '/' => at = chars.skip(source, at, { c => c != chars.END && !script.syntax.ends_line(c) })
+            '*' => at = (source.find_from("*/", at + 2) catch { NotFound => return at }) + 2
+            _ => return at
+        }
+    }
+}
+/// The character at the start of the token after the current one.
+priv fn char_ahead(p: Parser) -> u32 { chars.at(p.source, after_space(p.source, p.at)) }
