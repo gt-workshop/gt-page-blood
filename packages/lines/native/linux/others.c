@@ -80,7 +80,10 @@ static Face *keep(Face *face, FcPattern *found, bool has_weight) {
   if (!font) return NULL;
   bool is_thickened = face->weight >= BOLD && !has_weight, is_leaned = face->is_italic && !is_slanted(found);
   for (Face *f = face->others; f; f = f->next) if (f->font == font && f->is_thickened == is_thickened && f->is_leaned == is_leaned) return f;
-  Face *other = face_of(font, face);
+  // HarfBuzz finds out by itself how this one moves letters closer to each other. What the face lacks doesn't count for it.
+  Face like = *face;
+  like.has_no_kerning = false;
+  Face *other = face_of(font, &like);
   if (!other) return NULL;
   other->is_thickened = is_thickened;
   other->is_leaned = is_leaned;

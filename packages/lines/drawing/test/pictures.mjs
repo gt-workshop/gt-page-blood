@@ -57,3 +57,41 @@ export function draw(program, paragraphs, width, height, scale = 2) {
     rmSync(dir, { recursive: true });
   }
 }
+
+/**
+ * Puts things into rows on pictures of this size, each at a place in `at`, which isn't always on a whole pixel. Gives those
+ * of each picture. `sizeOf` says how large one is, and those that are too large are left out.
+ */
+export function sheetsOf(things, sizeOf, width, height, r) {
+  const ROOM = 30;
+  const sheets = [];
+  let [x, y, high] = [ROOM, ROOM, 0];
+  for (const thing of things) {
+    const [w, h] = sizeOf(thing).map((size) => Math.ceil(size) + 2 * ROOM);
+    if (w > width || h > height) continue;
+    if (x + w > width) [x, y, high] = [ROOM, y + high, 0];
+    if (!sheets.length || y + h > height) {
+      sheets.push([]);
+      [x, y, high] = [ROOM, ROOM, 0];
+    }
+    thing.at = [x + r.of([0, 0.25, 0.5, 0.75]), y + r.of([0, 0.25, 0.5])];
+    thing.box = [x - ROOM / 2, y - ROOM / 2, w - ROOM, h - ROOM];
+    sheets.at(-1).push(thing);
+    x += w;
+    high = Math.max(high, h);
+  }
+  return sheets;
+}
+
+/** How many pixels in a box of one picture are of another color in a second one, and how many have any color there. */
+export function differenceIn([x, y, width, height], one, other, scale = 2) {
+  let [different, drawn] = [0, 0];
+  for (let v = y * scale; v < (y + height) * scale; v++)
+    for (let u = x * scale; u < (x + width) * scale; u++) {
+      const at = (v * one.width + u) * 4;
+      const [a, b] = [one, other].map((p) => p.pixels.subarray(at, at + 3));
+      if (b.some((c) => c < 200)) drawn++;
+      if (a.some((c, i) => Math.abs(c - b[i]) > 24)) different++;
+    }
+  return { different, drawn };
+}

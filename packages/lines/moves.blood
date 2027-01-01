@@ -1,36 +1,90 @@
-/// Where the cursor goes when a key moves it.
+/// Where the cursor goes when a key moves it, as in Blink's `selection_modifier.cc` and `selection_modifier_line.cc`.
 namespace lines
 
-/// The next place to the left, or nothing at the start of the text. `right` is the same in the other direction.
-pub fn Layout.left(l: Layout, spot: Spot) -> Option<Spot> {
+/// The next place to the left or to the right, or nothing at the end of the text. In a paragraph that is written from right
+/// to left, left is further on. Words in the other direction are no exception: the cursor goes through them the other way.
+pub fn Layout.left(l: Layout, spot: Spot) -> Option<Spot> { if l.content.rules.is_right_to_left { l.behind(spot) } else { l.before(spot) } }
+pub fn Layout.right(l: Layout, spot: Spot) -> Option<Spot> { if l.content.rules.is_right_to_left { l.before(spot) } else { l.behind(spot) } }
+
+/// The place one letter back in the text or one further on, or nothing at its end.
+pub fn Layout.before(l: Layout, spot: Spot) -> Option<Spot> {
     let c = l.content
-    let at = c.shown(spot.at)
+    let at = std.num.min(c.shown(spot.at), c.last_place())
     if at == 0 { return .None }
-    let before = at - chars.width(chars.before(c.text, at))
-    .Some(Spot { at: c.written(letter_before(c.text, before, 0), false) })
+    let last = at - chars.width(chars.before(c.text, at))
+    .Some(l.settled(Spot { at: c.written(letter_before(c.text, last, 0), false) }))
 }
-pub fn Layout.right(l: Layout, spot: Spot) -> Option<Spot> {
+pub fn Layout.behind(l: Layout, spot: Spot) -> Option<Spot> {
     let c = l.content
     let at = c.shown(spot.at)
-    if at >= c.text.len() { return .None }
-    .Some(Spot { at: c.written(letter_after(c.text, at + chars.width(chars.at(c.text, at))), true) })
+    if at >= c.last_place() { return .None }
+    let next = Spot { at: c.written(letter_after(c.text, at + chars.width(chars.at(c.text, at))), true) }
+    .Some(if l.stays_above(next) { Spot { side: .Before, ..next } } else { next })
+}
+/// The last place in the text where the cursor can be. Chrome knows none behind a break that ends a paragraph.
+pub fn Layout.last_place(l: Layout) -> u64 { l.content.written(l.content.last_place(), true) }
+fn Content.last_place(c: Content) -> u64 {
+    let end = c.text.len()
+    if end > 0 && chars.before(c.text, end) == '\n' { end - 1 } else { end }
 }
 
-/// The place at `x` in the line above, or nothing in the first line. `x` is where the cursor was when it started to
-/// move up and down.
+/// The place at `x` in the line above, or nothing in the first line. `x` is the [[Layout.column_of]] the place where the
+/// cursor started to move up and down. It only forgets that when it gets to another place in another way.
 pub fn Layout.above(l: Layout, spot: Spot, x: f64) -> Option<Spot> {
-    let n = l.line_of(spot)
-    if n == 0 { .None } else { .Some(l.spot_in_line(n - 1, x)) }
+    let n = l.line_with_cursor(spot)
+    if n == 0 { .None } else { .Some(l.nearest_in_line(n - 1, x)) }
 }
 pub fn Layout.below(l: Layout, spot: Spot, x: f64) -> Option<Spot> {
-    let n = l.line_of(spot) + 1
-    if n >= l.lines.len() { .None } else { .Some(l.spot_in_line(n, x)) }
+    let n = l.line_with_cursor(spot) + 1
+    if n >= l.lines.len() { .None } else { .Some(l.nearest_in_line(n, x)) }
+}
+/// The place in a line for a cursor that comes from another one. It is in the piece that is nearest to `x`, and always
+/// before a box.
+pub fn Layout.nearest_in_line(l: Layout, n: u64, x: f64) -> Spot {
+    let line = l.lines[n]
+    let pieces = l.pieces_of(line)
+    let at = whole(x, l.content.rules.scale)
+    let best: Option<(u64, i64)> = .None
+    for k in 0..pieces.len() {
+        if pieces[k].kind is .Hyphen | .Dots { continue }
+        let (start, end) = l.ends_from(pieces[k], at)
+        // What ends at a point is a pixel away from it, and what starts there isn't.
+        let far = if start > 0 { start } else if end <= 0 { 64 - end } else { 0 }
+        let is_nearer = match best { .Some((_, least)) => far < least, .None => true }
+        if is_nearer { best = .Some((k, far)) }
+        if far == 0 { break }
+    }
+    let .Some((k, _)) = best else { return Spot { at: line.from } }
+    if pieces[k].kind is .Box { Spot { at: pieces[k].from } } else { l.settled(l.spot_in_piece(pieces, k, x)) }
 }
 
-/// Where the line of a spot starts, and where the cursor stands at its end.
-pub fn Layout.line_start(l: Layout, spot: Spot) -> Spot { Spot { at: l.lines[l.line_of(spot)].from } }
-pub fn Layout.line_end(l: Layout, spot: Spot) -> Spot {
-    let n = l.line_of(spot)
-    let to = l.lines[n].to
-    if l.ends_hard(n) { Spot { at: to - chars.width('\n') } } else { Spot { at: to, side: .Before } }
+/// Where the cursor goes at the start and the end of the line that a spot is in. That is the outer edge of what is seen
+/// there, which isn't always the first or the last letter of the line in the text.
+pub fn Layout.line_start(l: Layout, spot: Spot) -> Spot { l.end_of_line(l.line_with_cursor(spot), true) }
+pub fn Layout.line_end(l: Layout, spot: Spot) -> Spot { l.end_of_line(l.line_with_cursor(spot), false) }
+fn Layout.end_of_line(l: Layout, n: u64, is_start: bool) -> Spot {
+    let pieces = l.pieces_of(l.lines[n])
+    let is_left = is_start != l.content.rules.is_right_to_left
+    // The end of a paragraph's line only counts where there is nothing else.
+    let found: Option<u64> = .None
+    for i in 0..pieces.len() {
+        let k = if is_left { i } else { pieces.len() - 1 - i }
+        if pieces[k].kind is .Hyphen | .Dots { continue }
+        if found is .None || !(pieces[k].kind is .Break) { found = .Some(k) }
+        if !(pieces[k].kind is .Break) { break }
+    }
+    let .Some(k) = found else { return Spot { at: l.lines[n].from } }
+    let p = pieces[k]
+    if p.kind is .Break { return Spot { at: p.from } }
+    // Behind a box, Chrome forgets that the cursor is in this line and not at the start of the next one.
+    if p.kind is .Box { return Spot { at: if is_start { p.from } else { p.to } } }
+    let spot = l.spot_at_edge(pieces, Beside { piece: k, is_left })
+    if is_start { spot } else { l.behind_space(n, p, spot) }
+}
+/// Where a space is gone because the line ends there, the cursor at its end is behind that.
+priv fn Layout.behind_space(l: Layout, n: u64, p: Piece, spot: Spot) -> Spot {
+    let c = l.content
+    let at = c.shown(spot.at)
+    if l.look_of(p).space.keeps_spaces() || at >= c.shown(l.lines[n].to) || c.text.byte(at) != ' ' { return spot }
+    Spot { at: c.written(at + 1, false), side: .Before }
 }

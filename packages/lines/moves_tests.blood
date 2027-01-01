@@ -1,0 +1,92 @@
+/// Tests of where the cursor is, and where keys move it. Letters are 8 pixels wide, and lines are 16 high.
+namespace lines
+
+/// Two Hebrew letters and nine digits, six of which fit in the first line, where they are seen on the left of the letters.
+/// Another text starts at the place `edge`.
+fn digits(edge: u64) -> Layout needs { Measure } {
+    let text = "אב123456789"
+    let p = Paragraph.new(.{ breaks: .Anywhere }, .{ scale: 1.0 })
+    p.write(text[0..edge])
+    p.write(text[edge..])
+    Layout.new(move p, 64.0)
+}
+fn same_place(a: Option<Spot>, at: u64, side: Side) -> bool { a == .Some(Spot { at, side }) }
+
+test "where a line ends with what isn't seen last, its end has the cursor rather than the start of the next line" {
+    provide { Measure.Even } {
+        let l = digits(6)
+        assert lines_of(l) == ["12|3456|אב", "789"]
+        assert l.line_of(.{ at: 10 }) == 1 && l.line_with_cursor(.{ at: 10 }) == 0
+        // Chrome knows two places where one text ends and another one starts, and comes to them from different sides.
+        let two = digits(10)
+        assert two.line_with_cursor(.{ at: 10 }) == 1 && two.line_with_cursor(.{ at: 10, side: .Before }) == 0
+        assert same_place(two.right(.{ at: 9 }), 10, .Before) && same_place(two.left(.{ at: 11 }), 10, .After)
+        assert same_place(l.right(.{ at: 9 }), 10, .After)
+    }
+}
+
+test "a word that is broken keeps the cursor behind its hyphen, and other lines don't" {
+    provide { Measure.Even } {
+        let broken = Layout.new(Paragraph.of("wonder\u{ad}ful", .{}, .{ scale: 1.0 }), 64.0)
+        assert broken.line_with_cursor(.{ at: 8 }) == 0 && broken.line_with_cursor(.{ at: 9 }) == 1
+        let l = Layout.new(Paragraph.of("one two three", .{}, .{ scale: 1.0 }), 64.0)
+        assert l.line_with_cursor(.{ at: 8 }) == 1 && l.line_with_cursor(.{ at: 8, side: .Before }) == 0
+        assert l.line_end(.{ at: 1 }) == Spot { at: 8, side: .Before } && l.line_start(.{ at: 9 }) == Spot { at: 8 }
+    }
+}
+
+test "a step to the start of a line ends where that is seen, if another text ends in the line above" {
+    provide { Measure.Even } {
+        for (is_right_to_left, place) in [(false, 5u64), (true, 8u64)] {
+            let p = Paragraph.new(.{ space: .Keep }, .{ scale: 1.0, is_right_to_left })
+            p.write("ab")
+            let _ = p.put(.{ width: 16.0, height: 10.0 })
+            p.write("cde   fg")
+            let l = Layout.new(move p, 40.0)
+            assert l.lines.len() == 3 && l.lines[1].from == 5
+            assert same_place(l.before(.{ at: 6 }), place, .After)
+            // The end of the line above is a place of its own.
+            assert l.nearest_in_line(0, if is_right_to_left { 0.0 } else { 40.0 }).at == (if is_right_to_left { 5 } else { 2 })
+        }
+    }
+}
+
+test "a click is for a box that only a part of its pixel belongs to" {
+    provide { Measure.Even } {
+        let p = Paragraph.new(.{ height: .Px(20.5) }, .{ scale: 1.0 })
+        p.write("ab")
+        p.break_line()
+        let _ = p.put(.{ width: 16.0, height: 40.0 })
+        let l = Layout.new(move p, 640.0)
+        assert l.lines[1].top == 20.5
+        assert l.spot_at(13.0, 20.2) == Spot { at: 3 } && l.spot_at(13.0, 20.7) == Spot { at: 6, side: .Before }
+        assert l.spot_at(13.0, 19.9).at == 2
+    }
+}
+
+/// Where the cursor is after a step, or nowhere.
+fn place_of(spot: Option<Spot>) -> Option<u64> { if spot is .Some(s) { Option.Some(s.at) } else { .None } }
+
+test "the cursor moves up and down at the same distance from the left" {
+    provide { Measure.Even } {
+        let l = Layout.new(Paragraph.of("one two\nby\nthree", .{ space: .Break }, .{ scale: 1.0 }), 640.0)
+        let x = l.column_of(.{ at: 5 })
+        assert place_of(l.below(.{ at: 5 }, x)) == .Some(10) && place_of(l.below(.{ at: 10 }, x)) == .Some(16)
+        assert place_of(l.above(.{ at: 16 }, x)) == .Some(10) && place_of(l.above(.{ at: 10 }, x)) == .Some(5)
+        assert l.above(.{ at: 5 }, x) is .None && l.below(.{ at: 16 }, x) is .None
+    }
+}
+
+test "the cursor is at the edge of a picture before it, but not of controls that stand beside the text" {
+    provide { Measure.Even } {
+        let lefts: Vec<f64> = []
+        for is_beside in [false, true] {
+            let p = Paragraph.new(.{}, .{ scale: 1.0 })
+            p.write("ab")
+            let _ = p.put(.{ width: 20.0, height: 10.0, is_beside })
+            p.write("cd")
+            lefts.push(Layout.new(move p, 640.0).cursor(.{ at: 2 + BOX.len() }).left)
+        }
+        assert lefts == [35.0, 36.0]
+    }
+}
