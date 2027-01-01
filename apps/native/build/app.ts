@@ -10,6 +10,7 @@ import { makeMacApp, signForHere } from './mac-app.ts';
 import { signApp, teamOf, type Signer } from './mac-release.ts';
 import { compile, HERE, type Computer } from './program.ts';
 import { writeResources } from './resources.ts';
+import { describeProgram } from './windows.ts';
 
 /** Somewhere for what only the packager needs. */
 function work(name: string) {
@@ -63,6 +64,7 @@ export async function makeFolder(computer: Computer, built: Built = {}) {
   const to = join(folder, isWindows ? `${NAME}.exe` : LINUX_PROGRAM);
   cpSync(compiled, to);
   chmodSync(to, 0o755);
+  if (isWindows) describeProgram(to, writeIcon(work('GT.ico')));
   if (built.resources) cpSync(built.resources, resources, { recursive: true });
   else await writeResources(resources, about('release'));
   if (computer === 'linux-x64' || computer === 'linux-arm64') {
