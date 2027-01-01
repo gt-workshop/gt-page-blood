@@ -89,7 +89,7 @@ pub fn build_as(roots: Vec<str>, extras: Vec<str>, fast: bool, load: |Vec<str>| 
                 _ => cases.insert(name.clone(), capital(word))
             }
         }
-        for style in ["Kebab", "Snake", "Camel", "Lower", "Untagged"] {
+        for style in ["Kebab", "Snake", "Camel", "Lower", "Upper", "Untagged"] {
             styled.push((name.clone(), style.clone()))
             impls.push("${m.ns}.js_${style}_for_${name[last_dot(name)..name.len()]}")
         }
@@ -119,6 +119,10 @@ pub fn build_as(roots: Vec<str>, extras: Vec<str>, fast: bool, load: |Vec<str>| 
         items = lowered
     }
     if out.refused.len() > 0 && extras.len() > 0 { leave_out(roots, extras, mut out, mut items) }
+    for m in w.members.values_view() {
+        if !(m.sig.node is .Fn | .Struct | .Enum) || is_std(m.name) { continue }
+        if line_mistake(m.docs, m.sig.node is .Fn, m.source) is .Some(text) { out.refused.push(Refusal { name: m.name.clone(), path: m.path.clone(), line: m.line, text, user: "" }) }
+    }
     load_later(wanted, mut items, fast, mut out)
     // A value called as a hook, such as a zustand store, is named like one.
     let hooks = Set.new<str>()
@@ -211,7 +215,7 @@ priv fn lower_all(roots: Vec<str>, w: Whole, mut stds: Map<str, Member>, mut sha
         let all = provide { std.tasks.Tasks = std.tasks.PoolTasks } { std.tasks.par_map_dynamic(jobs.view_of(), 1, |job: Job| -> Lowered { lower_job(job, w, stds) }) }
         for one in move all {
             if one.refused is .Some(r) { out.refused.push(r.clone()) }
-            if one.item is .Some(it) { uses_of(it.code, it.name, mut next) }
+            if one.item is .Some(it) { calls_for(it.code, it.name, mut next) }
             if one.item is .Some { let Lowered { item, .. } = move one; if item is .Some(it) { items.push(it) } }
         }
     }
@@ -235,7 +239,7 @@ priv fn lower_job(job: Job, w: Whole, stds: Map<str, Member>) -> Lowered {
 /// Drops the extras that lead to a refusal, and what only they use.
 priv fn leave_out(roots: Vec<str>, extras: Vec<str>, mut out: Output, mut items: Vec<Item>) {
     let uses = Map.new<str, Vec<str>>()
-    for it in items { let found: Vec<Job> = []; uses_of(it.code, "", mut found); uses.insert(it.name.clone(), [j.name.clone() for j in found]) }
+    for it in items { let found: Vec<Job> = []; calls_for(it.code, "", mut found); uses.insert(it.name.clone(), [j.name.clone() for j in found]) }
     let refused = Set.new<str>()
     for r in out.refused { let _ = refused.insert(r.name.clone()) }
     let kept = used_by(roots, uses)
@@ -266,6 +270,13 @@ priv fn is_std(name: str) -> bool { name.starts_with("std.") }
 priv fn uses_of(n: Js, user: str, mut queue: Vec<Job>) {
     if n.op is .Def { queue.push(Job { name: n.text.clone(), user: user.clone() }) }
     for k in n.kids { uses_of(k, user, mut queue) }
+}
+/// All that has to be there for `n`: what it uses, and what the workers run that it starts.
+priv fn calls_for(n: Js, user: str, mut queue: Vec<Job>) {
+    uses_of(n, user, mut queue)
+    let workers = Set.new<str>()
+    workers_in(n, mut workers)
+    for name in workers.items_view() { queue.push(Job { name: name.clone(), user: user.clone() }) }
 }
 
 /// The variables of graph `at`: its locals first, so a local's number is its variable.
@@ -638,6 +649,7 @@ priv fn write_files(move items: Vec<Item>, fast: bool, mut wasm: Vec<str>) -> Ve
         uses_of(it.code, it.name, mut used)
         for u in used { if homes.lookup(u.name) is .Some((ns, _)) && ns != it.ns { let _ = wanted.insert(u.name.clone()) } }
         loads_in(it.code, mut wanted)
+        workers_in(it.code, mut wanted)
     }
     let all = Homes { items, uses, ends, mains, homes, wanted, moved }
     let made = provide { std.tasks.Tasks = std.tasks.PoolTasks } { std.tasks.par_map_dynamic(spaces.view_of(), 1, |ns: str| -> Module { write_module(ns, all) }) }
@@ -662,6 +674,7 @@ export default await openWasm(new URL("./$name.wasm", import.meta.url));
 
 """ })
     }
+    out.append_move(worker_files(all))
     if runtime { out.push(File { path: "blood-runtime.js", text: runtime_text(fast) }) }
     out
 }

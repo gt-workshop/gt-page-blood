@@ -1,0 +1,114 @@
+/// What the session asks Google for, as plain values, and doing it.
+namespace google
+
+/// A piece of work for [[perform_session]].
+pub struct SessionJob { pub ticket: Ticket, pub work: Work }
+/// What came of it, for [[Session.on]].
+pub struct SessionAnswer { pub ticket: Ticket, pub result: SessionResult }
+
+/// Says what a piece of work is for. The answer has to bring it back.
+@derive(Copy, Eq, Show)
+pub struct Ticket { priv purpose: Purpose, priv round: u32, priv tag: u32 }
+@derive(Copy, Eq, Show)
+priv enum Purpose { Opening, Refreshing, Saving, Rebasing, Renaming }
+priv fn ticket(s: Session, purpose: Purpose, tag: u32) -> Ticket { Ticket { purpose, round: s.round, tag } }
+
+pub enum Work {
+    Look(Look)
+    /// Reads the document with this id.
+    Read(str)
+    Write { id: str, revision: str, changes: Vec<Change>, basis: Basis }
+    Rename { id: str, title: str }
+}
+pub enum SessionResult {
+    Looked(Result<Seen, Trouble>)
+    Read(Result<Fetched, Trouble>)
+    /// With the revision of the document after the changes, if Google said it.
+    Written(Result<Option<str>, Trouble>)
+    /// With the new name.
+    Renamed(Result<str, Trouble>)
+}
+
+/// Asks what the person may do with a document, and at the same time whether it is another one than before.
+pub struct Look {
+    pub id: str
+    pub checks_access: bool
+    pub probe: Probe = .Nothing
+    /// What is known about it. A document that was read as a whole counts only if something of this has changed.
+    pub revision: Option<str> = .None
+    pub access: Access = .{}
+}
+/// How to find out whether a document has changed. Fetching a short one as a whole saves the second request after that.
+@derive(Copy, Eq, Show)
+pub enum Probe { Nothing, Revision, Whole }
+
+pub struct Seen {
+    pub access: Access = .{}
+    pub revision: Option<str> = .None
+    /// The document, if it was read as a whole and something has changed.
+    pub whole: Option<Result<Fetched, Trouble>> = .None
+}
+
+/// A document that was read, in a pool of its own, so that this can happen in the background.
+pub struct Fetched { pool: doc.Pool, document: Document, is_small: bool }
+
+/// Does a piece of work. Without a token, or with one that isn't valid any more, everything is [[Trouble.Expired]].
+pub fn perform_session(token: Option<Token>, move job: SessionJob) -> SessionAnswer needs { host.Net, std.sys.Clock, std.tasks.Tasks } {
+    let t = if token is .Some(own) { own.clone() } else { Token.new("", 0.0) }
+    let result: SessionResult = match job.work {
+        .Look(what) => .Looked(try look(t, what))
+        .Read(id) => .Read(try read_whole(t, id))
+        .Write { id, revision, changes, basis } => .Written(try save(t, id, revision, changes, basis))
+        .Rename { id, title } => .Renamed(try rename_file(t, id, title))
+    }
+    SessionAnswer { ticket: job.ticket, result }
+}
+priv fn rename_file(token: Token, id: str, title: str) -> str needs { host.Net, std.sys.Clock } fails { Trouble } {
+    rename(token, id, title)?
+    title.clone()
+}
+
+/// Asks both at the same time. The first one that fails ends it.
+priv fn look(token: Token, what: Look) -> Seen needs { host.Net, std.sys.Clock, std.tasks.Tasks } fails { Trouble } {
+    if what.probe == .Nothing { return Seen { access: access(token, what.id)? } }
+    if !what.checks_access { return seen(what, what.access, probe(token, what)?) }
+    let (own, answer) = all { access(token, what.id)?, probe(token, what)? }
+    seen(what, own, answer)
+}
+/// Asks for the revision alone, or for all there is.
+priv enum Answer { Revision(str), Whole(Source) }
+priv fn probe(token: Token, what: Look) -> Answer needs { host.Net, std.sys.Clock } fails { Trouble } {
+    if what.probe == .Whole { .Whole(fetch(token, what.id)?) } else { .Revision(revision(token, what.id)?) }
+}
+priv fn seen(what: Look, own: Access, move answer: Answer) -> Seen {
+    match move answer {
+        .Revision(new) => Seen { access: own.clone(), revision: .Some(new) }
+        .Whole(source) => {
+            let new = revision_of(source)
+            let is_same = new == what.revision && (!what.checks_access || is_same_access(own, what.access))
+            let whole: Option<Result<Fetched, Trouble>> = if is_same { .None } else { .Some(try read_source(what.id, move source)) }
+            Seen { access: own.clone(), revision: new, whole }
+        }
+    }
+}
+
+priv fn read_whole(token: Token, id: str) -> Fetched needs { host.Net, std.sys.Clock } fails { Trouble } { read_source(id, fetch(token, id)?)? }
+priv fn read_source(id: str, move source: Source) -> Fetched fails { Trouble } {
+    let pool = doc.Pool.new()
+    let document = read_document(mut pool, source.data)?
+    if document.id != id || document.tabs.is_empty() { fail .InvalidDocument }
+    document.revision = if source.is_preview { .None } else { document.revision }
+    let is_small = is_short(source, document)
+    Fetched { pool, document, is_small }
+}
+/// The revision that changes can be made for.
+priv fn revision_of(source: Source) -> Option<str> {
+    let revision = text_at(source.data, "revisionId")
+    if source.is_preview || revision.is_empty() { .None } else { .Some(revision) }
+}
+/// Whether a document takes one request, and little enough to read it again and again. Short text can come with large objects.
+priv fn is_short(source: Source, d: Document) -> bool {
+    d.revision is .Some(_) && text_at(source.data, "commentsViewMode") == "COMMENTS_VIEW_MODE_INCLUDED"
+        && d.tabs.all { t => t.paragraphs.is_empty() || t.paragraphs[t.paragraphs.len() - 1].end < 40000 }
+        && chars.units(source.data.write()) < 256000
+}

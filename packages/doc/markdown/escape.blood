@@ -1,0 +1,146 @@
+/// Text that means nothing in Markdown but itself.
+namespace doc.markdown
+
+/// Adds a text so that Markdown reads it as it is. In MDX that also goes for braces and for `import` and `export`.
+priv fn push_escaped(mut out: str, text: str, is_mdx: bool) {
+    let done: u64 = 0
+    let i: u64 = 0
+    let is_line_start = true
+    while i < text.len() {
+        if is_line_start {
+            is_line_start = false
+            if marker_at(text, i) is .Some(at) {
+                out.push(text[done..at])
+                out.push("\\")
+                done = at
+                i = at + 1
+                continue
+            }
+            if is_mdx && is_module_at(text, i) {
+                out.push(text[done..i])
+                out.push("&#${text.byte(i)};")
+                i += 1
+                done = i
+                continue
+            }
+        }
+        let c = chars.at(text, i)
+        let next = i + chars.width(c)
+        if is_syntax(c) || is_mdx && (c == '{' || c == '}') {
+            out.push(text[done..i])
+            out.push("\\")
+            done = i
+        } else if c == '&' && is_reference(text, next) {
+            out.push(text[done..i])
+            out.push("&amp;")
+            done = next
+        } else if is_line_end(c) {
+            is_line_start = true
+        }
+        i = next
+    }
+    out.push(text[done..])
+}
+priv fn escaped(text: str, is_mdx: bool) -> str {
+    let out = ""
+    push_escaped(mut out, text, is_mdx)
+    out
+}
+
+@inline
+priv fn is_syntax(c: u32) -> bool {
+    c == '\\' || c == '`' || c == '*' || c == '_' || c == '[' || c == ']' || c == '<' || c == '>' || c == '~' || c == '|'
+}
+/// Whether a character by name or number follows an `&`. An underscore gets a backslash, which ends the name.
+priv fn is_reference(text: str, from: u64) -> bool {
+    let start = if chars.has_at(text, from, "#") { from + 1 } else { from }
+    let i = start
+    while i < text.len() && is_word(text.byte(i).to_u32()) && text.byte(i) != '_' { i += 1 }
+    i > start && chars.has_at(text, i, ";")
+}
+
+/// Where the last character is of what starts a list, a heading or an underline in the line that starts at `from`.
+priv fn marker_at(text: str, from: u64) -> Option<u64> {
+    let i = from
+    while i < text.len() && i < from + 3 && text.byte(i) == ' ' { i += 1 }
+    if i == text.len() { return .None }
+    let start = i
+    while i < text.len() && i < start + 9 && text.byte(i) >= '0' && text.byte(i) <= '9' { i += 1 }
+    let c = if i < text.len() { text.byte(i) } else { ' ' }
+    let is_marker = if i > start { c == '.' || c == ')' } else { is_mark_byte(c) }
+    if !is_marker { return .None }
+    let is_alone = i + 1 == text.len() || is_mark_byte(text.byte(i + 1)) || chars.is_space(chars.at(text, i + 1))
+    if is_alone { .Some(i) } else { .None }
+}
+@inline
+priv fn is_mark_byte(c: u8) -> bool { c == '-' || c == '+' || c == '#' || c == '=' }
+
+/// Code in a line, between as many backquotes as it takes.
+priv fn code_span(text: str) -> str {
+    let ticks = "`".repeat(longest_run(text, '`') + 1)
+    let has_ticks = text.starts_with("`") || text.ends_with("`")
+    // Markdown takes a space from both ends.
+    let has_spaces = text.len() > 1 && text.starts_with(" ") && text.ends_with(" ") && !chars.any(text, 0, text.len(), is_line_end)
+    let pad = if has_ticks || has_spaces && !is_blank(text) { " " } else { "" }
+    "$ticks$pad$text$pad$ticks"
+}
+/// Code in lines of its own, between fences.
+priv fn fenced(text: str, info: str) -> str {
+    let is_tilde = info.contains("`")
+    let fence = (if is_tilde { "~" } else { "`" }).repeat(std.num.max(longest_run(text, if is_tilde { '~' } else { '`' }) + 1, 3))
+    "$fence${info.replace("\r", " ").replace("\n", " ")}\n$text\n$fence"
+}
+priv fn longest_run(text: str, mark: u8) -> u64 {
+    let longest: u64 = 0
+    let length: u64 = 0
+    for i in 0..text.len() {
+        length = if text.byte(i) == mark { length + 1 } else { 0 }
+        longest = std.num.max(longest, length)
+    }
+    longest
+}
+
+/// An address that Markdown reads to its end.
+priv fn destination(url: str) -> str {
+    let out = ""
+    let done: u64 = 0
+    let i: u64 = 0
+    while i < url.len() {
+        let c = chars.at(url, i)
+        let next = i + chars.width(c)
+        if c == '\\' || c == '(' || c == ')' || c == '<' || c == '>' || c == '"' || chars.is_space(c) {
+            out.push(url[done..i])
+            push_percent(mut out, c)
+            done = next
+        }
+        i = next
+    }
+    out.push(url[done..])
+    out
+}
+/// Adds the bytes of a character as `%28`. It has to be less than U+10000.
+priv fn push_percent(mut out: str, c: u32) {
+    if c < 0x80 {
+        push_byte(mut out, c)
+    } else if c < 0x800 {
+        push_byte(mut out, 0xc0 | c >> 6)
+        push_byte(mut out, 0x80 | c & 0x3f)
+    } else {
+        push_byte(mut out, 0xe0 | c >> 12)
+        push_byte(mut out, 0x80 | c >> 6 & 0x3f)
+        push_byte(mut out, 0x80 | c & 0x3f)
+    }
+}
+priv fn push_byte(mut out: str, byte: u32) {
+    let digits = "0123456789ABCDEF"
+    let (high, low) = ((byte >> 4).to_u64(), (byte & 15).to_u64())
+    out.push("%${digits[high..high + 1]}${digits[low..low + 1]}")
+}
+
+/// Where the text starts after white space, and where it ends before it.
+@inline
+priv fn text_start(text: str) -> u64 { chars.skip(text, 0, chars.is_space) }
+@inline
+priv fn text_end(text: str) -> u64 { chars.skip_back(text, text.len(), chars.is_space) }
+priv fn is_blank(text: str) -> bool { text_start(text) == text.len() }
+priv fn trimmed(text: str) -> str { if is_blank(text) { "" } else { text[text_start(text)..text_end(text)].clone() } }

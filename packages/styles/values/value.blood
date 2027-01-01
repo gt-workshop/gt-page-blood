@@ -1,0 +1,132 @@
+/// Reads the value of a property, part by part.
+namespace styles
+
+/// A value that makes no sense for its property, or that nobody has needed yet.
+@derive(Copy, Eq, Show)
+struct Odd {}
+
+/// What a value can depend on.
+struct Around {
+    window: Window
+    /// How wide the closest container is inside.
+    container: f64 = 0.0
+    /// The size of the letters, here and in the whole document.
+    em: f64 = 16.0
+    rem: f64 = 16.0
+    /// The weight of the letters around the element.
+    weight: u32 = 400
+    /// How high a line is, and how wide a zero.
+    line: f64 = 0.0
+    digit: f64 = 0.0
+    color: Color = BLACK
+    is_dark: bool = false
+}
+
+struct Value {
+    /// Without variables. What they stood for is there instead.
+    tokens: Vec<Token>
+    at: u64 = 0
+    around: Around
+}
+
+fn Value.is_done(v: Value) -> bool { v.at >= v.tokens.len() }
+fn Value.finish(v: Value) fails { Odd } { if !v.is_done() { fail Odd {} } }
+
+/// Goes past `token` when it comes next.
+fn Value.take(mut v: Value, token: Token) -> bool {
+    let is_there = !v.is_done() && v.tokens[v.at] == token
+    if is_there { v.at += 1 }
+    is_there
+}
+/// Goes past a word when it comes next.
+fn Value.says(mut v: Value, word: str) -> bool {
+    let is_there = !v.is_done() && v.tokens[v.at] is .Word(w) && w == word
+    if is_there { v.at += 1 }
+    is_there
+}
+/// The word that comes next, or nothing when it is something else.
+fn Value.peek(v: Value) -> view str { if !v.is_done() && v.tokens[v.at] is .Word(w) { w } else { "" } }
+fn Value.word(mut v: Value) -> str fails { Odd } {
+    if v.is_done() { fail Odd {} }
+    let .Word(w) = v.tokens[v.at] else { fail Odd {} }
+    let word: str = w.clone()
+    v.at += 1
+    word
+}
+fn Value.number(mut v: Value) -> f64 fails { Odd } {
+    let sum = v.term()?
+    if !sum.is_number { fail Odd {} }
+    sum.n.px
+}
+fn Value.whole(mut v: Value) -> i32 fails { Odd } { v.number()?.to_i32() }
+
+/// Whether a number, a length or a calculation comes next.
+fn Value.is_amount(v: Value) -> bool {
+    if v.is_done() { return false }
+    match v.tokens[v.at] {
+        .Number(_) | .Amount { .. } => true
+        .Call(name) => name is "calc" | "min" | "max" | "clamp" | "round"
+        _ => false
+    }
+}
+
+fn Value.length(mut v: Value) -> Length fails { Odd } {
+    let sum = v.term()?
+    // The only number that is a length too.
+    if sum.is_number && sum.n.px != 0.0 { fail Odd {} }
+    sum.n
+}
+/// A length that is the same in every box.
+fn Value.pixels(mut v: Value) -> f64 fails { Odd } {
+    let l = v.length()?
+    if !l.is_fixed() { fail Odd {} }
+    l.px
+}
+fn Value.size(mut v: Value) -> Size fails { Odd } {
+    match v.peek() {
+        "auto" | "none" => { v.at += 1; .Auto }
+        "max-content" => { v.at += 1; .Longest }
+        "fit-content" => { v.at += 1; .Fitting }
+        _ => .Is(v.length()?)
+    }
+}
+
+/// How long something takes, in milliseconds.
+fn Value.time(mut v: Value) -> Option<f64> {
+    if v.is_done() { return .None }
+    let .Amount { n, unit: .Ms } = v.tokens[v.at] else { return .None }
+    v.at += 1
+    .Some(n)
+}
+/// A direction, in degrees.
+fn Value.degrees(mut v: Value) -> Option<f64> {
+    if v.is_done() { return .None }
+    let .Amount { n, unit: .Degrees } = v.tokens[v.at] else { return .None }
+    v.at += 1
+    .Some(n)
+}
+
+/// Goes into the function that comes next, when it has this name. `Value.take(.End)` leaves it.
+fn Value.calls(mut v: Value, name: str) -> bool {
+    let is_there = !v.is_done() && v.tokens[v.at] is .Call(called) && called == name
+    if is_there { v.at += 1 }
+    is_there
+}
+fn Value.leave(mut v: Value) fails { Odd } { if !v.take(.End) { fail Odd {} } }
+fn Value.comma(mut v: Value) fails { Odd } { if !v.take(.Comma) { fail Odd {} } }
+
+/// The same value for all four sides, or one for each: top, right, bottom and left. Without the left one it is the same as
+/// the right one, and so on.
+fn Value.edges<T: std.Copy>(mut v: Value, read: |mut Value| -> T fails E) -> Edges<T> fails E {
+    let top = read(mut v)?
+    let right = if v.ends_group() { top } else { read(mut v)? }
+    let bottom = if v.ends_group() { top } else { read(mut v)? }
+    let left = if v.ends_group() { right } else { read(mut v)? }
+    Edges<T> { top, right, bottom, left }
+}
+/// Two values, or one for both.
+fn Value.pair<T: std.Copy>(mut v: Value, read: |mut Value| -> T fails E) -> (T, T) fails E {
+    let first = read(mut v)?
+    (first, if v.ends_group() { first } else { read(mut v)? })
+}
+fn Value.ends_group(v: Value) -> bool { v.is_done() || v.tokens[v.at] is .End | .Comma }

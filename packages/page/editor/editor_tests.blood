@@ -1,0 +1,195 @@
+namespace page.editor
+
+/// GT Page with two documents, of which the first one is open.
+priv fn opened(text: str) -> page.State {
+    provide { host.Settings.Brief } {
+        let s = page.start(1440.0, false)
+        s.now = 1000
+        let documents = [written("a", text), written("b", "Second")]
+        let _ = tell(mut s, .Files(.Loaded(page.files.Loaded {
+            entries: [library.Entry.of(d.clone()) for d in documents], folders: [], is_ordered: false, active: "a"
+        })))
+        s
+    }
+}
+/// A document with one paragraph.
+priv fn written(id: str, text: str) -> library.Document {
+    let p = doc.Pool.new()
+    let words: Vec<doc.Node> = if text.is_empty() { [] } else { [p.words(text)] }
+    let line = p.node(.Paragraph, move words)
+    let content = p.to_json(p.node(.Doc { format: .Page }, [line]))
+    library.Document { id: id.clone(), content, created_at: 0.0, updated_at: 0.0 }
+}
+/// Sends a message, and says in a few words which work it asks for.
+priv fn tell(mut s: page.State, move msg: page.Msg) -> str {
+    let c = view.Commands<page.Msg, page.Job>.none()
+    page.on(mut s, move msg, mut c)
+    let out: Vec<str> = []
+    for work in c.work {
+        out.push(match work {
+            .Run(.Files(.Save { document, .. })) => "save ${document.id}: ${library.plain_text(document.content)}"
+            .Run(.Document(.Focus)) => "focus"
+            .Run(.Document(.Invite)) => "invite"
+            .Run(.Document(.Resize(_))) => "resize"
+            .Run(.Document(.ReadPicture(f))) => "read ${f.name}"
+            _ => continue
+        })
+    }
+    if !c.late.is_empty() { out.push("later") }
+    std.text.join(out, ", ")
+}
+/// Types a text in the place of what is selected.
+priv fn typed(mut s: page.State, text: str) -> str {
+    let c = view.Commands<page.Msg, page.Job>.none()
+    assert(carry_out(mut s, mut c) { now, mut p => now.edit { tr => try tr.insert_text(mut p, text) } })
+    if c.late.is_empty() { "" } else { "later" }
+}
+priv fn select(mut s: page.State, from: u64, to: u64) {
+    let c = view.Commands<page.Msg, page.Job>.none()
+    assert(carry_out(mut s, mut c) { now, _ =>
+        let tr = now.tr()
+        tr.set_selection(.Text { anchor: from, head: to })
+        .Some(tr)
+    })
+    let _ = tell(mut s, .Editor(.Settle))
+}
+priv fn text_of(s: page.State, id: str) -> str { if s.files.entry(id) is .Some(e) { library.plain_text(e.document.content) } else { "" } }
+priv fn shown(s: page.State) -> str {
+    let .Some(o) = s.editor.open else { return "" }
+    o.pool.text_between(o.now.doc, 0, o.pool.content(o.now.doc).size(), doc.Gaps { blocks: "\n" })
+}
+priv fn pressed(mut s: page.State, k: doc.KeyPress) -> bool {
+    let .Some(msg) = press(mut s, k, { _ => false }, { _ => .Some(12.0) }) else { return false }
+    let _ = tell(mut s, move msg)
+    let _ = tell(mut s, .Editor(.Settle))
+    true
+}
+
+test "the document changes at once, and the rest follows" {
+    let s = opened("")
+    assert(typed(mut s, "Snow") == "later" && shown(s) == "Snow")
+    assert(text_of(s, "a") == "" && s.files.name_of("a") == library.UNTITLED && !s.editor.tools.can_undo)
+    assert(tell(mut s, .Editor(.Settle)) == "save a: Snow")
+    assert(text_of(s, "a") == "Snow" && s.files.name_of("a") == "Snow" && s.editor.tools.can_undo)
+    assert(s.files.entries[0].document.updated_at == 1000.0 && s.files.status_of("a") == .Saving)
+    // Nothing is saved when only the selection has changed.
+    select(mut s, 1, 3)
+    assert(tell(mut s, .Editor(.Settle)) == "")
+}
+
+test "nothing that was typed is lost when something else happens" {
+    let s = opened("")
+    let _ = typed(mut s, "Snow")
+    assert(tell(mut s, .Files(.Open("b"))) == "save a: Snow")
+    assert(shown(s) == "Second" && text_of(s, "a") == "Snow" && !s.editor.tools.can_undo)
+}
+
+test "a slow disk gets one version at a time, and the last one" {
+    let s = opened("")
+    let _ = typed(mut s, "S")
+    let _ = tell(mut s, .Editor(.Settle))
+    let turn = s.files.saving.open[0].turn
+    for letter in ["n", "o", "w"] {
+        let _ = typed(mut s, letter)
+        assert(tell(mut s, .Editor(.Settle)) == "")
+    }
+    assert(tell(mut s, .Files(.Saving(.Done { id: "a", turn, problem: "" }))) == "save a: Snow" && s.files.status_of("a") == .Saving)
+    assert(tell(mut s, .Files(.Saving(.Done { id: "a", turn: s.files.saving.open[0].turn, problem: "" }))) == "" && s.files.status_of("a") == .Saved)
+}
+
+test "a document that is gone isn't saved any more" {
+    let s = opened("")
+    let _ = typed(mut s, "S")
+    let _ = tell(mut s, .Editor(.Settle))
+    let turn = s.files.saving.open[0].turn
+    let _ = typed(mut s, "n")
+    let _ = tell(mut s, .Files(.Dialog(.Deleted { id: "a", other: .None })))
+    assert(tell(mut s, .Files(.Saving(.Done { id: "a", turn, problem: "" }))) == "" && shown(s) == "Second")
+}
+
+test "a version from before starts the editor over" {
+    let s = opened("")
+    let _ = typed(mut s, "Snow")
+    let _ = tell(mut s, .Files(.Dialog(.Restored { id: "a", version: written("a", "Before") })))
+    assert(shown(s) == "Before" && !s.editor.tools.can_undo && text_of(s, "a") == "Before")
+}
+
+test "an empty page is ready for writing" {
+    let s = opened("")
+    assert(tell(mut s, .Files(.Open("b"))) == "")
+    s.files.entries.push(library.Entry.of(written("c", "")))
+    assert(tell(mut s, .Files(.Open("c"))) == "invite")
+}
+
+test "a document that can't be read says so once" {
+    let s = opened("")
+    let strange = json.parse("{\"type\":\"doc\",\"content\":[{\"type\":\"unknown\"}]}") ?? assert false
+    s.files.entries.push(library.Entry.of(library.Document { content: strange, ..written("c", "") }))
+    let _ = tell(mut s, .Files(.Open("c")))
+    assert(s.editor.open is .None && !s.editor.tools.is_ready && s.problem == library.INVALID_DOCUMENT.text())
+    let _ = tell(mut s, .DismissWarning)
+    assert(s.problem == "")
+    let _ = tell(mut s, .Files(.Open("b")))
+    assert(shown(s) == "Second")
+}
+
+test "buttons change what is selected and show what it has" {
+    let s = opened("Snow fell")
+    select(mut s, 1, 5)
+    assert(tell(mut s, .Editor(.Tool(.Bold))) == "focus, later")
+    let _ = tell(mut s, .Editor(.Settle))
+    assert(s.editor.tools.has == [.Bold] && s.editor.tools.style == "0" && s.editor.tools.can_link && s.editor.tools.link_key == "⌘K")
+    let _ = tell(mut s, .Editor(.Tool(.Bullets)))
+    let _ = tell(mut s, .Editor(.Tool(.Style { name: "2", is_open: false })))
+    let _ = tell(mut s, .Editor(.Settle))
+    // An item of a list starts with a paragraph.
+    assert(s.editor.tools.has == [.Bold, .Bullets] && s.editor.tools.style == "0")
+    let _ = tell(mut s, .Editor(.Tool(.Bullets)))
+    // A list that stays open still has the focus.
+    assert(tell(mut s, .Editor(.Tool(.Style { name: "2", is_open: true }))) == "later")
+    let _ = tell(mut s, .Editor(.Settle))
+    assert(s.editor.tools.style == "2")
+    assert(tell(mut s, .Editor(.Tool(.Larger))) == "resize, focus")
+    measure(mut s) { _ => .Some(20.0) }
+    assert(s.editor.tools.size == .Points(20.0))
+}
+
+test "a style needs a selection, or an empty block" {
+    let s = opened("Snow")
+    let _ = tell(mut s, .Editor(.Tool(.Style { name: "title", is_open: false })))
+    assert(s.editor.tools.style == "0")
+    let empty = opened("")
+    let _ = tell(mut empty, .Editor(.Tool(.Style { name: "title", is_open: false })))
+    let _ = tell(mut empty, .Editor(.Settle))
+    assert(empty.editor.tools.style == "title")
+}
+
+test "keys do what they say" {
+    let s = opened("Snow")
+    select(mut s, 1, 5)
+    assert(pressed(mut s, doc.KeyPress { key: "b", code: 66, meta: true }) && s.editor.tools.has == [.Bold])
+    // On a Mac, Option with a digit types something else.
+    assert(pressed(mut s, doc.KeyPress { key: "¡", code: 49, meta: true, alt: true }) && s.editor.tools.style == "1")
+    assert(pressed(mut s, doc.KeyPress { key: "z", code: 90, meta: true }) && s.editor.tools.style == "0")
+    assert(pressed(mut s, doc.KeyPress { key: "z", code: 90, meta: true, shift: true }) && s.editor.tools.style == "1")
+    assert(pressed(mut s, doc.KeyPress { key: "Enter", code: 13 }) && shown(s) == "\n")
+    assert(!pressed(mut s, doc.KeyPress { key: "b", code: 66, ctrl: true }) && !pressed(mut s, doc.KeyPress { key: "x", code: 88 }))
+}
+
+test "pictures are small ones that browsers show" {
+    let s = opened("")
+    let file = view.File { name: "hills.png", kind: "image/png", size: 8000000, slot: 0 }
+    assert(tell(mut s, .Editor(.Choose([file.clone()]))) == "read hills.png" && s.editor.problem == "")
+    let _ = tell(mut s, .Editor(.Choose([view.File { size: 8000001, ..file.clone() }])))
+    assert(s.editor.problem == "This image exceeds the 8 MB limit. Compress the image or choose a smaller file.")
+    let _ = tell(mut s, .Editor(.Choose([view.File { kind: "image/svg+xml", ..file.clone() }])))
+    assert(s.editor.problem == "GT Page can’t insert this image format. Choose a PNG, JPG, WebP or GIF.")
+    assert(tell(mut s, .Editor(.AddPicture { name: "hills.png", address: "data:image/png;base64,AA" })) == "focus, later")
+    let _ = tell(mut s, .Editor(.Settle))
+    assert(s.files.entries[0].document.content.write().contains("\"alt\":\"hills.png\""))
+}
+
+test "what shortcuts are called" {
+    assert(shortcut(.Mac, "Z", true) == "⇧⌘Z" && shortcut(.Ios, "K") == "⌘K")
+    assert(shortcut(.Windows, "Z", true) == "Ctrl+Shift+Z" && shortcut(.Other, "K") == "Ctrl+K")
+}

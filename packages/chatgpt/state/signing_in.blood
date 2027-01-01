@@ -1,0 +1,113 @@
+/// Signing in, as the person sees it.
+namespace chatgpt
+
+/// How often to look whether the time is over. One long timer could stand still while the computer sleeps.
+priv const LOOK_MS: u32 = 1000
+
+priv const SIGN_IN: str = "chatgpt sign-in"
+priv const VISIT: str = "chatgpt visit"
+
+/// A sign-in whose page is open in the browser.
+struct SignIn {
+    attempt: Attempt
+    /// The visit that it came back with, which waits for an answer.
+    visit: Option<u32> = .None
+}
+
+fn State.press(mut s: State, is_other: bool, mut asks: Vec<Ask>) needs { std.sys.Clock } {
+    if s.is_busy || s.sign_in is .Some || s.setup is .Some || s.settings is .Some { return }
+    if s.account() is .None { return s.decide(.Press { is_other }, mut asks) }
+    s.error = .None
+    s.open_settings(mut asks)
+}
+/// Opens the settings, or a sign-in if nobody is signed in.
+fn State.enter(mut s: State, is_other: bool, mut asks: Vec<Ask>) needs { std.sys.Clock } {
+    let .Some(p) = s.profile.clone() else { return }
+    if p.active is .None { return s.work(.Press { is_other }, .Begin { profile: p, is_other }, mut asks) }
+    s.is_busy = false
+    s.open_settings(mut asks)
+}
+
+fn State.begun(mut s: State, move attempt: Result<Attempt, Trouble>, mut asks: Vec<Ask>) needs { std.sys.Clock } {
+    s.is_busy = false
+    s.notice = .None
+    match move attempt {
+        .Err(why) => s.error = .Some(why)
+        .Ok(a) => {
+            s.sign_in = .Some(SignIn { attempt: a })
+            asks.push(.DoAs { name: VISIT, job: .Visit })
+            s.look_at_sign_in(mut asks)
+        }
+    }
+}
+
+/// Ends the sign-in when its time is over and the browser hasn't come back.
+fn State.look_at_sign_in(mut s: State, mut asks: Vec<Ask>) needs { std.sys.Clock } {
+    let .Some(own) = s.sign_in else { return }
+    if own.visit is .Some { return }
+    if own.attempt.until <= texts.now() { s.end_sign_in(.Some(.Expired), mut asks) } else { asks.push(.After { name: SIGN_IN, ms: LOOK_MS, msg: .Due(.SignIn) }) }
+}
+
+/// Ends the sign-in without an account.
+fn State.end_sign_in(mut s: State, why: Option<Trouble>, mut asks: Vec<Ask>) {
+    let .Some(own) = s.sign_in.take() else { return }
+    if own.visit is .Some(visit) { asks.push(.Do(.Answer { visit, ending: .Stopped })) }
+    asks.push(.Forget(SIGN_IN))
+    s.notice = why
+}
+
+/// Somebody came to where the browser should come back to. Once a sign-in has begun, everybody gets an answer there.
+fn State.visited(mut s: State, v: host.Visit, mut asks: Vec<Ask>) needs { std.sys.Clock } {
+    // Waiting was over before anybody came.
+    if v.path.is_empty() { return }
+    asks.push(.DoAs { name: VISIT, job: .Visit })
+    s.look_at_sign_in(mut asks)
+    if s.sign_in is .Some(own) && own.visit is .None && is_from_here(v) && own.attempt.knows(v.query) {
+        s.sign_in = .Some(SignIn { visit: .Some(v.id), ..own.clone() })
+        return s.at_account(.Return { visit: v.id, query: v.query.clone() }, mut asks)
+    }
+    asks.push(.Do(.Answer { visit: v.id, ending: .Expired }))
+}
+/// Whether a browser on this computer follows a link. A server in between would leave its name.
+priv fn is_from_here(v: host.Visit) -> bool {
+    let is_passed_on = v.headers.any { h => h.0 is "forwarded" | "x-forwarded-for" | "x-forwarded-host" }
+    v.method == .Get && v.path == CALLBACK_PATH && !is_passed_on && v.headers.any { h => h.0 == "host" && h.1 == "127.0.0.1:9465" }
+}
+
+/// Whether the sign-in still goes on with this visit.
+priv fn State.is_back_with(s: State, visit: u32) -> bool { s.sign_in is .Some(own) && own.visit == .Some(visit) }
+
+fn State.come_back(mut s: State, p: Profile, visit: u32, query: str, mut asks: Vec<Ask>) {
+    if !s.is_back_with(visit) { return }
+    let .Some(own) = s.sign_in.clone() else { return }
+    s.work(.Return { visit, query: query.clone() }, .Exchange { profile: p.clone(), attempt: own.attempt, query: query.clone() }, mut asks)
+}
+/// The browser brought an account, or it didn't. `profile` knows by now what OpenAI calls this copy of the app.
+fn State.exchanged(mut s: State, move turn: Turn, profile: Profile, move account: Result<Credentials, Trouble>, mut asks: Vec<Ask>) {
+    let .Return { visit, .. } = turn else { return }
+    let is_wanted = s.is_back_with(visit)
+    s.profile = .Some(profile.clone())
+    match move account {
+        .Ok(c) => if is_wanted { s.work(move turn, .Enter(profile.signed_in(c)), mut asks) } else { asks.push(.Do(.Revoke(c))) }
+        .Err(why) => if is_wanted { s.end_sign_in(.Some(why), mut asks) }
+    }
+}
+fn State.entered(mut s: State, turn: Turn, move profile: Profile, trouble: Option<Trouble>, mut asks: Vec<Ask>) {
+    let .Return { visit, .. } = turn else { return }
+    let is_wanted = s.is_back_with(visit)
+    if trouble is .Some {
+        if is_wanted { s.end_sign_in(trouble, mut asks) }
+        return
+    }
+    if !is_wanted {
+        // The person gave up while it was being saved. Nobody else may find the account.
+        if s.profile is .Some(old) && profile.active is .Some(c) { s.work(.Undo, .Undo { profile: old.clone(), account: c.clone() }, mut asks) }
+        return
+    }
+    s.profile = .Some(profile)
+    s.saved = Cache {}
+    s.sign_in = .None
+    s.setup = .Some(true)
+    asks.push(.Forget(SIGN_IN))
+    asks.push(.Do(.Answer { visit, ending: .Connected }))
+}

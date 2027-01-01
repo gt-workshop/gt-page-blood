@@ -1,0 +1,90 @@
+/// The shortest way from one list to another. Where there are several, it is the one that the original takes, which uses
+/// the package `diff` for that, with its limits: what differs more than they allow counts as new all through.
+namespace github
+
+/// So many items in a row that both lists have, or only one of them.
+@derive(Copy, Eq, Show)
+struct Step { kind: StepKind, count: u64 }
+@derive(Copy, Eq, Show)
+enum StepKind { Same, Added, Removed }
+
+/// The most items that may be added and removed in all, and how long the search may take.
+priv const MOST_STEPS: i64 = 512
+priv const SEARCH_MS: f64 = 100.0
+
+/// How far a way got on one diagonal, which is the place in the old list minus the one in the new.
+@derive(Copy)
+struct Way { old: i64, last: u64 }
+/// There is none on a diagonal.
+priv const NO_WAY: Way = Way { old: -2, last: 0 }
+
+/// The steps of all ways. Each knows the one before it, and the first is none. Ways share their beginnings like that.
+struct Steps { list: Vec<Step> = [Step { kind: .Same, count: 0 }], before: Vec<u64> = [0] }
+fn Steps.add(mut s: Steps, before: u64, step: Step) -> u64 {
+    s.list.push(step)
+    s.before.push(before)
+    s.list.len() - 1
+}
+/// Goes one item further.
+fn Steps.step(mut s: Steps, last: u64, kind: StepKind) -> u64 {
+    let own = s.list[last]
+    if last > 0 && own.kind == kind { s.add(s.before[last], Step { kind, count: own.count + 1 }) } else { s.add(last, Step { kind, count: 1 }) }
+}
+fn Steps.until(s: Steps, last: u64) -> Vec<Step> {
+    let out: Vec<Step> = []
+    let at = last
+    while at > 0 {
+        out.push(s.list[at])
+        at = s.before[at]
+    }
+    out.reverse()
+    out
+}
+
+/// The steps from a list with `old` items to one with `new`. `is_same` compares an item of the first with one of the other.
+fn steps_between(old: u64, new: u64, is_same: |u64, u64| -> bool) -> Option<Vec<Step>> needs { std.sys.Clock } {
+    let (m, n) = (old.to_i64(), new.to_i64())
+    let most = std.num.min(m + n, MOST_STEPS)
+    let until = texts.now() + SEARCH_MS
+    let steps = Steps {}
+    // The ways by diagonal, where the one that the lists start on is in the middle.
+    let middle = most + 1
+    let ways = Vec.filled((2 * middle + 1).to_u64(), NO_WAY)
+    let first = follow_same(mut steps, Way { old: -1, last: 0 }, 0, m, n, is_same)
+    if first.old + 1 >= m && first.old + 1 >= n { return .Some(steps.until(first.last)) }
+    ways[middle.to_u64()] = first
+    // Diagonals beyond one on which a list ended can't be shorter.
+    let (lowest, highest) = (-middle, middle)
+    for length in 1..=most {
+        if texts.now() > until { return .None }
+        let k = std.num.max(lowest, -length)
+        while k <= std.num.min(highest, length) {
+            let at = (middle + k).to_u64()
+            let (left, right) = (ways[at - 1], ways[at + 1])
+            ways[at - 1] = NO_WAY
+            let added = right.old - k
+            let can_add = right.old > -2 && added >= 0 && added < n
+            let can_remove = left.old > -2 && left.old + 1 < m
+            if !can_add && !can_remove { ways[at] = NO_WAY } else {
+                let way = if !can_remove || can_add && left.old < right.old {
+                    Way { old: right.old, last: steps.step(right.last, .Added) }
+                } else { Way { old: left.old + 1, last: steps.step(left.last, .Removed) } }
+                way = follow_same(mut steps, way, k, m, n, is_same)
+                let (is_old_over, is_new_over) = (way.old + 1 >= m, way.old - k + 1 >= n)
+                if is_old_over && is_new_over { return .Some(steps.until(way.last)) }
+                ways[at] = way
+                if is_old_over { highest = std.num.min(highest, k - 1) }
+                if is_new_over { lowest = std.num.max(lowest, k + 1) }
+            }
+            k += 2
+        }
+    }
+    .None
+}
+/// Goes on as long as both lists say the same, which costs nothing.
+priv fn follow_same(mut steps: Steps, way: Way, k: i64, m: i64, n: i64, is_same: |u64, u64| -> bool) -> Way {
+    let old = way.old
+    while old + 1 < m && old - k + 1 < n && is_same((old + 1).to_u64(), (old - k + 1).to_u64()) { old += 1 }
+    if old == way.old { return way }
+    Way { old, last: steps.add(way.last, Step { kind: .Same, count: (old - way.old).to_u64() }) }
+}

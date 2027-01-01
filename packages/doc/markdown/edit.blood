@@ -1,0 +1,193 @@
+/// Editing the source of an element, or that of the whole document.
+namespace doc.markdown
+
+/// An element in a document, or the line that a new one takes the place of.
+@derive(Copy)
+pub struct Target { pub node: doc.Node, pub pos: u64 }
+
+/// What someone opened the source of.
+@derive(Copy)
+pub struct SourceRequest {
+    /// The document, and what was selected in it.
+    pub doc: doc.Node
+    pub selection: doc.Selection
+    /// Without one, a new element goes where the selection is.
+    pub target: Option<Target> = .None
+}
+
+/// Why a source can't take the place of what it was made from.
+@derive(Copy)
+pub enum SourceError {
+    /// The document isn't the one that the source was opened in.
+    Changed
+    /// It isn't exactly one element.
+    NotOne
+    /// It isn't MDX.
+    Invalid { place: Option<markdown.Mistake> }
+}
+
+/// The source of two new tabs.
+pub fn tabs_template() -> str {
+    let (one, two) = (tab_name(1), tab_name(2))
+    "<Tabs items={[\"$one\",\"$two\"]}>\n${tab_template(one)}\n\n${tab_template(two)}\n</Tabs>"
+}
+priv fn tab_template(label: str) -> str { "  <Tab value=\"$label\">\n    $EXAMPLE\n  </Tab>" }
+priv fn note_template() -> str { "<Note>\n  $EXAMPLE\n</Note>" }
+
+/// The source to start with: that of an element, the text of a line, or a new component.
+pub fn target_source(p: doc.Pool, target: Option<Target>) -> str {
+    let .Some(Target { node: n, .. }) = target else { return note_template() }
+    if !p.type_of(n).is_textblock() { return write(p, n, .Source) }
+    let text = p.text_content(n)
+    if text == "/jsx" { note_template() } else { text }
+}
+
+/// An edit that puts an element in the place of the one that someone opened, or where the cursor was.
+pub fn edit_source(
+    state: doc.State, mut p: doc.Pool, request: SourceRequest, source: str
+) -> doc.Transaction fails { SourceError } {
+    if state.doc != request.doc { fail .Changed }
+    let is_old = if request.target is .Some(target) { !p.type_of(target.node).is_textblock() } else { false }
+    // An element without a source goes away.
+    let element: Option<doc.Node> = if is_old && is_blank(source) {
+        .None
+    } else {
+        .Some(read_element(mut p, request.target, source)?)
+    }
+    let tr = put_element(state, mut p, request, element) catch { _ => fail .Invalid(.None) }
+    let is_template = !is_old && (source == tabs_template() || source == note_template())
+    if is_template && element is .Some(n) { select_example(mut tr, p, request, n) }
+    tr
+}
+
+/// The one element that a source is.
+priv fn read_element(mut p: doc.Pool, target: Option<Target>, source: str) -> doc.Node fails { SourceError } {
+    if target is .Some(Target { node: old, .. }) && p.type_of(old) is .MdxSpan {
+        let span = read_span(mut p, source) ?? fail .NotOne
+        return p.with_marks(span, p.marks(old))
+    }
+    let root = read_whole(mut p, source)?
+    if p.count(root) != 1 || !(p.type_of(p.child(root, 0)) is .MdxComponent) { fail .NotOne }
+    p.child(root, 0)
+}
+priv fn read_whole(mut p: doc.Pool, source: str) -> doc.Node fails { SourceError } {
+    read_source(mut p, source) catch { m => fail .Invalid(.Some(m)) }
+}
+
+/// The edit that puts an element in its place, or that takes the old one away.
+priv fn put_element(
+    state: doc.State, mut p: doc.Pool, request: SourceRequest, element: Option<doc.Node>
+) -> doc.Transaction fails { doc.ReplaceError } {
+    let tr = new_edit(state)
+    let .Some(n) = element else {
+        if request.target is .Some(target) { tr.delete(mut p, target.pos, target.pos + p.size(target.node))? }
+        return tr
+    }
+    if request.target is .Some(target) {
+        let size = p.size(target.node)
+        let nodes = p.fragment([n])
+        tr.replace_with(mut p, target.pos, target.pos + size, nodes)?
+        // The cursor stays about where it was in the element.
+        let head = request.selection.head()
+        let is_inside = head > target.pos && head < target.pos + size
+        let offset = if is_inside { std.num.min(head - target.pos, p.size(n) - 1) } else { 1 }
+        tr.set_selection(p.selection_near(p.resolve(tr.doc, target.pos + offset)))
+    } else {
+        tr.set_selection(request.selection)
+        tr.replace_selection_with(mut p, n, false)?
+    }
+    make_mdx(mut tr, mut p)?
+    tr
+}
+/// An edit that is undone by itself, and after which the page scrolls to the cursor.
+priv fn new_edit(state: doc.State) -> doc.Transaction {
+    let tr = state.tr()
+    tr.close_history = true
+    tr.scroll_into_view = true
+    tr
+}
+priv fn make_mdx(mut tr: doc.Transaction, mut p: doc.Pool) -> () fails { doc.ReplaceError } {
+    if !(p.kind(tr.doc) is .Doc(.Mdx)) { tr.set_format(mut p, .Mdx)? }
+}
+
+/// Selects the text in a new component, in the first tab when it has those.
+priv fn select_example(mut tr: doc.Transaction, p: doc.Pool, request: SourceRequest, element: doc.Node) {
+    let (from, to) = if request.target is .Some(target) {
+        (target.pos, target.pos + p.size(element))
+    } else {
+        (tr.mapping.map(request.selection.from(), .Before), tr.mapping.map(request.selection.to()))
+    }
+    let found: Option<u64> = .None
+    p.nodes_between(tr.doc, from, to) { n, pos, _, _ =>
+        if n == element { found = .Some(pos) }
+        n != element
+    }
+    let .Some(pos) = found else { return }
+    let at = p.resolve(tr.doc, p.selection_near(p.resolve(tr.doc, pos + 1)).from())
+    if p.text_content(at.parent()) != EXAMPLE { return }
+    tr.set_selection(.Text { anchor: at.start(at.depth), head: at.end(at.depth) })
+}
+
+/// An edit that makes another source the whole document. Blocks whose source is the same stay what they are, since not
+/// everything about them is in their source: a title and a heading look alike there.
+pub fn edit_document(
+    state: doc.State, mut p: doc.Pool, request: SourceRequest, source: str
+) -> doc.Transaction fails { SourceError } {
+    if state.doc != request.doc { fail .Changed }
+    let root = read_whole(mut p, source)?
+    let blocks = p.fragment(kept_blocks(p, state.doc, root))
+    put_blocks(state, mut p, blocks) catch { _ => fail .Invalid(.None) }
+}
+priv fn put_blocks(
+    state: doc.State, mut p: doc.Pool, blocks: doc.Fragment
+) -> doc.Transaction fails { doc.ReplaceError } {
+    let tr = new_edit(state)
+    tr.replace_with(mut p, 0, p.content(state.doc).size(), blocks)?
+    tr.set_selection(p.selection_at_start(tr.doc))
+    make_mdx(mut tr, mut p)?
+    tr
+}
+/// The blocks of a new document, with those of the old one that are the same at its start and at its end.
+priv fn kept_blocks(p: doc.Pool, old: doc.Node, new: doc.Node) -> Vec<doc.Node> {
+    let blocks = [p.child(new, i) for i in 0..p.count(new)]
+    let (before, after) = (p.count(old), p.count(new))
+    let start: u64 = 0
+    while start < before && start < after && is_same_source(p, p.child(old, start), blocks[start]) {
+        blocks[start] = p.child(old, start)
+        start += 1
+    }
+    let end: u64 = 1
+    while start + end <= before && start + end <= after && is_same_source(p, p.child(old, before - end), blocks[after - end]) {
+        blocks[after - end] = p.child(old, before - end)
+        end += 1
+    }
+    blocks
+}
+priv fn is_same_source(p: doc.Pool, a: doc.Node, b: doc.Node) -> bool {
+    p.eq(a, b) || write(p, a, .Markdown) == write(p, b, .Markdown)
+}
+
+/// An edit that makes an element of a line with a tag in it or one of the commands `/tabs` and `<Tabs>`, or nothing when
+/// the line is something else. `/jsx` opens the source instead.
+pub fn render_line(state: doc.State, mut p: doc.Pool, target: Target) -> Option<doc.Transaction> {
+    let source = trimmed(p.text_content(target.node))
+    if source == "/jsx" { return .None }
+    if source == "/tabs" || source == "<Tabs>" {
+        source = tabs_template()
+    } else if opened_name(source) is .Some(name) {
+        source.push("\n\n</$name>")
+    }
+    let request = SourceRequest { doc: state.doc, selection: state.selection, target: .Some(target) }
+    (try edit_source(state, mut p, request, source)).ok()
+}
+/// The name in a text that is an opening tag and nothing else.
+priv fn opened_name(text: str) -> Option<str> {
+    if !text.starts_with("<") || !text.ends_with(">") || text.ends_with("/>") { return .None }
+    let end: u64 = 1
+    while is_in_name(text.byte(end).to_u32()) { end += 1 }
+    if end == 1 { return .None }
+    let last = text.len() - 1
+    if end < last && (!chars.is_space(chars.at(text, end)) || chars.any(text, end, last, is_angle)) { return .None }
+    .Some(text[1..end].clone())
+}
+priv fn is_angle(c: u32) -> bool { c == '<' || c == '>' }

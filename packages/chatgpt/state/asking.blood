@@ -1,0 +1,137 @@
+/// Asking ChatGPT about the document on the screen: when that may be at all, and a request from its place in the line
+/// until its decisions are saved.
+namespace chatgpt
+
+/// How long a request may take once there is room for it, in milliseconds.
+priv const PATIENCE_MS: u32 = 120000
+
+priv const ROOM: str = "chatgpt room"
+priv const PATIENCE: str = "chatgpt patience"
+const FIXES_JOB: str = "chatgpt fixes"
+
+/// A request about a batch of passages.
+struct Request {
+    /// The number of the batch.
+    id: u32
+    questions: Vec<Question>
+    /// What came back, until it's saved.
+    replies: Vec<Reply> = []
+}
+
+/// Another document is on the screen, or the same one may get fixes now or not any more.
+fn State.open(mut s: State, document: str, can_fix: bool, mut asks: Vec<Ask>) {
+    if s.document != .Some(document.clone()) { s.start_over(mut asks) }
+    s.document = .Some(document.clone())
+    s.can_fix = can_fix
+}
+
+/// The model for the fixes of the document on the screen, or nothing when it may not get any. An empty text leaves the
+/// model to GT Page. Nothing is sent while the person decides about a new account, or from when they want it gone.
+priv fn State.model_on_screen(s: State) -> Option<str> {
+    let .Some(p) = s.profile else { return .None }
+    let is_leaving = s.turn is .Some(.Leave | .Refused { .. }) || s.line.any({ t => t is .Leave })
+    let is_on = p.active is .Some && p.enabled && s.setup is .None && !is_leaving
+    if is_on && s.can_fix { .Some(p.model.clone()) } else { .None }
+}
+
+/// Starts and ends the fixes and their requests, after anything that can decide that.
+fn State.follow(mut s: State, mut asks: Vec<Ask>) needs { std.sys.Clock } {
+    let model = s.model_on_screen()
+    if model != s.fixing_with {
+        s.start_over(mut asks)
+        s.fixes.shown.clear()
+        s.fixing_with = model.clone()
+        if model is .Some { asks.push(.Report) }
+    }
+    loop {
+        let wanted = s.fixes.batch_id()
+        let going: Option<u32> = if s.request is .Some(r) { .Some(r.id) } else { .None }
+        if wanted == going { return }
+        let _ = s.drop_request(mut asks)
+        if s.fixes.batch() is .Some(b) {
+            s.request = .Some(Request { id: b.id, questions: b.questions.clone() })
+            s.wait_for_room(mut asks)
+        }
+    }
+}
+/// Forgets how far the fixes are.
+priv fn State.start_over(mut s: State, mut asks: Vec<Ask>) {
+    if s.fixing_with is .None { return }
+    let _ = s.drop_request(mut asks)
+    asks.push(.Forget(QUIET))
+    s.fixes.turn_to_another()
+}
+/// Ends a request, whoever it is that doesn't need it any more.
+priv fn State.drop_request(mut s: State, mut asks: Vec<Ask>) -> Option<Request> {
+    let request = s.request.take()?
+    for name in [ROOM, PATIENCE] { asks.push(.Forget(name.clone())) }
+    asks.push(.Stop(FIXES_JOB))
+    .Some(request)
+}
+
+/// Goes on with the request when there is room for another one within this minute.
+fn State.wait_for_room(mut s: State, mut asks: Vec<Ask>) needs { std.sys.Clock } {
+    let .Some(r) = s.request else { return }
+    let id = r.id
+    let ms = s.pace.wait()
+    if ms > 0 { return asks.push(.After { name: ROOM, ms, msg: .Due(.Room) }) }
+    asks.push(.After { name: PATIENCE, ms: PATIENCE_MS, msg: .Due(.Fixes) })
+    s.at_account(.Pass(.Fixes(id)), mut asks)
+}
+
+/// Sends the request, now that the models are known.
+fn State.suggest(mut s: State, c: Credentials, mut asks: Vec<Ask>) needs { std.sys.Clock } {
+    let .Some(r) = s.request.clone() else { return }
+    let model = s.model_for_fixes() catch { why => return s.end_request(.Err(why), mut asks) }
+    s.pace.record()
+    asks.push(.DoAs { name: FIXES_JOB, job: .Suggest { id: r.id, account: c.clone(), model, questions: r.questions } })
+}
+/// The model that the person chose, if the plan still has it, or else the one that GT Page chooses.
+priv fn State.model_for_fixes(s: State) -> str fails { Trouble } {
+    let models = s.models ?? []
+    let automatic = automatic_model(models, FIXES)?
+    let .Some(p) = s.profile else { return automatic }
+    if p.model.is_empty() { return automatic }
+    if models.any({ m => m.id == p.model }) { p.model.clone() } else { fail .Model }
+}
+
+fn State.suggested(mut s: State, id: u32, token: str, replies: Result<Vec<Reply>, Trouble>, mut asks: Vec<Ask>) needs { std.sys.Clock } {
+    let .Some(r) = s.request.clone() else { return }
+    if r.id != id { return }
+    match replies {
+        .Err(why) => {
+            s.end_request(.Err(why), mut asks)
+            if why == .Disconnected { s.at_account(.Refused { token: token.clone() }, mut asks) }
+        }
+        .Ok(all) => {
+            if !s.remember(r.questions, all) { return s.end_request(.Ok(all.clone()), mut asks) }
+            s.request = .Some(Request { replies: all.clone(), ..r })
+            s.at_account(.Keep(id), mut asks)
+        }
+    }
+}
+/// Remembers the decisions that are final, and says whether there are any.
+priv fn State.remember(mut s: State, questions: Vec<Question>, replies: Vec<Reply>) -> bool needs { std.sys.Clock } {
+    let is_any = false
+    for i in 0..std.num.min(questions.len(), replies.len()) {
+        // A check can speak against a draft because of text that isn't in the passage. That says nothing about the same
+        // passage elsewhere.
+        if questions[i].review is .Some(own) && !own.problems.is_empty() { continue }
+        let fix: Option<Draft> = match replies[i] {
+            .Approved { draft } => .Some(draft.clone())
+            .Nothing { is_decided: true } => .None
+            _ => continue
+        }
+        s.saved.put(key_of(questions[i].passage, s.fixes.rules), fix)
+        is_any = true
+    }
+    is_any
+}
+/// The decisions are on the disk, or can't be.
+fn State.kept(mut s: State, id: u32, mut asks: Vec<Ask>) needs { std.sys.Clock } {
+    if s.request is .Some(r) && r.id == id { s.end_request(.Ok(r.replies.clone()), mut asks) }
+}
+
+fn State.end_request(mut s: State, result: Result<Vec<Reply>, Trouble>, mut asks: Vec<Ask>) needs { std.sys.Clock } {
+    if s.drop_request(mut asks) is .Some(r) { s.fixes.answered(r.id, result, mut asks) }
+}

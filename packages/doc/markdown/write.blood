@@ -1,0 +1,186 @@
+/// Writing documents as Markdown and MDX.
+namespace doc.markdown
+
+/// What a document is written as.
+@derive(Copy, Eq)
+pub enum Form {
+    /// Markdown, with HTML for what Markdown can't say. Pictures are at the end, so that their data doesn't stand between
+    /// the words.
+    Markdown
+    /// The same with JSX instead of HTML.
+    Mdx
+    /// MDX as people edit it. Pictures are where they are shown.
+    Source
+}
+
+/// Writes a document or a part of it, without a line ending at the end. Of a component that has marks only the
+/// component is written.
+pub fn write(p: doc.Pool, root: doc.Node, form: Form) -> str { write_with(p, root, form, LANDSCAPE) }
+
+/// The same with another address for the picture of the sample document, which only the editor has under its own.
+pub fn write_with(p: doc.Pool, root: doc.Node, form: Form, landscape: str) -> str {
+    let w = Writer { form, is_mdx: form != .Markdown }
+    let out = w.block(p, root)
+    for i in 0..w.images.len() {
+        let src = w.images[i]
+        out.push("\n\n[image-${i + 1}]: ${destination(if src == LANDSCAPE { landscape } else { src })}")
+    }
+    out
+}
+
+/// Whether the picture of the sample document is in a document.
+pub fn has_landscape(p: doc.Pool, root: doc.Node) -> bool {
+    let found = false
+    p.descendants(root) { n, _, _, _ =>
+        if p.kind(n) is .Image { src, .. } { found = found || src == LANDSCAPE }
+        !found
+    }
+    found
+}
+
+struct Writer {
+    form: Form
+    is_mdx: bool
+    /// The pictures so far, and the place of each in the list.
+    images: Vec<str> = []
+    numbers: Map<str, u64> = Map.new()
+}
+
+fn Writer.block(mut w: Writer, p: doc.Pool, n: doc.Node) -> str {
+    match p.kind(n) {
+        .Paragraph => w.line(p, n)
+        .Heading { level } => "${"#".repeat(level.to_u64())} ${w.line(p, n)}"
+        .Title => "# ${w.line(p, n)}"
+        .HorizontalRule => "---"
+        .MdxSpan(element) => around(element, w.line(p, n))
+        .MdxComponent(element) => w.component(p, n, element, "")
+        .MdxBlock { html } => if html && w.is_mdx { html_to_jsx(p.text_content(n)) } else { p.text_content(n) }
+        .CodeBlock { info } => fenced(p.text_content(n), info)
+        .Blockquote => quoted(w.blocks(p, n))
+        .OrderedList { order } => w.list(p, n, .Some(order))
+        .BulletList => w.list(p, n, .None)
+        .Image { src, alt, .. } => w.image(src.clone(), (alt ?? "").clone())
+        _ => w.blocks(p, n)
+    }
+}
+/// The blocks in a node, with blank lines between them.
+priv fn Writer.blocks(mut w: Writer, p: doc.Pool, n: doc.Node) -> str {
+    let out = ""
+    for i in 0..p.count(n) {
+        if i > 0 { out.push("\n\n") }
+        out.push(w.block(p, p.child(n, i)))
+    }
+    out
+}
+
+/// A quote, with `>` in front of its lines.
+priv fn quoted(text: str) -> str {
+    // The label of an alert on GitHub only counts as it is.
+    let end = alert_end(text)
+    let out = if end > 0 { "> [${text[2..end - 2]}]" } else { "> " }
+    if end == 0 && (text.is_empty() || text.starts_with("\n")) { out = ">" }
+    indent_lines(mut out, text[end..], "> ", ">")
+    out
+}
+/// Where `\[!NOTE\]` ends at the start of a quote, or 0.
+priv fn alert_end(text: str) -> u64 {
+    if !text.starts_with("\\[!") { return 0 }
+    for name in ["note", "tip", "important", "warning", "caution"] {
+        let end = name.len() + 5
+        if text.len() < end || !has_part(text, 3, name) || !chars.has_at(text, end - 2, "\\]") { continue }
+        if end == text.len() || text.byte(end) == '\n' { break end }
+    } else {
+        0
+    }
+}
+/// Adds a text whose first line has its start already. The others get `before` in front, and empty ones `blank`.
+priv fn indent_lines(mut out: str, text: str, before: str, blank: str) {
+    let at: u64 = 0
+    loop {
+        let end = std.text.find_from(text, "\n", at) ?? text.len()
+        out.push(text[at..end])
+        if end == text.len() { return }
+        at = end + 1
+        let is_empty = at == text.len() || text.byte(at) == '\n'
+        out.push("\n")
+        out.push(if is_empty { blank } else { before })
+    }
+}
+
+/// A list, whose items have numbers from `first` on or else dashes.
+priv fn Writer.list(mut w: Writer, p: doc.Pool, n: doc.Node, first: Option<f64>) -> str {
+    let out = ""
+    for i in 0..p.count(n) {
+        if i > 0 { out.push("\n") }
+        let marker = if first is .Some(order) { "${json.number(order + i.to_f64()).write()}. " } else { "- " }
+        out.push(marker)
+        indent_lines(mut out, w.blocks(p, p.child(n, i)), " ".repeat(marker.len()), "")
+    }
+    out
+}
+
+priv fn Writer.image(mut w: Writer, src: str, alt: str) -> str {
+    let label = escaped(one_line(alt), w.is_mdx)
+    if !is_safe_image(src) { return label }
+    if w.form == .Source { return "![$label](${destination(src)})" }
+    let number = w.numbers.lookup(src) ?? w.images.len()
+    if number == w.images.len() {
+        w.images.push(src.clone())
+        w.numbers.insert(src.clone(), number)
+    }
+    "![$label][image-${number + 1}]"
+}
+/// A text in which each run of line endings is a space.
+priv fn one_line(text: str) -> str {
+    if !text.contains("\n") && !text.contains("\r") { return text.clone() }
+    let out = ""
+    let i: u64 = 0
+    while i < text.len() {
+        let end = i
+        while end < text.len() && text.byte(end) != '\n' && text.byte(end) != '\r' { end += 1 }
+        out.push(text[i..end])
+        i = end
+        while i < text.len() && (text.byte(i) == '\n' || text.byte(i) == '\r') { i += 1 }
+        if i > end { out.push(" ") }
+    }
+    out
+}
+
+/// A component, with `indent` in front of its tags.
+priv fn Writer.component(mut w: Writer, p: doc.Pool, n: doc.Node, element: doc.Element, indent: str) -> str {
+    if element.compact && p.count(n) == 1 && p.type_of(p.child(n, 0)) is .Paragraph {
+        return "$indent${around(element, w.line(p, p.child(n, 0)))}"
+    }
+    let inner = if element.indented { "$indent  " } else { indent.clone() }
+    let body = ""
+    for i in 0..p.count(n) {
+        if i > 0 { body.push("\n\n") }
+        let child = p.child(n, i)
+        match p.kind(child) {
+            .MdxComponent(within) => body.push(w.component(p, child, within, inner))
+            // Only the first line, since white space can count inside of a template string or an attribute.
+            .MdxBlock { .. } => { body.push(inner); body.push(w.block(p, child)) }
+            _ => push_indented(mut body, w.block(p, child), inner)
+        }
+    }
+    let space = if element.indented { "\n" } else { "\n\n" }
+    let inside = if !body.is_empty() {
+        "$space$body$space$indent"
+    } else if !element.close.is_empty() {
+        "\n\n$indent"
+    } else {
+        ""
+    }
+    "$indent${around(element, inside)}"
+}
+/// Adds a text with something in front of each line that isn't empty.
+priv fn push_indented(mut out: str, text: str, indent: str) {
+    if indent.is_empty() { out.push(text); return }
+    let i: u64 = 0
+    while i < text.len() {
+        let end = after_line(text, i)
+        if !is_line_end(chars.at(text, i)) { out.push(indent) }
+        out.push(text[i..end])
+        i = end
+    }
+}

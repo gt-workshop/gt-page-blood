@@ -1,0 +1,258 @@
+diff --git a/ui/mac/metal_mac.m b/ui/mac/metal_mac.m
+--- a/ui/mac/metal_mac.m
++++ b/ui/mac/metal_mac.m
+@@ -264,7 +264,8 @@ @implementation UiMetalAsyncState
+ typedef struct {
+     CTFontRef       font;
+     // Lazily allocated [0]=default, [1]=kCTKernAttributeName 0; render-thread only.
+-    CFDictionaryRef attrs[2];
++    CFDictionaryRef attrs[3]; // GT Page: [2]=letter spacing, which is `track`
++    float           track;
+     uint32_t        id;
+     uint64_t        last_use;
+ } FontIdEntry;
+@@ -284,8 +285,12 @@ @implementation UiMetalAsyncState
+     CTFontDescriptorRef desc;
+     CFArrayRef          features;
+     bool                disable_kern;
++    float               track; // GT Page: letter spacing in ems
+ } FaceSlot;
+ 
++// GT Page: how far apart a face sets its letters.
++typedef struct { bool no_kern; float track; } Spacing;
++
+ typedef struct {
+     uint32_t start[UI_MAX_DRAW_BAND + 1u];
+     uint32_t count[UI_MAX_DRAW_BAND + 1u];
+@@ -1108,17 +1113,17 @@ static CTFontRef get_font_locked(UiMetal *m, uint16_t size_milli, uint8_t face)
+ // borrowed font while a caller is measuring, querying metrics, or shaping a run.
+ static CTFontRef copy_font_with_meta(UiMetal *m, uint16_t size_milli, uint8_t face,
+                                      bool *out_system_mono, bool *out_has_features,
+-                                     bool *out_disable_kern) {
++                                     Spacing *out_disable_kern) {
+     if (out_system_mono) *out_system_mono = false;
+     if (out_has_features) *out_has_features = false;
+-    if (out_disable_kern) *out_disable_kern = false;
++    if (out_disable_kern) *out_disable_kern = (Spacing){ 0 };
+     if (!m || size_milli == 0u) return NULL;
+     os_unfair_lock_lock(&m->font_mu);
+     CTFontRef font = get_font_locked(m, size_milli, face);
+     if (font) CFRetain(font);
+     if (out_system_mono) *out_system_mono = (face == FACE_MONO && m->faces[FACE_MONO].desc == NULL);
+     if (out_has_features) *out_has_features = (m->faces[face].features != NULL);
+-    if (out_disable_kern) *out_disable_kern = m->faces[face].disable_kern;
++    if (out_disable_kern) *out_disable_kern = (Spacing){ m->faces[face].disable_kern, m->faces[face].track };
+     os_unfair_lock_unlock(&m->font_mu);
+     return font;
+ }
+@@ -1130,22 +1135,31 @@ static CTFontRef copy_font(UiMetal *m, uint16_t size_milli, uint8_t face) {
+ // Returns a +1 CoreText attribute dictionary for `font`. CoreText ignores OpenType kern=0 in
+ // kCTFontFeatureSettingsAttribute, so disabling kerning requires kCTKernAttributeName = 0.
+ static CFDictionaryRef create_font_attrs(CTFontRef font, CTParagraphStyleRef pstyle,
+-                                         bool disable_kern) {
+-    const void *keys[3] = { kCTFontAttributeName, NULL, NULL };
+-    const void *vals[3] = { font, NULL, NULL };
++                                         Spacing disable_kern) {
++    const void *keys[4] = { kCTFontAttributeName, NULL, NULL, NULL };
++    const void *vals[4] = { font, NULL, NULL, NULL };
+     CFIndex count = 1;
+     if (pstyle) { keys[count] = kCTParagraphStyleAttributeName; vals[count++] = pstyle; }
+     CFNumberRef zero_kern = NULL;
+-    if (disable_kern) {
++    CFNumberRef track = NULL;
++    if (disable_kern.track != 0.0f) {
++        CGFloat points = (CGFloat)disable_kern.track * CTFontGetSize(font);
++        track = CFNumberCreate(NULL, kCFNumberCGFloatType, &points);
++        if (!track) return NULL;
++        keys[count] = kCTTrackingAttributeName;
++        vals[count++] = track;
++    }
++    if (disable_kern.no_kern) {
+         CGFloat zero = 0.0;
+         zero_kern = CFNumberCreate(NULL, kCFNumberCGFloatType, &zero);
+-        if (!zero_kern) return NULL;
++        if (!zero_kern) { if (track) CFRelease(track); return NULL; }
+         keys[count] = kCTKernAttributeName;
+         vals[count++] = zero_kern;
+     }
+     CFDictionaryRef attrs = CFDictionaryCreate(NULL, keys, vals, count,
+         &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+     if (zero_kern) CFRelease(zero_kern);
++    if (track) CFRelease(track);
+     return attrs;
+ }
+ 
+@@ -1253,14 +1267,40 @@ static CTFontDescriptorRef file_desc(const uint8_t *path, uint64_t len) {
+     return first;
+ }
+ 
++// GT Page: what a font's path asks for after a "#", as in "/fonts/Text.woff2#wght=550,track=-0.03".
++static float face_setting(const uint8_t *from, uint64_t len, const char *name) {
++    char text[64] = { 0 };
++    memcpy(text, from, (size_t)(len < sizeof(text) ? len : sizeof(text) - 1u));
++    const char *at = strstr(text, name);
++    float value = at ? strtof(at + strlen(name), NULL) : 0.0f;
++    return isfinite(value) ? value : 0.0f;
++}
++
++static CTFontDescriptorRef with_axis_weight(CTFontDescriptorRef desc, float weight) {
++    if (!desc || !(weight > 0.0f)) return desc;
++    const uint32_t tag = 'wght';
++    CFNumberRef axis = CFNumberCreate(NULL, kCFNumberSInt32Type, &tag);
++    CTFontDescriptorRef out = axis ? CTFontDescriptorCreateCopyWithVariation(desc, axis, (CGFloat)weight) : NULL;
++    if (axis) CFRelease(axis);
++    if (out) CFRelease(desc);
++    return out ? out : desc;
++}
++
+ bool ui_metal_register_face(UiMetal *m, uint32_t face, const uint8_t *spec, uint64_t spec_len, uint32_t weight) {
+     if (!m || face < FACE_USER || face >= FACE_SLOTS || !spec || spec_len == 0 || spec_len > 4096) return false;
+     if (memchr(spec, 0, (size_t)spec_len) != NULL) return false;
+     // A spec with a slash is a font file; any other is a family or PostScript name.
+     bool is_path = memchr(spec, '/', (size_t)spec_len) != NULL;
+     CTFontDescriptorRef desc = NULL;
++    float track = 0.0f;
+     if (is_path) {
+-        desc = file_desc(spec, spec_len);
++        const uint8_t *more = memchr(spec, '#', (size_t)spec_len);
++        uint64_t path_len = more ? (uint64_t)(more - spec) : spec_len;
++        desc = file_desc(spec, path_len);
++        if (more) {
++            desc = with_axis_weight(desc, face_setting(more, spec_len - path_len, "wght="));
++            track = face_setting(more, spec_len - path_len, "track=");
++        }
+     } else {
+         CFStringRef name = CFStringCreateWithBytes(NULL, spec, (CFIndex)spec_len, kCFStringEncodingUTF8, false);
+         if (name) {
+@@ -1269,6 +1309,9 @@ bool ui_metal_register_face(UiMetal *m, uint32_t face, const uint8_t *spec, uint
+         }
+     }
+     replace_face(m, (uint8_t)face, desc);
++    os_unfair_lock_lock(&m->font_mu);
++    m->faces[face].track = track;
++    os_unfair_lock_unlock(&m->font_mu);
+     return desc != NULL;
+ }
+ 
+@@ -1613,7 +1656,7 @@ uint64_t ui_metal_field_offsets(UiMetal *m, const uint8_t *text, uint64_t len, f
+         !isfinite(size) || size <= 0 || face > UINT32_MAX) return 0;
+     uint16_t sm = txb_size_milli(size);
+     if (sm == 0u) return 0;
+-    bool disable_kern = false;
++    Spacing disable_kern = { 0 };
+     CTFontRef font = copy_font_with_meta(
+         m, sm, measure_key_face((uint32_t)face), NULL, NULL, &disable_kern);
+     if (!font) return 0;
+@@ -1785,6 +1828,11 @@ uint64_t ui_metal_field_offsets(UiMetal *m, const uint8_t *text, uint64_t len, f
+                 at_run_boundary = true;
+             }
+         }
++        // GT Page: the spacing behind the last letter counts, as it does in browsers.
++        if (!mixed && disable_kern.track != 0.0f && units >= utf16_len) {
++            out[i] = (float)CTLineGetTypographicBounds(line, NULL, NULL, NULL);
++            continue;
++        }
+         // End-of-line (at most once after deduplication) and tiny stop queries skip the table.
+         if (at_run_boundary || units >= utf16_len || count <= UI_CARET_DIRECT_MAX) {
+             out[i] = (float)CTLineGetOffsetForStringIndex(line, units, NULL);
+@@ -1898,7 +1946,7 @@ float ui_metal_measure_text(
+     }
+ 
+     CTFontRef font = NULL;
+-    bool disable_kern = false;
++    Spacing disable_kern = { 0 };
+     if (custom_family) {
+         CGFloat pt = (CGFloat)size_milli / 64.0;
+         if (pt < 6.0) pt = 6.0;
+@@ -2649,7 +2697,7 @@ static void clear_font_ids(UiMetal *m) {
+         memset(m->cp_glyphs, 0, (size_t)CP_GLYPH_SETS * CP_GLYPH_WAYS * sizeof(CpGlyphEntry));
+     }
+     for (uint32_t i = 0; i < m->font_id_count; i++) {
+-        for (int k = 0; k < 2; k++) if (m->font_ids[i].attrs[k]) CFRelease(m->font_ids[i].attrs[k]);
++        for (int k = 0; k < 3; k++) if (m->font_ids[i].attrs[k]) CFRelease(m->font_ids[i].attrs[k]);
+         if (m->font_ids[i].font) CFRelease(m->font_ids[i].font);
+         m->font_ids[i] = (FontIdEntry){ 0 };
+     }
+@@ -2694,7 +2742,7 @@ static uint32_t font_id_for_ctfont(UiMetal *m, CTFontRef font) {
+             m->last_font = NULL;
+             m->last_font_id = 0u;
+         }
+-        for (int k = 0; k < 2; k++)
++        for (int k = 0; k < 3; k++)
+             if (m->font_ids[slot].attrs[k]) CFRelease(m->font_ids[slot].attrs[k]);
+         if (m->font_ids[slot].font) CFRelease(m->font_ids[slot].font);
+     }
+@@ -2725,12 +2773,17 @@ static CTFontRef font_for_id(UiMetal *m, uint32_t font_id) {
+ // Returns a borrowed attribute dictionary owned by FontIdEntry (render-thread only; valid until
+ // the next font_id_for_ctfont eviction or clear_font_ids). Keyed by disable_kern so faces sharing
+ // a CFEqual CTFontRef do not collide. Caller does not release.
+-static CFDictionaryRef font_attrs_for_ctfont(UiMetal *m, CTFontRef font, bool disable_kern) {
++static CFDictionaryRef font_attrs_for_ctfont(UiMetal *m, CTFontRef font, Spacing disable_kern) {
+     uint32_t fid = font_id_for_ctfont(m, font);
+     if (fid == 0u) return NULL;
+-    size_t k = disable_kern ? 1u : 0u;
++    size_t k = disable_kern.track != 0.0f ? 2u : disable_kern.no_kern ? 1u : 0u;
+     for (uint32_t i = 0; i < m->font_id_count; i++) {
+         if (m->font_ids[i].id == fid) {
++            if (k == 2u && m->font_ids[i].track != disable_kern.track) {
++                if (m->font_ids[i].attrs[2]) CFRelease(m->font_ids[i].attrs[2]);
++                m->font_ids[i].attrs[2] = NULL;
++                m->font_ids[i].track = disable_kern.track;
++            }
+             if (!m->font_ids[i].attrs[k]) {
+                 m->font_ids[i].attrs[k] =
+                     create_font_attrs(m->font_ids[i].font, NULL, disable_kern);
+@@ -3710,7 +3763,7 @@ static bool cp_glyph_lookup(
+         // keep the exact shaped glyph and advance (or cache CP_GLYPH_DEFER for multi-glyph,
+         // non-zero-offset, RTL, or transformed runs) without bypassing cp_glyphs on steady frames.
+         CFStringRef s = CFStringCreateWithCharactersNoCopy(NULL, u16, u16_n, kCFAllocatorNull);
+-        CFDictionaryRef attrs = s ? font_attrs_for_ctfont(m, base_font, false) : NULL;
++        CFDictionaryRef attrs = s ? font_attrs_for_ctfont(m, base_font, (Spacing){ 0 }) : NULL;
+         CFAttributedStringRef astr = (s && attrs) ? CFAttributedStringCreate(NULL, s, attrs) : NULL;
+         owned_line = astr ? CTLineCreateWithAttributedString(astr) : NULL;
+         if (astr) CFRelease(astr);
+@@ -3961,7 +4014,7 @@ static bool emit_ct_line_glyphs(
+ 
+ // Return an owned, full-width line and, when it is cacheable, the slot that keeps it. Layout and
+ // truncation stay separate: two views with different widths share this line, never its ellipsis.
+-static CTLineRef copy_label(UiMetal *m, CTFontRef font, bool disable_kern, const TextRun *run,
++static CTLineRef copy_label(UiMetal *m, CTFontRef font, Spacing disable_kern, const TextRun *run,
+                             const uint8_t *text, double *width, Label **out_slot) {
+     uint32_t len = run->byte_len;
+     Label *slot = NULL;
+@@ -4028,7 +4081,7 @@ static CTLineRef copy_label(UiMetal *m, CTFontRef font, bool disable_kern, const
+ // `line` cut with a trailing "…" to `max_w` points: an owned line, or NULL to draw it whole. A
+ // cached slot keeps the cut for its last width, so a static label never re-truncates.
+ static CTLineRef copy_truncated(UiMetal *m, Label *slot, CTLineRef line, CTFontRef font,
+-                                bool disable_kern, float max_w, double *width) {
++                                Spacing disable_kern, float max_w, double *width) {
+     if (slot && slot->trunc && slot->trunc_w == max_w) {
+         *width = slot->trunc_width;
+         return (CTLineRef)CFRetain(slot->trunc);
+@@ -4198,7 +4251,7 @@ static bool shape_runs_to_glyphs(
+     uint32_t cur_font_id = 0u;
+     bool cur_system_mono = false;
+     bool cur_has_features = false;
+-    bool cur_disable_kern = false;
++    Spacing cur_disable_kern = { 0 };
+     bool cur_is_mono = false;
+     bool cur_has_color = false;
+     float cur_asc = 0.0f, cur_desc = 0.0f, cur_lead = 0.0f, cur_cap = 0.0f;
+@@ -4310,7 +4363,7 @@ static bool shape_runs_to_glyphs(
+             cur_font = copy_font_with_meta(m, tr->size_milli, tr->face, &cur_system_mono,
+                                            &cur_has_features, &cur_disable_kern);
+             if (!cur_font) {
+-                cur_size = 0u; cur_font_id = 0u; cur_has_features = cur_disable_kern = false;
++                cur_size = 0u; cur_font_id = 0u; cur_has_features = false; cur_disable_kern = (Spacing){ 0 };
+                 continue;
+             }
+             cur_size = tr->size_milli;
+@@ -4548,7 +4601,7 @@ static bool shape_runs_to_glyphs(
+             line_tr.rect[1] = sl_y;
+             line_tr.rect[3] = sl_h;
+             const TextRun *sl = &line_tr;
+-            if (cur_has_features || !try_emit_fast_single_line(m, sl, text_bytes + sl->byte_off, sl->byte_len,
++            if (cur_has_features || cur_disable_kern.track != 0.0f || !try_emit_fast_single_line(m, sl, text_bytes + sl->byte_off, sl->byte_len,
+                                                   trim_cap, self_clipped_scroll, font, cur_font_id,
+                                                   cur_system_mono, cur_is_mono, cur_has_color,
+                                                   cur_asc, cur_desc, cur_cap, shift_px, loose, col,

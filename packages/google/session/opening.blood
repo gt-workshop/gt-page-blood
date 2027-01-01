@@ -1,0 +1,125 @@
+/// Opening and closing a document, choosing a tab, giving it a name, editing it and throwing the edits away.
+namespace google
+
+/// Starts to open a document, with this tab if a link names one. The news come with `tag`.
+pub fn Session.open(mut s: Session, id: str, tab: Option<str>, tag: u32, mut out: Steps) {
+    if s.is_saving || s.file is .Some(f) && f.draft is .Some(_) {
+        out.news.push(.Opened { tag, result: .Ok(false) })
+        return
+    }
+    turn(mut s)
+    s.reading = .Some(Fetching { id: id.clone(), purpose: .Opening, tab: tab.clone(), how: Refresh { tag } })
+    out.jobs.push(SessionJob { ticket: ticket(s, .Opening, tag), work: .Look(Look { id: id.clone(), checks_access: true }) })
+}
+/// Doesn't open what [[Session.open]] started to open with this tag, because nobody wants it any more.
+pub fn Session.cancel_opening(mut s: Session, tag: u32) {
+    let .Some(r) = std.mem.replace(mut s.reading, .None) else { return }
+    let is_meant = r.purpose is .Opening && r.how.tag == tag
+    s.reading = .Some(Fetching { is_cancelled: r.is_cancelled || is_meant, ..r })
+}
+
+priv fn on_opening(mut s: Session, mut p: doc.Pool, t: Ticket, move result: SessionResult, now: f64, mut out: Steps) {
+    let r = finish_reading(mut s, t)
+    let opened: Result<bool, Trouble> = match move result {
+        .Looked(.Err(why)) | .Read(.Err(why)) => .Err(why)
+        .Looked(.Ok(seen)) => {
+            if r is .Some(own) && !own.is_cancelled { return read_next(mut s, t, Fetching { access: seen.access, ..own }, now, mut out) }
+            .Ok(false)
+        }
+        .Read(.Ok(copy)) => if r is .Some(own) && !own.is_cancelled { show(mut s, mut p, own, move copy, now) } else { .Ok(false) }
+        _ => .Ok(false)
+    }
+    out.news.push(.Opened { tag: t.tag, result: opened })
+}
+/// Shows a document that was read. A tab that a link names has to be there, because edits would end up in another one.
+priv fn show(mut s: Session, mut p: doc.Pool, r: Fetching, move copy: Fetched, now: f64) -> Result<bool, Trouble> {
+    if s.file is .Some(f) && f.draft is .Some(_) { return .Ok(false) }
+    let f = bring_file(mut p, move copy, r, s.file)
+    if r.tab is .Some(wanted) && f.tab().id != wanted { return .Err(.MissingTab) }
+    s.times.access_at = now
+    s.times.probe_at = 0.0
+    accept(mut s, move f, now)
+    .Ok(true)
+}
+
+/// Closes the document, unless something would be lost. `discards` says that the person wants to lose it.
+pub fn Session.close(mut s: Session, discards: bool) -> bool {
+    if s.is_saving || !discards && s.file is .Some(f) && f.draft is .Some(_) { return false }
+    turn(mut s)
+    clear(mut s)
+    leave(mut s)
+    s.file = .None
+    true
+}
+
+/// Shows another tab, unless something isn't saved yet.
+pub fn Session.select(mut s: Session, tab: str) -> bool {
+    if s.is_saving { return false }
+    let .Some(f) = take(mut s) else { return false }
+    let found = f.document.tabs.find_index { t => t.id == tab }
+    let can = found is .Some(_) && f.draft is .None && f.pending is .None
+    if found is .Some(at) && can {
+        turn(mut s)
+        if f.at != at { leave(mut s) }
+        f.at = at
+        f.merged = .None
+    }
+    put(mut s, move f)
+    can
+}
+
+/// Gives the document a name. That belongs to the file in Drive, and not to one of its tabs.
+pub fn Session.rename(mut s: Session, id: str, title: str, mut out: Steps) -> () fails { Trouble } {
+    let .Some(f) = s.file else { fail .Denied }
+    if f.document.id != id || !f.access.can_rename { fail .Denied }
+    if s.is_saving || f.draft is .Some(_) || f.pending is .Some(_) || f.has_conflict { fail .Conflict }
+    // A document that is being read now still has the old name.
+    turn(mut s)
+    s.is_saving = true
+    out.jobs.push(SessionJob { ticket: ticket(s, .Renaming, 0), work: .Rename { id: id.clone(), title: title.clone() } })
+}
+priv fn on_renaming(mut s: Session, move result: SessionResult, mut out: Steps) {
+    let .Renamed(renamed) = result else { return }
+    s.is_saving = false
+    if renamed is .Ok(title) && take(mut s) is .Some(f) {
+        f.document.title = title.clone()
+        put(mut s, move f)
+    }
+    out.news.push(.Renamed(match renamed { .Ok(_) => .Ok(()), .Err(why) => .Err(why) }))
+}
+
+/// Notes what the editor shows after an edit.
+pub fn Session.edit(mut s: Session, p: doc.Pool, content: doc.Node, now: f64) {
+    let .Some(f) = take(mut s) else { return }
+    if f.is_editable() {
+        // While a save is under way, going back to the text before is an edit too, because Google may have the change already.
+        let is_changed = s.is_saving || f.pending is .Some(w) && !w.is_confirmed || !p.eq(content, f.tab().content)
+        s.times.last_edit = now
+        if s.times.first_edit is .None { s.times.first_edit = .Some(now) }
+        s.refused = .None
+        f.draft = if is_changed { .Some(content) } else { .None }
+        if !is_changed {
+            f.merged = .None
+            f.has_conflict = false
+        }
+    }
+    put(mut s, move f)
+}
+
+/// Goes back to what Google has.
+pub fn Session.discard(mut s: Session) {
+    if s.is_saving { return }
+    let .Some(f) = take(mut s) else { return }
+    turn(mut s)
+    clear(mut s)
+    f.draft = .None
+    f.merged = .None
+    f.pending = .None
+    f.has_conflict = false
+    s.updates += 1
+    put(mut s, move f)
+}
+
+/// A comment that is solved or opened again changes what is highlighted, but not the revision. So the document is read
+/// again when there is time.
+pub fn Session.forget_comments(mut s: Session) { s.times.read_at = 0.0 }

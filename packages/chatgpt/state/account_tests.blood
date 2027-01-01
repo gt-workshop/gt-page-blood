@@ -1,0 +1,167 @@
+namespace chatgpt
+
+test "the app opens the keychain by itself only when there are fixes to make" { provide { Around } {
+    let w = World.start()
+    assert host.Guard.reads() == 0 && w.label() == CONNECT
+    w.connect(true)
+    let count = host.Guard.reads()
+    w.restart()
+    w.show("one", [quickly()])
+    assert host.Guard.reads() == count + 1 && w.state.button() == Button { label: SETTINGS, title: EMAIL } && w.state.is_fixing()
+    w.choose(false, "")
+    count = host.Guard.reads()
+    w.restart()
+    w.show("one", [quickly()])
+    assert host.Guard.reads() == count && w.state.button() == Button { label: SETTINGS } && !w.state.is_fixing()
+    w.tell(.Press)
+    assert host.Guard.reads() == count + 1 && w.state.settings_window() is .Some(own) && !own.is_on
+    w.tell(.Settings(.Disconnect))
+    w.restart()
+    assert host.Guard.reads() == count + 1 && w.label() == CONNECT
+} }
+
+test "whoever doesn't unlock the keychain isn't asked again without a click" { provide { Around } {
+    let w = World.start()
+    w.connect(true)
+    host.Guard.lock(true, false)
+    w.restart()
+    w.show("one", [quickly()])
+    assert w.label() == SETTINGS && w.error().is_empty() && !w.state.is_fixing()
+    w.tell(.Press)
+    assert w.error() == Trouble.Storage.problem().text() && w.state.settings_window() is .None
+    let count = host.Guard.reads()
+    w.restart()
+    assert host.Guard.reads() == count && w.label() == CONNECT
+    host.Guard.lock(false, false)
+    w.tell(.Press)
+    assert w.state.settings_window() is .Some(own) && own.is_on && w.label() == SETTINGS
+} }
+
+priv fn window(w: World) -> SettingsWindow fails { Trouble } { w.state.settings_window() ?? fail .Models }
+
+test "the settings show the models and save what the person chose" { provide { Around } {
+    let w = World.start()
+    w.connect(true)
+    w.held = ["List"]
+    w.tell(.Press)
+    assert w.state.button() == Button { label: SETTINGS, title: LOADING, is_busy: true } && w.state.settings_window() is .None
+    w.let_go("List")
+    let models: Vec<ModelOption> = [
+        ModelOption { id: "", label: "Automatic · GPT-6.2-Sol", note: "Medium cost" }, ModelOption { id: "gpt-6.3-astra", label: "GPT-6.3-Astra", note: "High cost" }
+        ModelOption { id: "gpt-6-luna", label: "GPT-6-Luna", note: "Lowest cost" }
+    ]
+    let first = SettingsWindow { subtitle: EMAIL, is_on: true, models: .Some(models), model: "", saved_model: "", can_save: false, is_busy: false, error: "" }
+    assert window(w)? == first
+    w.tell(.Settings(.ChooseModel("gpt-6-luna")))
+    assert window(w)? == SettingsWindow { model: "gpt-6-luna", can_save: true, ..first.clone() }
+    w.tell(.Settings(.Save))
+    assert w.state.settings_window() is .None && w.label() == SETTINGS
+    w.restart()
+    w.tell(.Press)
+    assert window(w)? == SettingsWindow { model: "gpt-6-luna", ..first }
+    w.tell(.Settings(.ChooseModel("unknown")))
+    w.tell(.Settings(.Save))
+    assert window(w)?.error == Trouble.Model.problem().text() && window(w)?.can_save && !window(w)?.is_busy
+    w.tell(.Settings(.Close))
+    assert w.state.settings_window() is .None && w.error().is_empty()
+    // A model that OpenAI takes away stays until the person chooses another one.
+    host.Stock.put(host.Turn.new(.Get, MODELS, 200, r#"{"models": [{"slug": "other", "display_name": "Other", "visibility": "list", "is_default": true}]}"#))
+    w.tell(.Press)
+    let last = window(w)?
+    assert last.saved_model == "Saved model unavailable · gpt-6-luna" && last.models == .Some([ModelOption { id: "", label: "Account default · Other", note: "" }])
+} }
+
+test "the settings open without models too" { provide { Around } {
+    let w = World.start()
+    w.connect(true)
+    host.Stock.put(host.Turn.new(.Get, MODELS, 500, "private-detail"))
+    w.tell(.Press)
+    assert window(w)?.models is .None && window(w)?.error == Trouble.Failed.problem().text()
+    host.Stock.put(host.Turn.new(.Get, MODELS, 200, CATALOG))
+    w.held = ["List"]
+    w.tell(.Settings(.Reload))
+    assert w.state.settings_window() is .None && w.state.button().title == LOADING
+    w.let_go("List")
+    assert window(w)?.models is .Some && window(w)?.error.is_empty()
+    w.tell(.Settings(.Close))
+    // A slow list doesn't keep anybody from turning fixes off. Before that, Escape closes what isn't open yet.
+    w.held = ["List"]
+    w.tell(.Press)
+    w.tell(.Settings(.Close))
+    assert w.state.button() == Button { label: SETTINGS, title: EMAIL } && w.jobs.len() == 1 && w.timers.is_empty()
+    w.tell(.Press)
+    w.wait(7999)
+    assert w.state.settings_window() is .None
+    w.wait(1)
+    assert window(w)?.models is .None && window(w)?.error == Trouble.Models.problem().text()
+    w.tell(.Settings(.Choose(false)))
+    w.tell(.Settings(.Save))
+    assert w.state.settings_window() is .None && Hint.read() == .Paused
+} }
+
+test "changes that the computer can't keep are said" { provide { Around } {
+    let w = World.start()
+    w.connect(true)
+    host.Guard.lock(false, true)
+    w.choose(false, "")
+    assert window(w)?.error == Trouble.Storage.problem().text() && !window(w)?.is_on && window(w)?.can_save && w.error().is_empty()
+    w.tell(.Settings(.Disconnect))
+    assert w.label() == CONNECT && w.error() == Trouble.Storage.problem().text()
+} }
+
+/// Lets the token end that the account came with. OpenAI says this about the next one.
+fn World.grow_old(mut w: World, status: u32, answer: str) needs { Around } {
+    w.wait(3600000)
+    host.Stock.put(host.Turn.new(.Post, TOKENS, status, answer))
+}
+priv fn bearer(r: host.Request) -> str { (r.headers.find({ h => h.0 == "Authorization" }) ?? ("", "")).1.clone() }
+
+test "the tokens are renewed once for all who wait, and the newest are given back" { provide { Around } {
+    let w = World.start()
+    w.connect(true)
+    w.grow_old(200, given([("access_token", .Some(json.text("renewed"))), ("refresh_token", .Some(json.text("rotated")))]))
+    w.show("one", [quickly()])
+    w.held = ["Renew"]
+    w.tell(.Press)
+    w.wait(900)
+    assert w.has_job("Renew") && !w.has_job("List") && w.card(0) == "drafting"
+    w.let_go("Renew")
+    assert asked_of(TOKENS).len() == 2 && w.asked() == ["quickly"] && window(w)?.models is .Some
+    assert asked_of(MODELS).all { r => bearer(r) == "Bearer renewed" } && saved_text().contains("rotated")
+    w.tell(.Settings(.Disconnect))
+    assert asked_of(REVOKE).len() == 1 && sent("token") == .Some("rotated") && w.label() == CONNECT && w.error().is_empty()
+} }
+
+test "a session that OpenAI ended signs the person out, and a disturbance doesn't" { provide { Around } {
+    let w = World.start()
+    w.connect(true)
+    w.grow_old(500, "private-detail")
+    w.tell(.Press)
+    assert window(w)?.error == Trouble.Exchange.problem().text() && w.label() == SETTINGS
+    w.tell(.Settings(.Close))
+    host.Stock.put(host.Turn.new(.Post, TOKENS, 400, r#"{"error":"invalid_grant"}"#))
+    w.tell(.Press)
+    assert w.state.settings_window() is .None && !saved_text().contains("access") && Hint.read() == .Nobody
+    let over = Button { label: CONNECT, title: EMAIL, last_account: EMAIL, error: Trouble.Renew.problem().text() }
+    assert w.state.button() == over
+    // The same when a request says so, for the token that it used.
+    w.connect(true)
+    w.show("one", [quickly()])
+    w.wait(900)
+    host.Stock.put(host.Turn.new(.Post, RESPONSES, 401, ""))
+    w.hear(.Done(.Suggested { id: 0, token: "older", replies: .Err(.Disconnected) }))
+    assert w.label() == SETTINGS
+    w.send()
+    assert w.state.button() == over && !w.state.is_fixing() && w.card(0) == "none"
+} }
+
+test "signing out works without OpenAI too" { provide { Around } {
+    let w = World.start()
+    w.connect(true)
+    host.Stock.put(host.Turn.new(.Post, REVOKE, 503, ""))
+    w.sign_out()
+    assert w.label() == CONNECT && w.error() == Trouble.Revoke.problem().text() && asked_of(REVOKE).len() == 3
+    assert !saved_text().contains("access") && w.state.settings_window() is .None
+    w.tell(.Press)
+    assert w.error().is_empty() && w.label() == FINISH_IN_BROWSER
+} }
