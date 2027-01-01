@@ -7,9 +7,6 @@ uint64_t gt_videos_open(const uint8_t *address, size_t size, uint32_t is_silent)
   return 0;
 }
 void gt_videos_close(uint64_t film) { (void)film; }
-void gt_videos_save(const uint8_t *address, size_t size, const uint8_t *path, size_t path_size) {
-  (void)address, (void)size, (void)path, (void)path_size;
-}
 void gt_videos_float(uint64_t film, double x, double y, double width, double height) {
   (void)film, (void)x, (void)y, (void)width, (void)height;
 }
@@ -18,7 +15,8 @@ uint64_t gt_videos_news(uint64_t film, double *out, size_t room) {
   (void)film, (void)out, (void)room;
   return 0;
 }
-uint64_t gt_videos_picture(uint64_t film) {
-  (void)film;
+uint64_t gt_videos_picture(uint64_t film, uint32_t *size, size_t room) {
+  (void)film, (void)size, (void)room;
   return 0;
 }
+void gt_videos_read(uint64_t film, uint8_t *out, size_t room) { (void)film, (void)out, (void)room; }

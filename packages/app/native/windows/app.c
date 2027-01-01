@@ -157,8 +157,17 @@ static HMENU menus_of(char *rows) {
     return bar;
 }
 
+// The menu bar goes away while the window fills the screen, as in the original. Its keys stay.
+static HMENU menus;
+static bool fills_screen(HWND window) { return window && !(GetWindowLongPtrW(window, GWL_STYLE) & WS_THICKFRAME); }
+static void show_menus(HWND window) {
+    HMENU wanted = fills_screen(window) ? NULL : menus;
+    if (GetMenu(window) != wanted) SetMenu(window, wanted);
+}
+
 static LRESULT CALLBACK hear(HWND window, UINT message, WPARAM one, LPARAM two) {
     switch (message) {
+    case WM_STYLECHANGED: if ((int)one == GWL_STYLE) show_menus(window); break;
     case WM_COMMAND:
         if (two || LOWORD(one) < FIRST) break;
         if (chosen_count < COUNT(chosen)) chosen[chosen_count++] = LOWORD(one) - FIRST;
@@ -199,8 +208,9 @@ void gt_app_menus(uint64_t number, const uint8_t *rows, size_t size, int64_t sho
     memcpy(text, rows, size);
     if (keys) DestroyAcceleratorTable(keys);
     listed_count = 0;
-    HMENU before = GetMenu(window);
-    SetMenu(window, menus_of(text));
+    HMENU before = menus;
+    menus = menus_of(text);
+    show_menus(window);
     if (before) DestroyMenu(before);
     keys = CreateAcceleratorTableW(listed, listed_count);
     free(text);
@@ -271,8 +281,7 @@ void gt_app_front(uint64_t number) {
 }
 // Nobody does while it is in the taskbar.
 bool gt_app_is_seen(uint64_t number) { return !IsIconic(blood_win_hwnd_for_host(number)); }
-// Only videos ask for that, and nobody plays them here yet.
-bool gt_app_fills_screen(uint64_t number) { return (void)number, false; }
+bool gt_app_fills_screen(uint64_t number) { return fills_screen(blood_win_hwnd_for_host(number)); }
 // Whether the computer has a connection.
 bool gt_app_is_online(void) {
     DWORD kind;

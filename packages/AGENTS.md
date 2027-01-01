@@ -16,7 +16,7 @@ Read the Blood section of [the root instructions](../AGENTS.md) first. This page
 | `fingers`                                      | What the fingers on a touch screen mean: taps, holds, scrolling, and what slides on after  |
 | `diff`                                         | What changed between two texts                                                             |
 | `spelling`, `spelling.native`                  | What a Mac says to a text: its wrong words, and what it puts in place of typed ones        |
-| `videos`, `videos.native`                      | The controls of a video as Chrome draws them in a window, and the player of a Mac          |
+| `videos`, `videos.native`                      | The controls of a video as Chrome draws them in a window, and the player of each system    |
 | `host`, `host.web`, `host.native`              | Services of the machine: requests, settings, secrets, files, clipboard, window, browser    |
 | `doc`                                          | The document: nodes, marks, the schema, changes, selections, history and commands          |
 | `doc.markdown`, `doc.html`                     | Documents as Markdown, MDX and HTML: files, copying and pasting                            |
