@@ -1,0 +1,66 @@
+/// Scrolls in step with the pictures of the window.
+///
+/// A touch screen says 60 to 240 times in a second where a finger is, and never just when a picture is made. So the steps would
+/// be uneven, and people see that. Chromium collects what the finger did since the last picture and scrolls to where the finger
+/// was 5 ms before this one (`third_party/blink/renderer/platform/widget/input/scroll_predictor.cc` and
+/// `ui/base/prediction/linear_resampling.cc`). That is on the line through its last two places, or a little beyond: at most half
+/// the time between those two and 8 ms after the last one. What it has gone too far isn't taken back: it waits until the finger
+/// has come that far too. So what somebody has scrolled can come to rest a point or two further than the finger went.
+///
+/// Two fingers can move at the same time. Only the first of both says then where they are, and the step of the other one comes
+/// with the next. That is so in Chromium too.
+namespace fingers
+
+struct Steps {
+    /// How far the fingers went since the last picture.
+    came: Way = .{}
+    has_news: bool = false
+    /// Where they have moved what they scroll in all, the last two places of it in time, and how far it went in the window.
+    all: Way = .{}
+    last: Option<Place> = .None
+    before: Option<Place> = .None
+    went: Way = .{}
+}
+
+/// How much earlier than the picture the finger was where it is then, in milliseconds.
+priv const EARLIER: f64 = 5.0
+/// Two places say nothing of a direction when there is less time between them, or so much that the finger was at rest.
+priv const TOO_CLOSE: f64 = 2.0
+priv const TOO_FAR: f64 = 20.0
+/// How far ahead of the last place it can be.
+priv const AHEAD: f64 = 8.0
+
+/// Takes in how far the fingers have moved it.
+fn Steps.add(mut s: Steps, by: Way, at: f64) {
+    s.came = s.came.and(by)
+    s.all = s.all.and(by)
+    s.has_news = true
+    let now = Place { x: s.all.x, y: s.all.y, at }
+    if s.last is .Some(last) {
+        if at <= last.at { return }
+        s.before = if at - last.at > TOO_FAR { .None } else { .Some(last) }
+    }
+    s.last = .Some(now)
+}
+/// Gives the next step, for a picture that is made now.
+fn Steps.take(mut s: Steps, now: f64) -> Way {
+    if !s.has_news { return .{} }
+    let came = s.came
+    let to = s.aim(now) ?? s.went.and(came)
+    let by = to.without(s.went)
+    let step = Way { x: if by.x * came.x < 0.0 { 0.0 } else { by.x }, y: if by.y * came.y < 0.0 { 0.0 } else { by.y } }
+    s.went = s.went.and(step)
+    s.came = .{}
+    s.has_news = false
+    step
+}
+/// Where the last two places say that it should be.
+priv fn Steps.aim(s: Steps, now: f64) -> Option<Way> {
+    let .Some(last) = s.last else { return .None }
+    let .Some(before) = s.before else { return .None }
+    let between = last.at - before.at
+    if between < TOO_CLOSE { return .None }
+    let at = std.num.min(now - EARLIER, last.at + std.num.min(AHEAD, between / 2.0))
+    let part = (at - last.at) / between
+    .Some(Way { x: last.x + (last.x - before.x) * part, y: last.y + (last.y - before.y) * part })
+}

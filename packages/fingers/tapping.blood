@@ -1,0 +1,121 @@
+/// What a finger says that stays where it is.
+///
+/// - A tap counts as soon as the finger leaves, because nothing waits for a second one.
+/// - What is below the finger looks pressed after 150 ms. A shorter tap has that at its end, for as long.
+/// - After 650 ms it is a hold, and no tap comes any more. It can still scroll.
+/// - Taps go on with the count if the next finger comes down within 400 ms and 20 points from where the last one did. After
+///   three it begins again. A hold counts as one of them, scrolling and a second finger don't.
+namespace fingers
+
+priv struct Tapping {
+    /// Whether the page has heard of a finger to which something else has to come.
+    is_touched: bool = false
+    pressed: Option<f64> = .None
+    is_held: bool = false
+    /// Whether it can still be a tap, or one with two fingers.
+    can_be: bool = false
+    can_be_two: bool = false
+    /// How many taps came before this one, whether another one can go on with them, and whether this one does.
+    times: u32 = 0
+    can_go_on: bool = false
+    goes_on: bool = false
+    left_at: f64 = 0.0
+    /// Whether the finger has only stopped something, so that nobody hears of it unless it scrolls.
+    is_still: bool = false
+    /// When it becomes a press and a hold, and when what was tapped looks as before.
+    press_at: Option<f64> = .None
+    hold_at: Option<f64> = .None
+    release_at: Option<f64> = .None
+}
+
+/// The times in which a finger becomes a press and a hold, in milliseconds, and how long something looks pressed at least.
+priv const PRESS: f64 = 150.0
+priv const HOLD: f64 = 650.0
+priv const LOOKS: f64 = 150.0
+/// How much time and room there can be between two taps that belong together.
+priv const NEXT_TIME: f64 = 400.0
+priv const NEXT_ROOM: f64 = 20.05
+priv const MOST_TIMES: u32 = 3
+
+/// The first finger comes, maybe only to stop something.
+fn Hand.start_taps(mut h: Hand, f: Finger, is_still: bool, mut out: Vec<Gesture>) {
+    let is_next = f.at - h.tapping.left_at <= NEXT_TIME && is_closer(h.first, f, NEXT_ROOM)
+    h.tapping = Tapping {
+        is_touched: !is_still, can_be: true, can_be_two: true, times: h.tapping.times, can_go_on: true
+        goes_on: h.tapping.can_go_on && is_next, is_still
+        press_at: .Some(f.at + PRESS), hold_at: .Some(f.at + HOLD), release_at: h.tapping.release_at
+    }
+    if !is_still { out.push(.Touch { x: f.x, y: f.y }) }
+}
+/// A finger that waited for its second tap or for a hold doesn't any more.
+fn Hand.give_up_taps(mut h: Hand) {
+    h.stop_waiting()
+    h.tapping.can_go_on = false
+    h.tapping.goes_on = false
+    h.tapping.times = 0
+}
+fn Hand.stop_waiting(mut h: Hand) {
+    h.tapping.press_at = .None
+    h.tapping.hold_at = .None
+}
+
+/// The only finger leaves from where it came down.
+fn Hand.leave_near(mut h: Hand, f: Finger, was_spreading: bool, mut out: Vec<Gesture>) {
+    h.tapping.times = if h.tapping.goes_on { (h.tapping.times + 1) % MOST_TIMES } else { 0 }
+    if h.tapping.can_be { h.tap(f, mut out) } else if h.tapping.is_held && !was_spreading && !h.tapping.is_still {
+        h.cancel(mut out)
+        out.push(.Lift { x: f.x, y: f.y })
+    }
+}
+priv fn Hand.tap(mut h: Hand, f: Finger, mut out: Vec<Gesture>) {
+    h.tapping.can_be = false
+    if h.tapping.is_still { return }
+    if h.tapping.pressed is .None { h.press(f.at, mut out) }
+    h.tapping.is_touched = false
+    out.push(.Tap { x: f.x, y: f.y, times: h.tapping.times + 1 })
+    let until = (h.tapping.pressed ?? f.at) + LOOKS
+    if f.at >= until { out.push(.Release) } else { h.tapping.release_at = .Some(until) }
+}
+/// Two fingers were there, and one of them leaves soon.
+fn Hand.tap_two(h: Hand, mut out: Vec<Gesture>) {
+    if h.tapping.can_be_two && !h.tapping.is_still { out.push(.TapTwo { x: h.first.x, y: h.first.y }) }
+}
+priv fn Hand.press(mut h: Hand, at: f64, mut out: Vec<Gesture>) {
+    h.tapping.pressed = .Some(at)
+    h.tapping.release_at = .None
+    if !h.tapping.is_still { out.push(.Press { x: h.first.x, y: h.first.y }) }
+}
+fn Hand.cancel(mut h: Hand, mut out: Vec<Gesture>) {
+    if !h.tapping.is_touched { return }
+    h.tapping.is_touched = false
+    let lead = h.fingers.get_cloned(0) ?? h.first
+    out.push(.Cancel { x: lead.x, y: lead.y })
+}
+
+/// The next time at which something happens although no finger moves.
+pub fn Hand.next(h: Hand) -> Option<f64> {
+    let next: Option<f64> = .None
+    for at in [h.tapping.press_at, h.tapping.hold_at, h.tapping.release_at] {
+        if at is .Some(at) { next = .Some(std.num.min(at, next ?? at)) }
+    }
+    next
+}
+/// It is so late now. Gives what has come of that.
+pub fn Hand.pass(mut h: Hand, now: f64) -> Vec<Gesture> {
+    let out: Vec<Gesture> = []
+    if h.tapping.release_at is .Some(at) && now >= at {
+        h.tapping.release_at = .None
+        out.push(.Release)
+    }
+    if h.tapping.press_at is .Some(at) && now >= at {
+        h.tapping.press_at = .None
+        h.press(at, mut out)
+    }
+    if h.tapping.hold_at is .Some(at) && now >= at {
+        h.tapping.hold_at = .None
+        h.tapping.is_held = true
+        h.tapping.can_be = false
+        if !h.tapping.is_still { out.push(.Hold { x: h.first.x, y: h.first.y }) }
+    }
+    move out
+}

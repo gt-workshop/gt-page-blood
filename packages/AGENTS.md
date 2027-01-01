@@ -13,6 +13,7 @@ Read the Blood section of [the root instructions](../AGENTS.md) first. This page
 | `segments`                                     | Where the characters, words and sentences of a text begin and end                          |
 | `typing`                                       | What the keys of a computer do in a text: moving, deleting, words                          |
 | `fields`                                       | A text that somebody writes in a window, in one line or several, as Chrome has it          |
+| `fingers`                                      | What the fingers on a touch screen mean: taps, holds, scrolling, and what slides on after  |
 | `diff`                                         | What changed between two texts                                                             |
 | `spelling`, `spelling.native`                  | Which words of a text are wrong, as a Mac says, and the line of dots below them            |
 | `videos`, `videos.native`                      | The controls of a video as Chrome draws them in a window, and the player of a Mac          |
