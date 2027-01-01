@@ -19,7 +19,7 @@ People sign in to GitHub with [GT Page's own GitHub App](../page/GITHUB.md#brows
 
 ## Secrets and builds
 
-An app that is packaged without a signature keeps its secrets in the keychain under **GT Page Local**, one from `pnpm dev` under **GT Page Dev**, and a release under **GT Page**. So nobody who works on the app is asked about the secrets of the one they use. Each of the three also has a folder of that name for its documents and settings, so none of them touches what another one keeps. macOS knows an unsigned app by the hash of its program, and asks again about its own secrets after each change of that.
+An app that is packaged without a signature keeps its secrets in the keychain under **GT Page Local**, one from `pnpm dev` under **GT Page Dev**, and a release under **GT Page**. So nobody who works on the app is asked about the secrets of the one they use. Each of the three also has a folder of that name for its documents and settings, so none of them touches what another one keeps. macOS knows an unsigned app by the hash of its program, and asks again about its own secrets after each change of that. What it has given once stays in memory until the app ends, so it asks at most once for each connected account.
 
 ## Installers
 

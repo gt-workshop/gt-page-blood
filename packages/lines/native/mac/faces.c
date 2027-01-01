@@ -112,6 +112,17 @@ CTFontRef with_feature(CTFontRef font, const char *name) {
   return copy_with(font, kCTFontFeatureSettingsAttribute, features);
 }
 
+// What the tables of a file say about pairs of letters. An app has three files.
+static const Pairs *pairs_in(uint64_t file, CTFontRef font) {
+  static struct { uint64_t file; Pairs pairs; } known[8];
+  static int count = 0;
+  for (int i = 0; i < count; i++) if (known[i].file == file) return &known[i].pairs;
+  if (count == 8) return NULL;
+  known[count].file = file;
+  known[count].pairs = read_pairs(font);
+  return &known[count++].pairs;
+}
+
 // A font of a file in a weight and a size. `size` counts pixels of the screen, and `points` those of CSS.
 uint64_t lines_face(
   uint64_t file, uint32_t weight, bool is_italic, double size, double points, bool is_tabular, bool has_ligatures, bool has_kerning,
@@ -131,6 +142,8 @@ uint64_t lines_face(
     .has_no_ligatures = !has_ligatures
   };
   Face *face = font ? face_of(font, &like) : NULL;
+  if (face) face->pairs = pairs_in(file, font);
+  if (face && face->pairs) face->place = weight_in(face->pairs, weight);
   if (face) face->makes_wide_space = is_tabular && !glyph_of(font, 0x3000);
   if (face) face->is_leaned = is_italic && !(CTFontGetSymbolicTraits(font) & kCTFontTraitItalic);
   if (font) CFRelease(font);

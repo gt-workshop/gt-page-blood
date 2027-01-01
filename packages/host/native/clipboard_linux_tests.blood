@@ -1,0 +1,67 @@
+/// The clipboard of a Linux desktop. These tests need a server for windows, such as Xvfb, and are skipped without one.
+namespace host.native
+
+priv fn is_set(name: str) -> bool needs { std.sys.Env } { std.sys.Env.var_non_empty(name) is .Some(_) }
+/// What programs say that a line for the shell starts.
+priv fn told_by(line: str) -> str needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    std.sys.Process.run(std.sys.shell_command(line))?.stdout
+}
+/// Another program copies what a line for the shell writes, in one format.
+priv fn copy_there(format: str, line: str) needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    // It stays in the background and keeps what it writes to.
+    let _ = told_by("$line | xclip -selection clipboard -i -t '$format' > /dev/null 2>&1")?
+}
+
+@target(os: "linux")
+test "a Linux desktop gives back what was copied here, also when that is long" {
+    provide { System, std.sys.Env.Snapshot, std.sys.Random.Live } {
+        if !is_set("DISPLAY") { return std.test.skip("There is no desktop here") }
+        let (board, long) = (new_board()?, std.text.join(["All the boats, Grüße ☃" for _ in 0..40_000], "\n"))
+        provide { Clipboard(board) } {
+            assert host.Clipboard.read()? == host.Clip {}
+            for text in ["Grüße ☃\n", long, "Ice"] {
+                host.Clipboard.write(host.Clip { html: "<p>$text</p>", text: text.clone() })?
+                assert host.Clipboard.read()? == host.Clip { html: "<meta charset='utf-8'><p>$text</p>", text: text.clone() }
+            }
+            // Only the text, and nothing of what was there.
+            host.Clipboard.write(host.Clip { text: "Snow" })?
+            assert host.Clipboard.read()? == host.Clip { text: "Snow" } && host.Clipboard.read_text()? == "Snow"
+        }
+        // The board is gone with the layer.
+        provide { Clipboard(board) } { assert host.Clipboard.read()? == host.Clip {} }
+    }
+}
+
+@target(os: "linux")
+test "other programs of a Linux desktop get what is copied here, and give what they have" {
+    provide { System, std.sys.Env.Snapshot, std.sys.SystemProcess } {
+        // What the person at this computer has copied isn't for a test.
+        if !is_set("DISPLAY") || !is_set("CI") { return std.test.skip("This needs a desktop that nobody works at") }
+        let paste = "xclip -selection clipboard -o -t"
+        provide { Clipboard("") } {
+            host.Clipboard.write(host.Clip { html: "<p>Grüße ☃</p>", text: "Grüße ☃\n" })?
+            let offered = std.text.split(told_by("$paste TARGETS")?, "\n")
+            for format in ["text/html", "UTF8_STRING", "text/plain;charset=utf-8", "text/plain", "STRING", "TIMESTAMP"] {
+                assert offered.contains(format)
+            }
+            assert told_by("$paste text/html")? == "<meta charset='utf-8'><p>Grüße ☃</p>"
+            for format in ["UTF8_STRING", "'text/plain;charset=utf-8'"] { assert told_by("$paste $format")? == "Grüße ☃\n" }
+            let long = std.text.join(["Line $n" for n in 0..60_000], "\n")
+            host.Clipboard.write(host.Clip { text: long.clone() })?
+            assert told_by("$paste UTF8_STRING")? == long
+
+            copy_there("text/html", "printf '<b>Snow</b>\\0'")?
+            assert host.Clipboard.read()? == host.Clip { html: "<b>Snow</b>" }
+            copy_there("UTF8_STRING", "seq -f 'Line %.0f' 0 59999 | head -c -1")?
+            assert host.Clipboard.read()? == host.Clip { text: long.clone() }
+            copy_there("image/png", "echo $DOT | base64 -d")?
+            assert host.Clipboard.read()? == host.Clip { picture: "data:image/png;base64,$DOT" }
+            copy_there("x-special/gnome-copied-files", "printf 'copy\\nfile:///tmp/notes.md'")?
+            assert host.Clipboard.read()? == host.Clip { has_files: true }
+            for (address, has_files) in [("file:///tmp/notes.md", true), ("https://example.com/file:", false)] {
+                copy_there("text/uri-list", "printf '$address\\r\\n'")?
+                assert host.Clipboard.read()? == host.Clip { has_files }
+            }
+        }
+    }
+}

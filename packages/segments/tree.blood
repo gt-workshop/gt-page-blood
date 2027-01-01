@@ -1,0 +1,115 @@
+/// A dictionary, as a tree: the letters with which a word can go on are the children of those that it begins with. It is
+/// text in the program, so nobody has to load it. The system reads the parts of it that somebody looks at, and nothing at
+/// all for a text in English. `scripts/dictionaries.mjs` writes one for each language.
+///
+/// All numbers in it are written in symbols of six bits, from `0` to `o`, and the highest comes first.
+namespace segments
+
+struct Tree {
+    /// How many symbols a node takes, and how many bits of it say what a word costs.
+    size: u64
+    bits: u32
+    /// Every letter that the words have, in order, and one more. It takes eight symbols: four for its character and what it
+    /// costs as a word by itself, four for the number of its first child. Its last child is the one before the first of the
+    /// next letter. There are 16 letters in a line.
+    letters: str
+    /// Every node below those. It has the number of its letter, what the word costs that ends here, whether it has children,
+    /// and whether it is the last child of its parent. There are 32 in a line, and in front of them four symbols for the
+    /// number of the first child that any of them has.
+    nodes: str
+}
+
+/// A letter of a text: its character, its number in a dictionary, and where it starts.
+@derive(Copy)
+struct Letter { c: u32, number: u32, at: u64 }
+
+/// A word in a dictionary: how many letters it has, and what it costs. That is 0 where there is no word.
+@derive(Copy)
+struct Entry { length: u64, cost: u32 }
+
+/// The number of a letter that no word has.
+priv const UNKNOWN: u32 = 0xffffffff
+
+priv fn number_in(text: str, i: u64, count: u64) -> u32 {
+    let n: u32 = 0
+    for k in i..i + count { n = (n << 6) + (text.byte(k) - 48).to_u32() }
+    n
+}
+priv fn letter_place(number: u64) -> u64 { number / 16 * 129 + number % 16 * 8 }
+priv fn Tree.letter(tree: Tree, number: u64) -> u32 { number_in(tree.letters, letter_place(number), 4) >> 8 }
+priv fn Tree.node_place(tree: Tree, n: u64) -> u64 { n / 32 * (tree.size * 32 + 5) + 4 + n % 32 * tree.size }
+priv fn Tree.node(tree: Tree, n: u64) -> u32 { number_in(tree.nodes, tree.node_place(n), tree.size) }
+/// The last symbol of a node, which says what follows it. The low bits of a symbol are those of its number.
+priv fn Tree.shape(tree: Tree, n: u64) -> u32 { tree.nodes.byte(tree.node_place(n) + tree.size - 1).to_u32() }
+priv fn has_children(node: u32) -> bool { node & 2 > 0 }
+priv fn is_last(node: u32) -> bool { node & 1 > 0 }
+
+fn Tree.number_of(tree: Tree, c: u32) -> u32 {
+    let first = tree.letter(0)
+    if c < first { return UNKNOWN }
+    let size = tree.letters.len() + 1
+    let (low, high): (u64, u64) = (0, size / 129 * 16 + size % 129 / 8)
+    // Only Chinese leaves letters out.
+    let i = (c - first).to_u64()
+    if i < high && tree.letter(i) == c { return i.to_u32() }
+    while low < high {
+        let mid = (low + high) / 2
+        let other = tree.letter(mid)
+        if other == c { return mid.to_u32() }
+        if other < c { low = mid + 1 } else { high = mid }
+    }
+    UNKNOWN
+}
+
+/// Puts the words that start with letter `i` into `found`, the shortest first. Says how many letters it has looked at.
+fn Tree.find(tree: Tree, letters: [Letter], i: u64, mut found: Vec<Entry>) -> u64 requires i < letters.len() {
+    found.clear()
+    if letters[i].number == UNKNOWN { return 1 }
+    let number = letters[i].number.to_u64()
+    let place = letter_place(number)
+    let cost = number_in(tree.letters, place, 4) & 255
+    if cost > 0 { found.push(Entry { length: 1, cost }) }
+    let (from, to) = (number_in(tree.letters, place + 4, 4), number_in(tree.letters, letter_place(number + 1) + 4, 4))
+    if from == to || i + 1 == letters.len() { return 1 }
+    let next = tree.child_between(from.to_u64(), to.to_u64(), letters[i + 1].number)
+    let length: u64 = 2
+    while next is .Some(n) {
+        let node = tree.node(n)
+        cost = (node >> 2) & ((1 << tree.bits) - 1)
+        if cost > 0 { found.push(Entry { length, cost }) }
+        if !has_children(node) || i + length == letters.len() { break }
+        next = tree.child_of(n, letters[i + length].number)
+        length += 1
+    }
+    length
+}
+
+/// The one for a letter among the children from `from` to `to`, which can be many.
+priv fn Tree.child_between(tree: Tree, from: u64, to: u64, number: u32) -> Option<u64> {
+    let (low, high) = (from, to)
+    while low < high {
+        let mid = (low + high) / 2
+        let other = tree.node(mid) >> (tree.bits + 2)
+        if other == number { return .Some(mid) }
+        if other < number { low = mid + 1 } else { high = mid }
+    }
+    .None
+}
+
+/// The child for a letter of a node that has children. They come after those of the nodes before it in its line.
+priv fn Tree.child_of(tree: Tree, n: u64, number: u32) -> Option<u64> {
+    let first = n - n % 32
+    let child = number_in(tree.nodes, tree.node_place(first) - 4, 4).to_u64()
+    for other in first..n {
+        if !has_children(tree.shape(other)) { continue }
+        while !is_last(tree.shape(child)) { child += 1 }
+        child += 1
+    }
+    loop {
+        let node = tree.node(child)
+        let other = node >> (tree.bits + 2)
+        if other == number { return .Some(child) }
+        if other > number || is_last(node) { return .None }
+        child += 1
+    }
+}

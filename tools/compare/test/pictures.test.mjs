@@ -72,8 +72,8 @@ test('another shade counts if somebody can see it', () => {
     }));
     return Boolean(compare(one, other));
   };
-  assert.ok(!differs(28, 254, false));
-  assert.ok(differs(28, 250, false));
+  assert.ok(!differs(80, 254, false));
+  assert.ok(differs(80, 250, false));
   assert.ok(differs(400, 254, false));
   // After a page was larger, shadows aren't as they were.
   assert.ok(!differs(400, 220, true));

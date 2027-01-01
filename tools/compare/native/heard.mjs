@@ -71,7 +71,23 @@ export function read(
   for (const { ties } of things.values())
     for (const [why, to] of Object.entries(ties))
       ties[why] = to.filter((id) => ids.has(id));
-  return { ids: [...ids], things, rooms: rooms.filter((id) => ids.has(id)) };
+  const heard = {
+    ...{ ids: [...ids], things },
+    rooms: rooms.filter((id) => ids.has(id)),
+  };
+  return boxesIn(heard).reduce(without, heard);
+}
+
+/** The numbers of what only holds the controls of a video together. Each browser has other ones there, and nobody hears them. */
+function boxesIn({ ids, things }) {
+  const isIn = (id) => {
+    const thing = things.get(id);
+    return !!thing && (/^Video\b/.test(thing.role) || isIn(thing.parent));
+  };
+  return ids.filter((id) => {
+    const { role, name, parent } = things.get(id);
+    return /^generic\b/i.test(role) && !name && isIn(parent);
+  });
 }
 
 /** What finds the special elements in a page, see [[read]]. React marks those in which it hears everything. */
@@ -163,12 +179,20 @@ export function pair(theirs, ours) {
 
 /** What the window says it has told, with numbers from 0 in the order in which somebody hears that. */
 function known(heard) {
-  const places = new Map(heard.map(([number], i) => [number, i]));
+  const all = new Map(
+    heard.map(([number, parent, line, , tied]) => {
+      const one = { ...thing(line.split('\t')), parent, tied };
+      return [number, one];
+    })
+  );
+  const told = { ids: [...all.keys()], things: all };
+  const { ids, things: rest } = boxesIn(told).reduce(without, told);
+  const places = new Map(ids.map((number, i) => [number, i]));
   const things = new Map();
   const ties = [];
-  for (const [i, [, around, line, , tied]] of heard.entries()) {
-    const words = line.split('\t');
-    things.set(i, { ...thing(words), parent: places.get(around) ?? -1 });
+  for (const [i, number] of ids.entries()) {
+    const { tied, parent, ...one } = rest.get(number);
+    things.set(i, { ...one, parent: places.get(parent) ?? -1 });
     for (const [why, to] of tied)
       ties.push({ from: i, to: places.get(to), why });
   }
@@ -199,13 +223,16 @@ const pairOf = ({ ids, things }, mine) =>
 export function compareHeard(original, heard) {
   const ours = known(heard);
   const mine = [...ours.things.values()].map(told);
-  let theirs = original;
+  // Nothing but React makes Chrome tell most of the rooms, so ours has none of them.
+  let theirs = original.rooms.reduce(without, original);
   let places = pairOf(theirs, mine);
-  // Nothing but React makes Chrome tell a room that has no place in ours.
-  const own = new Set(places.map((i) => original.ids[i]));
-  for (const room of original.rooms)
-    if (!own.has(room)) theirs = without(theirs, room);
-  if (theirs !== original) places = pairOf(theirs, mine);
+  if (original.rooms.length && mine.some((_, i) => places[i] === undefined)) {
+    const own = new Set(pairOf(original, mine).map((i) => original.ids[i]));
+    theirs = original.rooms
+      .filter((room) => !own.has(room))
+      .reduce(without, original);
+    places = pairOf(theirs, mine);
+  }
   // Those of Chrome that have no place in ours come after all others.
   const found = new Set(places);
   const ids = mine.map((_, i) => theirs.ids[places[i]]);

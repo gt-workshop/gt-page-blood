@@ -22,7 +22,7 @@ export function ours(source, options = {}) {
     // `detect` also ends a rule for which this thread is too small.
     if (error instanceof RangeError) return 'fills the stack';
     // The time can be over at any moment, also while a value is written down.
-    if (!m.isStopped) throw error;
+    if (!m.isStopped) throw Error(whatFailed(m, error), { cause: error });
   }
   return 'takes too long';
 }
@@ -44,6 +44,11 @@ function evaluate(m, source, { strict = true, ms = 1000, isTidy = false }) {
   }
   return told + tell(value);
 }
+/** What a program threw, for an error that no program should bring about. */
+const whatFailed = (m, error) =>
+  error?.type === 'script.machine.Thrown'
+    ? machine.Machine_toText(m, m.thrown, world)
+    : error?.message;
 
 /** Lets a machine free memory at every turn, so that a value that the library forgot to hold is gone at once. */
 function tidyAlways(m) {

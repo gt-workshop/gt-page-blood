@@ -41,6 +41,7 @@ const ROLES = {
   Mark: 'mark 119',
   Menu: 'menu 122',
   MenuItem: 'menuitem 124',
+  MenuItemCheckbox: 'menuitemcheckbox 125',
   Navigation: 'navigation 130',
   Paragraph: 'paragraph 133',
   PopUpButton: 'button 137',
@@ -73,6 +74,7 @@ const ROLES = {
   Toolbar: 'toolbar 176',
   Tree: 'tree 178',
   TreeItem: 'treeitem 180',
+  Video: 'Video 182',
 };
 const isOne = (...roles) => {
   const all = new Set(roles);
@@ -231,10 +233,12 @@ export function differences(chrome, ids, ours) {
       parent: t.parent < 0 ? undefined : ids[t.parent],
     };
     const unheard = new Set(['ties']);
-    // The protocol stops at a label without words, and what the system hears goes on to the words in a button.
+    // The protocol stops at a label without words. What the system hears goes on to the words in a button, or to its title,
+    // which doesn't describe it then.
     const isLabelled = !c.name && c.ties.labelledby;
     if (isLabelled)
       for (const what of ['name', 'from', 'labelledby']) unheard.add(what);
+    if (isLabelled && t.from === 'Title') unheard.add('description');
     // It doesn't say so of this one.
     if (t.role === 'SearchField') unheard.add('readonly');
     for (const what of new Set([...Object.keys(mine), ...Object.keys(c)])) {

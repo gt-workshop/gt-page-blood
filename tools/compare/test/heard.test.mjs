@@ -122,6 +122,21 @@ test('what belongs to the browser isn’t heard', () => {
   assert.equal(heard[1].parent, ids[0]);
 });
 
+test('the boxes around the controls of a video are the browser’s', () => {
+  const play = ['button 9', 'play', [], press];
+  const page = ['generic 88', '', [['generic 88', '', [play]]]];
+  const ours = told([
+    [1, -1, 'Video', 'A river'],
+    [2, 1, 'Generic', ''],
+    [3, 2, 'Button', 'play', 'focusable'],
+  ]);
+  const film = ['Video 182', 'A river', [page]];
+  assert.deepEqual(compareHeard(protocol([film]), ours).said, []);
+  // Everywhere else a box without a name is one that somebody has put there.
+  const { said } = compareHeard(protocol([page]), ours.slice(1));
+  assert.ok(said.includes('missing: generic 88 “”'));
+});
+
 test('an element where React listens is heard only if the window has it, too', () => {
   const page = protocol([['generic 88', '', PAGE]], { rooms: [102] });
   assert.deepEqual(compareHeard(page, told(WINDOW)).said, []);
@@ -133,6 +148,12 @@ test('an element where React listens is heard only if the window has it, too', (
     'parent of Main: nothing and should be 102, in “”',
     'missing: generic 88 “”',
   ]);
+  // One of two groups around each other is such an element, and nothing but its number says which.
+  for (const room of [102, 103]) {
+    const both = [['generic 88', '', [['generic 88', '', PAGE]]]];
+    const groups = protocol(both, { rooms: [room] });
+    assert.deepEqual(compareHeard(groups, told(inGroup)).said, []);
+  }
 });
 
 test('the message beside a field is heard before everything else', () => {

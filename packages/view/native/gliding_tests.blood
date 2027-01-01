@@ -7,7 +7,7 @@ priv fn farthest(scale: f64, later: f64, then: f64, is_back: bool, seen: Vec<(f6
     let (page, out, pace): (f64, f64, Pace) = (113.75, 0.0, .Turn)
     // Chrome hears of a click 0.8 ms after it, and takes the time from then to its first picture off the movement.
     let ms = pace.time_for(page * scale) - later - 0.8
-    let g = Glide { element: 0, from: .{}, to: .{ y: page }, seen: .{}, start: later - LEAD, ms, curve: curve_from(0.0) }
+    let g = Glide { element: 0, from: .{}, to: .{ y: page }, wish: .{ y: page }, seen: .{}, start: later - LEAD, ms, curve: curve_from(0.0) }
     for (time, y) in seen {
         if time >= then && g.to.y == page { g = g.turned(.{ y: if is_back { 0.0 } else { 2.0 * page } }, pace, then, scale) }
         // A page only knows how many whole pixels it is scrolled by.
@@ -29,6 +29,14 @@ test "a movement is where Chrome has it, also once it is turned on or back" {
         (4.1, 2.5), (37.3, 21.5), (70.7, 57.5), (87.4, 77.0), (104.1, 93.0), (120.7, 104.5), (137.4, 108.5), (154.0, 106.0), (187.3, 79.5), (220.7, 39.5), (254.1, 9.5), (287.3, 0.0)
     ]
     assert farthest(2.0, 4.1, 104.8, true, fine) <= 1.0
+}
+
+test "a movement doesn't jump when there turns out to be more on the way, and ends where that ends" {
+    let g = Glide { element: 0, from: .{}, to: .{ y: 100.0 }, wish: .{ y: 1000.0 }, seen: .{}, start: 0.0, ms: 150.0, curve: curve_from(0.0) }
+    let before = g.at(100.0).y
+    let longer = (move g).until(.{ y: 300.0 }, 100.0)
+    assert (longer.at(100.0).y - before).abs() < 0.001 && longer.at(150.0).y == 300.0
+    assert longer.at(110.0).y > before + 20.0
 }
 
 priv const ONE_IN_ANOTHER: str = "body { margin: 0 } .outer { height: 200px; overflow: auto } .list { height: 100px; overflow: auto } .list div { height: 2000px } .rest { height: 2000px }"
@@ -75,6 +83,22 @@ test "a wheel with notches moves something at once, and is done after a fifth of
     }
 }
 
+test "a turn between two pictures finds something where it should be by then" {
+    provide { Unseen } {
+        play_on(ONE_IN_ANOTHER, draw_one_in_another) { mut t =>
+            t.tell(ui.engine.EV_MOVE, 50 * 16, 50 * 16)
+            t.turn_notch(400)
+            t.pass(40)
+            let seen = t.far("list")
+            std.sys.Clock.Test.advance(std.time.millis(7))
+            t.turn_notch(50)
+            assert t.far("list") > seen + 10.0
+            t.pass(300)
+            assert t.far("list") == 450.0
+        }?
+    }
+}
+
 test "everything is there at once where the system wants no movements, and for fingers" {
     provide { Unseen } {
         play_on(ONE_IN_ANOTHER, draw_one_in_another) { mut t =>
@@ -110,6 +134,33 @@ test "a movement is over when somebody else scrolls, and goes along when there i
     }
 }
 
+/// Rows of 20 points, and something above them that is higher once it is open.
+priv fn draw_rows_after(c: Count, mut v: view.View<Msg>) {
+    v.div("list") { mut v =>
+        v.name("list")
+        v.div(if c.is_open { "open" } else { "" }) { mut _v => }
+        for i in 0..50 { v.div("row") { mut v => v.name("row $i") } }
+    }
+}
+test "a movement goes on from the place to which something that grows above has brought what is seen" {
+    provide { Unseen } {
+        play_on(".list { height: 100px; overflow: auto } .row { height: 20px } .open { height: 60px }", draw_rows_after) { mut t =>
+            t.program.screen.set_scroll(t.program.screen.named("list"), layout.Scroll { y: 200.0 })
+            t.step()
+            t.tell(ui.engine.EV_MOVE, 50 * 16, 50 * 16)
+            t.turn_notch(50)
+            t.pass(80)
+            let before = t.far("list")
+            assert before > 200.0 && before < 250.0
+            t.program.send(.Open)
+            t.step()
+            assert t.far("list") == before + 60.0 && t.program.screen.is_gliding()
+            t.pass(300)
+            assert t.far("list") == 310.0
+        }?
+    }
+}
+
 test "a key scrolls in a movement too, and nothing around an element before that is at its end" {
     provide { Unseen } {
         play_on(ONE_IN_ANOTHER, draw_one_in_another) { mut t =>
@@ -128,6 +179,40 @@ test "a key scrolls in a movement too, and nothing around an element before that
             t.press(0xF701)
             t.pass(150)
             assert t.far("list") == end && t.far("outer") == 40.0
+        }?
+    }
+}
+
+test "the text of a field scrolls in a movement too" {
+    provide { Unseen } {
+        play_on(WRITING, draw_field) { mut t =>
+            let text = t.program.screen.named("text")
+            t.tell(ui.engine.EV_MOVE, 50 * 16, 30 * 16)
+            t.turn_notch(1000)
+            t.pass(83)
+            assert ((t.program.screen.field(text) ?? return assert false).top - 30.0).abs() < 1.0
+            t.pass(117)
+            assert (t.program.screen.field(text) ?? return assert false).top == 60.0
+            // There is nothing more to see for a key then, also not around it.
+            assert !t.program.screen.scroll_for_key(text, .ToEnd) && t.program.screen.scroll_for_key(text, .ToStart)
+            t.step()
+            t.pass(150)
+            assert (t.program.screen.field(text) ?? return assert false).top == 0.0
+        }?
+    }
+}
+
+test "Command with an arrow scrolls to an end, and Control on other systems doesn't" {
+    provide { Unseen } {
+        play_on(ONE_IN_ANOTHER, draw_one_in_another) { mut t =>
+            t.program.screen.focus_on("first", false)
+            t.step()
+            t.tell(ui.engine.EV_KEY, 0xF701, 0, SHORTCUT)
+            t.pass(150)
+            assert (t.far("list") > 1900.0) == (typing.here() is .Mac) && t.far("outer") == 0.0
+            t.tell(ui.engine.EV_KEY, 0xF700, 0, SHORTCUT)
+            t.pass(150)
+            assert t.far("list") == 0.0
         }?
     }
 }
