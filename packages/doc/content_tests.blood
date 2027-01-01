@@ -1,0 +1,62 @@
+namespace doc
+
+test "what may come next in a node" {
+    let first = Type.ListItem.content_match()
+    assert(!first.valid_end() && first.match_type(.Heading) is .None)
+    let then = first.match_type(.Paragraph) ?? .Nothing
+    assert(then is .Blocks && then.valid_end() && then.match_type(.Heading) is .Some(.Blocks))
+    assert(Type.Doc.content_match().default_type() == .Some(.Paragraph))
+    assert(Type.Paragraph.content_match().default_type() == .Some(.HardBreak))
+    assert(Type.CodeBlock.content_match().default_type() is .None)
+    assert(Type.Heading.compatible_content(.CodeBlock) && Type.ListItem.compatible_content(.Doc) && Type.Image.compatible_content(.Image))
+    assert(!Type.Image.compatible_content(.HorizontalRule) && !Type.Doc.compatible_content(.BulletList))
+}
+
+test "types that make a node fit" {
+    let blocks = Type.Doc.content_match()
+    assert(blocks.find_wrapping(.Image) is .Some(none) && none.is_empty())
+    assert(blocks.find_wrapping(.ListItem) is .Some(around) && around == [.OrderedList])
+    assert(blocks.find_wrapping(.GoogleCell) is .Some(table) && table == [.GoogleTable, .GoogleRow])
+    assert(Type.GoogleTable.content_match().find_wrapping(.Text) is .Some(deep) && deep == [.GoogleRow, .GoogleCell, .Paragraph])
+    assert(Type.BulletList.content_match().find_wrapping(.Heading) is .None && Type.Title.content_match().find_wrapping(.Paragraph) is .None)
+}
+
+test "children that can be put in the place of others" {
+    let p = Pool.new()
+    let s = sample(mut p, "ul(li(p(a) h1(b) p(c)))")
+    let item = p.child(p.child(s.doc, 0), 0)
+    assert(p.can_replace_with(item, 1, 2, .CodeBlock) && p.can_replace_with(item, 0, 1, .Paragraph))
+    // An item starts with a paragraph.
+    assert(!p.can_replace_with(item, 0, 1, .Heading) && !p.can_replace(item, 0, 1, p.empty()))
+    assert(p.can_replace(item, 0, 2, p.empty()) && !p.can_replace(item, 0, 3, p.empty()))
+    let bold = p.fragment([p.text_node("x", p.mark_set([.Strong]))])
+    assert(p.can_replace(p.child(item, 0), 0, 1, bold) && !p.can_replace(p.node(.CodeBlock(""), []), 0, 0, bold))
+    assert(p.can_append(p.child(item, 0), p.child(item, 1)) && !p.can_append(item, p.child(s.doc, 0)))
+}
+
+test "gaps are filled" {
+    let p = Pool.new()
+    let heading = p.fragment([p.node(.Heading(1), [])])
+    let made = p.create_around(.ListItem, heading) ?? p.words("-")
+    assert(p.show(made) == "list_item(paragraph, heading)")
+    assert(p.create(.GoogleTable) is .Some(table) && p.show(table) == "google_table(google_row)")
+    assert(p.create(.BulletList) is .Some(list) && p.show(list) == "bullet_list(list_item(paragraph))")
+    assert(p.create(.Image) is .None && p.create_around(.BulletList, heading) is .None)
+    assert(p.fill_before(.FirstBlock, p.empty(), false, 0) is .Some(none) && none.is_empty())
+}
+
+priv fn problem(p: Pool, n: Node) -> Option<Invalid> { try { p.check(n)?; .None } catch { e => .Some(e) } }
+
+test "checking finds what is wrong" {
+    let p = Pool.new()
+    let good = sample(mut p, "p(a em(b)) ul(li(p())) table(tr(td(p(c))) tr())").doc
+    assert(problem(p, good) is .None)
+    for text in ["", "ul()", "ul(li(h1(a)))", "pre(em(a))", "table(p())", "p(a) li(p())"] {
+        let bad = sample(mut p, text).doc
+        assert(problem(p, bad) is .Some(.Content(_)))
+    }
+    let twice = p.text_node("a", p.mark_set([.Em, .Em]))
+    let comments = p.text_node("a", p.mark_set([.GoogleComment("1"), .GoogleComment("2")]))
+    let heading = p.node(.Heading(7), [])
+    assert(problem(p, twice) is .Some(.Marks(_)) && problem(p, comments) is .None && problem(p, heading) is .Some(.Attribute { .. }))
+}

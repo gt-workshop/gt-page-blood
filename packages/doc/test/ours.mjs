@@ -23,6 +23,7 @@ async function both(...flags) {
   return { doc, json };
 }
 const [fast, checked] = await Promise.all([both('--fast'), both()]);
+export const builds = [fast, checked];
 
 /** A pool, and nodes that go in and out of it as JSON. Positions are in units of UTF-16 outside. */
 export class Ours {
@@ -42,6 +43,17 @@ export class Ours {
   }
   write(node) {
     return this.text(this.doc.Pool_toJson(this.p, node));
+  }
+  /** A fragment of the original, and ours. */
+  both(fragment) {
+    return [fragment, this.doc.Pool_fragmentFromJson(this.p, this.value(fragment.content))];
+  }
+  /** A slice of the original, and ours. */
+  slice(slice) {
+    return [slice, this.doc.Pool_sliceFromJson(this.p, this.value(slice.toJSON()))];
+  }
+  writeSlice(slice) {
+    return this.text(this.doc.Pool_sliceToJson(this.p, slice));
   }
   /** The position in our node for one in the original's. */
   pos(node, units) {

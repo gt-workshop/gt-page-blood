@@ -1,0 +1,153 @@
+/// Texts in quotes and templates, and their escapes.
+namespace script.syntax
+
+/// An escape that isn't valid. In a template that is no mistake yet, because a function in front may accept it.
+priv struct BadEscape { message: str, at: u64 }
+
+priv fn read_text(mut p: Parser, quote: u32) -> () fails { Error } {
+    p.at += 1
+    p.text = script.Text.new()
+    loop {
+        let from = p.at
+        p.at = chars.skip(p.source, from, { c => c != quote && c != '\\' && c != '\n' && c != '\r' && c != chars.END })
+        p.text = std.mem.replace(mut p.text, script.Text.new()).plus_str(p.source[from..p.at])
+        let c = peek(p, 0)
+        if c == quote { break }
+        if c != '\\' { fail wrong(p, p.start, "Unterminated string constant") }
+        read_escape(mut p, false) catch { BadEscape { message, at } => fail wrong(p, at, message) }
+    }
+    p.at += 1
+    set_token(mut p, .Text)
+}
+
+/// Reads the text of a template up to its next value or its end, or one of these two marks when it is there already.
+priv fn read_template(mut p: Parser) -> () fails { Error } {
+    if p.token is .Template | .BrokenTemplate {
+        return if peek(p, 0) == '`' { set_mark(mut p, .Backquote, 1) } else { set_mark(mut p, .DollarBrace, 2) }
+    }
+    p.text = script.Text.new()
+    try { read_template_text(mut p)? } catch {
+        BadEscape { .. } => return skip_template_text(mut p)?
+        _ => ?
+    }
+    set_token(mut p, .Template)
+}
+priv fn read_template_text(mut p: Parser) -> () fails { Error, BadEscape } {
+    loop {
+        let from = p.at
+        p.at = chars.skip(p.source, from, { c => c != '`' && c != '$' && c != '\\' && c != '\r' && c != chars.END })
+        add_text(mut p, p.source[from..p.at])
+        match peek(p, 0) {
+            '`' => return
+            '$' => {
+                if peek(p, 1) == '{' { return }
+                p.at += 1
+                add_text(mut p, "$$")
+            }
+            '\\' => read_escape(mut p, true)?
+            '\r' => {
+                // Every kind of line end reads as one newline.
+                p.at += if peek(p, 1) == '\n' { 2 } else { 1 }
+                add_text(mut p, "\n")
+            }
+            _ => fail wrong(p, p.start, "Unterminated template")
+        }
+    }
+}
+/// Goes on to the end of a template's text without reading its escapes.
+priv fn skip_template_text(mut p: Parser) -> () fails { Error } {
+    loop {
+        let c = peek(p, 0)
+        if c == chars.END { fail wrong(p, p.start, "Unterminated template") }
+        if c == '`' || c == '$' && peek(p, 1) == '{' { return set_token(mut p, .BrokenTemplate) }
+        p.at += chars.width(c)
+        if c == '\\' { p.at += chars.width(peek(p, 0)) }
+    }
+}
+
+priv fn add_text(mut p: Parser, text: str) -> () {
+    p.text = std.mem.replace(mut p.text, script.Text.new()).plus_str(text)
+}
+priv fn add_char(mut p: Parser, c: u32) -> () {
+    p.text = std.mem.replace(mut p.text, script.Text.new()).plus_char(c)
+}
+
+/// Reads the escape that starts at `p.at` and adds what it stands for to `p.text`.
+priv fn read_escape(mut p: Parser, in_template: bool) -> () fails { BadEscape } {
+    p.at += 1
+    let c = peek(p, 0)
+    if c != chars.END { p.at += chars.width(c) }
+    match c {
+        'n' => add_char(mut p, '\n')
+        'r' => add_char(mut p, '\r')
+        't' => add_char(mut p, '\t')
+        'b' => add_char(mut p, 8)
+        'v' => add_char(mut p, 11)
+        'f' => add_char(mut p, 12)
+        'x' => {
+            let code = read_hex(mut p, 2)?
+            add_char(mut p, code)
+        }
+        'u' => {
+            let code = read_code(mut p)?
+            add_char(mut p, code)
+        }
+        '\r' => if peek(p, 0) == '\n' { p.at += 1 }
+        '\n' | 0x2028 | 0x2029 | chars.END => {}
+        '8' | '9' if p.is_strict => fail BadEscape { message: "Invalid escape sequence", at: p.at - 1 }
+        '8' | '9' if in_template => {
+            fail BadEscape { message: "Invalid escape sequence in template string", at: p.at - 1 }
+        }
+        _ => if c >= '0' && c <= '7' { read_octal(mut p, c, in_template)? } else { add_char(mut p, c) }
+    }
+}
+/// Reads an old escape such as `\101`. Only `\0` is still allowed everywhere.
+priv fn read_octal(mut p: Parser, first: u32, in_template: bool) -> () fails { BadEscape } {
+    let start = p.at - 1
+    let code = first - '0'
+    while p.at < start + 3 {
+        let more = code * 8 + digit(peek(p, 0))
+        if digit(peek(p, 0)) > 7 || more > 255 { break }
+        code = more
+        p.at += 1
+    }
+    let is_null = p.at == start + 1 && first == '0' && !(peek(p, 0) is '8' | '9')
+    if !is_null && (p.is_strict || in_template) {
+        // The slash in front is where acorn points to.
+        fail BadEscape {
+            message: if in_template { "Octal literal in template string" } else { "Octal literal in strict mode" }
+            at: start - 1
+        }
+    }
+    add_char(mut p, code)
+}
+
+/// Reads what follows `\u`.
+priv fn read_code(mut p: Parser) -> u32 fails { BadEscape } {
+    if peek(p, 0) != '{' { return read_hex(mut p, 4)? }
+    p.at += 1
+    let start = p.at
+    if !p.source[start..].contains("}") { fail BadEscape { message: "Bad character escape sequence", at: start } }
+    let end = chars.skip(p.source, start, { c => digit(c) < 16 })
+    let code: u32 = 0
+    while p.at < end {
+        if code <= 0x10ffff { code = code * 16 + digit(peek(p, 0)) }
+        p.at += 1
+    }
+    if end == start || peek(p, 0) != '}' { fail BadEscape { message: "Bad character escape sequence", at: start } }
+    p.at += 1
+    if code > 0x10ffff { fail BadEscape { message: "Code point out of bounds", at: start } }
+    code
+}
+/// Reads exactly `length` hexadecimal digits.
+priv fn read_hex(mut p: Parser, length: u64) -> u32 fails { BadEscape } {
+    let start = p.at
+    let code: u32 = 0
+    while p.at < start + length {
+        let d = digit(peek(p, 0))
+        if d >= 16 { fail BadEscape { message: "Bad character escape sequence", at: start } }
+        code = code * 16 + d
+        p.at += 1
+    }
+    code
+}
