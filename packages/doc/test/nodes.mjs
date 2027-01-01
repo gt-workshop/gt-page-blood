@@ -163,9 +163,11 @@ runs('fragments are put together', 1500, (ours, c) => {
   const [u, v] = cuts.map(([from, to]) =>
     doc.Pool_cut(p, all, ours.pos(node, from), ours.pos(node, to))
   );
-  const json = (fragment) => ours.text(doc.Pool_fragmentToJson(p, fragment));
   const same = (fragment, expected) =>
-    assert.equal(json(fragment), text(expected.content));
+    assert.equal(
+      ours.writeAll(fragment),
+      text(new model.Slice(expected, 0, 0))
+    );
   same(doc.Pool_append(p, u, v), x.append(y));
   const inline = [x, y].map((f) =>
     f.content.flatMap((n) => (n.isTextblock ? n.content.content : []))
