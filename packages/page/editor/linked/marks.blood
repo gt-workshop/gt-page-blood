@@ -1,0 +1,76 @@
+/// Marks over a document in Google Docs: what others have just written, and the text that comments are about. Neither is ever a
+/// part of the document.
+namespace page.editor.linked
+
+@derive(Default)
+pub struct Marks {
+    /// What others have written, for a moment.
+    pub incoming: doc.decorations.DecorationSet = nothing()
+    /// The text of comments that Google Drive knows by their words alone. The others have marks in the document itself.
+    pub quoted: doc.decorations.DecorationSet = nothing()
+    quotes: Vec<google.Quote> = []
+    /// The document in which they were looked up last.
+    of: Option<doc.Node> = .None
+}
+priv fn nothing() -> doc.decorations.DecorationSet { doc.decorations.DecorationSet.default() }
+
+/// Lets the marks follow an edit. What others have written isn't new any more then, and the words of a comment can be
+/// somewhere else. [[mark_quotes]] looks for them once the person sees the edit.
+pub fn Marks.edit(mut m: Marks, p: doc.Pool, tr: doc.Transaction) {
+    if !tr.doc_changed() { return }
+    let _ = std.mem.take(mut m.incoming)
+    m.quoted = std.mem.take(mut m.quoted).map(p, tr.doc, tr.mapping)
+}
+
+// What others have written.
+
+/// How long it is marked, in milliseconds.
+priv const MOMENT: u32 = 3500
+/// What the timer is called, so that newer marks get all of that time.
+priv const INCOMING: str = "google incoming"
+
+priv fn mark_incoming(mut s: page.State, move marks: Vec<doc.decorations.Decoration>, mut c: view.Commands<page.Msg, page.Job>) {
+    if marks.is_empty() { return }
+    let was = std.mem.take(mut s.editor.open)
+    let .Some(o) = move was else { return }
+    o.linked.marks.incoming = doc.decorations.DecorationSet.new(o.pool, o.now.doc, move marks)
+    s.editor.open = .Some(move o)
+    c.after(INCOMING, MOMENT, .Google(.Fade))
+}
+/// The moment is over.
+pub fn fade(mut s: page.State) {
+    let was = std.mem.take(mut s.editor.open)
+    let .Some(o) = move was else { return }
+    let _ = std.mem.take(mut o.linked.marks.incoming)
+    s.editor.open = .Some(move o)
+}
+
+// Comments.
+
+/// Marks the words of comments, if there are others now or the text has changed.
+priv fn mark_quotes(mut s: page.State) {
+    let quotes = s.google.docs.quotes()
+    let was = std.mem.take(mut s.editor.open)
+    let .Some(o) = move was else { return }
+    let m = std.mem.take(mut o.linked.marks)
+    if m.quotes != quotes || m.of != .Some(o.now.doc) && !quotes.is_empty() {
+        let places = google.quote_places(o.pool, o.now.doc, quotes)
+        let marks: Vec<doc.decorations.Decoration> = [.{ from: q.from, to: q.to, look: .Comment { id: q.id.clone() } } for q in places]
+        m.quoted = doc.decorations.DecorationSet.new(o.pool, o.now.doc, move marks)
+        m.quotes = move quotes
+        m.of = .Some(o.now.doc)
+    }
+    o.linked.marks = move m
+    s.editor.open = .Some(move o)
+}
+/// Scrolls to the words of the comment that someone has chosen.
+priv fn show_comment(mut s: page.State, mut c: view.Commands<page.Msg, page.Job>) {
+    let .Some(chosen) = s.google.docs.chosen else { return }
+    let (id, turn) = (chosen.thread.clone(), chosen.turn)
+    let was = std.mem.take(mut s.editor.open)
+    let .Some(o) = move was else { return }
+    let is_new = o.linked.chosen != turn
+    o.linked.chosen = turn
+    s.editor.open = .Some(move o)
+    if is_new { page.editor.ask(mut c, .ShowComment(id)) }
+}

@@ -14,10 +14,15 @@ pub struct State {
     discards: u32 = 0
     /// What Google Docs knows to be selected.
     selected: Option<google.Selected> = .None
+    pub marks: Marks = .{}
+    /// The last comment that someone wanted to see in the text.
+    chosen: u32 = 0
 }
 
 /// Whether the editor shows a document of Google Docs now.
 pub fn is_shown(s: page.State) -> bool { s.editor.open is .Some(o) && o.linked.is_on }
+/// Whether Google Docs is busy with a document that can be edited otherwise.
+pub fn is_busy(s: page.State) -> bool { s.google.docs.is_busy() && s.google.docs.session.file is .Some(f) && f.is_editable() }
 
 /// Shows the document that is open in Google Docs, if there is one, and what has changed in it. This comes after everything
 /// that happens, unless someone types.
@@ -27,9 +32,19 @@ pub fn follow(mut s: page.State, mut c: view.Commands<page.Msg, page.Job>) {
     if shown != id {
         if !shown.is_empty() { give_back(mut s, mut c) }
         if !id.is_empty() { open(mut s, mut c) }
-    } else if !id.is_empty() { update(mut s, mut c) }
+    }
     s.editor.can_edit = id.is_empty() || !s.google.docs.is_read_only()
     s.editor.can_copy = !(s.google.docs.session.file is .Some(f) && !f.access.can_copy)
+    if id.is_empty() { return }
+    // First comes what the rest of the window says, such as that a dialog is closed, and then the text.
+    if is_behind(s) { return c.next(.Google(.TakeOver)) }
+    mark_quotes(mut s)
+    show_comment(mut s, mut c)
+}
+/// Whether something has changed there that the editor doesn't have yet.
+priv fn is_behind(s: page.State) -> bool {
+    let docs = s.google.docs
+    s.editor.open is .Some(o) && o.linked.is_on && (o.linked.updates != docs.session.updates || o.linked.discards != docs.discards)
 }
 
 /// Takes the document off the screen, and keeps its nodes.
@@ -49,14 +64,14 @@ priv fn open(mut s: page.State, mut c: view.Commands<page.Msg, page.Job>) {
 }
 
 /// Takes over what has changed since the last time.
-priv fn update(mut s: page.State, mut c: view.Commands<page.Msg, page.Job>) {
+pub fn take_over(mut s: page.State, mut c: view.Commands<page.Msg, page.Job>) {
+    if !is_behind(s) { return }
     let docs = s.google.docs
     let (updates, discards, has_highlights) = (docs.session.updates, docs.discards, docs.highlights)
     let .Some(f) = docs.session.file else { return }
     let source = f.source()
     let was = std.mem.take(mut s.editor.open)
     let .Some(o) = move was else { return }
-    let is_new = o.linked.updates != updates || o.linked.discards != discards
     if o.linked.discards != discards {
         o.now.history = doc.History.new()
         o.is_behind = true
@@ -64,23 +79,38 @@ priv fn update(mut s: page.State, mut c: view.Commands<page.Msg, page.Job>) {
     o.linked.updates = updates
     o.linked.discards = discards
     s.editor.open = .Some(move o)
-    if !is_new { return }
-    let is_done = page.editor.carry_out(mut s, mut c) { now, mut p => external_update(now, mut p, source, has_highlights) }
+    let marks: Vec<doc.decorations.Decoration> = []
+    let is_done = page.editor.carry_out(mut s, mut c) { now, mut p =>
+        let found = external_update(now, mut p, source, has_highlights)
+        let .Some(u) = move found else { return .None }
+        marks = std.mem.take(mut u.marks)
+        .Some(u.tr)
+    }
+    if !is_done { return }
     // Nobody here has made that edit.
-    if is_done { page.editor.leave_unsaved(mut s) }
+    page.editor.leave_unsaved(mut s)
+    mark_incoming(mut s, std.mem.take(mut marks), mut c)
 }
 
-/// Lets Google Docs know what the person has edited, and what is selected now.
-pub fn report(mut s: page.State, mut c: view.Commands<page.Msg, page.Job>) {
+/// Lets Google Docs know what the person has just edited, which decides when it is saved.
+pub fn tell_edit(mut s: page.State, mut c: view.Commands<page.Msg, page.Job>) {
     let .Some(o) = s.editor.open else { return }
     if !o.linked.is_on { return }
-    let (now, at) = (o.now.doc, o.now.selection)
-    let selected = google.selected(o.pool, now, at.from(), at.to())
-    let (is_edited, is_moved) = (o.known != now, o.linked.selected != selected)
-    if is_edited {
-        page.editor.leave_unsaved(mut s)
-        page.google.tell(mut s, .Edit(now), mut c)
-    }
+    let now = o.now.doc
+    let was_saved = s.google.docs.session.file is .Some(f) && f.draft is .None
+    page.editor.leave_unsaved(mut s)
+    page.google.tell(mut s, .Edit(now), mut c)
+    // The bar says so together with the text.
+    if was_saved { c.at_once() }
+}
+/// Follows what the person sees now: where comments are, and what is selected.
+pub fn settle(mut s: page.State, mut c: view.Commands<page.Msg, page.Job>) {
+    let .Some(o) = s.editor.open else { return }
+    if !o.linked.is_on { return }
+    let at = o.now.selection
+    let selected = google.selected(o.pool, o.now.doc, at.from(), at.to())
+    let is_moved = o.linked.selected != selected
+    mark_quotes(mut s)
     if is_moved {
         remember(mut s, selected.clone())
         page.google.tell(mut s, .Selected(selected), mut c)
