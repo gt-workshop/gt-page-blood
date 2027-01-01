@@ -199,13 +199,16 @@ const pairOf = ({ ids, things }, mine) =>
 export function compareHeard(original, heard) {
   const ours = known(heard);
   const mine = [...ours.things.values()].map(told);
-  let theirs = original;
+  // Nothing but React makes Chrome tell most of the rooms, so ours has none of them.
+  let theirs = original.rooms.reduce(without, original);
   let places = pairOf(theirs, mine);
-  // Nothing but React makes Chrome tell a room that has no place in ours.
-  const own = new Set(places.map((i) => original.ids[i]));
-  for (const room of original.rooms)
-    if (!own.has(room)) theirs = without(theirs, room);
-  if (theirs !== original) places = pairOf(theirs, mine);
+  if (original.rooms.length && mine.some((_, i) => places[i] === undefined)) {
+    const own = new Set(pairOf(original, mine).map((i) => original.ids[i]));
+    theirs = original.rooms
+      .filter((room) => !own.has(room))
+      .reduce(without, original);
+    places = pairOf(theirs, mine);
+  }
   // Those of Chrome that have no place in ours come after all others.
   const found = new Set(places);
   const ids = mine.map((_, i) => theirs.ids[places[i]]);
