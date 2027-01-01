@@ -1,0 +1,113 @@
+/// What a Mac is told about small windows, as Chrome tells it about the same pages.
+namespace access.mac
+
+priv fn window(now: access.Now, body: |mut view.View<u32>| -> ()) -> Window {
+    let t = view.draw<u32>(body)
+    let w = Window { title: "Trial" }
+    let _ = w.register.show(t, access.read(t, [access.plain_look(n.tag) for n in t.nodes], now), now.focus)
+    w
+}
+
+priv fn Window.says(w: Window, of: Item, name: str) -> str {
+    let out = ""
+    w.answer(of, name).write(mut out)
+    out
+}
+
+/// Everything in a window, a line for each part, with its names and what it holds.
+priv fn Window.outline(w: Window, of: Item = .Page, depth: u64 = 0) -> str {
+    let out = "${" ".repeat(depth * 2)}${w.says(of, "AXRole").replace("\"", "")}"
+    let subrole = w.says(of, "AXSubrole")
+    if subrole != "null" { out.push("/${subrole.replace("\"", "")}") }
+    for (name, word) in [("AXTitle", "title"), ("AXDescription", "label"), ("AXValue", "value"), ("AXHelp", "help")] {
+        let said = w.says(of, name)
+        if !(said is "null" | "\"\"") { out.push(" $word $said") }
+    }
+    out.push("\n")
+    for child in w.children(of) { out.push(w.outline(child, depth + 1)) }
+    out
+}
+
+/// The first part with a role.
+priv fn Window.first(w: Window, role: str, of: Item = .Page) -> Item {
+    for child in w.children(of) {
+        if w.says(child, "AXRole") == "\"$role\"" { return child }
+        let inner = w.first(role, child)
+        if !(inner is .Page) { return inner }
+    }
+    .Page
+}
+
+test "buttons, links and boxes" {
+    let w = window(.{}) { mut v =>
+        v.button("") { mut v => v.text("Save") }
+        v.button("") { mut v => v.label("Bold"); v.bool(.AriaPressed, true); v.title("⌘B") }
+        v.a("") { mut v => v.href("https://example.com/"); v.text("Rivers") }
+        v.input("") { mut v => v.kind("checkbox"); v.label("Dark"); v.role("switch"); v.checked(false) }
+        v.button("") { mut v => v.attr(.AriaHaspopup, "menu"); v.text("File") }
+    }
+    assert w.outline() == "AXWebArea title \"Trial\"
+  AXButton title \"Save\"
+  AXCheckBox/AXToggleButton title \"Bold\" label \"Bold\" value 1.0 help \"⌘B\"
+  AXLink title \"Rivers\" label \"Rivers\"
+    AXStaticText value \"Rivers\"
+  AXCheckBox/AXSwitch title \"Dark\" label \"Dark\" value 0.0
+  AXPopUpButton title \"File\"
+"
+    assert w.acts(w.first("AXButton")) == ["AXPress", "AXShowMenu", "AXScrollToVisible"]
+    assert w.says(w.first("AXLink"), "AXURL") == "{\"url\":\"https://example.com/\"}"
+    assert w.says(w.first("AXPopUpButton"), "AXPopupValue") == "\"menu\""
+}
+
+test "a field with what names it, and what describes it" {
+    let w = window(.{ focus: 2 }) { mut v =>
+        v.el(.H2, "") { mut v => v.id("name"); v.text("Name") }
+        v.input("") { mut v => v.attr(.AriaLabelledby, "name"); v.value("Rivers"); v.attr(.AriaDescribedby, "hint") }
+        v.p("") { mut v => v.id("hint"); v.text("Up to ten letters") }
+    }
+    let field = w.first("AXTextField")
+    assert w.says(field, "AXTitleUIElement") == "{\"el\":${w.first("AXHeading").number()}}"
+    assert w.says(field, "AXTitle") == "\"Name\"" && w.says(field, "AXDescription") == "\"\"" && w.says(field, "AXValue") == "\"Rivers\""
+    assert w.says(field, "AXHelp") == "null" && field is .Thing(at) && w.remark_of(at) == "Up to ten letters"
+    assert w.focus() == field && w.can_change(field, "AXValue") && !w.can_change(w.first("AXGroup"), "AXValue")
+}
+
+test "the focus is where the field says" {
+    let w = window(.{ focus: 0 }) { mut v =>
+        v.input("") { mut v => v.role("combobox"); v.attr(.AriaControls, "found"); v.attr(.AriaActivedescendant, "b") }
+        v.div("") { mut v =>
+            v.id("found")
+            v.role("listbox")
+            for name in ["a", "b"] { v.div("") { mut v => v.role("option"); v.id(name); v.text(name) } }
+        }
+    }
+    assert w.says(w.focus(), "AXValue") == "\"b\"" && w.says(w.focus(), "AXRole") == "\"AXStaticText\""
+    assert w.says(w.first("AXComboBox"), "AXLinkedUIElements") == "{\"els\":[${w.first("AXList").number()}]}"
+    assert w.says(w.first("AXList"), "AXSelectedChildren") == "{\"els\":[${w.focus().number()}]}"
+}
+
+test "a table has its rows, a part for each column and one with the headings" {
+    let w = window(.{}) { mut v => v.el(.Table, "") { mut v =>
+        v.el(.Thead, "") { mut v => v.el(.Tr, "") { mut v => for name in ["River", "Length"] { v.say(.Th, "", name) } } }
+        v.el(.Tbody, "") { mut v => v.el(.Tr, "") { mut v => for name in ["Rhine", "1,230 km"] { v.say(.Td, "", name) } } }
+    } }
+    let table = w.first("AXTable")
+    let .Thing(at) = table else { assert false; return }
+    assert w.says(table, "AXARIARowCount") == "2.0" && w.says(table, "AXARIAColumnCount") == "2.0"
+    assert w.cell_at(at, 1, 1) is .Some(cell) && w.outline(cell).contains("1,230 km")
+    let length = w.cell_at(at, 1, 0) ?? .Page
+    assert w.says(cell_of(w, at), "AXColumnHeaderUIElements") == "{\"els\":[${length.number()}]}"
+    assert w.says(.Headings { table: at }, "AXParent") == "{\"el\":${table.number()}}"
+    assert w.children(.Column { table: at, at: 1 }) == [length, cell_of(w, at)]
+}
+priv fn cell_of(w: Window, table: u32) -> Item { w.cell_at(table, 1, 1) ?? .Page }
+
+test "a number stands for one thing only" (seed: u64) {
+    let dice = std.rand.seeded(seed)
+    for _ in 0..100 {
+        let (at, column) = (dice.below(1 << 30).to_u32(), dice.below(1 << 30).to_u32())
+        for item in [Item.Page, .Thing(at), .Column { table: at, at: column }, .Headings { table: at }] {
+            assert item_of(item.number()) == item
+        }
+    }
+}
