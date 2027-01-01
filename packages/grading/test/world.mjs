@@ -18,6 +18,10 @@ struct World {
     scan: Scan = .{}
     /// The document that the report is about.
     graded: doc.Node
+    /// The report before, and what was wrong with the numbers of this one.
+    before: Vec<grading.Finding> = []
+    was: doc.Node
+    trouble: Option<str> = .None
 }
 @derive(Copy)
 struct Timer { at: u64, order: u64 }
@@ -27,7 +31,7 @@ struct Scan { is_on: bool = false, is_known: bool = false, due: Option<Timer> = 
 fn state(q: json.Value) -> str fails { json.Bad } {
     let p = doc.Pool.new()
     let d = node_in(q, mut p)?
-    let w = World { p, d, graded: d, s: grading.State.new(settings_in(json.field<json.Value>(q, "settings")?)?) }
+    let w = World { p, d, graded: d, was: d, s: grading.State.new(settings_in(json.field<json.Value>(q, "settings")?)?) }
     let asks: Vec<grading.Ask> = []
     w.s.open(w.p, w.d, mut asks)
     w.obey(asks)
@@ -70,6 +74,21 @@ fn World.live(mut w: World, event: json.Value) -> () fails { json.Bad } {
     }
     while w.is_alone && !w.jobs.is_empty() { w.answer() }
     if !w.s.is_stale { w.graded = w.d }
+    w.check_numbers()
+}
+/// Every finding has a number of its own, and keeps it while the document stays as it is.
+fn World.check_numbers(mut w: World) {
+    let .Some(report) = w.s.report else { return }
+    let known: Set<u32> = Set.new()
+    for f in report.findings { if !known.insert(f.id) { w.trouble = .Some("two findings have the number \${f.id}") } }
+    if w.was == w.graded {
+        for f in report.findings {
+            let was = w.before.find_index { b => b.from == f.from && b.to == f.to && b.check == f.check } ?? continue
+            if w.before[was].id != f.id { w.trouble = .Some("\${f.check} at \${f.from} was \${w.before[was].id} and is \${f.id}") }
+        }
+    }
+    w.was = w.graded
+    w.before = report.findings.clone()
 }
 fn World.edit(mut w: World, steps: Vec<json.Value>, mends: Option<u64>) -> () fails { json.Bad } {
     let tr = doc.Transaction.new(w.p, w.d)
@@ -194,10 +213,13 @@ fn World.seen(w: World) -> Seen {
         words: .Some(report.counts.words)
         findings: .Some([w.show_finding(f) for f in report.findings])
         failed: .Some(report.failed.clone())
+        service: if report.service is .Some(rule) { .Some(rule.id.clone()) } else { .None }
+        trouble: w.trouble.clone()
         marks
         waiting: w.spans(w.s.waiting)
         jobs: w.orders()
         is_stale: w.s.is_stale
+        is_about: w.s.is_about(w.d)
         ruling
         scan
     }
@@ -205,7 +227,8 @@ fn World.seen(w: World) -> Seen {
 @derive(json.Json)
 struct Seen {
     score: Option<u64> = .None, words: Option<u64> = .None, findings: Option<Vec<Finding>> = .None, failed: Option<Vec<str>> = .None, marks: Vec<Mark>
-    waiting: Option<Vec<Span>> = .None, jobs: Vec<str>, is_stale: bool = true
+    service: Option<str> = .None, trouble: Option<str> = .None
+    waiting: Option<Vec<Span>> = .None, jobs: Vec<str>, is_stale: bool = true, is_about: bool = false
     /// The texts that the rules and the service look at.
     ruling: Option<str> = .None, scan: Option<str> = .None
 }

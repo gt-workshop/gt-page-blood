@@ -152,6 +152,7 @@ export class World {
       words: report.counts.words,
       findings: findings.map(({ type: check, from, to, text, advice, spans = [] }) => ({ check, from, to, text, advice, spans })),
       failed: report.ruleErrors ?? [],
+      service: report.external?.rule.id,
     };
     return plain({
       ...found,
@@ -159,6 +160,7 @@ export class World {
       waiting: pending?.map(({ from, to }) => ({ from, to })),
       jobs: this.worker.jobs.map(order),
       isStale: this.isStale,
+      isAbout: this.graded?.doc === this.view.state.doc,
       ruling: this.ruling?.text,
       scan: this.scan?.text,
     });
