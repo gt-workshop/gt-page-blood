@@ -1,6 +1,6 @@
 // The browser that plays the scenes. It is the one that the desktop app's tests use, so nothing else is installed.
 import { createRequire } from 'node:module';
-import { COMPANION } from './app/host.mjs';
+import { COMPANION } from './app/computer.mjs';
 import { openClipboard } from './clipboard.mjs';
 
 const { chromium } = createRequire(
