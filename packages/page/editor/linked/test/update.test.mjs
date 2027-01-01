@@ -175,7 +175,9 @@ class Both {
   }
   takeOver(next, isMarked) {
     this.log.push(`take over ${text(next)} ${isMarked}`);
-    const tr = linked.externalUpdate(this.state, next, isMarked);
+    // It comes as JSON in the page, so none of its nodes is also one of the editor's.
+    const fresh = schema.nodeFromJSON(JSON.parse(text(next)));
+    const tr = linked.externalUpdate(this.state, fresh, isMarked);
     const own = this.build.takeOver(
       this.ours,
       this.value(next),

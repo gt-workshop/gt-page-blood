@@ -25,12 +25,7 @@ enum Chore {
 
 /// What came of a job.
 @derive(doc.Holder)
-pub struct Done {
-    account: u32
-    /// Whether there was an access that Google could still take.
-    was_asked: bool = true
-    what: Upshot
-}
+pub struct Done { account: u32, what: Upshot }
 @derive(doc.Holder)
 enum Upshot {
     Nothing
@@ -56,8 +51,7 @@ priv fn Upshot.trouble(u: Upshot) -> Option<Trouble> {
 pub fn perform(move job: Job) -> Msg
     needs { SignIn, host.Net, library.Store, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     let Job { token, account, work } = move job
-    let was_asked = token is .Some(t) && t.is_valid(texts.now())
-    .Done(Done { account, was_asked, what: do_chore(token, move work) })
+    .Done(Done { account, what: do_chore(token, move work) })
 }
 priv fn do_chore(token: Option<Token>, move work: Chore) -> Upshot
     needs { SignIn, host.Net, library.Store, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
@@ -94,26 +88,34 @@ fn State.job(s: State, move work: Chore) -> Job {
 }
 
 fn State.finish(mut s: State, mut p: doc.Pool, move done: Done, mut todo: Todo) {
-    let Done { account, was_asked, what } = move done
+    let Done { account, what } = move done
+    let has_ended = account == s.account.number && what.trouble() is .Some(.Refused)
+    if has_ended { s.set_token(.None) }
+    let is_said = s.says_end(what)
     // What Google says to an account that isn't there any more comes too late.
     let is_late = account != s.account.number
-    let has_ended = s.hear_end(account, was_asked, what.trouble())
     match move what {
         .Nothing => ()
-        .Session(answer) => {
-            let is_awaited = answer.ticket.round == s.session.round
-            s.session.on(mut p, if is_late { answer.too_late() } else { answer }, s.now, mut todo.session)
-            if has_ended && !is_awaited { s.session.expire(s.now) }
-        }
-        .Threads(answer) => {
-            let is_awaited = answer.ticket.round == s.threads.round
-            s.threads.on(if is_late { answer.too_late() } else { answer }, s.now, mut todo.threads)
-            if has_ended && !is_awaited { s.session.expire(s.now) }
-        }
+        .Session(answer) => s.session.on(mut p, if is_late { answer.too_late() } else { answer }, s.now, mut todo.session)
+        .Threads(answer) => s.threads.on(if is_late { answer.too_late() } else { answer }, s.now, mut todo.threads)
         .Granted { tag, grant } => s.granted(tag, move grant, mut todo)
         .Revoked { tag, trouble } => s.revoked(tag, trouble)
         .Listed { tag, files } => s.listed(tag, if is_late { .Err(.Expired) } else { files })
         .Created { tag, id } => s.created(tag, if is_late { .Err(.Expired) } else { id }, mut todo)
         .Copied { tag, document } => s.copied(tag, move document, mut todo)
+    }
+    if has_ended && !is_said { s.session.expire(s.now) }
+}
+/// Whether the page says that the access has ended once this is heard. An answer that nobody waits for says nothing, and what
+/// a dialog says for itself isn't above the document.
+priv fn State.says_end(s: State, what: Upshot) -> bool {
+    match what {
+        .Session(SessionAnswer { ticket: t, .. }) => {
+            let is_for_dialog = t.purpose is .Opening && s.dialog is .Some(d) && d.tag == t.tag
+            t.round == s.session.round && !is_for_dialog
+        }
+        .Threads(answer) => answer.ticket.round == s.threads.round
+        .Created { .. } => false
+        _ => true
     }
 }
