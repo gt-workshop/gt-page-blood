@@ -1,6 +1,7 @@
 // The original's own Electron, for Linux and Windows. There letters get their edges, their widths and their height from the
 // desktop, and a browser that nobody sees has none. A Mac draws the same ones in every program.
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -13,7 +14,10 @@ const require = createRequire(
 );
 const WINDOW = fileURLToPath(new URL('electron/window.mjs', import.meta.url));
 
-/** Starts a program that can have one window, and gives it with the address at which Playwright can talk to it. */
+/**
+ * Starts a program that can have one window. Gives it with the address at which Playwright can talk to it, and a function for
+ * everything else, which waits until that is done: see electron/window.mjs.
+ */
 function start(folder, scale, hasBars) {
   const args = [
     '--remote-debugging-port=0',
@@ -39,16 +43,20 @@ function start(folder, scale, hasBars) {
       if (address) found(address);
     });
   });
-  const isReady = new Promise((ready) => program.once('message', ready));
   const hasEnded = new Promise((_, failed) => {
     program.on('error', failed);
     program.on('exit', () => failed(new Error(`Electron has ended: ${said}`)));
   });
   hasEnded.catch(() => {});
-  const both = Promise.all([address, isReady]);
+  const both = Promise.all([address, once(program, 'message')]);
+  const order = async (what, options) => {
+    program.send({ order: what, ...options });
+    await Promise.race([once(program, 'message'), hasEnded]);
+  };
   return Promise.race([both, hasEnded]).then(([address]) => ({
     program,
     address,
+    order,
   }));
 }
 
@@ -76,7 +84,7 @@ export function electron(chromium, scale, hasBars) {
         programs.push(own.program);
       }
       const name = `scene-${count++}`;
-      own.program.send({ name, ...viewport });
+      await own.order('open', { name, ...viewport });
       const browser = await chromium.connectOverCDP(own.address);
       const [context] = browser.contexts();
       const find = () =>
@@ -89,7 +97,8 @@ export function electron(chromium, scale, hasBars) {
         forcedColors: media.forcedColors ?? 'none',
       });
       await page.setViewportSize(viewport);
-      page.blurWindow = () => own.program.send('blur');
+      page.turnWindow = (isOn) => own.order(isOn ? 'focus' : 'blur');
+      page.pdf = ({ format }) => own.order('print', { pageSize: format });
       context.newPage = async () => page;
       context.close = async () => {
         await browser.close();

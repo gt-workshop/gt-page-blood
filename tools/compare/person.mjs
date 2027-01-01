@@ -189,13 +189,14 @@ export function person({
    * is minimized, which still shows everything here. Electron has one on the screen.
    */
   async function turn(isOn) {
-    if (!page.blurWindow) {
+    if (page.turnWindow) await page.turnWindow(isOn);
+    else {
       const { windowId } = await devtools.send('Browser.getWindowForTarget');
       await devtools.send('Browser.setWindowBounds', {
         windowId,
         bounds: { windowState: isOn ? 'normal' : 'minimized' },
       });
-    } else if (!isOn) page.blurWindow();
+    }
     await devtools.send('Emulation.setFocusEmulationEnabled', {
       enabled: isOn,
     });
