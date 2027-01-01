@@ -1,0 +1,213 @@
+/// The handles of a finger and the small menu above what it has selected, on a window that nobody sees.
+namespace view.native
+
+// Where they are.
+
+/// What is selected from one place in the window to another, in lines that are 20 points high.
+priv fn from_to(start: (f64, f64), end: (f64, f64)) -> SeenEnds {
+    SeenEnds {
+        start: paint.rect(start.0, start.1, 0.0, 20.0), end: paint.rect(end.0, end.1, 0.0, 20.0), is_cursor: start == end
+        seen: paint.rect(0.0, 0.0, 400.0, 300.0), since: 0.0
+    }
+}
+priv fn finger_at(x: f64, y: f64) -> fingers.Finger { fingers.Finger { id: 0, x, y, at: 0.0, size: 20.0 } }
+
+test "the handles hang below both ends, and the one of a cursor below its middle" {
+    let e = from_to((100.4, 50.0), (200.0, 70.0))
+    assert e.box_of(.Start, 1.0) == paint.rect(68.0, 70.0, 32.0, 32.0) && e.box_of(.End, 1.0) == paint.rect(200.0, 90.0, 32.0, 32.0)
+    assert from_to((100.0, 50.0), (100.0, 50.0)).box_of(.Cursor, 1.0) == paint.rect(81.0, 70.0, 39.0, 39.0)
+    // They stay as large when the page is magnified.
+    assert e.box_of(.End, 0.5) == paint.rect(200.0, 90.0, 16.0, 16.0)
+}
+test "a finger has the handle whose end is closer, also a little beside it, but not above it" {
+    let e = from_to((100.0, 50.0), (200.0, 50.0))
+    assert e.touched(finger_at(84.0, 86.0), 1.0) == .Some(.Start) && e.touched(finger_at(216.0, 86.0), 1.0) == .Some(.End)
+    assert e.touched(finger_at(53.0, 86.0), 1.0) == .Some(.Start) && e.touched(finger_at(51.0, 86.0), 1.0) is .None
+    assert e.touched(finger_at(84.0, 69.0), 1.0) is .None && e.touched(finger_at(84.0, 117.0), 1.0) == .Some(.Start)
+    assert e.touched(finger_at(150.0, 86.0), 1.0) is .None
+    // The one whose line is out of sight isn't there.
+    let hidden = SeenEnds { seen: paint.rect(0.0, 0.0, 150.0, 300.0), ..e }
+    assert hidden.touched(finger_at(216.0, 86.0), 1.0) is .None
+}
+test "the small menu is above the middle, and below the handles where there is no room" {
+    assert place_of_menu(100.0, 60.0) == paint.rect(120.0, 50.0, 60.0, 42.0)
+    assert place_of_menu(100.0, 300.0) == paint.rect(5.0, 50.0, 300.0, 42.0)
+    // What is wider than the room between the handles goes below them.
+    assert place_of_menu(20.0, 50.0) == paint.rect(125.0, 48.0, 50.0, 42.0)
+    assert place_of_menu(20.0, 60.0) == paint.rect(120.0, 86.0, 60.0, 42.0)
+}
+/// Where one that is so wide is for a line that is 101 points long and so far from the top.
+priv fn place_of_menu(top: f64, width: f64) -> paint.Rect {
+    place_small_menu(paint.rect(100.0, top, 101.0, 20.0), width, 42.0, paint.rect(5.0, 5.0, 390.0, 290.0), 1.0)
+}
+
+// What somebody does with them. The letters of the field are 8 points wide, and its line ends 50 points below the top.
+
+priv const SELECTED: str = "
+    body { margin: 0; font-size: 16px; line-height: 20px }
+    input { display: block; border: 0; padding: 0; margin: 20px 0; width: 300px; height: 40px; font: inherit }
+    .list { height: 100px; overflow: auto }
+    .list div { height: 1000px }
+"
+priv fn draw_selected(_c: Count, mut v: view.View<Msg>) {
+    v.el(.Input, "") { mut v =>
+        v.name("field")
+        v.attr(.Value, "one two three")
+    }
+    v.el(.Input, "") { mut v => v.name("empty") }
+    v.div("list") { mut v => v.div("") { mut _v => } }
+    v.el(.Input, "") { mut v =>
+        v.name("own")
+        v.attr(.Value, "one")
+        v.on_pointer(.MouseDown) { _p => .Prevent }
+    }
+}
+/// Plays in a window that has handles.
+priv fn play_with_handles(scene: |mut Trial| -> ()) needs { Host, std.test.Asserts } fails { styles.Refused } {
+    play_on(SELECTED, draw_selected) { mut t =>
+        t.program.screen.show_handles()
+        scene(mut t)
+    }?
+}
+/// The ends that have handles now.
+priv fn Trial.ends(t: Trial) -> Option<SeenEnds> { t.program.screen.touch.handles.shown() }
+/// What the small menu offers.
+priv fn Trial.offers(t: Trial) -> Vec<Offer> { t.program.screen.touch.handles.small_menu.offers.clone() }
+/// The text of the field, with a line where the cursor is or at both ends of what is selected.
+priv fn Trial.field(t: Trial) -> str {
+    let .Some(f) = t.program.screen.field(t.program.screen.named("field")) else { return "" }
+    let (from, to) = (f.ends.from(), f.ends.to())
+    if from == to { "${f.text[..from]}|${f.text[to..]}" } else { "${f.text[..from]}|${f.text[from..to]}|${f.text[to..]}" }
+}
+/// Lets a finger stay in the word “two” until it is selected.
+priv fn Trial.hold_word(mut t: Trial) needs { Host, std.sys.Clock.TestControl } {
+    t.finger(DOWN, 44, 40)
+    t.pass(650)
+    t.finger(UP, 44, 40)
+}
+/// Draws one from one place to another, and lets it leave there.
+priv fn Trial.pull_finger(mut t: Trial, from: (i32, i32), to: (i32, i32)) needs { Host, std.sys.Clock.TestControl } {
+    t.finger(DOWN, from.0, from.1)
+    t.finger(MOVE, to.0, to.1)
+    t.finger(UP, to.0, to.1)
+}
+
+test "a tap in a text gives the cursor a handle, and a finger that pulls it moves the cursor" {
+    provide { Unseen } {
+        play_with_handles { mut t =>
+            t.tap(44, 40)
+            let at = if t.ends() is .Some(e) { e } else { from_to((0.0, 0.0), (0.0, 0.0)) }
+            assert at.is_cursor && t.field() == "one t|wo three" && at.start.x == 39.5 && at.start.bottom() == 48.0
+            // It is pulled by a place below the line, and the cursor stays in the line.
+            t.pull_finger((40, 70), (81, 76))
+            assert t.field() == "one two th|ree" && t.ends() is .Some(_)
+            t.pass(500)
+            t.tap(200, 100)
+            assert t.ends() is .None
+        }?
+    }
+}
+test "a word that a finger has selected has two handles, and each of them can pass the other" {
+    provide { Unseen } {
+        play_with_handles { mut t =>
+            t.hold_word()
+            assert t.field() == "one |two| three" && t.ends() is .Some(e) && !e.is_cursor
+            assert t.program.screen.take_own_menu() is .None
+            t.pull_finger((66, 70), (114, 70))
+            assert t.field() == "one |two three|"
+            t.pull_finger((20, 70), (-12, 70))
+            assert t.field() == "|one two three|"
+            // Something stays selected where both would meet.
+            t.finger(DOWN, 114, 70)
+            t.finger(MOVE, 10, 70)
+            assert t.field() == "|one two three|"
+            t.finger(MOVE, 50, 70)
+            assert t.field() == "|one t|wo three"
+            t.finger(UP, 50, 70)
+        }?
+    }
+}
+test "the small menu comes a moment after the finger has left, and does what it says" {
+    provide { Unseen } {
+        play_with_handles { mut t =>
+            t.hold_word()
+            assert t.offers().is_empty()
+            t.pass(100)
+            assert t.offers() == [.Cut, .Copy, .More]
+            // It stays away as long as a finger is there.
+            t.finger(DOWN, 250, 200)
+            t.pass(120)
+            assert t.offers().is_empty()
+            t.finger(AWAY, 250, 200)
+            t.pass(100)
+            let place = t.program.screen.touch.handles.small_menu.places[0]
+            t.tap(place.x.to_i32() + 5, place.y.to_i32() + 5)
+            assert !t.field().contains("two") && t.ends() is .None && t.offers().is_empty()
+            assert (try host.Clipboard.read_text()) == .Ok("two")
+        }?
+    }
+}
+test "a tap on the handle of a cursor opens the small menu if there is something to paste, and the next one closes it" {
+    provide { Unseen } {
+        play_with_handles { mut t =>
+            t.tap(44, 40)
+            t.pass(500)
+            t.tap(40, 70)
+            t.pass(100)
+            assert t.offers().is_empty() && t.ends() is .Some(_)
+            let _ = try host.Clipboard.write(host.Clip { text: "more " })
+            t.tap(40, 70)
+            t.pass(100)
+            assert t.offers() == [.Paste, .More]
+            t.tap(40, 70)
+            t.pass(200)
+            assert t.offers().is_empty() && t.ends() is .Some(_)
+        }?
+    }
+}
+test "the handles go when somebody does anything without a finger, and hide while something scrolls" {
+    provide { Unseen } {
+        play_with_handles { mut t =>
+            let (x, y) = (300i32 * 16, 250i32 * 16)
+            t.tell(ui.engine.EV_MOVE, x, y)
+            let others: Vec<(u32, i32, i32)> = [
+                (ui.engine.EV_KEY, number_of_key("ArrowLeft") ?? 0, 0), (ui.engine.EV_SCROLL, 0, 16), (ui.engine.EV_DOWN, x, y)
+                (ui.engine.EV_MOVE, x + 16, y)
+            ]
+            for (kind, a, b) in others {
+                t.pass(500)
+                t.tap(44, 40)
+                // The system says again where the mouse is, and nobody has moved it.
+                t.tell(ui.engine.EV_MOVE, x, y)
+                assert t.ends() is .Some(_)
+                t.tell(kind, a, b)
+                assert t.ends() is .None
+            }
+            t.pass(500)
+            t.tap(44, 40)
+            t.finger(DOWN, 50, 230)
+            for y in [210i32, 190] { t.finger(MOVE, 50, y) }
+            assert t.ends() is .None
+            t.pass(200)
+            t.finger(UP, 50, 190)
+            assert t.ends() is .Some(_)
+            t.tell(ui.engine.EV_BLUR, 0, 0)
+            assert t.ends() is .None
+        }?
+    }
+}
+test "no handle comes with a tap in an empty field or in one whose program does something else, nor to a window that has none" {
+    provide { Unseen } {
+        play_with_handles { mut t =>
+            t.tap(44, 100)
+            assert t.program.screen.focus.at == t.program.screen.named("empty") && t.ends() is .None
+            t.tap(10, 280)
+            t.pass(10)
+            assert t.ends() is .None
+        }?
+        play_on(SELECTED, draw_selected) { mut t =>
+            t.hold_word()
+            assert t.field() == "one |two| three" && t.ends() is .None
+        }?
+    }
+}

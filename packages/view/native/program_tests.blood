@@ -40,6 +40,9 @@ struct Count {
     link: u64 = 0
     /// Whether the mouse presses on that one.
     takes_press: bool = false
+    /// In how many milliseconds the guest wants to go on each time that nothing else happens, and how often that was.
+    later: Vec<f64> = []
+    spare: u64 = 0
 }
 enum Msg {
     Say(str)
@@ -158,6 +161,10 @@ priv fn answer_as_guest(move ask: Ask<str>, mut screen: Screen, mut desk: Desk<C
             }
             .Done
         }
+        .Spare => {
+            desk.state.spare += 1
+            if desk.state.later.try_remove(0) is .Some(ms) { .Later(ms) } else { .Done }
+        }
         .Awake | .Changed | .Drawing | .Settled | .Find { .. } | .Read { .. } => .Done
     }
 }
@@ -174,6 +181,8 @@ priv fn words_for(input: Input) -> str {
         .Down(p) => "down ${p.x.to_u64()} ${p.y.to_u64()}"
         .Move(p) => "move ${p.x.to_u64()} ${p.y.to_u64()}"
         .Hold(p) => "hold ${p.x.to_u64()} ${p.y.to_u64()}"
+        .Grab { is_start } => if is_start { "grab start" } else { "grab end" }
+        .Pull(p) => "pull ${p.x.to_u64()} ${p.y.to_u64()}"
         .Up(_) => "up"
         .MoveBeside { at, from } => "move ${at.x.to_u64()} ${at.y.to_u64()} from ${from.0.to_u64()} ${from.1.to_u64()}"
         .Key(k) => "key ${k.key}"
@@ -307,6 +316,32 @@ test "the wheel scrolls what is below the mouse" {
         }?
     }
 }
+
+test "the guest gets time of its own while nothing else happens, until nothing of its work is left" {
+    provide { Unseen } {
+        play { mut t =>
+            let _ = t.spare()
+            t.program.desk.state.later = [0.0, 0.0, 30.0]
+            t.step()
+            assert t.spare() == 1 && t.program.time_left(1000.0) == 0.0 && !t.program.is_calm(0)
+            t.step()
+            t.step()
+            // That is for later, so the window has nothing to do until then.
+            assert t.spare() == 2 && t.program.time_left(1000.0) == 30.0 && t.program.is_calm(0)
+            t.pass(30)
+            assert t.spare() == 1 && t.program.time_left(1000.0) == 1000.0 && t.program.is_calm(0)
+            // Something else is due soon.
+            t.program.screen.wake(2.0)
+            t.step()
+            assert t.spare() == 0
+            t.pass(2)
+            t.step()
+            assert t.spare() == 1
+        }?
+    }
+}
+/// How often the guest had time for itself, and forgets that.
+priv fn Trial.spare(mut t: Trial) -> u64 { std.mem.replace(mut t.program.desk.state.spare, 0) }
 
 test "what comes into sight brings its margin along" {
     provide { Unseen } {
@@ -512,6 +547,18 @@ test "the program hears of another size of the window" {
             t.tell(ui.engine.EV_RESIZE, 800 * 16, 600 * 16)
             assert t.said() == "800 x 600"
             assert t.program.screen.size().width == 800.0
+        }?
+    }
+}
+
+priv fn draw_nothing(_c: Count, mut _v: view.View<Msg>) { }
+test "a window in which there is nothing can be looked at like any other" {
+    provide { Unseen } {
+        play_on(SCREEN, draw_nothing) { mut t =>
+            t.click(10, 10)
+            t.program.edit(.SelectAll)
+            t.step()
+            assert t.program.screen.selected_text() == "" && t.program.screen.things().all.is_empty() && t.program.is_open()
         }?
     }
 }
