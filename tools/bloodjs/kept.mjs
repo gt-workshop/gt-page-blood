@@ -1,0 +1,173 @@
+// Builds a program, or copies what an equal build has made before. Tests and servers ask for the same programs again and
+// again, and most of what these are made from stays the same. What nobody has asked for in three hours goes.
+//
+//   node tools/bloodjs/kept.mjs COMPILER build page.web.main --emit js --fast -o DIR
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import {
+  constants,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, join, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const cache = join(
+  process.env.GT_PAGE_CACHE ?? join(homedir(), '.cache/gt-page'),
+  'built'
+);
+const UNUSED_MS = 3 * 60 * 60 * 1000;
+/** Stands for the folder that somebody asked for. */
+const OUT = '\0';
+
+/**
+ * Builds in the workspace `cwd`, as `compiler` with `args` would. Gives what the compiler says, or fails as it does after
+ * it has said what is wrong.
+ */
+export function build(compiler, args, { cwd = process.cwd() } = {}) {
+  const at = args.indexOf('-o') + 1;
+  if (!at) return run(compiler, args, cwd);
+  const out = resolve(cwd, args[at]);
+  const key = digest(compiler, args.toSpliced(at, 1), cwd);
+  const kept = join(cache, key);
+  if (!existsSync(kept)) {
+    mkdirSync(cache, { recursive: true });
+    const own = mkdtempSync(join(cache, 'new-'));
+    try {
+      const said = run(compiler, args.toSpliced(at, 1, join(own, 'out')), cwd);
+      writeFileSync(join(own, 'said'), said.replaceAll(join(own, 'out'), OUT));
+      renameSync(own, kept);
+    } catch (problem) {
+      rmSync(own, { recursive: true, force: true });
+      // Somebody else may have made the same in the meantime.
+      if (!existsSync(kept)) throw problem;
+    }
+    forget();
+  }
+  const now = new Date();
+  utimesSync(kept, now, now);
+  mkdirSync(dirname(out), { recursive: true });
+  cpSync(join(kept, 'out'), out, {
+    recursive: true,
+    mode: constants.COPYFILE_FICLONE,
+  });
+  return readFileSync(join(kept, 'said'), 'utf8').replaceAll(OUT, args[at]);
+}
+
+/** Ours is in a folder that is named after its sources, with the library of Blood that it was built with. */
+const isOurs = (compiler) => compiler.includes('/');
+const run = (compiler, args, cwd) =>
+  execFileSync(compiler, args, {
+    ...{ cwd, encoding: 'utf8', maxBuffer: 1 << 28 },
+    env: isOurs(compiler)
+      ? { ...process.env, BLOOD_STD_STORE: join(dirname(compiler), 'std') }
+      : process.env,
+    stdio: ['ignore', 'pipe', 'inherit'],
+  });
+
+/** Lets go of what nobody asks for any more. */
+function forget() {
+  const since = Date.now() - UNUSED_MS;
+  for (const name of readdirSync(cache)) {
+    const path = join(cache, name);
+    try {
+      if (statSync(path).mtimeMs < since) rmSync(path, { recursive: true });
+    } catch {
+      // Somebody else was faster.
+    }
+  }
+}
+
+/** Stands for everything that a build is made from. */
+function digest(compiler, args, cwd) {
+  const all = createHash('sha256').update(JSON.stringify(args));
+  all.update(isOurs(compiler) ? compiler : version(compiler));
+  for (const name of ['workspace.blood', 'package.lock']) {
+    const path = join(cwd, name);
+    all.update(existsSync(path) ? readFileSync(path) : '-');
+  }
+  for (const dir of needed(args[1], cwd))
+    for (const path of sources(dir))
+      all.update(`${relative(cwd, path)}\n`).update(readFileSync(path));
+  return all.digest('hex').slice(0, 32);
+}
+const versions = new Map();
+function version(compiler) {
+  if (!versions.has(compiler))
+    versions.set(compiler, execFileSync(compiler, ['--version']).toString());
+  return versions.get(compiler);
+}
+
+/** The folders of the package that has this entry, and of all that it uses. */
+function needed(entry, cwd) {
+  const places = new Map();
+  for (const dir of packagesIn(cwd)) {
+    const manifest = readFileSync(join(dir, 'package.blood'), 'utf8');
+    const [, name] = /\bname:\s*"([^"]+)"/.exec(manifest) ?? [];
+    const uses = [...manifest.matchAll(/Dep\s*\{[^}]*?name:\s*"([^"]+)"/g)];
+    places.set(name, { dir, uses: uses.map(([, used]) => used) });
+  }
+  let first = entry;
+  while (first && !places.has(first))
+    first = first.slice(0, Math.max(0, first.lastIndexOf('.')));
+  const found = new Set();
+  const visit = (name) => {
+    const place = places.get(name);
+    // Blood's own packages are in the lock file.
+    if (!place || found.has(place.dir)) return;
+    found.add(place.dir);
+    place.uses.forEach(visit);
+  };
+  visit(first);
+  if (!found.size) throw new Error(`There is no package with ${entry}`);
+  return [...found].sort();
+}
+/** All packages below a folder. */
+function packagesIn(dir, found = []) {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name === 'package.blood') found.push(dir);
+    if (isWorth(entry)) packagesIn(join(dir, entry.name), found);
+  }
+  return found;
+}
+const isWorth = (entry) =>
+  entry.isDirectory() &&
+  !entry.name.startsWith('.') &&
+  entry.name !== 'node_modules';
+/** The files that a package is made from: all but its tests, and not those of a package inside of it. */
+function sources(dir, found = []) {
+  const entries = readdirSync(dir, { withFileTypes: true });
+  for (const entry of entries.sort((a, b) => (a.name < b.name ? -1 : 1))) {
+    const path = join(dir, entry.name);
+    if (entry.isFile() && !/_tests\.blood$|\.md$|\.mjs$/.test(entry.name))
+      found.push(path);
+    if (
+      isWorth(entry) &&
+      entry.name !== 'test' &&
+      !existsSync(join(path, 'package.blood'))
+    )
+      sources(path, found);
+  }
+  return found;
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const [compiler, ...args] = process.argv.slice(2);
+  try {
+    process.stdout.write(build(compiler, args));
+  } catch (problem) {
+    if (typeof problem.status !== 'number') throw problem;
+    process.stdout.write(problem.stdout ?? '');
+    process.exit(problem.status);
+  }
+}
