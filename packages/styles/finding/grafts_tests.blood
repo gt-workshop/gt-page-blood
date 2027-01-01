@@ -1,0 +1,152 @@
+/// A window with a document in which the window's own tree draws something.
+namespace styles
+
+/// The window: a page with a guest, and beside it what stands in that.
+priv fn window_tree(mut v: view.View<u32>) {
+    v.div("page") { mut v => v.div("guest") { mut v => v.foreign() } }
+    v.div("aside") { mut v => v.keep(.Inside, "", "part", 1, draw_part) }
+}
+priv fn draw_part(_: i64, mut v: view.View<u32>) {
+    v.button("first") { mut v => v.text("Go") }
+    v.div("menu") { mut v => v.button("last") { mut v => v.text("Stop") } }
+}
+/// The document: a card with a place for what the window draws.
+priv fn document_tree(mut v: view.View<u32>, is_open: bool) {
+    v.div("words") { mut _v => }
+    v.div(if is_open { "card open" } else { "card" }) { mut v =>
+        v.attr(.DataDocs, "Card")
+        v.div("bar") { mut _v => }
+        v.div("body") { mut _v => }
+    }
+}
+
+priv struct Two { window: Shown, document: Shown }
+
+priv fn two(css: str) -> Two fails { Refused } {
+    let out = Two { window: shown(css) { mut v => window_tree(mut v) }?, document: shown("") { mut v => document_tree(mut v, false) }? }
+    out.again(Now {}, Now {})
+    out
+}
+/// Shows the document in the guest, and what the window draws in its bar. Says whether that is something new.
+priv fn Two.again(mut s: Two, move now: Now, move around: Now) -> bool {
+    let (guest, part) = (s.window.find("guest"), s.window.place_of_part())
+    s.window.page.show_inside(mut s.document.scene, s.document.tree, .None, move around, s.window.scene, s.window.tree, guest)
+    s.window.page.reach_all(mut s.document.scene, s.document.tree, { at => nowhere(at) }, { l => sizes_of(l) })
+    let is_new = s.window.page.graft(mut s.window.scene, part, guest, s.document.scene, s.document.tree, s.document.find("bar"))
+    s.window.page.follow(mut s.window.scene, s.window.tree, move now, { at => nowhere(at) }, { l => sizes_of(l) })
+    is_new
+}
+priv fn Shown.place_of_part(s: Shown) -> u32 { (s.tree.nodes.find_index({ n => n.tag is .Inside }) ?? 0).to_u32() }
+
+test "what is drawn into a document looks as if it stood there" {
+    let s = two("button { font-size: inherit } .page { font-size: 20px } .aside { font-size: 30px } .card > .bar > button { width: 1px } [data-docs] .last { width: 2em } .aside button { height: 9px } .bar > :first-child { color: #123 }")?
+    assert(s.window.width("first") == 1.0)
+    assert(s.window.width("last") == 40.0)
+    assert(s.window.style("first").letters.size == 20.0)
+    assert(!(s.window.style("first").frame.height is .Is(_)))
+    assert(s.window.style("first").ink.color != s.window.style("last").ink.color)
+}
+
+test "it follows what goes on around it, and what goes on in it counts for the page around" {
+    let css = ".card:hover .last { width: 1px } .card:not(:hover) .last { width: 2px } .page:focus-within { height: 3px } .aside:focus-within { height: 4px } .first:focus { width: 5px }"
+    let s = two(css)?
+    assert(s.window.width("last") == 2.0)
+    let (first, bar) = (s.window.find("first"), s.document.find("bar"))
+    let (now, around) = (Now { hover: first, focus: first }, Now { hover: bar, focus: bar })
+    assert(s.again(now.clone(), around.clone()))
+    assert(s.window.width("last") == 1.0)
+    assert(s.window.width("first") == 5.0)
+    assert(s.window.style("page").frame.height == Size.Is(px(3.0)))
+    assert(!(s.window.style("aside").frame.height is .Is(_)))
+    // The page around the document looks different now too, and that is around the part as well.
+    assert(s.again(now.clone(), around.clone()))
+    assert(!s.again(now, around))
+    let _ = s.again(Now { hover: first }, Now { hover: bar })
+    assert(!(s.window.style("page").frame.height is .Is(_)))
+}
+
+test "only what looks different is said to have changed" {
+    let s = two(".card.open .first { width: 1px } .bar { color: #123 } .open > .bar { padding: 2px }")?
+    s.document.tree = view.draw<u32>({ mut v => document_tree(mut v, true) })
+    assert(s.again(Now {}, Now {}))
+    let changed = [c.node for c in s.window.scene.changed]
+    assert(changed == [s.window.place_of_part(), s.window.find("first")])
+}
+
+test "it stays where it is when the window draws again, with other numbers" {
+    let s = two(".card .first { width: 1px }")?
+    let tree = view.draw<u32> { mut v =>
+        v.div("new") { mut _v => }
+        window_tree(mut v)
+    }
+    s.window.tree = move tree
+    s.window.scene.rename({ node => node + 1 })
+    s.window.look(Now {})
+    assert(s.window.width("first") == 1.0)
+    s.window.scene.rename({ _ => view.NOWHERE })
+    s.window.look(Now {})
+    assert(s.window.width("first") == -1.0)
+}
+
+// The same with random trees. The document has what the window draws there too, so that both can be compared.
+
+priv fn draw_random(seed: u64, mut v: view.View<u32>) {
+    let r = std.rand.seeded(seed)
+    random_tree(mut r, mut v, 2)
+}
+priv fn random_document(mut r: std.rand.Rng, seed: u64, mut v: view.View<u32>) {
+    random_tree(mut r, mut v, 1)
+    v.div(random_class(mut r)) { mut v =>
+        random_tree(mut r, mut v, 1)
+        v.el(.Span, random_class(mut r)) { mut v =>
+            v.flag(.AriaCurrent, r.below(2) == 0)
+            v.div(random_class(mut r)) { mut v =>
+                v.name("bar")
+                draw_random(seed, mut v)
+            }
+            random_tree(mut r, mut v, 1)
+        }
+    }
+}
+priv fn random_class(mut r: std.rand.Rng) -> str { ["", "a", "b", "c d", "b c", "d"][r.below(6)].clone() }
+priv fn named(t: view.Tree, name: str) -> u32 { (t.nodes.find_index({ n => n.name == name }) ?? 0).to_u32() }
+
+/// Which nodes of the document stand for which ones of the window: those in its bar for those of the part, and all others
+/// for the guest.
+@derive(Copy)
+priv struct Same { bar: u32, end: u32, part: u32, guest: u32 }
+priv fn Same.has(m: Same, node: u32) -> bool { node > m.bar && node < m.end }
+priv fn Same.there(m: Same, node: u32) -> u32 {
+    if m.has(node) { node - m.bar + m.part } else if node == view.NOWHERE { node } else { m.guest }
+}
+priv fn Same.area(m: Same, at: u32, width: f64) -> Option<Area> {
+    if at >= m.part && at - m.part < m.end - m.bar { every_other(at - m.part + m.bar, width) } else { .None }
+}
+
+test "a part that stands in another tree looks as it does in one tree with it" (seed: u64) {
+    let r = std.rand.seeded(seed)
+    let css = random_sheet(mut r)
+    let s = shown(css) { mut v =>
+        v.div("a d") { mut v => v.div("b") { mut v => { v.name("guest"); v.foreign() } } }
+        v.div("c") { mut v => v.keep(.Inside, "", "part", seed, draw_random) }
+    }?
+    let document = view.draw<u32> { mut v => random_document(mut r, seed, mut v) }
+    let bar = named(document, "bar")
+    let m = Same { bar, end: document.nodes[bar.to_u64()].end, part: s.place_of_part(), guest: named(s.tree, "guest") }
+    for turn in 0..5 {
+        let width = 100.0 * (turn + 1).to_f64()
+        let now = random_now(mut r, document)
+        let own = Now { hover: m.there(now.hover), press: m.there(now.press), focus: m.there(now.focus), shows_focus: now.shows_focus }
+        own.open = [m.there(one) for one in now.open if m.has(one)]
+        s.page.follow(mut s.scene, s.tree, own.clone(), { _ => .None }, { l => sizes_of(l) })
+        let scene = Scene.new()
+        s.page.show_inside(mut scene, document, .None, now.clone(), s.scene, s.tree, m.guest)
+        s.page.reach_all(mut scene, document, { at => every_other(at, width) }, { l => sizes_of(l) })
+        let _ = s.page.graft(mut s.scene, m.part, m.guest, scene, document, bar)
+        s.page.follow(mut s.scene, s.tree, own, { at => m.area(at, width) }, { l => sizes_of(l) })
+        for at in bar + 1..m.end {
+            if document.nodes[at.to_u64()].tag is .Text || scene.look(at) == s.scene.look(m.there(at)) { continue }
+            std.test.fail_msg("$at of ${document.to_html()} with $now and\n$css")
+        }
+    }
+}

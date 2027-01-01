@@ -1,6 +1,7 @@
 // The world outside of this machine, made up. A scene says what its websites and servers answer. Nothing leaves the
 // machine: an address that no scene knows is refused, and the capture says so.
 import { COMPANION, isForHost } from './app/computer.mjs';
+import { get } from './get.mjs';
 
 /** Pages may ask, and read all that the answer says. The app on a computer always may. */
 const ANYONE = {
@@ -102,8 +103,10 @@ export class Outside {
   #watch;
   /** Without a connection, the program doesn't come from here either. */
   isOffline = false;
-  /** The page as its server sends it. If this is there, only scripts that it names arrive, and no later ones. */
+  /** The page as its server sends it, in scenes in which it matters what comes later: scripts that it doesn't name. */
   first;
+  /** Whether none of those arrives. */
+  isCutOff = false;
   /** A pattern for the addresses of scripts that don't arrive, if only those are missing. */
   lacks;
 
@@ -150,36 +153,42 @@ export class Outside {
 
   /** Lets the scripts arrive again that were missing. */
   complete() {
-    this.first = undefined;
+    this.isCutOff = false;
     this.lacks = undefined;
   }
 
+  #isLater(path) {
+    return this.first !== undefined && !this.first.includes(path);
+  }
+
   #isMissing(path) {
-    return this.first ? !this.first.includes(path) : this.lacks?.test(path);
+    return this.isCutOff ? this.#isLater(path) : this.lacks?.test(path);
   }
 
   /** The program itself. It can be kept back, and the page that comes from the server works without it for a moment. */
   async #program(route) {
     const request = route.request();
-    const isMissing =
-      request.resourceType() === 'script' &&
-      this.#isMissing(new URL(request.url()).pathname);
-    if (this.isOffline || isMissing) {
+    const isScript = request.resourceType() === 'script';
+    const path = new URL(request.url()).pathname;
+    if (this.isOffline || (isScript && this.#isMissing(path))) {
       await route.abort('internetdisconnected').catch(() => {});
       return;
     }
-    const held = this.#held('scripts');
-    if (held && request.resourceType() === 'script') {
+    const held =
+      this.#held('scripts') ??
+      (this.#isLater(path) ? this.#held('later scripts') : undefined);
+    if (held && isScript) {
       const released = this.traffic.hold(request);
       await held.promise;
       released();
+      void this.traffic.forget(request);
     }
     const url = request.url();
     const name = `${this.configure?.name} ${url}`;
     if (this.configure && !configured.has(name))
       configured.set(
         name,
-        fetch(url)
+        get(url)
           .then((response) => response.text())
           .then(this.configure)
       );
@@ -219,7 +228,10 @@ export class Outside {
     return this.#world.holds.find(({ pattern }) => isMeant(pattern, address));
   }
 
-  /** Keeps the answers of an address back until `release` is called. `scripts` are those of the page itself. */
+  /**
+   * Keeps the answers of an address back until `release` is called. `scripts` are those of the page itself, and `later
+   * scripts` only those that it doesn't name.
+   */
   hold(pattern) {
     this.#world.holds.push({ pattern, ...Promise.withResolvers() });
     return pattern === 'scripts' ? this.#watch?.() : undefined;

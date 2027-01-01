@@ -10,6 +10,7 @@ import {
 import { watchGoogle } from '../../../apps/page/src/library/googlePoll.ts';
 import { schema } from '../../doc/test/original.mjs';
 import { Chance, seed } from '../../doc/test/random.mjs';
+import { isBehind } from './behind.mjs';
 import { randomEdits, TYPING } from './edits.mjs';
 import { checked, fast, sessionOf } from './session.mjs';
 import { Google, Time } from './world.mjs';
@@ -144,20 +145,6 @@ function differences(wanted, found) {
   }
   return lines;
 }
-
-/**
- * Whether the original would show the text from before its last save if somebody chose the tab once more. Its list of tabs has
- * that text until the document is read again, and throwing the edits away makes it forget that it still has to. Ours shows what
- * was saved.
- */
-const isBehind = (session) => {
-  const { file } = session.snapshot();
-  const listed = file?.doc.tabs.find((tab) => tab.id === file.tab.id);
-  return (
-    !file?.pendingWrite &&
-    JSON.stringify(listed?.content) !== JSON.stringify(file?.tab.content)
-  );
-};
 
 /** What can happen, and how often. Each gets the chance of the run, and does the same for both people. */
 const EVENTS = {

@@ -1,0 +1,115 @@
+/// Lets elements behave as the program says, from when they appear until they are gone.
+namespace view.native
+
+/// Takes in what the program has drawn. Nobody hears of what ends with that.
+fn Screen.behave(mut s: Screen, move news: News, sizes: [DialogSizes]) needs { lines.Measure } {
+    s.is_changing = true
+    for element in news.end { s.end_behavior(element) }
+    s.front.open.retain({ one => s.elements.node(one.element) != view.NOWHERE })
+    s.front.watching.retain({ one => s.elements.node(one) != view.NOWHERE })
+    s.is_changing = false
+    for one in sizes { if s.dialog_of(one.element) is .Some(d) && d.asking { s.hold_dialog(one, d) } }
+    for element in news.begin { if !s.is_last(element) { s.coming.push(.Do(.Begin(element))) } }
+    let last: Vec<u32> = [element for element in news.begin if s.is_last(element)]
+    for (element, was) in move news.differ {
+        if s.is_last(element) { last.push(element) } else { s.coming.push(.Do(.Change { element, was })) }
+    }
+    // A row can only be brought into sight once the dialog around it is open.
+    for element in last { s.coming.push(.Do(.Begin(element))) }
+    if news.focus != view.NOWHERE { s.coming.push(.Do(.Start(news.focus))) }
+}
+priv fn Screen.is_last(s: Screen, element: u32) -> bool { s.node(element) is .Some(n) && n.behavior is .Chosen(_) }
+fn Screen.behavior(s: Screen, element: u32) -> view.Behavior { if s.node(element) is .Some(n) { n.behavior.clone() } else { .None } }
+
+fn Screen.begin_behavior(mut s: Screen, element: u32) needs { lines.Measure } {
+    match s.behavior(element) {
+        .None | .Draggable(_) => return
+        .Dialog(d) => if !d.loading { s.open_dialog_with(element, d) }
+        .Dropdown(d) => if d.open { s.open_dropdown(element, d) } else { return }
+        .Floating(f) => s.open_floating(element, f)
+        .Below { item } => s.open_below(element, item)
+        .Beside(_) => s.show_popover(element)
+        .Chosen(_) => return s.show_chosen(element)
+    }
+    s.front.watching.retain({ one => one != element })
+    s.front.watching.push(element)
+}
+/// The element behaved in another way before.
+fn Screen.change_behavior(mut s: Screen, element: u32, was: view.Behavior) needs { lines.Measure } {
+    match s.behavior(element) {
+        .None => s.end_behavior(element)
+        .Dialog(d) => if was is .Dialog(before) { s.change_dialog(element, before, d) } else { s.begin_behavior(element) }
+        .Dropdown(d) => if d.open { s.begin_behavior(element) } else { s.end_behavior(element) }
+        .Floating(f) => s.place_floating(element, f)
+        .Below { item } => s.show_item(element, item)
+        .Beside(_) => s.begin_behavior(element)
+        .Chosen(_) => s.show_chosen(element)
+        .Draggable(_) => s.end_behavior(element)
+    }
+}
+priv fn Screen.end_behavior(mut s: Screen, element: u32) needs { lines.Measure } {
+    s.front.watching.retain({ one => one != element })
+    s.give_up_drag(element)
+    s.close_dialog(element)
+}
+
+/// Lets the program hear that something wants to close. `is_back` says whether the focus should go back to where it was.
+fn Screen.dismiss(mut s: Screen, element: u32, is_back: bool) { s.say(element, .Dismiss, .On(is_back)) }
+
+// What an element does about what happens anywhere. Some of it comes before the program hears of that, and some after.
+
+/// Before anybody else.
+fn Screen.watch_first(mut s: Screen, mut h: Happened) needs { lines.Measure } {
+    match h.kind {
+        .PointerDown => if h.event is .Pointer(p) { s.note_press(h.at, p.x, p.y) }
+        .Submit => s.hold_around(h.at)
+        .Click | .FocusIn | .Scroll => ()
+        _ => return
+    }
+    for element in s.front.watching.clone() {
+        match s.behavior(element) {
+            .Dropdown(_) if h.kind is .Click => s.leave_dropdown(element, h.at)
+            .Floating(_) if h.kind is .PointerDown | .FocusIn | .Scroll && !s.is_within(h.at, element) => s.dismiss(element, h.kind is .Scroll)
+            .Below { .. } if h.kind is .Scroll => s.place_list(element)
+            _ => ()
+        }
+    }
+    if h.kind is .Click && !h.is_by_key() && s.is_end_of_drag(h.at) { h.is_stopped = true }
+}
+/// Whether an element that somebody hears something of does something about it itself.
+fn Screen.watches(s: Screen, element: u32, kind: view.Event.Kind) -> bool {
+    if !(kind is .KeyDown | .LostCapture | .PointerCancel | .PointerDown | .PointerMove | .PointerUp | .Toggle) { return false }
+    let n = s.node(element) ?? return false
+    match n.behavior {
+        .Dialog(_) => kind is .KeyDown
+        .Beside(_) => kind is .Toggle
+        .Draggable(_) => !(kind is .KeyDown | .Toggle)
+        _ => false
+    }
+}
+/// On the way from the element where it happened outwards, once the program has heard of it from this one.
+fn Screen.watch_at(mut s: Screen, element: u32, mut h: Happened) {
+    match s.behavior(element) {
+        .Dialog(d) => s.use_key_in_dialog(element, d, mut h)
+        .Beside(_) => if h.at == element && h.event is .On(is_open) && !is_open { s.dismiss(element, false) }
+        .Draggable(d) => s.follow_drag(element, d, h)
+        _ => ()
+    }
+}
+/// After everybody else.
+fn Screen.watch_last(mut s: Screen, mut h: Happened) needs { lines.Measure } {
+    let is_left = h.kind is .Blur && h.at == view.NOWHERE
+    if !(is_left || h.kind is .FocusIn | .KeyDown | .Resize | .Scroll) { return }
+    s.watch_drag(mut h)
+    for element in s.front.watching.clone() {
+        match s.behavior(element) {
+            .Dialog(_) if h.kind is .Resize => if s.is_open(element) { s.release_dialog(element) }
+            .Dropdown(_) if is_left || h.kind is .FocusIn && !s.is_within(h.at, element) => s.dismiss(element, false)
+            .Floating(_) if is_left => s.dismiss(element, false)
+            .Floating(_) if h.kind is .Resize => if !s.has_new_width { s.dismiss(element, true) }
+            .Below { .. } if h.kind is .Resize => s.place_list(element)
+            .Beside(b) if h.kind is .FocusIn => if !s.is_within(h.at, element) && !s.is_within(h.at, s.named(b.of)) { s.hide_popover(element, true) }
+            _ => ()
+        }
+    }
+}
