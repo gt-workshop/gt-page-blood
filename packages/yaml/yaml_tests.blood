@@ -1,0 +1,137 @@
+namespace yaml
+
+/// The node of a source with one document without errors.
+priv fn only(source: str) -> Node {
+    let documents = read(source)
+    assert documents.len() == 1 && documents[0].errors.is_empty()
+    documents[0].root.clone()
+}
+/// The value of a scalar without quotes, in a document of this version.
+priv fn in_version(version: str, text: str) -> Value {
+    let .Scalar { value, .. } = only("%YAML $version\n---\n$text\n").content else { return .Null }
+    value.clone()
+}
+priv fn said(source: str) -> str { if only(source).content is .Scalar { value: .Text(text), .. } { text.clone() } else { "nothing" } }
+priv fn codes(source: str) -> Vec<Code> {
+    let codes: Vec<Code> = []
+    for document in read(source) {
+        for error in document.errors { codes.push(error.code) }
+    }
+    codes
+}
+
+priv fn nested(open: str, close: str, depth: u64) -> str {
+    "${std.text.repeat(open, depth)}x${std.text.repeat(close, depth)}"
+}
+
+test "a tree with places" {
+    let source = "title: \"A note\" # soon\ntags: [one, 'two']\n"
+    let .Map { pairs } = only(source).content else { assert false }
+    assert pairs.len() == 2
+    let key = pairs[0].key.clone()
+    assert source[key.from..key.to] == "title"
+    let .Some(title) = pairs[0].value else { assert false }
+    assert source[title.from..title.to] == "\"A note\""
+    assert source[title.to..title.end] == " # soon\n"
+    let .Some((from, to)) = title.inside(source) else { assert false }
+    assert source[from..to] == "A note"
+
+    let .Some(tags) = pairs[1].value else { assert false }
+    let .List { items } = tags.content else { assert false }
+    assert items.len() == 2
+    assert items[1].content is .Scalar { value: .Text("two"), style: .SingleQuoted }
+    assert tags.inside(source) is .None
+}
+
+test "the text of a block" {
+    let source = "a: >- # folded\n  one\n  two\n\n  three\n\nb: |\n  one\n   two\n\n"
+    let .Map { pairs } = only(source).content else { assert false }
+    let .Some(folded) = pairs[0].value else { assert false }
+    assert folded.content is .Scalar { value: .Text("one two\nthree"), style: .Folded }
+    let .Some((from, to)) = folded.inside(source) else { assert false }
+    assert source[from..to] == "  one\n  two\n\n  three\n"
+    let .Some(literal) = pairs[1].value else { assert false }
+    assert literal.content is .Scalar { value: .Text("one\n two\n"), style: .Literal }
+}
+
+test "escapes and folded lines" {
+    assert said("\"a\\tb\\x41\\u00e9\\U0001F600 \\\"q\\\"\"") == "a\tbAé😀 \"q\""
+    assert said("\"two\\ud83d\\ude00halves, one\\ud83d.\"") == "two😀halves, one\u{fffd}."
+    assert said("\"one  \n  two\n\n\n  three\\\n   four\"") == "one two\n\nthreefour"
+    assert said("'it''s\n  here'") == "it's here"
+    assert said("plain\n  text\r\n\r\n  goes on") == "plain text\ngoes on"
+}
+
+test "anchors, tags and aliases" {
+    let .List { items } = only("- &a !!str 12\n- !local x\n- *a\n- !<tag:x.y,2000:z> []\n").content else { assert false }
+    assert items[0].anchor is .Some("a")
+    assert items[0].tag is .Some("tag:yaml.org,2002:str")
+    assert items[0].content is .Scalar { value: .Text("12"), .. }
+    assert items[1].tag is .Some("!local")
+    assert items[2].content is .Alias { name: "a" }
+    assert items[3].tag is .Some("tag:x.y,2000:z")
+    assert only("%TAG !e! tag:e.org,\n---\n!e!b%21 x\n").tag is .Some("tag:e.org,b!")
+}
+
+test "what text without quotes stands for" {
+    for text in ["", "~", "null", "Null"] { assert in_version("1.2", text) == .Null }
+    assert in_version("1.2", "TRUE") == .Bool(true)
+    assert in_version("1.2", "-12") == .Number(-12.0)
+    assert in_version("1.2", "0o17") == .Number(15.0)
+    assert in_version("1.2", "0xfF") == .Number(255.0)
+    assert in_version("1.2", ".5e+1") == .Number(5.0)
+    assert in_version("1.2", "-.inf") == .Number(-std.f64.INFINITY)
+    for text in ["yes", "1:30", "0b1", "1_000", "2001-12-14", "1.2.3", "+", ".", "e5", "nUll"] {
+        assert in_version("1.2", text) == .Text(text.clone())
+    }
+    // YAML 1.1 reads more into it.
+    assert in_version("1.1", "yes") == .Bool(true)
+    assert in_version("1.1", "1:30") == .Number(90.0)
+    assert in_version("1.1", "0b101") == .Number(5.0)
+    assert in_version("1.1", "017") == .Number(15.0)
+    assert in_version("1.1", "-1_000.5") == .Number(-1000.5)
+    assert in_version("1.1", "1970-01-02") == .Date(86400000.0)
+    assert in_version("1.1", "2001-12-14t21:59:43.10-05:00") == .Date(1008385183100.0)
+}
+
+test "large whole numbers are rounded once" {
+    assert in_version("1.2", "0x20000000000001") == .Number(9007199254740992.0)
+    assert in_version("1.2", "0x20000000000003") == .Number(9007199254740996.0)
+    assert in_version("1.2", "0x1000000000000080000000000001") == .Number(whole("10000000000001", 4) * 72057594037927936.0)
+}
+
+test "several documents" {
+    let source = "one\n--- # second\ntwo\n... # over\n# more\n---\n"
+    let documents = read(source)
+    assert documents.len() == 3
+    assert source[documents[1].from..documents[1].to] == "--- # second\ntwo\n"
+    assert source[documents[1].to..documents[1].end] == "... # over\n"
+    assert documents[2].root.content is .Scalar { value: .Null, .. }
+    assert read("# nothing but a comment\n").is_empty()
+    assert read("").is_empty()
+}
+
+test "what isn't valid" {
+    assert codes("a: b: c\n") == [.BlockAsImplicitKey]
+    assert codes("a: \"b\n") == [.MissingChar]
+    assert codes("a:\n\t- b\n") == [.TabAsIndent]
+    assert codes("[a, b\n") == [.MissingChar]
+    assert codes("- a\nb: c\n") == [.UnexpectedToken, .UnexpectedToken, .UnexpectedToken]
+    assert codes("\"\\q\"\n") == [.BadDqEscape]
+    assert codes("%YAML one\n---\n") == [.BadDirective]
+    assert codes("!x!y z\n") == [.TagResolveFailed]
+    assert codes("? a\n? a\n").is_empty()
+    let documents = read("key: @x\n")
+    assert documents[0].errors == [Error { code: .BadScalarStart, from: 5, to: 6 }]
+    // Only the document with the error is refused; an open quote goes on over `---`, an open bracket doesn't.
+    assert [d.errors.len() for d in read("fine\n---\n[\n---\nfine\n")] == [0, 1, 0]
+    assert [d.errors.len() for d in read("fine\n---\n\"\n---\nfine\n")] == [0, 1]
+}
+
+test "deep nesting is refused, not followed" {
+    for (open, close) in [("[", "]"), ("{a: ", "}"), ("- ", "")] {
+        assert codes(nested(open, close, DEEPEST)).is_empty()
+        assert codes(nested(open, close, DEEPEST + 1)) == [.ResourceExhaustion]
+        assert codes(nested(open, close, 100000)) == [.ResourceExhaustion]
+    }
+}

@@ -1,0 +1,97 @@
+/// The size of text.
+///
+/// Text without a size of its own has the one that the page gives it, such as a larger one in headings. Only the page
+/// knows that, so `usual` tells it in points for the node at a position, which is the text, or its block when that is
+/// empty.
+namespace doc
+
+/// How large the text is that is selected.
+@derive(Copy, Eq, Show)
+pub enum SelectedSize {
+    /// Nothing that is selected can have a size.
+    None
+    Several
+    Points(f64)
+}
+@derive(Copy, Eq, Show)
+pub enum SizeChange { Points(f64), Increase, Decrease }
+
+pub fn State.font_size(s: State, mut p: Pool, usual: |u64| -> Option<f64>) -> SelectedSize {
+    let out: Option<f64> = .None
+    for run in selected_runs(s, mut p) {
+        let pt = size_of(p, run, usual)
+        if out is .Some(_) && out != pt { return .Several }
+        out = pt
+    }
+    if out is .Some(pt) { .Points(pt) } else { .None }
+}
+/// Gives all text that is selected a size, or makes each piece larger or smaller by a point. At the cursor, this is for
+/// the text that is typed next.
+pub fn State.change_font_size(
+    s: State, mut p: Pool, change: SizeChange, usual: |u64| -> Option<f64>
+) -> Option<Transaction> {
+    let tr = s.tr()
+    for run in selected_runs(s, mut p) {
+        let step = match change { .Points(_) => 0.0, .Increase => 1.0, .Decrease => 0.0 - 1.0 }
+        let pt = if change is .Points(wanted) { wanted } else {
+            let .Some(now) = size_of(p, run, usual) else { continue }
+            two_decimals(now + step).clamp(SMALLEST, LARGEST)
+        }
+        if !(pt >= SMALLEST && pt <= LARGEST) { continue }
+        if run.from == run.to { tr.add_stored_mark(mut p, .FontSize(pt)) } else {
+            (try tr.add_mark(mut p, run.from, run.to, .FontSize(pt))).ok()?
+        }
+    }
+    if !tr.doc_changed() && !tr.stored_marks_set { return .None }
+    tr.scroll_into_view = true
+    .Some(move tr)
+}
+/// Goes on with the size of the text in the paragraph or item that Enter starts, which `tr` is the edit of. After a
+/// heading or a title, body text has its usual size.
+pub fn State.keep_font_size(s: State, mut p: Pool, mut tr: Transaction) {
+    let at = p.resolve(s.doc, s.selection.from())
+    if !s.selection.is_empty() || !(p.type_of(at.parent()) is .Paragraph) { return }
+    let marks = s.stored_marks ?? at.marks(mut p)
+    if own_size(p, marks) is .Some(pt) { tr.add_stored_mark(mut p, .FontSize(pt)) }
+}
+
+/// A piece of text with the same marks that is selected, or the cursor.
+@derive(Copy)
+priv struct Run {
+    from: u64
+    to: u64
+    marks: Marks
+    /// Where the node starts that shows how large the text is.
+    pos: u64
+}
+/// The text that is selected and can have a size.
+priv fn selected_runs(s: State, mut p: Pool) -> Vec<Run> {
+    let (from, to) = (s.selection.from(), s.selection.to())
+    let out: Vec<Run> = []
+    if s.selection.is_empty() {
+        let at = p.resolve(s.doc, from)
+        if !p.type_of(at.parent()).allows_marks() { return out }
+        // Between two nodes, text gets the marks of the one before it.
+        let before: u64 = if at.text_offset() == 0 && at.index(at.depth) > 0 { 1 } else { 0 }
+        let empty = p.count(at.parent()) == 0
+        let pos = if empty { at.before(at.depth) } else { at.pos_at_index(p, at.index(at.depth) - before, at.depth) }
+        out.push(Run { from, to, marks: s.stored_marks ?? at.marks(mut p), pos })
+        return out
+    }
+    p.nodes_between(s.doc, from, to) { n, pos, parent, _ =>
+        if p.type_of(n).is_text() && p.type_of(parent).allows_marks() {
+            let end = std.num.min(pos + p.size(n), to)
+            out.push(Run { from: std.num.max(pos, from), to: end, marks: p.marks(n), pos })
+        }
+        true
+    }
+    out
+}
+priv fn size_of(p: Pool, run: Run, usual: |u64| -> Option<f64>) -> Option<f64> {
+    if own_size(p, run.marks) is .Some(pt) { .Some(pt) } else { usual(run.pos) }
+}
+priv fn own_size(p: Pool, marks: Marks) -> Option<f64> {
+    if p.find_mark(marks, .FontSize)? is .FontSize(pt) { .Some(pt) } else { .None }
+}
+/// js: Number(#0.toFixed(2))
+priv fn two_decimals(x: f64) -> f64 { (try std.num.parse_f64(std.text.fmt_f64_fixed(x, 2))).unwrap_or(x) }

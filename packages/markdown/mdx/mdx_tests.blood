@@ -1,0 +1,102 @@
+/// Each answer is what micromark and mdast give for MDX. A mistake is shown by its line and its column.
+namespace markdown
+
+priv fn mdx(text: str) -> str { mdx_outline(text, false) }
+
+priv fn mdx_places(text: str) -> str { mdx_outline(text, true) }
+
+priv fn mdx_outline(text: str, placed: bool) -> str {
+    let tree = parse_mdx(text, PAGE) catch { Mistake { line, column, .. } => return "$line:$column" }
+    outline_of(tree, 0, placed)
+}
+
+test "elements that fill their lines" {
+    assert(mdx("<A>\n\n# b\n\n</A>") == r#"<<A>>(h1("b"))"#)
+    assert(mdx("<A b=\"c\" d e={f} {...g}>\n  h\n</A> <B/>") == r#"<<A b="c" d e={f} {...g}>>(p("h")), <<B>>"#)
+    assert(mdx("<A><B>\n\n- c\n</B></A>") == r#"<<A>>(<<B>>(ul(li(p("c")))))"#)
+    assert(mdx("<>\n{a}<b.c/>\n</>\n") == "<<>>(block{a}, <<b.c>>)")
+    assert(mdx_places("- <A\n  b>\n  c\n  </A>\n\nd") == r#"ul@0-20(li@0-20(<<A b>>@2-20(p@12-13("c"@12-13)))), p@22-23("d"@22-23)"#)
+}
+
+test "elements inside of lines" {
+    assert(mdx("a <b>c *d*</b> <e/>{f}") == r#"p("a ", <b>("c ", em("d")), " ", <e>, {f})"#)
+    assert(mdx("<a>b</a>\n<c>d\ne</c>") == r#"p(<a>("b"), "|", <c>("d|e"))"#)
+    assert(mdx("# <A/> b\n\n| <a>b</a> |\n|-|") == r#"h1(<A>, " b"), table[None](tr(td(<a>("b"))))"#)
+    assert(mdx("![a <b>c</b> {d}](e) [<f/>](g)") == r#"p(img<e>:"a c d", " ", a<g>(<f>))"#)
+    assert(mdx_places("*<a>b</a>* <c\n  d=\"e\"/>") == r#"p@0-23(em@0-10(<a>@1-9("b"@4-5)), " "@10-11, <c d="e">@11-23)"#)
+}
+
+test "what attributes say" {
+    assert(mdx("<a b='\"' c=\"&amp;&#128;&notit;&nope;&#;\" d:e=\"f\n   g\" h = \"i\"/>") == r#"<<a b=""" c="&€¬it;&nope;&#;" d:e="f|g" h="i">>"#)
+    assert(mdx("<a b={\"}\"} c={`\n    d\n  `} e={{f: {}}} g={<h>{i}</h>}/>") == "<<a b={\"}\"} c={`\n  d\n`} e={{f: {}}} g={<h>{i}</h>}>>")
+    assert(mdx("<a . b c : d/>") == "<<a.b c:d>>")
+    assert(mdx_places(r#"<a b c="d" {...e}/>"#) == r#"<<a b c="d" {...e}>>@0-19"#)
+}
+
+test "JavaScript in braces" {
+    assert(mdx("{a} {}\n\n{\n  b\n}\n\n{/* } */}\n\nc {\"}\"}") == "p({a}, \" \", {}), block{\nb\n}, block{/* } */}, p(\"c \", {\"}\"})")
+    assert(mdx("{a // }\n}\n\n{{b: {c: 1}}}\n\n{`\n\n    d\n`}") == "block{a // }\n}, block{{b: {c: 1}}}, block{`\n\n  d\n`}")
+    assert(mdx("{[{a: 1}, {a: 2}, {a: 3}, {a: 4}, {a: 5}, {a: 6}]}<b {...{a: {}, b: {}, c: {}, d: {}, e: {}}}/>") == "block{[{a: 1}, {a: 2}, {a: 3}, {a: 4}, {a: 5}, {a: 6}]}, <<b {...{a: {}, b: {}, c: {}, d: {}, e: {}}}>>")
+    assert(mdx_places("> {\n>     a\n> }") == "quote@0-15(block{\n  a\n}@2-15)")
+}
+
+test "lines of import and export" {
+    assert(mdx("import a from \"b\"\nexport const c = 1\n\nd") == r#"esm:"import a from "b"|export const c = 1", p("d")"#)
+    assert(mdx("export const a = {\n\n  b: 1\n}\n\n# c") == r#"esm:"export const a = {||  b: 1|}", h1("c")"#)
+    assert(mdx("a\nimport b\n\n import c\n\nimported") == r#"p("a|import b"), p("import c"), p("imported")"#)
+    assert(mdx("export const a = 1\nb") == "2:1")
+    assert(mdx("import a from \"b\"\n\nimport a from \"c\"") == "3:8")
+}
+
+test "what MDX leaves out" {
+    assert(mdx("    a\n\n< b <http://a.b") == "3:11")
+    assert(mdx("a < b\n\n\ta") == r#"p("a < b"), p("a")"#)
+}
+
+test "where mistakes are" {
+    assert(mdx("a\n\n<b") == "3:3")
+    assert(mdx("<a>\n\nb") == "1:1")
+    assert(mdx("</a>") == "1:2")
+    assert(mdx("<a></b>") == "1:4")
+    assert(mdx("<a>*</a>*") == "1:5")
+    assert(mdx("> <a>\n\nb") == "1:1")
+    assert(mdx("> <a\nb>") == "2:1")
+    assert(mdx("<a b={}/>") == "1:7")
+    assert(mdx("<a b={c d}/>") == "1:8")
+    assert(mdx("a {b") == "1:5")
+    assert(mdx("{b c}\n\nd") == "1:3")
+    assert(mdx("<a {b}/>") == "1:5")
+    assert(mdx("<a></a b>") == "1:8")
+    assert(mdx("<!-- a -->") == "1:2")
+    assert(mdx("<a b=c>") == "1:6")
+    assert(mdx("text <b\n\n<c d=>") == "3:6")
+    assert(mdx("- [ ] a <b>") == "1:3")
+}
+
+test "a tag with other text after it is text in all of its lines" {
+    assert(mdx("<a\n> b</a>\n> c") == r#"p(<a>(" b")), quote(p("c"))"#)
+    assert(mdx("a\n<b\n> c</b>\n- d") == r#"p("a|", <b>(" c")), ul(li(p("d")))"#)
+}
+
+test "values of attributes" {
+    let tree = parse_mdx("<a b={'c'} d={[\"e\", 'f']} g={-1} h={2.5} i={true} j={k}/>", PAGE)?
+    let .FlowElement { attributes, .. } = tree.nodes[1].kind else { fail std.NotFound {} }
+    let found = [if a.value is .Code { literal: .Some(v), .. } { literal_text(v) } else { "?" } for a in attributes]
+    assert(std.text.join(found, " ") == "c e|f ? 2.5 true ?")
+}
+
+priv fn literal_text(v: script.Literal) -> str {
+    match v {
+        .Bool(b) => "$b"
+        .Number(n) => "$n"
+        .Text(t) => t.clone()
+        .Texts(list) => std.text.join(list, "|")
+    }
+}
+
+test "elements inside of each other take no longer for more of them" {
+    let text = "${"<a>".repeat(3000)}${"</a>".repeat(3000)}"
+    assert(parse_mdx(text, PAGE)?.nodes.len() > 3000)
+    assert(parse_mdx("${"{a} <b c={d}/> ".repeat(4000)}", PAGE)?.nodes.len() > 8000)
+    assert(mdx("{[${"{a: 1}, ".repeat(3000)}]}").len() > 9000)
+}

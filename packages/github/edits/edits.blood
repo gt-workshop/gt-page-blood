@@ -1,0 +1,74 @@
+/// Pushes the edits of several drafts at once, unless someone else changed one of the files.
+namespace github
+
+/// What a draft says now, for the file that it is.
+pub struct Edit {
+    /// The document's identifier.
+    pub id: str
+    pub path: str
+    /// The text that the edits began with, or nothing for a new file.
+    pub original: Option<str> = .None
+    pub text: str
+    /// The content that `text` says. It tells later whether someone typed during a push.
+    pub content: json.Value
+}
+/// The edits of a workspace.
+pub struct Edits {
+    pub list: Vec<Edit> = []
+    /// Drafts that say what GitHub has after all, because someone undid what they did.
+    pub undone: Vec<Edit> = []
+}
+
+/// The edits in those of the documents that belong to a workspace.
+pub fn edits_for(w: Workspace, move documents: Vec<library.Document>) -> Edits fails { Failure } {
+    let out = Edits {}
+    let bytes: u64 = 0
+    for d in move documents {
+        let .Some(t) = d.github_target else { continue }
+        if d.github_dirty != .Some(true) || !w.is_target(t) { continue }
+        let text = text_of(d, t.path, d.github_source)?
+        let e = Edit { id: d.id, path: t.path.clone(), original: d.github_source, content: d.content, text }
+        if e.original == .Some(e.text.clone()) {
+            out.undone.push(move e)
+            continue
+        }
+        let size = bytes_of(e.text)
+        bytes += size
+        if size > FILE_BYTES || bytes > PUSH_BYTES || out.list.len() >= PUSH_FILES { fail .TooMuch }
+        if out.list.any({ other => other.path == e.path }) { fail .Duplicate }
+        out.list.push(move e)
+    }
+    out
+}
+
+/// Pushes edits and says which commit they became, or nothing when GitHub has all of them already. `is_automatic` is for
+/// a push that nobody asked for, which only some workspaces get.
+pub fn push_edits(w: Workspace, edits: [Edit], message: str, is_automatic: bool) -> str needs { host.Net, host.Secrets, Session } fails { Failure } {
+    if edits.is_empty() || is_automatic && (w.pull is .Some || w.is_project || w.interval == 0) { fail .BadTarget }
+    if w.pull is .Some || w.published is .Some { let _ = check_pull(w)? }
+    let changes: Vec<Change> = []
+    for e in edits {
+        let now = now_at(w.place(e.path))?
+        let there: Option<str> = if now is .Some(file) { .Some(file.text.clone()) } else { .None }
+        // An earlier push may have arrived although its answer got lost. A new branch has nothing of it yet.
+        if w.base is .None && there == .Some(e.text.clone()) { continue }
+        if there != e.original { fail .Changed { path: e.path.clone() } }
+        changes.push(Change { path: e.path.clone(), sha: if now is .Some(file) { .Some(file.sha.clone()) } else { .None }, text: e.text.clone() })
+    }
+    if changes.is_empty() { return "" }
+    push(Push { login: w.login.clone(), repo: w.repo.clone(), branch: w.branch.clone(), base: w.base.clone(), files: changes, message: message.clone() })?
+}
+/// What a file says on GitHub, or nothing when there is none.
+priv fn now_at(at: Place) -> Option<Text> needs { host.Net, host.Secrets, Session } fails { Failure } {
+    let answer = try read(at)
+    if answer is .Err(.Missing) { .None } else { .Some(answer?) }
+}
+
+/// The document once GitHub has an edit of it. What someone typed since then is still to be pushed.
+pub fn Edit.settle(e: Edit, move d: library.Document) -> library.Document {
+    let is_new = e.original != .Some(e.text.clone())
+    if is_new && d.github_target.clone() is .Some(t) { d.github_target = .Some(library.GitHubTarget { base: .None, ..t.clone() }) }
+    d.github_source = .Some(e.text.clone())
+    d.github_dirty = .Some(d.content.write() != e.content.write())
+    move d
+}

@@ -1,0 +1,161 @@
+namespace doc
+
+/// Runs a command, and tells whether it applied.
+fn Editor.run(mut e: Editor, command: |State, mut Pool| -> Option<Transaction>) -> bool {
+    let .Some(tr) = command(e.s, mut e.p) else { return false }
+    e.s.apply(mut e.p, mut tr, e.now)
+    assert((try e.p.check(e.s.doc)) is .Ok(_))
+    true
+}
+/// Whether a command makes one document of another. Where the expected one has `<a>`, that is where the cursor is then.
+fn makes(before: str, after: str, command: |State, mut Pool| -> Option<Transaction>) -> bool {
+    let e = editor(before)
+    if !e.run(command) { return false }
+    let expected = editor(after)
+    let has_cursor = after.contains("<a>") || after.contains("<n>")
+    e.shown() == expected.shown() && (!has_cursor || e.s.selection == expected.s.selection)
+}
+fn refuses(text: str, command: |State, mut Pool| -> Option<Transaction>) -> bool {
+    let e = editor(text)
+    command(e.s, mut e.p) is .None
+}
+fn back(s: State, mut p: Pool) -> Option<Transaction> { s.join_backward(mut p, s.is_at_start(p)) }
+fn forward(s: State, mut p: Pool) -> Option<Transaction> { s.join_forward(mut p, s.is_at_end(p)) }
+fn select_back(s: State, mut p: Pool) -> Option<Transaction> { s.select_node_backward(mut p, s.is_at_start(p)) }
+fn select_forward(s: State, mut p: Pool) -> Option<Transaction> { s.select_node_forward(mut p, s.is_at_end(p)) }
+fn split(s: State, mut p: Pool) -> Option<Transaction> { s.split_block(mut p) }
+fn enter(s: State, mut p: Pool) -> Option<Transaction> { s.enter(mut p) }
+fn lift(s: State, mut p: Pool) -> Option<Transaction> { s.lift(mut p) }
+fn to_title(s: State, mut p: Pool) -> Option<Transaction> { s.set_block_type(mut p, .Title) }
+fn bold(s: State, mut p: Pool) -> Option<Transaction> { s.toggle_mark(mut p, .Strong) }
+fn to_start(s: State, mut p: Pool) -> Option<Transaction> { s.select_textblock_start(p) }
+fn to_end(s: State, mut p: Pool) -> Option<Transaction> { s.select_textblock_end(p) }
+fn to_text(s: State, mut p: Pool) -> Option<Transaction> { s.set_block_type(mut p, .Paragraph) }
+
+test "Backspace at the start of a textblock" {
+    assert(makes("p(hi) p(<a>there)", "p(hi<a>there)", back))
+    assert(makes("p(hi) bq(p(<a>there))", "p(hi) p(<a>there)", back))
+    assert(makes("bq(p(hi)) p(<a>there)", "bq(p(hi) p(<a>there))", back))
+    assert(makes("bq(p(hi)) bq(p(<a>there))", "bq(p(hi) p(<a>there))", back))
+    assert(makes("bq(p(hi)) p(<a>there) bq(p(x))", "bq(p(hi) p(<a>there) p(x))", back))
+    assert(makes("{hr} p(<a>there)", "p(<a>there)", back))
+    assert(makes("{hr} bq(p(<a>there))", "{hr} p(<a>there)", back))
+    // An empty heading goes, but what is in the next one stays what it is.
+    assert(makes("h1() p(<a>there)", "p(<a>there)", back))
+    assert(makes("p(hi) h1(<a>there)", "p(hi<a>there)", back))
+    // A component stays closed, so it is selected.
+    assert(makes("box(p(hi)) p(<a>)", "<n>box(p(hi))", back) && refuses("box(p(hi)) p(<a>x)", back))
+    assert(refuses("p(<a>foo)", back) && refuses("p(one) p(t<a>wo)", back) && refuses("p(one) p(<a>two<b>)", back))
+    // Text that runs from right to left can start elsewhere on the page than where its position is 0.
+    assert(makes("p(one) p(two<a>)", "p(onetwo<a>)", { s, p => s.join_backward(mut p, true) }))
+}
+test "Backspace and lists" {
+    assert(makes("ul(li(p(hi))) p(<a>there)", "ul(li(p(hi)) li(p(<a>there)))", back))
+    assert(makes("ul(li(p(hi))) ul(li(p(<a>there)))", "ul(li(p(hi)) li(p(<a>there)))", back))
+    assert(makes("ul(li(p(hi)) li(p(<a>there)))", "ul(li(p(hi) p(<a>there)))", back))
+    assert(makes("ul(li(p(<a>there)))", "p(<a>there)", back))
+    assert(makes("ul(li(p(a))) p(<a>b) ul(li(p(c)))", "ul(li(p(a)) li(p(<a>b)) li(p(c)))", back))
+}
+test "Delete at the end of a textblock" {
+    assert(makes("p(foo<a>) p(bar)", "p(foo<a>bar)", forward))
+    assert(makes("p(x) p(<a>) h1(hi)", "p(x) h1(<a>hi)", forward))
+    assert(makes("pre(foo<a>) p(em(bar){br})", "pre(foo<a>bar)", forward))
+    assert(makes("p(foo<a>) {hr} p(bar)", "p(foo<a>) p(bar)", forward))
+    assert(makes("bq(p(foo<a>)) p(bar)", "bq(p(foo<a>) p(bar))", forward))
+    assert(makes("p(foo<a>) bq(p(bar))", "p(foo<a>) p(bar)", forward))
+    assert(makes("bq(p(there<a>)) {hr}", "bq(p(there<a>) {hr})", forward))
+    assert(makes("ul(li(p(a<a>)) li(p(b)))", "ul(li(p(a<a>) p(b)))", forward))
+    assert(makes("p(foo<a>) ul(li(p(bar)) li(p(baz)))", "p(foo<a>) p(bar) ul(li(p(baz)))", forward))
+    assert(refuses("p(foo<a>)", forward) && refuses("ul(li(p(there<a>)))", forward))
+    // The item can't go without its first paragraph.
+    assert(refuses("p(foo<a>) ul(li(p(bar) ul(li(p(baz)))))", forward))
+}
+test "selecting a node that can't be joined" {
+    assert(makes("{img} p(<a>x)", "<n>{img} p(x)", select_back))
+    assert(makes("p(x<a>) table(tr(td(p(y))))", "p(x) <n>table(tr(td(p(y))))", select_forward))
+    assert(refuses("{img} p(x<a>)", select_back) && refuses("p(x<a>)", select_forward))
+}
+
+test "Enter splits a block" {
+    assert(makes("p(foo<a>)", "p(foo) p(<a>)", split) && makes("p(foo<a>bar)", "p(foo) p(<a>bar)", split))
+    assert(makes("h1(foo<a>)", "h1(foo) p(<a>)", split) && makes("h1(foo<a>bar)", "h1(foo) h1(<a>bar)", split))
+    assert(makes("h1(<a>foo)", "p() h1(<a>foo)", split))
+    assert(makes("p(fo<a>ob<b>ar)", "p(fo) p(<a>ar)", split))
+    assert(makes("ol(li(p(a)) <n>li(p(b)) li(p(c)))", "ol(li(p(a))) ol(li(p(b)) li(p(c)))", split))
+    assert(refuses("<n>{hr}", split) && refuses("box()", split))
+}
+test "Enter in an empty block" {
+    assert(makes("bq(p(foo) p(<a>) p(bar))", "bq(p(foo)) bq(p(<a>) p(bar))", enter))
+    assert(makes("bq(p(foo) p(<a>))", "bq(p(foo)) p(<a>)", enter))
+    assert(makes("ul(li(p(hi)) li(p(<a>)))", "ul(li(p(hi))) p(<a>)", enter))
+    assert(makes("p(<a>)", "p() p(<a>)", enter))
+}
+test "Enter beside a node that is selected, and in code" {
+    assert(makes("<n>{hr} {hr}", "p(<a>) {hr} {hr}", enter) && makes("p() <n>{hr}", "p() {hr} p(<a>)", enter))
+    let code = editor("pre(a<a>b)")
+    assert(code.run(enter))
+    assert(code.p.text_content(code.s.doc) == "a\nb" && code.selected() == (3, 3))
+    assert(makes("pre(a<a>b) {hr}", "pre(ab) p(<a>) {hr}", { s, p => s.exit_code(mut p) }))
+    assert(refuses("p(a<a>b)", { s, p => s.exit_code(mut p) }))
+}
+
+test "blocks are wrapped, lifted and made another kind" {
+    assert(makes("bq(p(<a>foo) p(bar))", "p(<a>foo) bq(p(bar))", lift) && refuses("p(<a>foo)", lift))
+    assert(makes("p(o<a>ne) p(t<b>wo)", "bq(p(o<a>ne) p(t<b>wo))", { s, p => s.wrap_in(mut p, .Blockquote) }))
+    assert(makes("h1(o<a>ne) ul(li(p(two))) p(t<b>hree)", "title(o<a>ne) ul(li(p(two))) title(t<b>hree)", to_title))
+    assert(refuses("title(<a>one)", to_title) && refuses("ul(li(p(<a>one)))", to_title) && refuses("<n>{hr}", to_title))
+}
+test "marks on what is selected" {
+    assert(makes("p(one <a>two<b>)", "p(one strong(<a>two<b>))", bold))
+    assert(makes("p(one strong(<a>two<b>))", "p(one <a>two<b>)", bold))
+    // Some of it has the mark, so it goes.
+    assert(makes("p(<a>one strong(two)<b>)", "p(<a>one two<b>)", bold))
+    assert(makes("p(em(<a>one<b>))", "p(strong(em(<a>one<b>)))", bold))
+    assert(makes("p(one<a> two <b>{br})", "p(one<a> strong(two) <b>{br})", bold))
+    assert(makes("p(one<a>  <b>two)", "p(one<c>strong(<a>  <b>)two)", bold))
+    assert(makes("p(o<a>ne) pre(two) h1(th<b>ree)", "p(o<c>strong(<a>ne)) pre(two) h1(strong(th<b>)ree)", bold))
+    assert(refuses("pre(<a>one<b>)", bold) && refuses("<n>{hr}", bold) && refuses("pre(<a>one)", bold))
+}
+test "marks for what is typed next" {
+    let e = editor("p(one<a>)")
+    assert(e.run(bold) && e.write("two") == shown("p(one<c>strong(two))"))
+    assert(e.run(bold))
+    assert(e.write("x") == shown("p(one<c>strong(two)x)"))
+}
+test "selecting a textblock's ends, and everything" {
+    assert(makes("p(one) p(span(t<a>w)o)", "p(one) p(<a>span(tw)o)", to_start))
+    assert(makes("p(o<a>ne) p(span(t<b>w)o)", "p(one) p(span(tw)o<a>)", to_end))
+    assert(refuses("<n>{hr}", to_start))
+    let e = editor("p(one) {hr}")
+    assert(e.run({ s, p => .Some(s.select_all(p)) }) && e.s.selection is .All { to: 6 })
+}
+
+// What the editor's own tests say about the model.
+
+test "a fresh document takes text at once, and Enter adds another paragraph" {
+    let p = Pool.new()
+    let .Some(doc) = p.create(.Doc) else { assert(false); return }
+    let e = Editor { p, s: State.new(p, doc) }
+    assert(e.write("First line") == shown("p(First line)"))
+    assert(e.run(enter) && e.write("Second line") == shown("p(First line) p(Second line)"))
+}
+test "a title can be taken back, and Enter returns to body text" {
+    assert(makes("p(For my family) p(em(Field notes<a>))", "p(For my family) title(em(Field notes<a>))", to_title))
+    assert(makes("title(Field notes<a>)", "title(Field notes) p(<a>)", enter))
+    assert(makes("title(Field notes) p(<a>)", "title(Field notes<a>)", { s, p => s.backspace(mut p, true) }))
+    assert(makes("title(em(Field notes<a>))", "p(em(Field notes<a>))", to_text))
+}
+test "typing over everything starts a paragraph, and is undone at once" {
+    for text in ["title(Field notes) ul(li(p(one)))", "h2(Along the ridge) p(The snow is gone.)"] {
+        let e = editor(text)
+        e.s.selection = e.p.select_all(e.s.doc)
+        let _ = e.write("H")
+        assert(e.write("ello") == shown("p(Hello)"))
+        assert(e.undo() && e.shown() == shown(text) && e.s.selection is .All { .. })
+    }
+}
+test "typing over a selection from back to front joins the title and the rest of the text" {
+    let e = editor("title(Old <b>title) p(First <a>strong(snow))")
+    assert(e.write("🌲") == shown("title(Old 🌲<c>strong(snow))"))
+    assert(e.write(" trail") == shown("title(Old 🌲 trail<c>strong(snow))"))
+}
