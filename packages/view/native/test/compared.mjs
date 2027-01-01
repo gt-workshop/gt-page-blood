@@ -1,10 +1,13 @@
 // Plays sessions in Chrome and in our window, each until both differ.
 import { compareCopied } from '../../../../tools/compare/native/copied.mjs';
+import { differ } from '../../../../tools/compare/picture.mjs';
 import { openChrome } from './chrome.mjs';
 import { player } from './ours.mjs';
 
 /** Places can be a part of a pixel apart, because both round something else. */
 const NEAR = 0.51;
+/** Round edges are smoothed in another way in Chrome, by so much of 255 at most. */
+const SMOOTHED = 24;
 
 /** What is different between two looks at the same step, as a list of sentences. */
 export function differences(theirs, ours, step) {
@@ -48,6 +51,13 @@ export function differences(theirs, ours, step) {
     }
     for (const one of all.values())
       out.push(`${kind} of ${one.id}: nothing in Chrome, ${placeOf(one)} here`);
+  }
+  const seen = theirs.picture && differ(theirs.picture, ours.picture);
+  if (seen && (seen.sizes || seen.most > SMOOTHED)) {
+    const { left, top, right, bottom } = seen.box;
+    out.push(
+      `picture: ${seen.clear} pixels from ${left} ${top} to ${right} ${bottom}, by ${seen.most} of 255 at most`
+    );
   }
   return out;
 }
@@ -97,7 +107,7 @@ export async function compare(
 ) {
   const found = { sessions: 0, steps: 0, differences: [] };
   const waiting = [...sessions.entries()];
-  const chrome = await openChrome();
+  const chrome = await openChrome({ bars: sessions.some((one) => one.bars) });
   const work = async () => {
     const page = await chrome.open();
     while (waiting.length > 0) {

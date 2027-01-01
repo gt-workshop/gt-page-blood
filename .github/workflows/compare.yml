@@ -1,19 +1,20 @@
 name: Compare with the original
 
 # Plays the scenes of tools/compare in both versions on ten machines, and puts what differs into one report. By hand for
-# any branch, and every night for main. Then two more machines go through both versions by chance, in the engines of Safari
-# and Firefox. It can also measure how fast both are. tools/compare/README.md says more.
+# any branch, and every night for main. At night a finger plays them too, each time on another phone or tablet, and two more
+# machines go through both versions by chance, in the engines of Safari and Firefox. It can also measure how fast both are.
+# tools/compare/README.md says more.
 on:
   workflow_dispatch:
     inputs:
       scenes:
         description: Words that the names of the scenes have, such as "toolbar sidebar". Nothing plays all of them.
       device:
-        description: A device on which a finger plays the scenes, such as phone, small phone, tablet or wide tablet.
+        description: A device on which a finger plays the scenes, or on which the speed is measured, such as phone, small phone, tablet or wide tablet.
       random:
         description: How many scenes each machine makes up by chance. Nothing means 10, or none if you name scenes.
       engines:
-        description: For how many minutes to go through both in Safari's and Firefox's engines, such as 5. Then no scenes are played.
+        description: For how many minutes to go through both in the engines of Safari and Firefox, on an iPhone and on an iPad, such as 5. Then no scenes are played.
       system:
         description: What the machines run on. There are fewer Macs, and they take longer.
         type: choice
@@ -38,7 +39,6 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
-          cache: pnpm
       - run: pnpm install --frozen-lockfile
       - uses: ./.github/actions/blood
       - name: Build the original's website
@@ -100,6 +100,24 @@ jobs:
         run: |
           pnpm compare:app --random "$SCENES" ${DEVICE:+--on "$DEVICE"} --results "results/random-$PART" ||
             test -s "results/random-$PART/results.json"
+      - name: Play two of these with a finger
+        env:
+          PART: ${{ matrix.part }}
+        if: ${{ !inputs.scenes && !inputs.device }}
+        run: |
+          devices=(phone "small phone" tablet "wide tablet")
+          pnpm compare:app --random 2 --on "${devices[PART % 4]}" --results "results/finger-$PART" ||
+            test -s "results/finger-$PART/results.json"
+      # Four nights play everything on each device once.
+      - name: Play a tenth of the scenes with a finger
+        env:
+          PART: ${{ matrix.part }}
+        if: github.event_name == 'schedule'
+        run: |
+          devices=(phone "small phone" tablet "wide tablet")
+          device=${devices[$(date +%s) / 86400 % 4]}
+          pnpm compare:app --on "$device" --part "$PART/10" --results "results/device-$PART" ||
+            test -s "results/device-$PART/results.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
@@ -117,12 +135,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        engine: [webkit, firefox]
+        include:
+          - { engine: webkit, places: webkit iphone ipad }
+          - { engine: firefox, places: firefox }
     name: ${{ matrix.engine }}
     runs-on: ${{ inputs.system || 'ubuntu-latest' }}
     timeout-minutes: 90
     env:
       ENGINE: ${{ matrix.engine }}
+      PLACES: ${{ matrix.places }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -136,7 +157,8 @@ jobs:
         env:
           MINUTES: ${{ inputs.engines || '5' }}
         run: |
-          pnpm compare:engines "$ENGINE" --minutes "$MINUTES" --results "results/$ENGINE" ||
+          read -ra places <<< "$PLACES"
+          pnpm compare:engines "${places[@]}" --minutes "$MINUTES" --results "results/$ENGINE" ||
             test -s "results/$ENGINE/results.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
@@ -196,6 +218,7 @@ jobs:
       - name: Measure how fast both versions are
         env:
           RUNS: ${{ inputs.measure }}
+          DEVICE: ${{ inputs.device }}
         shell: bash
         run: |
-          { echo '```'; node tools/compare/measure.mjs --runs "$RUNS"; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+          { echo '```'; node tools/compare/measure.mjs --runs "$RUNS" ${DEVICE:+--on "$DEVICE"}; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"

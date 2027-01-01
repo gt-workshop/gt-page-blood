@@ -3,12 +3,18 @@
 import { createRequire } from 'node:module';
 import { openClipboard } from '../clipboard.mjs';
 import { play } from '../play.mjs';
+import { withBars } from './bars.mjs';
 import { read } from './read.mjs';
 
 const require = createRequire(
   new URL('../../../apps/web/package.json', import.meta.url)
 );
 const { chromium } = require('playwright-core');
+/** Where the browser is that Playwright starts when nobody sees it. */
+const pathOfBrowser = () =>
+  require('playwright-core/lib/coreBundle')
+    .registry.registry.findExecutable('chromium-headless-shell')
+    .executablePath();
 
 /** Runs in the page: whether nothing in it has the focus. */
 const hasNoFocus = () => document.activeElement === document.body;
@@ -24,11 +30,15 @@ function goRound(page) {
 
 /**
  * A browser that draws so many pixels for each point, such as two, as a Mac's own display has them. When it only pretends
- * to, which is what Playwright makes of a scale, letters have other edges.
+ * to, which is what Playwright makes of a scale, letters have other edges. It has no scroll bars, or some that stay.
  */
-export async function openBrowser(scale = 2) {
+export async function openBrowser(scale = 2, hasBars = false) {
   const browser = await chromium.launch({
     headless: true,
+    ...(hasBars && {
+      executablePath: withBars(pathOfBrowser()),
+      ignoreDefaultArgs: ['--hide-scrollbars'],
+    }),
     args: [
       '--disable-partial-raster',
       `--force-device-scale-factor=${scale}`,

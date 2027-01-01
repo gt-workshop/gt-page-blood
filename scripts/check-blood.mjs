@@ -15,6 +15,7 @@ import { delimiter } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { isGiven, seedOr } from '../tools/bloodjs/test/seeds.mts';
+import { failedIn, tell } from './again.mjs';
 import { lint as lintScripts } from './lint.mjs';
 
 // Blood can't see that the JavaScript in the body of a binding waits or throws.
@@ -68,6 +69,7 @@ function pass(name, run) {
   if (run.status !== 0) {
     console.error(run.stdout + run.stderr);
     console.error(`blood ${name} failed`);
+    console.log(tell(failedIn(run.stdout)));
     process.exit(1);
   }
   const last = run.stdout.trim().split('\n').at(-1);
@@ -171,6 +173,11 @@ const steps = {
     if (!tests.length) return;
     const options = ['--test', AT_ONCE];
     if (values.shard) options.push(`--test-shard=${values.shard}`);
+    for (const reporter of ['spec', './scripts/again.mjs'])
+      options.push(
+        `--test-reporter=${reporter}`,
+        '--test-reporter-destination=stdout'
+      );
     const run = spawnSync(process.execPath, [...options, ...tests], {
       cwd,
       env,

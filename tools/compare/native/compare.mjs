@@ -60,10 +60,13 @@ const { values: options, positionals: words } = parseArgs({
     program: { type: 'string' },
     resources: { type: 'string' },
     scale: { type: 'string', default: '2' },
+    bars: { type: 'boolean' },
     random: { type: 'string' },
     contrast: { type: 'string' },
   },
 });
+/** Whether both have scroll bars that stay, as with a mouse. Otherwise there are none. */
+const hasBars = Boolean(options.bars);
 /**
  * How many pixels both versions draw for each point. A Mac's own display has two and others have one. Windows can show
  * everything larger, such as 1.25 times, and so can people who zoom, with 2.4 after two steps on a Mac.
@@ -191,6 +194,7 @@ const kept = await openKept(
   {
     native: source('chrome') + source('read'),
     ...(scale !== 2 && { scale }),
+    ...(hasBars && { hasBars }),
     ...(contrast && { contrast }),
   },
   options.fresh
@@ -223,6 +227,7 @@ async function playNatively(scene, folder) {
         size,
         world: world.url,
         scale,
+        hasBars,
         isSafe: address === SAFE,
         media,
       });
@@ -424,7 +429,7 @@ const tasks = [...scenes.entries()];
 async function lane() {
   // What the original shows is mostly known already, and then nobody needs a browser.
   let opened;
-  const browser = () => (opened ??= openBrowser(scale));
+  const browser = () => (opened ??= openBrowser(scale, hasBars));
   for (let task; (task = tasks.shift()); ) {
     const [number, scene] = task;
     try {
