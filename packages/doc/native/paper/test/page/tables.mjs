@@ -7,8 +7,9 @@ import {
   randomMarks,
   randomText,
 } from '../../../../test/random.mjs';
+import { dresses } from './groups.mjs';
 
-const { doc, paragraph, google_table, google_row, google_cell } = schema.nodes;
+const { paragraph, google_table, google_row, google_cell } = schema.nodes;
 
 /** Most cells have a line or some of them, and the others can have anything, also tables. */
 function inCell(c) {
@@ -64,8 +65,10 @@ export function tables(seed) {
     blocks.push(table(c));
   } while (c.is(0.3));
   if (c.is(0.5)) blocks.push(...inCell(c));
+  const doc = schema.nodes.doc.create({ format: 'page' }, blocks);
   return {
-    doc: doc.create({ format: 'page' }, blocks).toJSON(),
+    doc: doc.toJSON(),
+    dresses: dresses(c, doc),
     width: c.pick([1200, 900 + c.below(400), 320 + c.below(700)]),
     height: 800,
     dark: c.is(0.3),

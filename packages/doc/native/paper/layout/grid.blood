@@ -1,69 +1,48 @@
-/// Which columns and rows of a table its cells take.
+/// Blocks beside each other in the columns of a grid, such as the cards of a documentation site.
 namespace doc.native.paper
 
-/// What a block is for the table that it is in.
-@derive(Copy, Eq, Show)
-pub enum Role {
-    /// It isn't in one, or only in one of its cells.
-    None
-    Table { columns: u64 }
-    /// A row, and the first and the last one of the rows that it shares cells with.
-    Row { columns: u64, first: u64, last: u64 }
-    /// A cell: its first column, how many columns and rows it takes, and how high it is without the other cells of its row.
-    Cell { column: u64, columns: u64, rows: u64, height: f64 }
-}
+/// How wide each column is, and how much room is between two of them and between two rows.
+@derive(Eq)
+struct Grid { columns: Vec<f64>, beside: f64, below: f64 }
 
-/// A cell of an earlier row that goes on, and for how many more rows.
-@derive(Copy)
-priv struct Reaching { column: u64, columns: u64, rows: u64 }
-
-/// Finds out where the cells of a table belong. As in Chrome, each goes into the first column that no cell from above has,
-/// whether or not there is room for all of it.
-fn Block.seat(mut b: Block, p: doc.Pool) {
-    if !(b.kind is .GoogleTable) { return }
-    let count = b.inside.len()
-    let columns: u64 = 0
-    let from_above: Vec<Reaching> = []
-    for i in 0..count {
-        let column: u64 = 0
-        for k in 0..b.inside[i].inside.len() {
-            for c in from_above { if c.column <= column && column < c.column + c.columns { column = c.column + c.columns } }
-            let height = b.inside[i].inside[k].own_height()
-            let (wide, rows) = spans_of(p, b.inside[i].inside[k].node)
-            b.inside[i].inside[k].role = .Cell { column, columns: wide, rows: std.num.min(rows, count - i), height }
-            if rows > 1 { from_above.push(Reaching { column, columns: wide, rows }) }
-            column += wide
-        }
-        columns = std.num.max(columns, column)
-        from_above = [Reaching { rows: c.rows - 1, ..c } for c in from_above if c.rows > 1]
-        from_above.sort_by_key { c => c.column }
-    }
-    b.role = .Table { columns }
-    b.join_rows(columns)
+/// The grid for so many blocks in an element with this frame and so much room inside, if that is one.
+fn grid_of(f: styles.Frame, room: f64, count: u64, scale: f64) -> Option<Grid> {
+    if !(f.display is .Grid) { return .None }
+    let .Repeat(track) = f.columns else { return .None }
+    let (beside, below) = (cut(f.column_gap.within(room), scale), cut(f.row_gap.within(room), scale))
+    let least = if track.least is .Is(l) { std.num.max(cut(l.within(room), scale), 1.0) } else { 1.0 }
+    // As many as there is room for, but no empty ones.
+    let most = std.num.max(std.f64.floor((room + beside) / (least + beside)), 1.0).to_u64()
+    let n = std.num.clamp(count, 1, most)
+    .Some(Grid { columns: shares(room - beside * (n - 1).to_f64(), n, scale), beside, below })
 }
-/// How many columns and rows a cell wants.
-priv fn spans_of(p: doc.Pool, n: doc.Node) -> (u64, u64) {
-    let .GoogleCell { colspan, rowspan } = p.kind(n) else { return (1, 1) }
-    (std.num.max(colspan, 1.0).to_u64(), std.num.max(rowspan, 1.0).to_u64())
+/// Divides a length into parts that are equally long, as far as Chrome's steps allow. What is missing for a whole step goes
+/// to the next part.
+priv fn shares(length: f64, n: u64, scale: f64) -> Vec<f64> {
+    [end_of(length, i + 1, n, scale) - end_of(length, i, n, scale) for i in 0..n]
 }
+/// Where the first `i` of `n` parts end.
+priv fn end_of(length: f64, i: u64, n: u64, scale: f64) -> f64 { cut(length * i.to_f64() / n.to_f64() + 1.0e-6, scale) }
 
-/// Tells each row which other rows it shares cells with.
-priv fn Block.join_rows(mut b: Block, columns: u64) {
-    let first: u64 = 0
+/// Puts the blocks in a block into the columns of a grid, one row below the other. They start at `x` and `y` from its
+/// corner, and all in a row are as high as the highest. Gives how high the grid is.
+fn Block.stack_in(mut b: Block, g: Grid, x: f64, y: f64) -> f64 {
+    let (top, first) = (y, 0u64)
     while first < b.inside.len() {
-        let (last, i) = (first, first)
-        while i <= last {
-            for c in b.inside[i].inside { if c.role is .Cell { rows, .. } { last = std.num.max(last, i + rows - 1) } }
-            i += 1
+        if first > 0 { top += g.below }
+        let end = std.num.min(first + g.columns.len(), b.inside.len())
+        let height: f64 = 0.0
+        for k in first..end { height = std.num.max(height, b.inside[k].at.h + b.inside[k].margins()) }
+        let left = x
+        for k in first..end {
+            b.inside[k].at.x = left + b.inside[k].left
+            b.inside[k].at.y = top + b.inside[k].over.size()
+            b.inside[k].at.h = height - b.inside[k].margins()
+            left += g.columns[k - first] + g.beside
         }
-        for k in first..last + 1 { b.inside[k].role = .Row { columns, first, last } }
-        first = last + 1
+        top += height
+        first = end
     }
+    top - y
 }
-
-/// How high a cell is without the other cells of its row.
-fn Block.own_height(b: Block) -> f64 { if b.role is .Cell { height, .. } { height } else { b.at.h } }
-/// Keeps the height of a cell, before its row makes it higher.
-fn Block.keep_height(mut b: Block) {
-    if b.role is .Cell { column, columns, rows, .. } { b.role = .Cell { column, columns, rows, height: b.at.h } }
-}
+priv fn Block.margins(b: Block) -> f64 { b.over.size() + b.under.size() }

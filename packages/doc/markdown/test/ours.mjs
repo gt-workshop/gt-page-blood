@@ -1,5 +1,6 @@
 // The package built from Blood, both ways, with documents going in and out as JSON.
 import { build } from '../../../../tools/bloodjs/test/build.mjs';
+import { remembered } from '../../../../tools/bloodjs/test/native.mjs';
 
 const program = String.raw`
 /// A document as JSON, or the line and the column of a mistake, or nothing.
@@ -231,11 +232,8 @@ pub fn render_line(root: str, selection: str, pos: u64) -> str fails { json.Bad,
 }
 
 `;
-export const { fast, checked } = await build(program, [
-  'chars',
-  'json',
-  'script',
-  'markdown',
-  'doc',
-  'doc.markdown',
-]);
+const uses = ['chars', 'json', 'script', 'markdown', 'doc', 'doc.markdown'];
+const builds = await build(program, uses);
+export const { fast } = builds;
+/** `natively` ends the tests: native code has to say all that the checked build said. */
+export const { checked, natively } = remembered(program, uses, builds.checked);

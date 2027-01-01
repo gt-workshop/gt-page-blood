@@ -23,7 +23,7 @@ export async function compareAll(kind) {
     for (const seed of seeds) asked.push(await chrome.show(page, seed, kind));
     const answers = await ask(
       program,
-      asked.map(([question]) => ({ ...question, scale }))
+      asked.map(([question, { bars }]) => ({ ...question, bars, scale }))
     );
     const wrong = [];
     for (const [i, [question, theirs]] of asked.entries()) {
