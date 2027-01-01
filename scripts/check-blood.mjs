@@ -14,7 +14,8 @@ import { fileURLToPath } from 'node:url';
 const UNSEEN = ['unused_needs', 'unused_fails'];
 const BINDING = /^[^\n]*\{\s*(?:js\.)?(?:expr|import|construct|value)\(/;
 const EXCUSED = {
-  'packages/js/': ['unmarked_copy'],
+  // `js.later` has no JavaScript in its body, and waits all the same.
+  'packages/js/': ['unmarked_copy', 'unused_needs'],
 };
 
 const cwd = fileURLToPath(new URL('..', import.meta.url));
