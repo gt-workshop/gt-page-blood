@@ -19,7 +19,7 @@ export { pangramDialog as dialog } from './messages.en-US';`,
 const { fast: ours } = await build(
   `
 pub fn start() -> page.State {
-    provide { host.Settings.Brief } {
+    provide { host.Settings.Brief, pangram.Memory.Brief } {
         let s = page.start(1440.0, false)
         page.connections.add(mut s, "active:x")
         s
@@ -54,6 +54,9 @@ const TROUBLES = [
 ];
 const ONE_OR_NONE = [undefined, 'some'];
 const YES_NO = [true, false];
+/** Why a document isn't checked, and the name of what the original says about that. */
+const WHY = { Sharing: 'restricted', OwnEditor: 'custom' };
+const BARRIERS = [undefined, ...Object.keys(WHY)];
 
 /** Every way to choose one of each. */
 const all = (choices) =>
@@ -71,13 +74,13 @@ const STATES = [
   ...all({ isReady: [true], error: ONE_OR_NONE }),
   { isReady: true, deed: 'SignIn' },
   { isReady: true, isSigningIn: true },
-  // The window after a sign-in, which shows that a document may not be copied as little as the row does.
+  // The window after a sign-in, which shows that a document can't be checked as little as the row does.
   ...all({
     isReady: [true],
     isConnected: [true],
     isAutomatic: [false],
     setup: YES_NO,
-    canCopy: YES_NO,
+    barrier: BARRIERS,
   }),
   // The settings, or only their row.
   ...all({
@@ -89,13 +92,13 @@ const STATES = [
     error: ONE_OR_NONE,
     isChecking: YES_NO,
     problem: ONE_OR_NONE,
-    canCopy: YES_NO,
+    barrier: BARRIERS,
   }).filter(
     (s) =>
       // Documents are only checked when nothing else goes on. What is wrong with the last check is gone by the next one.
       !(
         (s.isChecking || s.problem) &&
-        (!s.isAutomatic || s.deed || !s.canCopy)
+        (!s.isAutomatic || s.deed || s.barrier)
       ) &&
       !(s.isChecking && s.problem) &&
       !(s.deed && s.error)
@@ -109,8 +112,7 @@ function inOurs(s) {
   state.files.isReady = s.isReady;
   own.isConnected = !!s.isConnected;
   own.isAutomatic = !!s.isAutomatic;
-  own.canCopy = s.canCopy ?? true;
-  for (const name of ['deed', 'error', 'setup', 'settings'])
+  for (const name of ['barrier', 'deed', 'error', 'setup', 'settings'])
     own[name] = s[name];
   if (s.isSigningIn || s.deed === 'SignIn')
     own.signIn = { until: 0, step: 'Starting' };
@@ -127,7 +129,7 @@ function inTheirs(s) {
     account &&
       element(theirs.ConnectionSetups, { key: 'setup', pangram: account }),
   ]);
-  let account = accountOf({ ...s, deed: undefined, canCopy: true }, said);
+  let account = accountOf({ ...s, deed: undefined, barrier: undefined }, said);
   if (s.settings !== undefined) {
     assert.ok(screen.press(theirs.dialog.settings));
     if (s.settings !== s.isAutomatic)
@@ -153,7 +155,7 @@ function accountOf(s, said) {
     error: about(s.error),
     problem: about(s.problem),
     scanning: !!s.isChecking,
-    unavailable: s.canCopy === false ? theirs.texts.restricted : '',
+    unavailable: theirs.texts[WHY[s.barrier]] ?? '',
     update: says('update'),
     stop: says('stop'),
     clearError: says('clearError'),
