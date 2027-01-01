@@ -1,24 +1,26 @@
-// Addresses, and links in random documents, beside the original: what becomes a link while someone types, and what the
-// commands for links do. A native program answers all of it once more.
+// Addresses, and links in random documents, beside the original: what becomes a link while someone types, what the
+// commands for links do, and the window beside a link. A native program answers all of it once more.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { autoLinkHref } from '../../../../../apps/page/src/editor/autolink.ts';
 import { linkAddress } from '../../../../../apps/page/src/editor/links.ts';
 import { Chance, seed } from '../../../../doc/test/random.mjs';
 import { both } from '../../../../library/test/both.mjs';
+import { plain } from '../../../test/html.mjs';
 import { address } from './addresses.mjs';
 import { randomSession, replay } from './sessions.mjs';
 import { packages, source } from './source.mjs';
+import { randomVisit } from './visits.mjs';
 
 const [ask, askNatively] = await both(source, packages);
 const TIMES = Number(process.env.TIMES ?? 1);
 
 /** Runs something many times, where each run has a seed of its own, which a failure tells. */
 function runs(name, often, compare) {
-  test(name, () => {
+  test(name, async () => {
     for (let i = 0; i < often * TIMES; i++) {
       const own = (seed + i * 7919) >>> 0;
-      compare(new Chance(own), `SEED=${own}`);
+      await compare(new Chance(own), `SEED=${own}`);
     }
   });
 }
@@ -37,6 +39,13 @@ runs('what counts as an address', 4000, (c, where) => {
 runs('links in an editor', 400, (c, where) => {
   const session = randomSession(c);
   ask(['session', ...session.map((part) => JSON.stringify(part))], replay(...session), `${where} ${JSON.stringify(session)}`);
+});
+
+const inPlain = (seen) => seen.map((step) => ({ ...step, html: plain(step.html) }));
+
+runs('the window beside a link', 300, async (c, where) => {
+  const { visit, seen } = await randomVisit(c);
+  ask(['visit', ...visit.map((part) => JSON.stringify(part))], inPlain(seen), `${where} ${JSON.stringify(visit)}`, true, inPlain);
 });
 
 test('a native program gives the same answers', askNatively);

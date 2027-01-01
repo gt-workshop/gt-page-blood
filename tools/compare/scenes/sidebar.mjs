@@ -177,6 +177,31 @@ export const scenes = [
     },
   },
   {
+    name: 'the list begins anew when the library opens again',
+    stored: { documents: few(), settings: folders },
+    async play({ find, press, click, capture }) {
+      await find(...named('Groceries')).focus();
+      await press('Alt+ArrowDown');
+      await click('button', 'Letters');
+      await capture('moved and closed');
+      await click('button', 'Toggle library');
+      await click('button', 'Toggle library');
+      await capture('as at the start');
+    },
+  },
+  {
+    name: 'an open menu goes with the library',
+    stored: { documents: few() },
+    async play({ hover, click, resize, capture }) {
+      await hover(...named('Groceries'));
+      await click(...more('Groceries'));
+      await resize(900, 800);
+      await capture('a narrow window');
+      await click('button', 'Toggle library');
+      await capture('closed when the library is back');
+    },
+  },
+  {
     name: 'a document is dragged between two others',
     stored: { documents: few() },
     async play({ drag, drop, capture }) {

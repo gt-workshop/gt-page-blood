@@ -1,7 +1,5 @@
 // GT Page with documents that have code, whose time and colors a test makes up. It is asked with texts in JSON.
 export const packages = ['page'];
-/** It runs as the app. */
-globalThis.IS_APP = true;
 
 export const source = String.raw`
 /// Opens the first of some documents and does what a list says. Tells what can be seen at first and after each of these
@@ -161,14 +159,14 @@ fn Desk.seen(mut d: Desk) -> json.Value {
     let out = json.object()
     out.put("asked", json.list(std.mem.take(mut d.asked)))
     out.put("rings", if d.timer is .Some(t) { json.number((t.0 - d.s.now).to_f64()) } else { json.null() })
-    if d.s.editor.open is .Some(o) { out.put("marks", marks_of(d.s.editor, o)) }
+    if d.s.editor.open is .Some(o) { out.put("marks", marks_of(o)) }
     out.done()
 }
 /// The marks of code with their positions in UTF-16. One that reaches over the end of a block comes before the others.
-fn marks_of(s: page.editor.State, o: page.editor.Open) -> json.Value {
+fn marks_of(o: page.editor.Open) -> json.Value {
     let (at, units) = (0u64, 0u64)
     let out: Vec<json.Value> = []
-    for m in s.decorations(o)[1].all() {
+    for m in o.code.marks.all() {
         if m.from < at {
             at = 0
             units = 0

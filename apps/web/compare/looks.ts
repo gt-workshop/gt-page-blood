@@ -1,6 +1,7 @@
 /** What a site's own file says about how to compare it, such as `page/looks.ts`. */
 import type { BrowserContext, Page } from 'playwright-core';
 import type { Asked } from './answers.ts';
+import type { Walk } from './walks.ts';
 
 export type Looks = {
   /** Where the original runs. */
@@ -15,6 +16,8 @@ export type Looks = {
   pages: Look[];
   /** Requests whose answers have to be the same. */
   answers: Asked[];
+  /** What people do with the pages. */
+  walks?: Walk[];
 };
 
 export type Look = {

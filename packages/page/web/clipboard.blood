@@ -1,0 +1,79 @@
+/// Cut, copy and paste in the page, and what someone does to everything in the document at once.
+namespace page.web
+
+/// Pastes what the view was given, and says whether that was something for the program.
+priv fn paste(program: view.dom.Running<page.State, page.Msg, page.Job>, pasted: js.Ref<doc.web.Pasted>) -> bool {
+    let found = program.reach { mut s => page.editor.clipboard.paste(mut s, pasted.use { mut p => formats_of(p) }) }
+    let .Some(msg) = move found else { return false }
+    program.send(move msg)
+    true
+}
+priv fn formats_of(p: doc.web.Pasted) -> page.editor.clipboard.Pasted {
+    page.editor.clipboard.Pasted {
+        clip: host.Clip.of({ name => if p.formats.find_index({ f => f.name == name }) is .Some(i) { p.formats[i].text.clone() } else { "" } })
+        slice: if p.slice.size() == 0 { .None } else { .Some(p.slice) }
+        is_plain: p.is_plain
+    }
+}
+/// What is copied for a slice of the document.
+priv fn copied(program: view.dom.Running<page.State, page.Msg, page.Job>, slice: doc.Slice) -> doc.Slice {
+    program.look { s =>
+        if s.editor.open is .Some(o) { page.editor.clipboard.copied(o.pool, o.now.selection, slice) } else { slice }
+    }
+}
+
+/// Hears first what may not happen to a document, and what is typed in the place of all of it. Says whether there is
+/// nothing else to do.
+priv fn hear_edit(program: view.dom.Running<page.State, page.Msg, page.Job>, event: js.Event) -> bool {
+    match event.name() {
+        "copy" | "cut" | "dragstart" => {
+            if program.look({ s => s.editor.can_copy }) { return false }
+            event.prevent()
+            true
+        }
+        "beforeinput" => type_over(program, event)
+        _ => false
+    }
+}
+priv fn type_over(program: view.dom.Running<page.State, page.Msg, page.Job>, event: js.Event) -> bool {
+    if event.input_type() != "insertText" || event.is_composing() || !can_prevent(event) { return false }
+    let .Some(text) = event.data() else { return false }
+    let found = program.reach { mut s => page.editor.type_over(mut s, text) }
+    let .Some(msg) = move found else { return false }
+    event.prevent()
+    program.send(move msg)
+    true
+}
+priv fn can_prevent(event: js.Event) -> bool { js.expr("#0.cancelable") }
+
+/// Does what the clipboard asks of the view.
+priv fn do_for_clipboard(program: view.dom.Running<page.State, page.Msg, page.Job>, _: doc.web.View, move ask: page.editor.clipboard.Ask) {
+    match move ask {
+        .Cut => if !run_command("cut") { program.send(.Editor(.Clipboard(.Refused(.Cut)))) }
+        .Copy => if !run_command("copy") { program.send(.Editor(.Clipboard(.Refused(.Copy)))) }
+        // The view doesn't paste yet.
+        .Html(_) | .Text(_) => ()
+    }
+}
+/// Does what a key does by itself, and says whether the browser let us.
+priv fn run_command(name: str) -> bool { js.expr("document.execCommand(#0)") }
+
+/// Selects everything in the document when someone presses the key for it and no field has the focus. Gives what ends that.
+priv fn hear_select_all(move program: view.dom.Running<page.State, page.Msg, page.Job>, v: doc.web.View) -> js.Fn<fn() -> ()> {
+    js.document().listen("keydown", false) { event =>
+        if !event.is_prevented() && !event.is_composing() && page.editor.selects_everything(key_press(event)) && is_free(v) {
+            event.prevent()
+            program.send(.Editor(.SelectEverything))
+        }
+    }
+}
+priv fn key_press(event: js.Event) -> doc.KeyPress {
+    doc.KeyPress { key: event.key(), shift: event.shift(), ctrl: event.ctrl(), alt: event.alt(), meta: event.meta() }
+}
+/// Whether the document is there to be seen, and no field or dialog has the focus that selects something of its own.
+priv fn is_free(v: doc.web.View) -> bool {
+    let has_own = js.focused() is .Some(n) && n.closest(
+        "input:not([type=checkbox], [type=radio]), textarea, select[multiple], [contenteditable], dialog"
+    ) is .Some(_)
+    !has_own && v.dom().closest("[hidden]") is .None
+}

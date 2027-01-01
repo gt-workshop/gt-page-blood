@@ -1,0 +1,25 @@
+/** Serves a built website while a test runs. */
+import assert from 'node:assert/strict';
+import type { AddressInfo } from 'node:net';
+import { join } from 'node:path';
+import { after } from 'node:test';
+import { dist } from '../build/folders.ts';
+import { Built, serve } from '../serve/server.ts';
+
+export async function visit(name: string) {
+  const built = new Built(join(dist, name));
+  const server = serve(() => built);
+  await new Promise<void>((ready) => server.listen(0, 'localhost', ready));
+  after(() => server.close());
+  const { port } = server.address() as AddressInfo;
+  const origin = `http://localhost:${port}`;
+  const get = (path: string, headers?: Record<string, string>) =>
+    fetch(origin + path, { headers, redirect: 'manual' });
+  /** The text of a page that has to be there. */
+  const read = async (path: string) => {
+    const answer = await get(path);
+    assert.equal(answer.status, 200, path);
+    return answer.text();
+  };
+  return { origin, get, read };
+}

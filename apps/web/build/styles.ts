@@ -38,7 +38,11 @@ export async function join(
       resolve: (path, from) => resolve(dirname(from), path),
     },
     visitor: {
-      Url: (url) => ({ ...url, url: address(url.url) }),
+      // Some name a file by where it is, in a folder of public files.
+      Url: (url) => ({
+        ...url,
+        url: address(url.url.replace(/^.*\/public(?=\/)/, '')),
+      }),
     },
   });
   return code.toString();

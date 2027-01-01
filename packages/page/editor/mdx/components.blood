@@ -16,14 +16,16 @@ pub struct Component {
     /// What someone is typing in the place of a name or a description.
     typing: Option<Field> = .None
     /// Whether it shows what is in it. Only an accordion and a folder can be closed.
-    is_open: bool = true
+    is_open: bool
     video: Video = .Waiting
+    /// Whether it is a tab of a group, which has the controls for it.
+    is_panel: bool = false
     /// Whether an edit has taken it away. Only the platform knows whether its elements went on with another component.
     is_lost: bool = false
 }
 
 /// What the controls of a component are like.
-enum Look {
+pub enum Look {
     /// A button with its name, in a line of text.
     Word
     /// Its tag, with a grip to drag it by.
@@ -32,10 +34,10 @@ enum Look {
     Docs(doc.markdown.DocsBlock)
 }
 /// A field for a name or a description, with what is in it.
-struct Field { part: doc.markdown.ItemPart, text: str }
+pub struct Field { part: doc.markdown.ItemPart, text: str }
 
 @derive(Copy, Eq)
-enum Video { Waiting, Playing, Failed }
+pub enum Video { Waiting, Playing, Failed }
 
 /// A component that comes close to what is in sight.
 @derive(Copy)
@@ -46,17 +48,22 @@ pub struct Spot {
     pub has_cursor: bool = false
 }
 
-fn Component.open_tab(c: Component, p: doc.Pool) -> u64 { std.num.min(c.tab, std.num.max(p.count(c.node), 1) - 1) }
+/// The index of the tab that is open.
+pub fn Component.open_tab(c: Component, p: doc.Pool) -> u64 { std.num.min(c.tab, std.num.max(p.count(c.node), 1) - 1) }
 priv fn place_of(m: State, id: u32) -> Option<u64> { m.components.find_index { c => c.id == id } }
 
-/// Gives a component its controls.
-priv fn come(mut m: State, p: doc.Pool, now: doc.State, spot: Spot) {
-    let node = p.node_at(now.doc, spot.pos) ?? return
-    if !is_component(p, node) || place_of(m, spot.id) is .Some(_) { return }
-    let look = look_of(p, node, m.address)
-    let c = Component { id: spot.id, node, pos: spot.pos, tab: 0, tabs: p.count(node), is_open: starts_open(look) || spot.has_cursor, look }
-    c.tab = c.tab_with_cursor(p, now) ?? 0
-    m.components.push(move c)
+/// Gives components their controls.
+priv fn come(mut m: State, p: doc.Pool, now: doc.State, spots: [Spot]) {
+    for spot in spots {
+        let .Some(node) = p.node_at(now.doc, spot.pos) else { continue }
+        if !is_component(p, node) || place_of(m, spot.id) is .Some(_) { continue }
+        let look = look_of(p, node, m.address)
+        let c = Component { id: spot.id, node, pos: spot.pos, tab: 0, tabs: p.count(node), is_open: starts_open(look) ?? true || spot.has_cursor, look }
+        c.tab = c.tab_with_cursor(p, now) ?? 0
+        if c.look is .Tabs(_) { m.strips.push(c.id) }
+        m.components.push(move c)
+    }
+    find_panels(mut m, p)
 }
 
 priv fn is_component(p: doc.Pool, n: doc.Node) -> bool { p.type_of(n) is .MdxComponent | .MdxSpan }
@@ -66,91 +73,28 @@ priv fn look_of(p: doc.Pool, n: doc.Node, address: Option<str>) -> Look {
     if name_of(p, n) == "Tabs" { return if doc.markdown.tabs(p, n) is .Some(tabs) { .Tabs(tabs) } else { .Tag } }
     if doc.markdown.docs_block(p, n, address) is .Some(block) { .Docs(block) } else { .Tag }
 }
-/// Whether an accordion or a folder is open before someone has done anything with it. Everything else always is.
-priv fn starts_open(look: Look) -> bool {
-    match look { .Docs(.Accordion { is_open, .. }) | .Docs(.Folder { is_open, .. }) => is_open, _ => true }
+/// Whether an accordion or a folder is open before someone has done anything with it. Nothing else can be closed.
+priv fn starts_open(look: Look) -> Option<bool> {
+    match look { .Docs(.Accordion { is_open, .. }) | .Docs(.Folder { is_open, .. }) => .Some(is_open), _ => .None }
 }
-
 /// The tab that the cursor is in.
 fn Component.tab_with_cursor(c: Component, p: doc.Pool, now: doc.State) -> Option<u64> {
-    if !(c.look is .Tabs(_)) { return .None }
     let head = now.selection.head()
-    if head <= c.pos || head >= c.pos + p.size(c.node) { return .None }
+    if !(c.look is .Tabs(_)) || head <= c.pos || head >= c.pos + p.size(c.node) { return .None }
     let at = p.resolve(now.doc, head)
     for depth in 1..=at.depth { if at.before(depth) == c.pos { break .Some(at.index(depth)) } } else { .None }
 }
 
-// Following the document.
-
-/// Lets the components follow an edit that has just been made.
-priv fn follow_edit(mut m: State, p: doc.Pool, now: doc.State, was: doc.Selection, tr: doc.Transaction) {
-    let address = m.address
-    if tr.doc_changed() { for c in mut m.components { if !c.is_lost { c.follow(p, now, tr, address) } } }
-    if tr.selection_set && now.selection != was { reveal(mut m, p, now.doc, now.selection.head()) }
-}
-fn Component.follow(mut c: Component, p: doc.Pool, now: doc.State, tr: doc.Transaction, address: Option<str>) {
-    let end = tr.mapping.map(c.pos + p.size(c.node))
-    let at = tr.mapping.map_result(c.pos)
-    // What was deleted may have given way to something new in the same place.
-    let is_gone = at.deleted_after() && end <= at.pos
-    let node: Option<doc.Node> = if is_gone { .None } else { p.node_at(now.doc, at.pos) }
-    if node is .Some(n) && is_same_component(p, c.node, n) { c.put(p, now, at.pos, n, address) } else { c.is_lost = true }
-}
-/// Whether one component can go on as another one. A block never goes on as a word, nor a card as a callout.
-priv fn is_same_component(p: doc.Pool, a: doc.Node, b: doc.Node) -> bool { p.type_of(a) == p.type_of(b) && is_component(p, b) && name_of(p, a) == name_of(p, b) }
-
-/// Puts a component where it is now, with what follows from what it is now.
-fn Component.put(mut c: Component, p: doc.Pool, now: doc.State, pos: u64, n: doc.Node, address: Option<str>) {
-    c.pos = pos
-    c.is_lost = false
-    if n == c.node { return }
-    let is_alike = p.same_kind(c.node, n) && has_alike_parts(p, c.node, n)
-    c.node = n
-    if !is_alike { c.look_again(p, address) }
-    // Undo can bring back a tab before the one that is open. So the cursor says which one is when their number changes.
-    if c.look is .Tabs(_) && p.count(n) != c.tabs {
-        c.tab = c.tab_with_cursor(p, now) ?? c.open_tab(p)
-        c.tabs = p.count(n)
-    }
-}
-/// Whether the components in two others are the same, apart from what is in them.
-priv fn has_alike_parts(p: doc.Pool, a: doc.Node, b: doc.Node) -> bool {
-    if p.count(a) != p.count(b) { return false }
-    for i in 0..p.count(a) {
-        let (one, other) = (p.child(a, i), p.child(b, i))
-        if one != other && is_component(p, other) && !p.same_kind(one, other) { break false }
-    } else { true }
-}
-fn Component.look_again(mut c: Component, p: doc.Pool, address: Option<str>) {
-    let was = std.mem.replace(mut c.look, look_of(p, c.node, address))
-    if starts_open(was) != starts_open(c.look) { c.is_open = starts_open(c.look) }
-    if was is .Docs(.Video { src }) && !(c.look is .Docs(.Video { src: now }) && now == src) { c.video = .Waiting }
-}
-
-/// Opens the tab, the accordion or the folder around a position, and all those around that one, so that it can be seen.
-priv fn reveal(mut m: State, p: doc.Pool, root: doc.Node, pos: u64) {
-    let at = p.resolve(root, pos)
-    if at.depth < 2 { return }
-    for c in mut m.components {
-        if c.is_lost || c.pos >= pos || c.pos + p.size(c.node) <= pos { continue }
-        for depth in 1..=at.depth {
-            if at.before(depth) != c.pos { continue }
-            if c.look is .Docs(_) { c.is_open = true }
-            if c.look is .Tabs(_) && depth < at.depth { c.tab = at.index(depth) }
+/// Finds out which components are tabs of a group.
+priv fn find_panels(mut m: State, p: doc.Pool) {
+    let starts = Set.new<u64>()
+    for c in m.components {
+        if c.is_lost || !(c.look is .Tabs(_)) { continue }
+        let pos = c.pos + 1
+        for i in 0..p.count(c.node) {
+            starts.insert(pos)
+            pos += p.size(p.child(c.node, i))
         }
     }
+    for c in mut m.components { c.is_panel = starts.contains(c.pos) }
 }
-
-// What the platform knows better.
-
-/// Says where the platform has a component after an edit, and what it is now.
-pub fn place(mut s: page.State, id: u32, pos: u64) {
-    let i = place_of(s.editor.mdx, id) ?? return
-    let .Some(o) = s.editor.open else { return }
-    let n = o.pool.node_at(o.now.doc, pos) ?? return
-    if !is_component(o.pool, n) { return }
-    let address = s.editor.mdx.address
-    s.editor.mdx.components[i].put(o.pool, o.now, pos, n, address)
-}
-/// Takes the controls of a component away, because its elements are gone.
-pub fn drop(mut m: State, id: u32) { m.components.retain { c => c.id != id } }
