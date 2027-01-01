@@ -132,8 +132,20 @@ export function person({ open, keep, world }) {
     return 'text' in target ? word(target.text, target) : target;
   };
 
+  /** Whether there is text at a place that somebody has marked. */
+  const isMarked = async (at) =>
+    (await window.ask({ marked: true })).marked.some(
+      ([x, y, w, h]) => at.x >= x && at.x <= x + w && at.y >= y && at.y <= y + h
+    );
+
+  // The system counts in 16ths. The middle of something belongs to its lower half, whatever is lost there.
   const tellMouse = (kind, button = 0) =>
-    window.post(kind, held | (button << 16), mouse.x * 16, mouse.y * 16);
+    window.post(
+      kind,
+      held | (button << 16),
+      mouse.x * 16,
+      Math.ceil(mouse.y * 16)
+    );
   async function move(to) {
     mouse = to;
     await tellMouse(MOVE);
@@ -236,19 +248,35 @@ export function person({ open, keep, world }) {
     async drag(from, to, { over = [], drop = true, ...options } = {}) {
       let at = await place(from);
       await move(at);
-      await tellMouse(DOWN);
-      for (const target of [...over, to]) {
-        const end = await place(target);
-        for (let done = 0.25; done <= 1; done += 0.25) {
-          await move({
-            x: at.x + (end.x - at.x) * done,
-            y: at.y + (end.y - at.y) * done,
-          });
+      const takesText = await isMarked(at);
+      await holding(options.holding, async () => {
+        await tellMouse(DOWN);
+        // Marked text only comes along after 150 ms.
+        if (takesText) {
+          await pass(200);
+          await move({ x: at.x + 5, y: at.y });
           await pass(KEY);
         }
-        at = end;
-      }
-      if (drop) await tellMouse(UP);
+        for (const target of [...over, to]) {
+          const end = await place(target);
+          for (let done = 0.25; done <= 1; done += 0.25) {
+            await move({
+              x: at.x + (end.x - at.x) * done,
+              y: at.y + (end.y - at.y) * done,
+            });
+            await pass(KEY);
+          }
+          at = end;
+        }
+        if (drop) await tellMouse(UP);
+      });
+      await after(options);
+    },
+    async dragIn(content, to, { drop = true, ...options } = {}) {
+      const { x, y } = await place(to);
+      await window.ask({ over: [x, y] });
+      await pass(KEY);
+      if (drop) await window.ask({ drop: [x, y], clip: formatsOf(content) });
       await after(options);
     },
     async drop(options) {

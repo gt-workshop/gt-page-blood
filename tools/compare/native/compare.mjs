@@ -16,15 +16,24 @@ import { availableParallelism, homedir, loadavg, tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { buildApp } from '../app/build.mjs';
 import { serveApp } from '../app/server.mjs';
 import { openKept } from '../kept.mjs';
 import { loadScenes } from '../scenes.mjs';
-import { buildProgram } from './build.mjs';
+import { buildProgram, places as ready } from './build.mjs';
 import { openBrowser, playInChrome } from './chrome.mjs';
 import { makeHome } from './home.mjs';
 import { NotPlayed, person } from './person.mjs';
 import { comparePictures } from './pictures.mjs';
 import { below, called, comparePlaces, rectsOf } from './places.mjs';
+import {
+  groupTable,
+  numbersOf,
+  purposes,
+  reasons,
+  title,
+  wordsFor,
+} from './results.mjs';
 import { NativeWindow } from './window.mjs';
 import { World } from './world.mjs';
 
@@ -38,11 +47,20 @@ const { values: options, positionals: words } = parseArgs({
     full: { type: 'boolean' },
     keep: { type: 'boolean' },
     fresh: { type: 'boolean' },
+    part: { type: 'string' },
+    build: { type: 'boolean' },
+    built: { type: 'boolean' },
     without: { type: 'string', multiple: true },
     program: { type: 'string' },
     resources: { type: 'string' },
   },
 });
+/** Only makes what plays need, for other machines. */
+if (options.build) {
+  await buildProgram();
+  await buildApp();
+  process.exit();
+}
 /** Classes of elements that don't count in this run. */
 const without = (options.without ?? []).flatMap((list) => list.split(','));
 
@@ -76,7 +94,7 @@ const all = (await loadScenes()).filter(
     !words.length ||
     words.some((word) => plain(`${group} ${name}`).includes(plain(word)))
 );
-const scenes = all.filter((scene) => !missing(scene));
+let scenes = all.filter((scene) => !missing(scene));
 if (options.list) {
   for (const scene of all)
     console.log(
@@ -90,6 +108,10 @@ if (!scenes.length) {
     `No scene that can be played is called “${words.join('” or “')}”.`
   );
   process.exit(1);
+}
+if (options.part) {
+  const [part, of] = options.part.split('/').map(Number);
+  scenes = scenes.filter((_, i) => i % of === part - 1);
 }
 
 const results =
@@ -108,7 +130,9 @@ const file = (text) =>
 const home = mkdtempSync(join(tmpdir(), 'gt-page-native-'));
 const built = options.program
   ? { program: options.program, resources: options.resources }
-  : await buildProgram();
+  : options.built
+    ? ready
+    : await buildProgram();
 const app = await serveApp();
 const source = (name) =>
   readFileSync(new URL(`${name}.mjs`, import.meta.url), 'utf8');
@@ -171,59 +195,63 @@ const inWords = (places) =>
     })
     .join('');
 
-/** Both captures of one moment, compared, in words and in numbers. */
+/** Both captures of one moment, compared. */
 function compareOne(scene, number, a, b) {
-  const where = `${scene.group} › ${scene.name} › ${a.name}`;
-  const places = comparePlaces(a.places, b.places, without);
-  const hidden = rectsOf(places.tree, without);
-  const pictures = comparePictures(a.picture, b.picture, { without: hidden });
-  const isSame = !places.said.length && !pictures.areas.length;
-  const said = [];
-  const path = join(
-    results,
+  const { differs: why, without: own = '' } = scene.native ?? {};
+  const classes = [...without, ...own.split(',')].filter(Boolean);
+  const places = comparePlaces(a.places, b.places, classes);
+  const pictures = comparePictures(a.picture, b.picture, {
+    without: rectsOf(places.tree, classes),
+  });
+  const path = [
     file(scene.group),
     file(scene.name),
-    `${number}-${file(a.name)}`
-  );
+    `${number}-${file(a.name)}`,
+  ].join('/');
+  const isSame = !places.said.length && !pictures.areas.length;
   if (!isSame || options.keep) {
-    mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(`${path}.original.png`, a.picture);
-    writeFileSync(`${path}.native.png`, b.picture);
-    if (pictures.picture)
-      writeFileSync(`${path}.difference.png`, pictures.picture());
-    writeFileSync(`${path}.differences.txt`, `${places.said.join('\n')}\n`);
-    writeFileSync(`${path}.original.txt`, inWords(a.places));
-    writeFileSync(`${path}.native.txt`, inWords(b.places));
-  }
-  if (!isSame) {
-    const most = options.full ? Infinity : 6;
-    said.push('', where);
-    said.push(...places.said.slice(0, most).map((line) => `  ${line}`));
-    if (places.said.length > most)
-      said.push(`  … and ${places.said.length - most} more places`);
-    for (const { count, rect } of pictures.areas.slice(0, most)) {
-      const at = below(
-        places.tree,
-        rect[0] + rect[2] / 2,
-        rect[1] + rect[3] / 2
-      );
-      said.push(
-        `  ${count} pixels differ in ${rect.join(' ')}${at ? `, at ${called(at)}` : ''}`
-      );
-    }
-    if (pictures.areas.length > most)
-      said.push(`  … and ${pictures.areas.length - most} more areas`);
-    said.push(`  ${path}.difference.png`);
+    const keep = (kind, content) =>
+      writeFileSync(join(results, `${path}.${kind}`), content);
+    mkdirSync(dirname(join(results, path)), { recursive: true });
+    keep('original.png', a.picture);
+    keep('native.png', b.picture);
+    if (pictures.picture) keep('difference.png', pictures.picture());
+    keep('differences.txt', `${places.said.join('\n')}\n`);
+    keep('original.txt', inWords(a.places));
+    keep('native.txt', inWords(b.places));
   }
   return {
-    where,
-    isSame,
-    said,
-    count: places.count,
-    moved: places.moved,
+    group: scene.group,
+    scene: scene.name,
+    moment: a.name,
+    ...{ isSame, why, path },
+    ...{ said: places.said, count: places.count, moved: places.moved },
     share: pictures.share,
-    areas: pictures.areas.length,
+    areas: pictures.areas.map(({ count, rect: [x, y, w, h] }) => {
+      const at = below(places.tree, x + w / 2, y + h / 2);
+      return { count, rect: [x, y, w, h], at: at && called(at) };
+    }),
   };
+}
+/** Says what differs, if it isn't on purpose. */
+function tell(one) {
+  if (one.isSame || (one.why && !options.full)) return;
+  const most = options.full ? Infinity : 6;
+  const some = (lines, what) => [
+    ...lines.slice(0, most),
+    ...(lines.length > most
+      ? [`… and ${lines.length - most} more ${what}`]
+      : []),
+  ];
+  const { places, pixels } = wordsFor(one);
+  const lines = [
+    ...some(places, 'places'),
+    ...some(pixels, 'areas'),
+    join(results, `${one.path}.difference.png`),
+  ];
+  console.log(
+    `\n${title(one)}\n${lines.map((line) => `  ${line}`).join('\n')}`
+  );
 }
 
 const moments = [];
@@ -242,18 +270,19 @@ async function compareScene(scene, browser, number) {
     if (!native.captures[i]) break;
     const one = compareOne(scene, i + 1, capture, native.captures[i]);
     moments.push(one);
-    if (one.said.length) console.log(one.said.join('\n'));
+    tell(one);
   }
   const { failure, problems } = native;
-  const where = `${scene.group} › ${scene.name}`;
-  if (problems) console.log(`\n${where}\n  The program says: ${problems}`);
+  const where = { group: scene.group, scene: scene.name };
+  if (problems)
+    console.log(`\n${title(where)}\n  The program says: ${problems}`);
   if (!failure && !original.failure) return;
   const isUnplayed = failure instanceof NotPlayed;
   const why = original.failure
     ? `The original stopped: ${original.failure.split('\n')[0]}`
     : failure.message.split('\n')[0];
-  stopped.push({ where, why, isUnplayed });
-  if (!isUnplayed) console.log(`\n${where}\n  ${why}`);
+  stopped.push({ ...where, why, isUnplayed });
+  if (!isUnplayed) console.log(`\n${title(where)}\n  ${why}`);
 }
 
 const started = performance.now();
@@ -269,11 +298,9 @@ async function lane() {
     try {
       await compareScene(scene, browser, number);
     } catch (error) {
-      stopped.push({
-        where: `${scene.group} › ${scene.name}`,
-        why: error.message,
-      });
-      console.log(`\n${scene.group} › ${scene.name}\n  ${error.stack}`);
+      const where = { group: scene.group, scene: scene.name };
+      stopped.push({ ...where, why: error.message.split('\n')[0] });
+      console.log(`\n${title(where)}\n  ${error.stack}`);
     }
   }
   if (opened) await (await opened).browser.close();
@@ -285,32 +312,36 @@ app.close();
 kept?.tidy();
 rmSync(home, { recursive: true, force: true });
 
+const seconds = Math.round((performance.now() - started) / 1000);
+// For ./together.mjs, which puts the results of several runs into one report.
 mkdirSync(results, { recursive: true });
 writeFileSync(
-  join(results, 'summary.json'),
+  join(results, 'results.json'),
   JSON.stringify(
-    { moments: moments.map(({ said: _, ...one }) => one), stopped },
+    { part: options.part, scenes: scenes.length, seconds, moments, stopped },
     undefined,
     1
   )
 );
-const sum = (of) => moments.reduce((total, one) => total + of(one), 0);
-const shares = moments
-  .map(({ share }) => share * 100)
-  .toSorted((a, b) => a - b);
-const median = shares[Math.floor(shares.length / 2)] ?? 0;
-const seconds = ((performance.now() - started) / 1000).toFixed(0);
+const total = numbersOf(moments, stopped);
+const { head, rows } = groupTable(moments, stopped);
+const wide = Math.max(...[head, ...rows].map(([group]) => group.length));
+const inColumns = ([group, ...numbers]) =>
+  [
+    group.padEnd(wide),
+    ...numbers.map((one, i) => String(one).padStart(head[i + 1].length)),
+  ]
+    .join('   ')
+    .trimEnd();
+console.log(`\n${[head, ...rows].map(inColumns).join('\n')}`);
 console.log(
-  `\n${sum(({ isSame }) => Number(isSame))} of ${moments.length} moments look the same, in ${scenes.length} scenes and ${seconds} s.` +
-    `\n${sum(({ count }) => count)} boxes and texts, of which ${sum(({ moved }) => moved)} are elsewhere.` +
-    `\nPixels that differ: ${median.toFixed(3)}% in the middle, ${(shares.at(-1) ?? 0).toFixed(3)}% at most.`
+  `\n${total.same} of ${total.moments} moments look the same, in ${scenes.length} scenes and ${seconds} s.` +
+    `\n${total.count} boxes and texts, of which ${total.moved} are elsewhere.` +
+    `\nPixels that differ: ${total.middle.toFixed(3)}% in the middle, ${total.most.toFixed(3)}% at most.`
 );
-const unplayed = Map.groupBy(
-  stopped.filter(({ isUnplayed }) => isUnplayed),
-  ({ why }) => why
-);
-for (const [why, those] of unplayed)
+for (const [why, those] of reasons(stopped.filter((one) => one.isUnplayed)))
   console.log(`${those.length} scenes stopped early: ${why}`);
+for (const about of purposes(moments)) console.log(`On purpose: ${about}`);
 if (without.length) console.log(`Left out of this run: ${without.join(', ')}`);
 process.exitCode =
-  moments.some(({ isSame }) => !isSame) || stopped.length ? 1 : 0;
+  total.same + total.meant < total.moments || stopped.length ? 1 : 0;

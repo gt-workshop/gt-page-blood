@@ -33,7 +33,9 @@ static Font *open_font(const char *path, int index, uint32_t weight) {
   FT_Face letters;
   if (!library() || FT_New_Face(library(), path, index, &letters)) return NULL;
   Font *font = calloc(1, sizeof(Font));
-  if (!font || !(font->path = strdup(path)) || !FT_IS_SCALABLE(letters)) return FT_Done_Face(letters), free(font), NULL;
+  bool is_pictures = !FT_IS_SCALABLE(letters) && FT_HAS_FIXED_SIZES(letters);
+  if (!font || !(font->path = strdup(path)) || !(FT_IS_SCALABLE(letters) || is_pictures)) return FT_Done_Face(letters), free(font), NULL;
+  font->is_pictures = is_pictures;
   font->index = index;
   font->weight = weight;
   font->letters = letters;
@@ -66,12 +68,29 @@ Font *font_in(Font *font, uint32_t weight) {
   return other;
 }
 
+// Pictures exist in a few sizes. Skia takes the smallest one that is large enough, or else the largest, and scales it.
+static int picture_size(FT_Face letters, double size) {
+  int best = 0;
+  for (int i = 1; i < letters->num_fixed_sizes; i++) {
+    FT_Pos here = letters->available_sizes[i].y_ppem, last = letters->available_sizes[best].y_ppem;
+    if (last < size * 64.0 ? here > last : here >= size * 64.0 && here < last) best = i;
+  }
+  return best;
+}
+static int32_t picture_width(const Face *face, uint32_t glyph) {
+  FT_Face letters = face->font->letters;
+  if (FT_Select_Size(letters, picture_size(letters, face->size)) || FT_Load_Glyph(letters, glyph, FT_LOAD_COLOR | FT_LOAD_BITMAP_METRICS_ONLY)) return 0;
+  float scale = (float)face->size / (float)letters->size->metrics.x_ppem;
+  return (int32_t)(scale * ((float)letters->glyph->advance.x / 64.0f) * 65536.0f);
+}
+
 // Chrome takes what FreeType says at a resolution of 64ths of a pixel for the size, and 65,536ths for the width.
 static hb_position_t step_of(hb_font_t *font, void *face, hb_codepoint_t glyph, void *none) {
   (void)font, (void)none;
   return width_of(face, glyph);
 }
 int32_t width_of(const Face *face, uint32_t glyph) {
+  if (face->font->is_pictures) return picture_width(face, glyph);
   return (int32_t)(float)FT_MulDiv(hb_font_get_glyph_h_advance(face->font->units, glyph), face->scale, 64);
 }
 double size_of(const Face *face) { return face->size; }
@@ -174,6 +193,17 @@ static double top_of(const Face *face, uint32_t c) {
   return glyph && hb_font_get_glyph_extents(face->measures, glyph, &box) ? box.y_bearing / 65536.0 : 0.0;
 }
 
+// Pictures have their own height, and go by that.
+static void picture_heights(const Face *face, double *up, double *down, double *gap) {
+  FT_Face letters = face->font->letters;
+  if (FT_Select_Size(letters, picture_size(letters, face->size))) return;
+  const FT_Size_Metrics *m = &letters->size->metrics;
+  double scale = face->size / (m->y_ppem * 64.0);
+  *up = m->ascender * scale;
+  *down = -m->descender * scale;
+  *gap = m->height * scale - *up - *down;
+}
+
 // All in pixels of the screen: how far the font goes up and down, the space between lines, the height of an x and of capital
 // letters, how far below the baseline an underline is and its thickness, the width of the sign for a character that isn't
 // there, twice 0 for what only a Mac has, and 1 if no letter changes another one.
@@ -181,7 +211,13 @@ void lines_sizes(uint64_t handle, double *out, size_t count) {
   const Face *face = (const Face *)(uintptr_t)handle;
   if (!face || count < 11) return;
   double up = measure(face, HB_OT_METRICS_TAG_HORIZONTAL_ASCENDER), down = -measure(face, HB_OT_METRICS_TAG_HORIZONTAL_DESCENDER);
+  double gap = measure(face, HB_OT_METRICS_TAG_HORIZONTAL_LINE_GAP);
   double x = measure(face, HB_OT_METRICS_TAG_X_HEIGHT), capital = measure(face, HB_OT_METRICS_TAG_CAP_HEIGHT);
+  if (face->font->is_pictures) {
+    picture_heights(face, &up, &down, &gap);
+    if (x == 0.0) x = up;
+    if (capital == 0.0) capital = up;
+  }
   // Where a pixel of CSS has several of the screen, Chrome takes care that rounding cuts nothing off below the line.
   if (face->size > face->points && up >= 3.0 && up + down >= 2.0 && round(down) < down) {
     up = round(up) - 1.0;
@@ -189,7 +225,7 @@ void lines_sizes(uint64_t handle, double *out, size_t count) {
   }
   out[0] = up;
   out[1] = down;
-  out[2] = fmax(measure(face, HB_OT_METRICS_TAG_HORIZONTAL_LINE_GAP), 0.0);
+  out[2] = fmax(gap, 0.0);
   out[3] = x != 0.0 ? x : top_of(face, 'x');
   out[4] = capital != 0.0 ? capital : top_of(face, 'H');
   out[5] = -measure(face, HB_OT_METRICS_TAG_UNDERLINE_OFFSET);

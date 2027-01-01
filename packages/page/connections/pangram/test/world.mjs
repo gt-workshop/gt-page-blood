@@ -17,9 +17,10 @@ const slow = (reply) => ({
 export class Servers {
   #replies = new Map();
   #talks = [];
-  /** The line that one computer has to them. It keeps what was `asked`. */
+  /** The line that one computer has to them. It keeps what was `asked`, and what it is `waiting` for. */
   line(clock) {
     const asked = [];
+    const waiting = new Set();
     const counts = new Map();
     const count = (what) => {
       counts.set(what, (counts.get(what) ?? 0) + 1);
@@ -39,12 +40,19 @@ export class Servers {
     };
     return {
       asked,
+      waiting,
       async fetch(url, { method = 'GET', headers, body, redirect, signal }) {
         const sent = String(body ?? '');
         const pass = new Headers(headers).get('authorization');
         asked.push({ at: clock.now, method, url, sent, pass, redirect });
         const { reply, ms } = answer(url, sent);
-        if (ms) await wait(ms, signal);
+        const request = asked.at(-1);
+        waiting.add(request);
+        try {
+          if (ms) await wait(ms, signal);
+        } finally {
+          waiting.delete(request);
+        }
         if (!reply) throw new TypeError('fetch failed');
         const { status, headers: given } = reply;
         const isEmpty = [204, 205, 304].includes(status);
