@@ -1,0 +1,78 @@
+/// The pictures in a document. The file of one is in its address, and the canvas gets it when the picture is seen.
+namespace doc.native
+
+/// The files that the canvas has from this document, in the order in which they were needed.
+struct Photos {
+    priv all: Vec<Photo> = []
+    /// How many bytes they have together.
+    priv bytes: u64 = 0
+    /// The number of the small picture that stands for those that can't be shown, once there are any.
+    missing: Option<u32> = .None
+}
+/// The picture of this node, and the number of its file.
+@derive(Copy)
+priv struct Photo { of: doc.Node, number: u32, bytes: u64 }
+
+/// When there are more, those go that nobody sees.
+priv const MOST_BYTES: u64 = 32 << 20
+
+/// Finds out what the pictures are that are needed for the first time. Says whether there are any.
+fn View.find_pictures(mut v: View, p: doc.Pool, mut screen: view.native.Screen) -> bool needs { std.sys.Fs } {
+    let wanted = v.paper.wanted_pictures()
+    for n in wanted {
+        let found = v.photos.read(p, n, mut screen)
+        if found.is_none() { v.photos.need_missing(mut screen) }
+        v.paper.learn_picture(n, found)
+    }
+    v.forget_photos(mut screen)
+    !wanted.is_empty()
+}
+/// Reads a picture, if the document may show it.
+priv fn Photos.read(
+    mut s: Photos, p: doc.Pool, n: doc.Node, mut screen: view.native.Screen
+) -> Option<doc.native.paper.Picture> needs { std.sys.Fs } {
+    let .Image { src, .. } = p.kind(n) else { return .None }
+    if !doc.is_safe_image(src) { return .None }
+    if src == doc.LANDSCAPE {
+        let number = screen.canvas.pictures.file(paint.File { name: src.clone() })
+        let (width, height) = screen.window.picture_size(screen.canvas.pictures, number)?
+        return .Some(.{ size: .{ width, height } })
+    }
+    let file = paint.native.photos.file_in(src)?
+    let bytes = file.len()
+    let number = screen.canvas.pictures.photo(move file)
+    let .Some((width, height)) = screen.window.picture_size(screen.canvas.pictures, number) else {
+        screen.canvas.pictures.forget(number)
+        return .None
+    }
+    s.all.push(Photo { of: n, number, bytes })
+    s.bytes += bytes
+    .Some(.{ size: .{ width, height }, number: .Some(number) })
+}
+priv fn Photos.need_missing(mut s: Photos, mut screen: view.native.Screen) {
+    if s.missing is .Some(_) { return }
+    let address = "data:,"
+    for part in MISSING { address.push(part) }
+    if move paint.native.photos.file_in(address) is .Some(file) { s.missing = .Some(screen.canvas.pictures.photo(move file)) }
+}
+
+/// Gives back what nobody sees when it is too much. It is read again when somebody does.
+priv fn View.forget_photos(mut v: View, mut screen: view.native.Screen) {
+    if v.photos.bytes <= MOST_BYTES { return }
+    let kept: Vec<Photo> = []
+    for one in std.mem.take(mut v.photos.all) {
+        if v.photos.bytes <= MOST_BYTES || v.paper.shows(one.of) {
+            kept.push(one)
+            continue
+        }
+        v.photos.bytes -= one.bytes
+        v.paper.forget_picture(one.of)
+        screen.canvas.pictures.forget(one.number)
+    }
+    v.photos.all = move kept
+}
+/// Gives everything back that the canvas has from this view. It can't be painted after that.
+pub fn View.leave(mut v: View, mut screen: view.native.Screen) {
+    for one in std.mem.take(mut v.photos.all) { screen.canvas.pictures.forget(one.number) }
+    if v.photos.missing.take() is .Some(number) { screen.canvas.pictures.forget(number) }
+}
