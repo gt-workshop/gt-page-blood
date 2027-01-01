@@ -1,0 +1,127 @@
+/// Tables as Chrome lays them out: all columns are equally wide, and neighbours share the border between them.
+namespace doc.native.paper
+
+/// Where a column starts in a row that is this wide. The last one takes what is left over.
+priv fn edge_of(n: u64, columns: u64, room: f64, scale: f64) -> f64 {
+    if n >= columns { room } else { cut(room / columns.to_f64(), scale) * n.to_f64() }
+}
+/// The room that a block has for one of those in it.
+fn Block.room_for(b: Block, i: u64, room: f64, scale: f64) -> f64 {
+    let .Row { columns, .. } = b.role else { return room }
+    let .Cell { column, columns: wide, .. } = b.inside[i].role else { return room }
+    edge_of(column + wide, columns, room, scale) - edge_of(column, columns, room, scale)
+}
+
+/// The numbers of the blocks in a block that reach into a part of it: the first one, and the one after the last.
+fn Block.between(b: Block, seen: Reach) -> (u64, u64) {
+    let count = b.inside.len()
+    // Cells are beside each other.
+    if b.role is .Row { .. } { return (0, count) }
+    let first = first_below(b.inside, seen.from)
+    let end = first
+    while end < count && b.inside[end].at.y <= seen.to { end += 1 }
+    if end == first { return (first, end) }
+    let from = if b.inside[first].role is .Row { first: one, .. } { one } else { first }
+    (from, if b.inside[end - 1].role is .Row { last, .. } { last + 1 } else { end })
+}
+/// What has to be laid out of a block in a block. Rows that share cells are as high as they should be only when everything in
+/// them has been laid out.
+fn Block.reach_into(b: Block, i: u64, room: f64, seen: Reach) -> Reach {
+    let c: view Block = b.inside[i]
+    if c.role is .Row { first, last, .. } && last > first && !(c.is_exact && c.room == room) {
+        return Reach { from: std.f64.NEG_INFINITY, to: std.f64.INFINITY }
+    }
+    Reach { from: seen.from - c.at.y, to: seen.to - c.at.y }
+}
+
+/// A cell that goes over several rows.
+@derive(Copy)
+priv struct Long { row: u64, rows: u64, height: f64 }
+
+/// Gives the rows of a table their heights, and the cells their places in them. All cells of a row are as high as the row.
+fn Block.set_rows(mut b: Block, room: f64, scale: f64) {
+    let .Table { columns } = b.role else { return }
+    let long: Vec<Long> = []
+    for i in 0..b.inside.len() {
+        let most: f64 = 0.0
+        for c in b.inside[i].inside {
+            let .Cell { rows, height, .. } = c.role else { continue }
+            if rows > 1 { long.push(Long { row: i, rows, height }) } else { most = std.num.max(most, height) }
+        }
+        b.inside[i].at.h = most
+    }
+    sort(mut long)
+    for one in long { b.stretch(one, scale) }
+    for i in 0..b.inside.len() {
+        b.inside[i].at.w = room
+        for k in 0..b.inside[i].inside.len() {
+            let .Cell { column, columns: wide, rows, .. } = b.inside[i].inside[k].role else { continue }
+            let (left, right) = (edge_of(column, columns, room, scale), edge_of(column + wide, columns, room, scale))
+            let height: f64 = 0.0
+            for n in i..i + rows { height += b.inside[n].at.h }
+            b.inside[i].inside[k].at = paint.rect(left, 0.0, right - left, height)
+        }
+    }
+}
+
+/// Makes the rows of a cell higher if it doesn't fit into them. Those grow in which another long cell starts, or else all that
+/// aren't empty, each by its share.
+priv fn Block.stretch(mut b: Block, c: Long, scale: f64) {
+    let (from, to) = (c.row, c.row + c.rows)
+    let all: f64 = 0.0
+    for i in from..to { all += b.inside[i].at.h }
+    let missing = c.height - all
+    if missing <= 0.0 { return }
+    let starts = [i for i in from + 1..to if b.inside[i].inside.any({ c => c.role is .Cell { rows, .. } && rows > 1 })]
+    let growing = if starts.is_empty() { [i for i in from..to if b.inside[i].at.h > 0.0] } else { starts.clone() }
+    if growing.is_empty() { growing.push(to - 1) }
+    let rest = missing
+    for i in growing {
+        let share = if starts.is_empty() && all > 0.0 { missing * b.inside[i].at.h / all } else { missing / growing.len().to_f64() }
+        let more = cut(share, scale)
+        b.inside[i].at.h += more
+        rest -= more
+    }
+    b.inside[growing[growing.len() - 1]].at.h += rest
+}
+
+/// Puts long cells into the order in which Chrome makes room for them. That order isn't the same for all pairs of them, so it
+/// also depends on how they are sorted.
+priv fn sort(mut all: Vec<Long>) {
+    for i in 1..all.len() {
+        let k = i
+        while k > 0 && all[k].is_before(all[k - 1]) {
+            all.swap(k, k - 1)
+            k -= 1
+        }
+    }
+}
+priv fn Long.is_before(a: Long, b: Long) -> bool {
+    if a.row == b.row && a.rows == b.rows { return a.height > b.height }
+    if a.is_within(b) { return true }
+    if b.is_within(a) { false } else { a.row < b.row }
+}
+priv fn Long.is_within(a: Long, b: Long) -> bool { a.row >= b.row && a.row + a.rows <= b.row + b.rows }
+
+/// The frame of a cell with half of its border, because its neighbours have the other half. At the edge of the table that half
+/// belongs to the table. `line` is the border of a cell.
+fn Block.share_border(b: Block, move f: Framing, line: styles.Edges<f64>) -> Framing {
+    let half = styles.Edges<f64> { top: line.top / 2.0, right: line.right / 2.0, bottom: line.bottom / 2.0, left: line.left / 2.0 }
+    if b.role is .Cell { .. } { return Framing { border: half, ..f } }
+    if !(b.role is .Table { .. }) { return f }
+    let count = b.inside.len()
+    let has_any = b.inside.any { r => !r.inside.is_empty() }
+    let first = if b.inside[count - 1].role is .Row { first, .. } { first } else { count - 1 }
+    let reaches_end = for i in first..count {
+        if b.inside[i].inside.any({ c => c.role is .Cell { rows, .. } && i + rows == count }) { break true }
+    } else { false }
+    Framing {
+        border: styles.Edges<f64> {
+            top: if b.inside[0].inside.is_empty() { 0.0 } else { half.top }
+            right: if has_any { half.right } else { 0.0 }
+            bottom: if reaches_end { half.bottom } else { 0.0 }
+            left: if has_any { half.left } else { 0.0 }
+        }
+        ..f
+    }
+}

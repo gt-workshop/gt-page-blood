@@ -1,0 +1,129 @@
+/// Borders that aren't the same on all sides. Where two of them meet, each has its own color up to the line from the outer
+/// corner to the inner one, as in a browser. Round corners are shapes, which are painted once for each size.
+namespace paint
+
+@derive(Copy, Eq, Hash)
+priv enum Corner { TopLeft, TopRight, BottomRight, BottomLeft }
+
+/// The borders that a shape in a corner has: the one at the left or right, the one above or below, or both of them when they
+/// have the same color.
+@derive(Copy, Eq, Hash)
+priv enum Part { Side, Edge, Both }
+
+/// A shape in a round corner. Its sizes are in thousandths of a point.
+@derive(Copy, Eq, Hash)
+priv struct Bend {
+    corner: Corner
+    part: Part
+    radius: u32
+    /// How wide the border at the left or right is, and the one above or below.
+    side: u32
+    edge: u32
+    /// How wide and high the place of the shape is.
+    size: u32
+}
+
+/// The two borders that meet in a corner: the one at the left or right, and the one above or below.
+priv struct Meeting { side: f64, edge: f64, side_color: styles.Color, edge_color: styles.Color }
+
+fn Canvas.borders(
+    mut c: Canvas, at: Rect, edges: styles.Edges<f64>, colors: styles.Edges<styles.Color>, corners: Corners, scale: f64
+) {
+    let above_left = Meeting { side: edges.left, edge: edges.top, side_color: colors.left, edge_color: colors.top }
+    let above_right = Meeting { side: edges.right, edge: edges.top, side_color: colors.right, edge_color: colors.top }
+    let below_right = Meeting { side: edges.right, edge: edges.bottom, side_color: colors.right, edge_color: colors.bottom }
+    let below_left = Meeting { side: edges.left, edge: edges.bottom, side_color: colors.left, edge_color: colors.bottom }
+    let top_left = c.meet(at, .TopLeft, corners.top_left, above_left, scale)
+    let top_right = c.meet(at, .TopRight, corners.top_right, above_right, scale)
+    let bottom_right = c.meet(at, .BottomRight, corners.bottom_right, below_right, scale)
+    let bottom_left = c.meet(at, .BottomLeft, corners.bottom_left, below_left, scale)
+    c.fill(rect(at.x + top_left, at.y, at.w - top_left - top_right, edges.top), colors.top)
+    c.fill(rect(at.x + bottom_left, at.bottom() - edges.bottom, at.w - bottom_left - bottom_right, edges.bottom), colors.bottom)
+    let (left_from, left_to) = (std.num.max(top_left, edges.top), std.num.max(bottom_left, edges.bottom))
+    c.fill(rect(at.x, at.y + left_from, edges.left, at.h - left_from - left_to), colors.left)
+    let (right_from, right_to) = (std.num.max(top_right, edges.top), std.num.max(bottom_right, edges.bottom))
+    c.fill(rect(at.right() - edges.right, at.y + right_from, edges.right, at.h - right_from - right_to), colors.right)
+}
+
+/// Paints the borders in a round corner and says how wide and high the place of that is. A sharp one needs nothing.
+priv fn Canvas.meet(mut c: Canvas, at: Rect, corner: Corner, radius: f64, m: Meeting, scale: f64) -> f64 {
+    if radius <= 0.0 { return 0.0 }
+    let size = std.f64.ceil(std.num.max(radius, std.num.max(m.side, m.edge)) * scale - 0.001) / scale
+    let x = if corner is .TopLeft | .BottomLeft { at.x } else { at.right() - size }
+    let y = if corner is .TopLeft | .TopRight { at.y } else { at.bottom() - size }
+    let place = rect(x, y, size, size)
+    let all = Bend { corner, part: .Both, radius: small(radius), side: small(m.side), edge: small(m.edge), size: small(size) }
+    if m.side > 0.0 && m.edge > 0.0 && m.side_color == m.edge_color {
+        c.shape(place, all, m.side_color)
+        return size
+    }
+    if m.side > 0.0 { c.shape(place, Bend { part: .Side, ..all }, m.side_color) }
+    if m.edge > 0.0 { c.shape(place, Bend { part: .Edge, ..all }, m.edge_color) }
+    size
+}
+priv fn Canvas.shape(mut c: Canvas, place: Rect, b: Bend, color: styles.Color) {
+    let picture = c.pictures.bend(b)
+    c.add(.Picture(Picture { at: place, picture, color }))
+}
+priv fn small(n: f64) -> u32 { (n * 1000.0 + 0.5).to_u32() }
+
+priv fn Pictures.bend(mut p: Pictures, b: Bend) -> u32 {
+    if p.bends.lookup(b) is .Some(n) { return n }
+    let size = b.size.to_f64() / 1000.0
+    let n = p.drawing(Drawing { grid: "0 0 $size $size", with: " fill=\"currentColor\"", shapes: "<path d=\"${b.outline()}\"/>" })
+    let _ = p.bends.put(b, n)
+    n
+}
+
+/// The edge of the shape, counted from the corner of its place that is the corner of the box.
+priv fn Bend.outline(b: Bend) -> str {
+    let (r, side, edge, size) = (b.radius.to_f64() / 1000.0, b.side.to_f64() / 1000.0, b.edge.to_f64() / 1000.0, b.size.to_f64() / 1000.0)
+    // The corner inside is part of an ellipse, or sharp when a border is wider than the corner is round.
+    let is_sharp = side >= r || edge >= r
+    let across = if is_sharp { 0.0 } else { r - side }
+    let down = if is_sharp { 0.0 } else { r - edge }
+    let (out_x, out_y) = meets(side, edge, r, r, r)
+    let (in_x, in_y) = if is_sharp { (side, edge) } else { meets(side, edge, r, across, down) }
+    match b.part {
+        .Both => b.path([(0.0, size), (0.0, r)], (r, r), [(r, 0.0), (size, 0.0), (size, edge), (side + across, edge)], (across, down), [(side, edge + down), (side, size)])
+        .Side => b.path([(0.0, size), (0.0, r)], (r, r), [(out_x, out_y), (in_x, in_y)], (across, down), [(side, edge + down), (side, size)])
+        .Edge => b.path([(out_x, out_y)], (r, r), [(r, 0.0), (size, 0.0), (size, edge), (side + across, edge)], (across, down), [(in_x, in_y)])
+    }
+}
+/// Where the line from the outer corner to the inner one comes to a curve around the point that is `r` away from both sides.
+priv fn meets(side: f64, edge: f64, r: f64, across: f64, down: f64) -> (f64, f64) {
+    let (x, y) = (side / across, edge / down)
+    let (far_x, far_y) = (r / across, r / down)
+    let (a, b, c) = (x * x + y * y, x * far_x + y * far_y, far_x * far_x + far_y * far_y - 1.0)
+    let along = (b - std.f64.sqrt(std.num.max(b * b - a * c, 0.0))) / a
+    (side * along, edge * along)
+}
+
+/// A line through points, with a curve after the first ones and one back after the next ones.
+priv fn Bend.path(
+    b: Bend, before: [(f64, f64)], out: (f64, f64), between: [(f64, f64)], back: (f64, f64), after: [(f64, f64)]
+) -> str {
+    let text = ""
+    for i in 0..before.len { text.push("${if i == 0 { "M" } else { "L" }}${b.point(before[i])}") }
+    text.push("A${short(out.0)} ${short(out.1)} 0 0 ${b.turn(true)} ${b.point(between[0])}")
+    for i in 1..between.len { text.push("L${b.point(between[i])}") }
+    let is_round = back.0 > 0.0 && back.1 > 0.0
+    for i in 0..after.len {
+        text.push(if i == 0 && is_round { "A${short(back.0)} ${short(back.1)} 0 0 ${b.turn(false)} ${b.point(after[i])}" } else { "L${b.point(after[i])}" })
+    }
+    text.push("Z")
+    text
+}
+/// A point in the place of the shape, where the corner of the box is at any of the four corners.
+priv fn Bend.point(b: Bend, at: (f64, f64)) -> str {
+    let size = b.size.to_f64() / 1000.0
+    let x = if b.corner is .TopLeft | .BottomLeft { at.0 } else { size - at.0 }
+    let y = if b.corner is .TopLeft | .TopRight { at.1 } else { size - at.1 }
+    "${short(x)} ${short(y)}"
+}
+/// Which way a curve goes, which is the other one for a corner that is seen in a mirror.
+priv fn Bend.turn(b: Bend, is_out: bool) -> str {
+    let is_mirrored = b.corner is .TopRight | .BottomLeft
+    if is_out != is_mirrored { "1" } else { "0" }
+}
+priv fn short(n: f64) -> f64 { std.f64.round(n * 1000.0) / 1000.0 }
