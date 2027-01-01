@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { detectInstaller } from '#blood/site/site.js';
+import { seedOr } from '../../../tools/bloodjs/test/seeds.mts';
 import { find } from '../serve/routes.ts';
 import { visitors } from '../page/visitors.ts';
 
@@ -51,7 +52,7 @@ const WORDS =
 
 test('every visitor gets the version for their computer', () => {
   for (const agent of AGENTS) assert.equal(byRules(agent), byBlood(agent));
-  const seed = Date.now();
+  const seed = seedOr(1);
   let state = seed;
   const below = (limit: number) => {
     state = (state * 48_271) % 2_147_483_647;

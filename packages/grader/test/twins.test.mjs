@@ -2,10 +2,10 @@
 // after any edits.
 import { test } from 'node:test';
 import { twins } from '../../../tools/bloodjs/test/twins.mjs';
+import { seedOr } from '../../../tools/bloodjs/test/seeds.mts';
 import { corpus, MARKS, WORDS } from './texts.mjs';
 
-const seed = Number(process.env.SEED ?? Date.now() % 1e6);
-console.log(`SEED=${seed}`);
+const seed = seedOr(1);
 
 const play = twins(
   `namespace demo

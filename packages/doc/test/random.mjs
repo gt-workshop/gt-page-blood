@@ -1,11 +1,8 @@
 // Random numbers from a seed, and random documents made with the original's schema.
 import { schema } from './original.mjs';
+import { seedOr } from '../../../tools/bloodjs/test/seeds.mts';
 
-/** A new seed for every run, unless SEED says which. */
-export const seed = Number(
-  process.env.SEED ?? Math.floor(Math.random() * 2 ** 32)
-);
-console.log(`SEED=${seed}`);
+export const seed = seedOr(1);
 
 /** Chance that can be repeated. `pick` takes one of a list, and `below` a whole number. */
 export class Chance {

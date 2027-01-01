@@ -17,6 +17,8 @@ const MODIFIERS = 14;
 const RELEASE = 18;
 
 const HELD = { Meta: 1, Shift: 2, Alt: 4, Control: 8 };
+/** Two fingers begin to scroll. In the browser each step of a scene does that anew. */
+const BEGINS = 2 << 16;
 /** A key that comes again because it is held down. */
 const AGAIN = 16;
 const BUTTONS = { left: 0, right: 1, middle: 2 };
@@ -236,6 +238,13 @@ export function person({ open, keep, world }) {
     const typed = mods & HELD.Shift ? key.toUpperCase() : key;
     return window.post(TEXT, mods, 0, typed.codePointAt(0));
   }
+  const release = (key) =>
+    window.post(RELEASE, held, KEYS[key] ?? key.codePointAt(0));
+  /** Presses a key and lets it come up again, which is when Space presses a button. */
+  async function tap(combination) {
+    await strike(combination);
+    if (combination === 'Space' || combination === ' ') await release('Space');
+  }
 
   const steps = {
     async click(role, name, options = {}) {
@@ -259,6 +268,10 @@ export function person({ open, keep, world }) {
     },
     async hoverText(text, options = {}) {
       await move(await word(text, options));
+      await after(options);
+    },
+    async move(x, y, options) {
+      await move({ x, y });
       await after(options);
     },
     async select(from, to = from, options = {}) {
@@ -315,7 +328,7 @@ export function person({ open, keep, world }) {
     async press(combination, options = {}) {
       for (let i = 0; i < (options.times ?? 1); i++) {
         if (i) await pass(KEY);
-        await strike(combination);
+        await tap(combination);
       }
       await after(options);
     },
@@ -329,11 +342,11 @@ export function person({ open, keep, world }) {
       const mod = HELD[key.replace('Mod', 'Meta')];
       if (mod) return window.post(MODIFIERS, (held &= ~mod));
       down.delete(key);
-      await window.post(RELEASE, held, KEYS[key] ?? key.codePointAt(0));
+      await release(key);
     },
     async type(text, options = {}) {
       for (const character of text) {
-        await strike(character === '\n' ? 'Enter' : character);
+        await tap(character === '\n' ? 'Enter' : character);
         await pass(KEY);
       }
       await after(options);
@@ -371,7 +384,7 @@ export function person({ open, keep, world }) {
     },
     async scroll(target, by, options = {}) {
       await move(await place(target));
-      await window.post(SCROLL, 0, 0, -by * 16);
+      await window.post(SCROLL, BEGINS, 0, -by * 16);
       await after(options);
     },
     async resize(width, height, options) {
