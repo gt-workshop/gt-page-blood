@@ -14,6 +14,7 @@ import { availableParallelism, homedir } from 'node:os';
 import { delimiter } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { isGiven, seedOr } from '../tools/bloodjs/test/seeds.mts';
 import { lint as lintScripts } from './lint.mjs';
 
 // Blood can't see that the JavaScript in the body of a binding waits or throws.
@@ -79,6 +80,27 @@ function isBinding(advice) {
   return BINDING.test(text.slice(Number(line) - 1).join('\n'));
 }
 
+/** Blood gives a test that takes a seed those from 0 to 7. This plays only these tests, with the ones that somebody asks for. */
+function tryOtherSeeds() {
+  const places = folders.length ? folders : ['packages/'];
+  const tests = globSync(
+    places.map((path) => `${path}**/*.blood`),
+    { cwd }
+  ).flatMap((path) => {
+    const text = readFileSync(`${cwd}${path}`, 'utf8');
+    const [, namespace] = /^namespace (\S+)/m.exec(text) ?? [];
+    return Array.from(
+      text.matchAll(/^test "(.*)" \(seed: /gm),
+      ([, name]) => `${namespace}.${name}`
+    );
+  });
+  if (!tests.length) return;
+  const seeds = isGiven
+    ? ['--seed', `${seedOr(0)}`]
+    : ['--seeds', `${seedOr(0)}:8`];
+  pass('test', blood('test', ...seeds, ...tests));
+}
+
 const STEPS = ['check', 'lint', 'test', 'js'];
 const { positionals, values } = parseArgs({
   allowPositionals: true,
@@ -120,6 +142,7 @@ const steps = {
     }
   },
   test() {
+    if (env.SEED || env.SEEDS) return tryOtherSeeds();
     const tested = names.filter((_, i) =>
       globSync(`${folders[i]}**/*.blood`, { cwd }).some((path) =>
         /^test "/m.test(readFileSync(`${cwd}${path}`, 'utf8'))

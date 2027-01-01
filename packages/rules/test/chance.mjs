@@ -1,10 +1,8 @@
 // Random numbers that a seed decides.
 
-/** A new seed for every run, unless `SEED` has one to repeat. */
-export const seed = Number(
-  process.env.SEED ?? Math.floor(Math.random() * 2 ** 32)
-);
+import { seedOr } from '../../../tools/bloodjs/test/seeds.mts';
 
+export const seed = seedOr(1);
 let state = seed >>> 0 || 1;
 /** A whole number below `n`. */
 export function below(n) {

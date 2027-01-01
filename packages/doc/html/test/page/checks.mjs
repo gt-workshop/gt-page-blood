@@ -11,15 +11,14 @@ import { write } from './write.mjs';
 const all = { styles, read, write, copy, paste, parse };
 
 /**
- * Runs a check `often` times, each with a seed of its own. It gets chance, and a function that asks our code. Gives some
- * of the questions with their answers, for the native program, or says what went wrong.
+ * Runs a check with each of these seeds. It gets chance, and a function that asks our code. Gives some of the questions
+ * with their answers, for the native program, or says what went wrong.
  */
-export function run(name, seed, often) {
+export function run(name, seeds) {
   const asked = [];
-  for (let i = 0; i < often; i++) {
-    const own = (seed + i * 7919) >>> 0;
+  for (const [i, own] of seeds.entries()) {
     // The checked build is much slower.
-    const builds = i < often / 10 ? [fast, checked] : [fast];
+    const builds = i < seeds.length / 10 ? [fast, checked] : [fast];
     for (const ours of builds) {
       const ask = (question) => {
         const text = JSON.stringify(question);

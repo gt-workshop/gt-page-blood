@@ -1,12 +1,9 @@
 // Lays out random documents in Chrome with the original and in ours, and says where the two differ.
 import { rmSync } from 'node:fs';
+import { seedsOr } from '../../../../../tools/bloodjs/test/seeds.mts';
 import { openChrome } from './chrome.mjs';
 import { ask, build } from './ours.mjs';
 import { compare } from './compare.mjs';
-
-const seed = Number(process.env.SEED ?? Math.floor(Math.random() * 2 ** 32));
-const COUNT = process.env.SEED ? 1 : 200 * Number(process.env.TIMES ?? 1);
-console.log(`SEED=${seed}`);
 
 /** Compares documents that the function with this name in page/drawn.mjs makes from seeds. */
 export async function compareAll(kind) {
@@ -15,10 +12,7 @@ export async function compareAll(kind) {
   const chrome = await openChrome(scale);
   try {
     const page = await chrome.open();
-    const seeds = Array.from(
-      { length: COUNT },
-      (_, i) => (seed + i * 7919) >>> 0
-    );
+    const seeds = seedsOr(1, 200);
     const asked = [];
     for (const seed of seeds) asked.push(await chrome.show(page, seed, kind));
     const answers = await ask(
@@ -42,7 +36,7 @@ export async function compareAll(kind) {
         ({ seed, said }) => `SEED=${seed}\n  ${said.slice(0, 8).join('\n  ')}`
       );
     throw new Error(
-      `${wrong.length} of ${COUNT} documents:\n${told.join('\n')}`
+      `${wrong.length} of ${seeds.length} documents:\n${told.join('\n')}`
     );
   } finally {
     await chrome.close();

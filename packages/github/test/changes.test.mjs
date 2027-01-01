@@ -14,7 +14,6 @@ ${AT}`,
   ['github', 'js'],
   { onlyFast: true }
 );
-console.log(`seed ${seed}`);
 
 const words = [
   '',

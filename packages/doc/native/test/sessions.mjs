@@ -3,18 +3,12 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { isGiven, seedsOr } from '../../../../tools/bloodjs/test/seeds.mts';
 import { root } from '../../../lines/native/test/ours.mjs';
 import { schema } from '../../test/original.mjs';
 import { STYLE } from '../../web/test/browsers.mjs';
 
-/**
- * New seeds for every run, unless SEED says which one, or SEEDS which ones, as in SEEDS=7,8. TIMES runs everything more
- * often, and RARE puts more into documents.
- */
-const given = (process.env.SEEDS ?? process.env.SEED)?.split(',').map(Number);
-const [SESSIONS, AT_ONCE] = [24 * Number(process.env.TIMES ?? 1), 4];
-const first = Math.floor(Math.random() * 2 ** 32);
-console.log(given ? `SEEDS=${given}` : `SEED=${first}`);
+const [SESSIONS, AT_ONCE] = [24, 4];
 
 const OWN_STYLE = `
   .jsx-block { border: 1px solid; margin: 8px 0 } .jsx-block > .jsx-body { padding: 13px 16px }
@@ -44,7 +38,7 @@ export async function open(browser, script, own, c) {
   await page.goto(`http://test${own}.test/`);
   await page.addScriptTag({ content: script });
   const devtools = await page.context().newCDPSession(page);
-  // Chrome takes a picture that it can't show for a text.
+  // Chrome takes a picture that it can't show for a text. RARE puts more of what is rare into documents.
   await page.evaluate(
     ([own, hasRare]) => globalThis.tests.start(own, hasRare),
     [own, Boolean(process.env.RARE)]
@@ -54,9 +48,7 @@ export async function open(browser, script, own, c) {
 
 /** Records all sessions, a few at a time. */
 export async function sessionsOf(record) {
-  const seeds = given
-    ? [...given]
-    : Array.from({ length: SESSIONS }, (_, i) => (first + i * 7919) >>> 0);
+  const seeds = seedsOr(1, SESSIONS);
   const sessions = [];
   const work = async () => {
     for (let own; (own = seeds.shift()) !== undefined; )
@@ -116,6 +108,6 @@ export function playAgain(sessions) {
     .filter(Boolean);
   if (!wrong.length) return;
   const said = `${wrong.length} of ${sessions.length} sessions:\n${wrong.join('\n\n')}`;
-  if (given || wrong.length > sessions.length / 6) throw new Error(said);
+  if (isGiven || wrong.length > sessions.length / 6) throw new Error(said);
   console.log(said);
 }
