@@ -163,7 +163,8 @@ export function randomSession(seed, length = 40, scripts = SCRIPTS) {
   const how = { isSet, isPlain, isComposed, scripts };
   while (field.steps.length < length)
     field.steps.push(...randomSteps(r, field, how));
-  return field;
+  // A program that sets a text says so after every change, and most others do, too.
+  return { ...field, isGiven: isSet || r.chance(0.5) };
 }
 
 function randomSteps(r, field, { isSet, isPlain, isComposed, scripts }) {

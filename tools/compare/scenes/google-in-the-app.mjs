@@ -1,7 +1,15 @@
 // Google in the app: the sign-in and the window with files are in the browser beside it. What the library and the
 // documents show then is the same as on the web, which the other scenes about Google cover.
 import { few } from '../documents.mjs';
-import { AT, file, json, line, refusal, SESSION } from '../google.mjs';
+import {
+  AT,
+  file,
+  json,
+  line,
+  openInApp,
+  refusal,
+  SESSION,
+} from '../google.mjs';
 
 export const covers = [
   'library/googleClient.ts',
@@ -382,9 +390,7 @@ export const scenes = [
     'a document with flags and fixes',
     async (person) => {
       const { capture, click, press, type, wait } = person;
-      await choose(person, ({ click: pick }) =>
-        pick('button', 'Rivers', files)
-      );
+      await openInApp(person, 'river');
       await wait(3000);
       await capture('both');
       await click('button', 'Apply');
@@ -406,9 +412,7 @@ export const scenes = [
     'a document that’s only to be read',
     async (person) => {
       const { capture, wait } = person;
-      await choose(person, ({ click: pick }) =>
-        pick('button', 'Rivers', files)
-      );
+      await openInApp(person, 'river');
       await wait(3000);
       await capture('flags, but no fixes');
     },
@@ -428,9 +432,7 @@ export const scenes = [
     'a document that can’t be copied',
     async (person) => {
       const { capture, click, wait } = person;
-      await choose(person, ({ click: pick }) =>
-        pick('button', 'Rivers', files)
-      );
+      await openInApp(person, 'river');
       await wait(3000);
       await capture('neither flags nor fixes');
       await click('button', 'Pangram Settings');
