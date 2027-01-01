@@ -1,0 +1,76 @@
+/// Tests that every block and component is found by its number in documents that change at random.
+namespace doc.native.paper
+
+/// A block with others in it, among them tables and components.
+priv fn some_block(mut p: doc.Pool, mut r: std.rand.Rng, depth: u64) -> doc.Node {
+    match r.below(if depth < 3 { 7 } else { 3 }) {
+        0 => p.node(.Paragraph, [])
+        1 => words(mut p, "x")
+        2 => line(mut p, if r.below(2) == 0 { "b" } else { "i" }, "one")
+        3 => {
+            let inside = some_blocks(mut p, mut r, depth + 1)
+            p.node(.Blockquote, move inside)
+        }
+        4 => {
+            let inside = some_blocks(mut p, mut r, depth + 1)
+            p.node(.MdxComponent(named("Card")), move inside)
+        }
+        _ => {
+            let rows: Vec<doc.Node> = []
+            for _ in 0..1 + r.below(3) {
+                let cells: Vec<doc.Node> = []
+                for _ in 0..1 + r.below(3) {
+                    let inside = some_blocks(mut p, mut r, depth + 1)
+                    cells.push(p.node(.GoogleCell { colspan: 1.0, rowspan: 1.0 }, move inside))
+                }
+                rows.push(p.node(.GoogleRow, move cells))
+            }
+            p.node(.GoogleTable, move rows)
+        }
+    }
+}
+priv fn some_blocks(mut p: doc.Pool, mut r: std.rand.Rng, depth: u64) -> Vec<doc.Node> {
+    let out: Vec<doc.Node> = []
+    for _ in 0..1 + r.below(3) { out.push(some_block(mut p, mut r, depth)) }
+    out
+}
+/// The same node with a change somewhere in it: a block comes, goes or becomes another one.
+priv fn altered(mut p: doc.Pool, mut r: std.rand.Rng, n: doc.Node, depth: u64) -> doc.Node {
+    let inside = p.nodes(p.content(n))
+    let i = r.below(inside.len())
+    let has_blocks = !(p.type_of(n) is .GoogleTable | .GoogleRow)
+    match r.below(5) {
+        0 if inside.len() > 1 => { let _ = inside.try_remove(i) }
+        1 if has_blocks => inside.insert(i, some_block(mut p, mut r, depth)) ?? ()
+        _ if p.type_of(inside[i]).is_textblock() => { inside[i] = some_block(mut p, mut r, depth) }
+        _ => { inside[i] = altered(mut p, mut r, inside[i], depth + 1) }
+    }
+    let content = p.fragment(move inside)
+    p.with_content(n, content)
+}
+/// Where the components of a document start.
+priv fn starts_in(p: doc.Pool, d: doc.Node) -> Vec<u64> {
+    let out: Vec<u64> = []
+    p.descendants(d) { n, pos, _, _ =>
+        if p.type_of(n) is .MdxComponent | .MdxSpan { out.push(pos) }
+        true
+    }
+    out
+}
+
+test "every block and component is found by its number, whatever has changed around it" (seed: u64) {
+    let (r, p) = (std.rand.seeded(seed), doc.Pool.new())
+    let first = some_blocks(mut p, mut r, 0)
+    let d = p.node(.Doc { format: .Mdx }, move first)
+    let s = Paper.new(p, What { doc: d })
+    for _ in 0..12 {
+        d = altered(mut p, mut r, d, 0)
+        s.show(p, What { doc: d })
+        let lost: Vec<u32> = []
+        s.each_block { b, _, _ => if s.place_of(b.id) is .None || s.root.find_shown(b.id) is .None { lost.push(b.id) } }
+        let components = s.components()
+        assert lost.is_empty()
+        assert [c.pos for c in components] == starts_in(p, d)
+        assert components.all { c => s.component(c.id) == .Some(c) }
+    }
+}
