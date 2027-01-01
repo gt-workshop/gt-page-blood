@@ -62,43 +62,58 @@ fn Screen.grant_wish(mut s: Screen) {
     s.wish = .None
     for node in s.guest_nodes() {
         let place = s.guest_place(node) ?? continue
-        s.show_rect(s.elements.of(node), at.moved(place.at.x, place.at.y), .Nearest, margin)
+        s.show_rect(s.elements.of(node), at.moved(place.at.x, place.at.y), .To(.Nearest), margin)
     }
 }
 
+/// How something gets into sight: to a place, or as Chrome does it for what gets the focus. What is out of sight goes to
+/// the middle then, and what is cut off comes in.
+@derive(Copy)
+enum Showing { To(view.Place), IfNeeded }
+
 /// Scrolls everything around an element until it can be seen.
-fn Screen.scroll_to(mut s: Screen, element: u32, to: view.Place) {
+fn Screen.scroll_to(mut s: Screen, element: u32, how: Showing) {
     let at = s.place(element) ?? return
-    s.show_rect(s.around(element), at, to, 0.0)
+    s.show_rect(s.around(element), at, how, 0.0)
 }
 /// Scrolls an element and all around it until a rectangle in the window can be seen, as far as that is possible.
-fn Screen.show_rect(mut s: Screen, element: u32, move at: paint.Rect, to: view.Place, margin: f64) {
+fn Screen.show_rect(mut s: Screen, element: u32, move at: paint.Rect, how: Showing, margin: f64) {
+    let aside: Showing = if how is .IfNeeded { how } else { .To(.Nearest) }
     let around = element
     while around != view.NOWHERE {
-        let node = s.elements.node(around)
-        let i = s.layout.plan().box_of(node)
-        if i != view.NOWHERE && s.layout.plan().style(s.looks, i).frame.overflow_y is .Auto | .Hidden {
-            let room = s.layout.plan().seen(i).within(s.layout.plan().style(s.looks, i).frame.border)
+        if s.room_in(around) is .Some(room) {
             let now = s.scrolled(around)
-            let most = s.layout.plan().most_scroll(s.looks, i)
-            let y = std.num.clamp(now.y + way_to(at.y - margin, at.bottom() + margin, room, to), 0.0, most.y)
-            if y != now.y {
-                s.set_scroll(around, layout.Scroll { x: now.x, y })
-                at = at.moved(0.0, now.y - y)
+            let most = s.layout.plan().most_scroll(s.looks, s.layout.plan().box_of(s.elements.node(around)))
+            let next = layout.Scroll {
+                x: std.num.clamp(now.x + way_to(at.x - room.x, at.right() - room.right(), room.w, aside), 0.0, most.x)
+                y: std.num.clamp(now.y + way_to(at.y - margin - room.y, at.bottom() + margin - room.bottom(), room.h, how), 0.0, most.y)
+            }
+            if next != now {
+                s.set_scroll(around, next)
+                at = at.moved(now.x - next.x, now.y - next.y)
             }
         }
         around = s.around(around)
     }
 }
-/// How far something has to go up to be where it should be.
-priv fn way_to(top: f64, bottom: f64, room: paint.Rect, to: view.Place) -> f64 {
-    let (up, down) = (top - room.y, bottom - room.bottom())
+/// What can be seen of what is in an element that scrolls, or nothing for one that doesn't.
+priv fn Screen.room_in(s: Screen, element: u32) -> Option<paint.Rect> {
+    let i = s.layout.plan().box_of(s.elements.node(element))
+    if i == view.NOWHERE { return .None }
+    let f = s.layout.plan().style(s.looks, i).frame
+    if f.overflow_x is .Auto | .Hidden || f.overflow_y is .Auto | .Hidden { .Some(s.layout.plan().seen(i).within(f.border)) } else { .None }
+}
+/// How far something has to go back to be where it should be. `start` is how far its start is behind that of the room, and
+/// `end` how far its end is behind that one's end.
+priv fn way_to(start: f64, end: f64, room: f64, how: Showing) -> f64 {
+    let is_out = start >= room || end <= -room
+    let to: view.Place = match how { .To(place) => place, .IfNeeded => if is_out { .Center } else { .Nearest } }
     match to {
-        .Start => up
-        .End => down
-        .Center => (up + down) / 2.0
+        .Start => start
+        .End => end
+        .Center => (start + end) / 2.0
         // All of it can be seen, or nothing but it.
-        .Nearest if up < 0.0 && down > 0.0 || up >= 0.0 && down <= 0.0 => 0.0
-        .Nearest => if (up < 0.0) == (bottom - top <= room.h) { up } else { down }
+        .Nearest if start < 0.0 && end > 0.0 || start >= 0.0 && end <= 0.0 => 0.0
+        .Nearest => if (start < 0.0) == (end - start <= 0.0) { start } else { end }
     }
 }

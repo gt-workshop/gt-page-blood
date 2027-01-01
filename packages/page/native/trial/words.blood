@@ -1,0 +1,79 @@
+/// Finds a text in the window, as somebody does who reads it.
+namespace page.native.trial
+
+/// A text node, and where it begins in all that can be read.
+@derive(Copy)
+priv struct Piece { node: u32, from: u64 }
+
+/// Scrolls until a text can be seen, and says where its first and its last letters are: `[[x, y, w, h], [x, y, w, h]]`, or
+/// nothing if the text isn't there. `nth` texts like it are left out.
+fn Player.word(mut p: Player, text: str, nth: u64) -> json.Value
+    needs { page.native.Errands, access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
+    let (pieces, all) = p.read()
+    let at = place_in(all, text, nth) ?? return json.null()
+    let first = pieces[(pieces.find_index({ piece => piece.from > at }) ?? pieces.len()) - 1]
+    p.center(p.window.program.screen.tree.nodes[first.node.to_u64()].parent)
+    let end = at + text.len()
+    let rects: Vec<paint.Rect> = []
+    for i in 0..pieces.len() {
+        let from = pieces[i].from
+        let to = if i + 1 < pieces.len() { pieces[i + 1].from } else { all.len() }
+        if from >= end || to <= at { continue }
+        rects.append_move(p.rects_in(pieces[i].node, std.num.max(at, from) - from, std.num.min(end, to) - from))
+    }
+    rects.retain { r => r.w > 0.0 }
+    if rects.is_empty() { json.null() } else { json.list([rect(rects[0]), rect(rects[rects.len() - 1])]) }
+}
+priv fn place_in(all: str, text: str, nth: u64) -> Option<u64> {
+    let at = std.text.find_from(all, text, 0) ?? return .None
+    for _ in 0..nth { at = std.text.find_from(all, text, at + 1) ?? return .None }
+    .Some(at)
+}
+
+/// Everything that somebody can read, without what is only in a list that isn't open.
+priv fn Player.read(p: Player) -> (Vec<Piece>, str) {
+    let s: view view.native.Screen = p.window.program.screen
+    let pieces: Vec<Piece> = []
+    let all = ""
+    let hidden: Vec<bool> = []
+    for i in 0..s.tree.nodes.len() {
+        let n = s.tree.nodes[i]
+        let is_around = n.parent != view.NOWHERE && hidden[n.parent.to_u64()]
+        if n.tag is .Text {
+            hidden.push(is_around)
+            let is_seen = !is_around && n.parent != view.NOWHERE && !s.looks.look(s.scene, n.parent).style.ink.is_hidden
+            if !is_seen { continue }
+            pieces.push(Piece { node: i.to_u32(), from: all.len() })
+            all.push(n.text)
+        } else {
+            let is_gone = s.scene.look(i.to_u32()) == view.NOWHERE || s.looks.look(s.scene, i.to_u32()).style.frame.display is .None
+            hidden.push(is_around || is_gone || n.tag is .Select)
+        }
+    }
+    (pieces, all)
+}
+
+/// Where a part of a text node is, a rectangle for each piece of a line.
+priv fn Player.rects_in(p: Player, node: u32, from: u64, to: u64) -> Vec<paint.Rect> {
+    let plan: view layout.Plan = p.window.program.screen.layout.plan()
+    for i in 0..plan.boxes.len().to_u32() {
+        let .Text(n) = plan.boxes[i.to_u64()].holds else { continue }
+        let text: view layout.Text = plan.texts[n.to_u64()]
+        for run in text.runs {
+            if run.node != node { continue }
+            let at = plan.seen(i)
+            return [paint.rect(at.x + r.left, at.y + r.top, r.width, r.height) for r in text.lines.rects(run.from + from, run.from + to)]
+        }
+    }
+    []
+}
+
+/// An element that isn't in the window from top to bottom goes to the middle of what is around it.
+priv fn Player.center(mut p: Player, node: u32)
+    needs { page.native.Errands, access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
+    let element = p.window.program.screen.elements.of(node)
+    let at = p.window.program.screen.place(element) ?? return
+    if at.y >= 0.0 && at.bottom() <= p.window.program.screen.size().height { return }
+    p.window.program.screen.scroll_to(element, .To(.Center))
+    p.settle()
+}
