@@ -111,6 +111,9 @@ void gt_app_forget_driver(void) {}
 // Pages hear nothing of a Mac's settings for contrast, and there is always something to point with.
 uint32_t gt_app_contrast(uint32_t which) { return (void)which, 0; }
 uint32_t gt_app_pointers(void) { return 1; }
+// Nobody touches a Mac's screen.
+void gt_app_keyboard(uint64_t window, bool comes) { (void)window, (void)comes; }
+double gt_app_covered(uint64_t window) { return (void)window, 0; }
 // Nothing in our window looks like one of the system's own.
 uint64_t gt_app_font(uint8_t *name, size_t room) { return (void)name, (void)room, 0; }
 uint64_t gt_app_theme(uint8_t *name, size_t room) { return (void)name, (void)room, 0; }

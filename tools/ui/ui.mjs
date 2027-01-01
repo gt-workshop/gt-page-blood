@@ -14,6 +14,7 @@ import {
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { fetchPackages } from '../bloodjs/fetch.mjs';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
 const root = resolve(here, '../..');
@@ -42,7 +43,7 @@ export function layOut(to, { commits = false } = {}) {
   const made = `${to}.made`;
   if (existsSync(made) && read(made) === key) return;
   if (found.some(([, , hash]) => !existsSync(join(cache, hash))))
-    execFileSync('blood', ['pkg', 'fetch'], { cwd: root, stdio: 'inherit' });
+    fetchPackages(root);
   rmSync(to, { recursive: true, force: true });
   for (const [, name, hash] of found) {
     const isNeeded = (path) => !/_tests\.blood$|smoke_mac\.m$/.test(path);
