@@ -55,6 +55,25 @@ pub fn twice(a: f64, b: f64) -> f64 { long(a, b) * 2.0 }`);
   assert.equal(checked.long(3, 4), 7);
 });
 
+test('what is put into a binding is compared as a whole', async () => {
+  const { checked, fast, text } = await build(`
+priv fn same(a: Option<u32>, b: Option<u32>) -> bool { js.expr("(#0 === #1)", pure: true) }
+priv fn missing() -> Option<u32> { js.expr("(globalThis.missing ?? undefined)") }
+pub fn is_missing(a: Option<u32>) -> bool { same(a, missing()) }
+priv fn is_most(a: u32, b: u32) -> bool { js.expr("#0 <= #1", pure: true) }
+pub fn fits(a: u32, is_wide: bool) -> bool { is_most(a, if is_wide { 100 } else { 1 }) }
+priv fn keep(a: u32) { js.expr("(globalThis.kept = #0)") }
+pub fn keep_most(is_wide: bool) { keep(if is_wide { 100 } else { 1 }) }`);
+  assert.match(text, /globalThis\.kept = isWide \? 100 : 1;/);
+  globalThis.missing = null;
+  for (const { isMissing, fits, keepMost } of [checked, fast]) {
+    assert.deepEqual([isMissing(undefined), isMissing(1)], [true, false]);
+    assert.deepEqual([fits(5, true), fits(5, false)], [true, false]);
+    keepMost(true);
+    assert.equal(globalThis.kept, 100);
+  }
+});
+
 test('a field left at its default of `.None` is left out', async () => {
   const { fast } = await build(`
 pub struct Word { form: str, opaque: Option<bool> = .None }
