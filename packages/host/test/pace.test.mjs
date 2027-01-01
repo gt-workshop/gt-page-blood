@@ -4,6 +4,7 @@ import timers from 'node:timers/promises';
 import { test } from 'node:test';
 import { createRequestLimit } from '../../../apps/desktop/src/requestLimit.ts';
 import { build } from '../../../tools/bloodjs/test/build.mjs';
+import { Chance } from '../../../tools/bloodjs/test/chance.mts';
 import { seedOr } from '../../../tools/bloodjs/test/seeds.mts';
 
 const { checked, fast } = await build(
@@ -40,14 +41,10 @@ test('requests wait as long as in the original', async (t) => {
     waited += ms;
   });
   const seed = seedOr(1);
-  let state = seed;
-  const below = (n) => {
-    state = (state * 48271) % 2147483647;
-    return state % n;
-  };
+  const c = new Chance(seed);
   for (let round = 0; round < 50; round += 1) {
-    const perMinute = 1 + below(30);
-    const gaps = Array.from({ length: 200 }, () => below(6000));
+    const perMinute = 1 + c.below(30);
+    const gaps = Array.from({ length: 200 }, () => c.below(6000));
     const limit = createRequestLimit(perMinute);
     const expected = [];
     for (const gap of gaps) {

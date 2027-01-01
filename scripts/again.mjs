@@ -24,13 +24,14 @@ function packageOf(path) {
 function commandFor(path, seed) {
   const isNative = path.endsWith('.blood');
   const name = packageOf(path);
-  // Another Chrome than the one of every check: see tools/bloodjs/test/chrome.mts.
-  const { CHROME } = process.env;
+  // Another Chrome than the one of every check, and more than it tries: see chrome.mts and seeds.mts in tools/bloodjs/test.
+  const { CHROME, TIMES } = process.env;
   let play = isNative ? 'test' : `node --test ${path}`;
   if (path.startsWith(WEB))
     play = `pnpm --filter gt-page-web exec node --test ${path.slice(WEB.length)}`;
   return [
     CHROME && !isNative && `CHROME=${CHROME.replace(/.* .*/, "'$&'")}`,
+    TIMES && TIMES !== '1' && !isNative && `TIMES=${TIMES}`,
     seed && `SEED=${seed}`,
     name && `pnpm alone ${name}`,
     play,
