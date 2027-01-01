@@ -1,6 +1,7 @@
 import {
   bullets,
   code,
+  few,
   h,
   image,
   library,
@@ -448,6 +449,24 @@ export const scenes = [
       await capture('forward');
       await walk(4, { back: true });
       await capture('and back');
+    },
+  },
+  {
+    name: 'its last buttons are shown, and then another document',
+    size: [420, 600],
+    stored: { documents: few() },
+    async play({ clickText, click, capture }) {
+      const open = async (name) => {
+        await click('button', 'Toggle library');
+        await click('button', name, { in: ['complementary'] });
+      };
+      await open(/^Groceries/);
+      await clickText('Bread');
+      await click('button', 'Block quote');
+      await capture('further to the side');
+      // The app has read this one already. While it reads one, it has no toolbar.
+      await open(/^Letter to Ada/);
+      await capture('begins at its start');
     },
   },
 ];
