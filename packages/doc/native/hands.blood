@@ -17,12 +17,19 @@ pub struct Hands {
     pub dragged: Option<doc.Dragged> = .None
     /// The place that the mouse selects right now.
     priv clicked: Option<doc.Hit> = .None
-    /// Where the last key has moved the cursor, and how a browser shows that one, if it does so by itself. ProseMirror may select
-    /// something else then.
-    moved_to: Option<(Ends, typing.Reveal)> = .None
+    /// What a browser shows by itself after what somebody has just done, while ProseMirror shows what is selected.
+    shows: Option<Shows> = .None
     /// The text that isn't finished yet, and how often there was one.
     pub composing: Option<Composing> = .None
     priv compositions: u64 = 0
+}
+/// A cursor that a browser brings into sight.
+@derive(Copy)
+enum Shows {
+    /// Where a key has moved it, and how. ProseMirror may select something else then.
+    Moved(Ends, typing.Reveal)
+    /// Where it is now that the browser has written or deleted something.
+    Changed
 }
 pub fn Hands.new(p: doc.Pool, s: Shown) -> Hands { Hands { ends: ends_of(p, s.doc, s.selection), system: typing.here() } }
 
@@ -59,17 +66,28 @@ priv fn Stop.looks_like(a: Stop, b: Stop, p: doc.Pool, d: doc.Node) -> bool {
     a == b || a is .Inside(x) && b is .Inside(y) && settled(p, d, x) == settled(p, d, y)
 }
 
-/// Does what a key is for that the program has nothing to do with.
-pub fn Hands.press<S: Places>(mut h: Hands, mut s: S, mut p: doc.Pool, now: Shown, k: doc.KeyPress) -> Outcome {
+/// Does what a key is for that the program has nothing to do with. What somebody has given to a key of their own comes after this, see
+/// [[Hands.run]].
+pub fn Hands.press<S: Places>(mut h: Hands, mut s: S, mut p: doc.Pool, now: Shown, k: doc.KeyPress, is_own: bool = false) -> Outcome {
     let before = h.ends
-    let (has_moved, how): (bool, typing.Reveal) = (false, .Nearest)
-    h.moved_to = .None
+    h.shows = .None
     if h.capture(mut s, mut p, now, k) is .Some(outcome) { return outcome }
-    let aside = h.ends
+    if is_own {
+        h.ends = before
+        return .Nothing
+    }
     let commands = typing.commands_of(h.system, k.key, .{ shift: k.shift, ctrl: k.ctrl, alt: k.alt, meta: k.meta })
+    h.run(mut s, mut p, now, commands, before)
+}
+/// Does the commands of a key, one after the other. `before` is where the selection was when the key was pressed: ProseMirror can have
+/// taken the cursor aside for it.
+pub fn Hands.run<S: Places>(mut h: Hands, mut s: S, mut p: doc.Pool, now: Shown, commands: Vec<typing.Command>, before: Ends) -> Outcome {
+    h.shows = .None
+    let (aside, has_moved, how): (Ends, bool, typing.Reveal) = (h.ends, false, .Nearest)
     let went_on = h.is_killing
     h.is_killing = commands.any({ c => c is .Delete { by, .. } && !(by is .Character) })
     for command in commands {
+        if command is .Delete { .. } | .Transpose | .Yank { h.shows = .Some(.Changed) }
         match command {
             .Move { way, by, extends } => if moved(mut s, p, now.doc, h.ends, .{ system: h.system, way, by, extends }) is .Some(ends) {
                 h.ends = ends
@@ -102,7 +120,7 @@ pub fn Hands.press<S: Places>(mut h: Hands, mut s: S, mut p: doc.Pool, now: Show
     if !has_moved || is_same && aside != before { h.ends = before }
     if commands.is_empty() { return .Nothing }
     if !has_moved || is_same { return .Done }
-    h.moved_to = .Some((h.ends, how))
+    h.shows = .Some(.Moved(h.ends, how))
     h.select(p, now)
 }
 /// Whether a place is at a position between blocks, and not in the text of one.

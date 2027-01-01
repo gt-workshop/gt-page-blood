@@ -22,6 +22,8 @@ struct Start {
     documents: Vec<library.Document> = []
     active: str = ""
     kept: Kept = Kept {}
+    /// The settings of the checks, and those of an earlier version.
+    checks: Option<str> = .None
     settings: Option<str> = .None
     /// Nothing when the database can't be opened.
     rules: Option<Vec<json.Value>> = .None
@@ -95,7 +97,9 @@ struct Work { line: Option<u32>, job: page.own.Job }
 
 fn live(start: Start, steps: Vec<Step>) -> Vec<json.Value> {
     provide { Tab(start.kept), Database(start.rules), rules.Engine.Told(Map.new()), highlight.Painter.Blank } {
-        if start.settings is .Some(text) { let _ = try host.Settings.set("settings", text) }
+        for (name, text) in [("checks", start.checks.clone()), ("settings", start.settings.clone())] {
+            if text is .Some(kept) { let _ = try host.Settings.set(name, kept) }
+        }
         let l = open(start)
         let seen = [l.look()]
         for step in steps {
@@ -255,7 +259,7 @@ fn Life.look(mut l: Life) -> json.Value needs { host.Settings, library.Editors }
     o.put("checks", json.list([json.number(now.hard.to_f64()), json.number(now.very_hard.to_f64()), texts_of(now.disabled), texts_of([r.id.clone() for r in now.rules])]))
     o.put("has_notes", json.boolean(l.s.frame.writing.is_open))
     o.put("width", json.number(l.s.frame.width(.Writing)))
-    o.put("settings", json.list([maybe(host.Settings.get(name)) for name in ["settings", "writing", "writing-width"]]))
+    o.put("settings", json.list([maybe(host.Settings.get(name)) for name in ["checks", "settings", "writing", "writing-width"]]))
     o.put("kept", json.list([maybe(library.Editors.current()), maybe(library.Editors.previous())]))
     o.done()
 }

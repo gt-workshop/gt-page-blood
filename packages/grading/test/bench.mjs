@@ -110,7 +110,7 @@ async function original({ content, at }) {
   const answers = [];
   const analyzer = createAnalyzer((answer) => answers.push(answer));
   const plugin = grading.createGradingPlugin(
-    { target: { hard: 10, veryHard: 14 }, disabled: [] },
+    { target: { hard: 10, veryHard: 14 }, disabled: ['english.adverb'] },
     (found) => (report = found)
   );
   const doc = schema.nodeFromJSON(content);

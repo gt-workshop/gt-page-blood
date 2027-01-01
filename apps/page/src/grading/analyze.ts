@@ -1,5 +1,6 @@
 import { Grader, type GradingSession } from 'gt-grader';
 import {
+  adverb,
   defaultDifficulty,
   defaultPlugins,
   sentenceDifficulty,
@@ -16,13 +17,14 @@ import { mapReport } from './projection.ts';
 function createGrader({ disabled, target }: Settings) {
   // The default grader runs English rules together over the same tokens.
   if (
-    !disabled.length &&
+    disabled.length === 1 &&
+    disabled[0] === 'english.adverb' &&
     target.hard === defaultDifficulty.hard &&
     target.veryHard === defaultDifficulty.veryHard
   )
     return new Grader();
 
-  const plugins = defaultPlugins.filter(
+  const plugins = [...defaultPlugins, adverb()].filter(
     (plugin) =>
       plugin.name !== 'difficulty' &&
       !disabled.includes(`${plugin.namespace}.${plugin.name}`)

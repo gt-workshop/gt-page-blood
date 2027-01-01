@@ -23,6 +23,7 @@ import { pangram as texts } from '../library/messages.en-US';
 import { ConnectionSetups } from './ConnectionSetup';
 import { PangramConnection } from './PangramConnection';
 import { usePangram } from './usePangram';
+export { defaultSettings } from '../library/settings';
 export { createGradingPlugin };
 
 /** What the workspace and the page of a document show about Pangram. */
@@ -64,7 +65,7 @@ globalThis.Worker = class extends SlowWorker {
     this.onmessage = () => {};
   }
 };
-const SETTINGS = { target: { hard: 10, veryHard: 14 }, disabled: [] };
+const SETTINGS = page.defaultSettings;
 /** Where the original gets its tokens. */
 const tokens = `${issuer}/oauth2/token`;
 

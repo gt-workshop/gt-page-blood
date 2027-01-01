@@ -10,7 +10,7 @@ import { withBars } from '../../../../tools/compare/native/bars.mjs';
 import { press } from '../../../typing/test/keys.mjs';
 import { FONTS } from '../../../lines/native/test/chrome.mjs';
 import { root } from './ours.mjs';
-import { AS_ELSEWHERE, listen, touch } from './touching.mjs';
+import { AS_ELSEWHERE, Fingers } from './touching.mjs';
 
 const PAGE = `<!doctype html><meta charset=utf-8><style>
   @font-face { font-family: 'Katagami Text'; src: url(/fonts/${FONTS.text}); font-weight: 100 900 }
@@ -82,6 +82,7 @@ export async function openChrome({ bars = false, fingers = false } = {}) {
 async function openPage(context) {
   const page = await context.newPage();
   const devtools = await context.newCDPSession(page);
+  const fingers = new Fingers(devtools);
   const problems = [];
   page.on('pageerror', (problem) => problems.push(problem.message));
   return {
@@ -90,16 +91,19 @@ async function openPage(context) {
     /** Plays until `goesOn` says no to what the page shows after a step. */
     play: async (session, goesOn = () => true) => {
       await resize(devtools, session);
-      await listen(devtools, session.fingers);
+      await fingers.listen(session.fingers);
       await page.goto('http://localhost/');
       await page.waitForFunction(() => window.tell);
       await page.evaluate(begin, session.css);
       const seen = [];
-      const mouse = { x: 0, y: 0, clicks: 1, pressed: 0 };
+      const mouse = { x: 0, y: 0, clicks: 1, pressed: 0, fingers };
       for (const step of session.steps) {
         const isPicture = step.kind === 'picture';
+        const wasDown = mouse.isDown;
         if (!isPicture) await act(page, devtools, step, mouse);
         seen.push(await page.evaluate(look));
+        seen.at(-1).isHeld =
+          (wasDown || mouse.isDown) && performance.now() - mouse.since > HOLDS;
         if (isPicture) seen.at(-1).picture = await takePicture(devtools);
         if (problems.length > 0)
           throw new Error(`The page failed: ${problems.join('; ')}`);
@@ -107,6 +111,7 @@ async function openPage(context) {
       }
       // Nothing stays pressed for the next session.
       await point(devtools, 'mouseReleased', mouse, { button: 'left' });
+      await fingers.leave();
       return seen;
     },
   };
@@ -136,6 +141,8 @@ const point = (devtools, type, at, more) =>
     ...more,
   });
 const BUTTONS = ['left', 'middle', 'right'];
+/** After so many milliseconds under the same press, a bar goes on by itself. */
+const HOLDS = 250;
 /** The window of the system counts in sixteenths of a point. */
 const told = (n) => Math.trunc(n * 16) / 16;
 
@@ -192,22 +199,22 @@ async function act(page, devtools, step, mouse) {
           modifiers,
           ...(mouse.isDown ? { button: 'left', buttons: 1, timestamp } : {}),
         });
-      if (step.what === 'down') mouse.clicks = step.clicks;
+      const goesDown = step.what !== 'up';
+      if (goesDown)
+        Object.assign(mouse, { clicks: step.clicks, since: performance.now() });
       mouse.isDown = step.what === 'down';
-      if (mouse.isDown && !isThere)
+      if (goesDown && !isThere)
         await point(devtools, 'mouseMoved', mouse, { modifiers });
-      return point(
-        devtools,
-        mouse.isDown ? 'mousePressed' : 'mouseReleased',
-        mouse,
-        {
-          button,
-          buttons: mouse.isDown ? [1, 4, 2][step.button] : 0,
+      const turn = (type, buttons) =>
+        point(devtools, type, mouse, {
+          ...{ button, buttons, modifiers, timestamp },
           clickCount: mouse.clicks,
-          modifiers,
-          timestamp,
-        }
-      );
+        });
+      // With both, neither waits for the other.
+      return Promise.all([
+        goesDown && turn('mousePressed', [1, 4, 2][step.button]),
+        !mouse.isDown && turn('mouseReleased', 0),
+      ]);
     }
     case 'wheel':
       return point(devtools, 'mouseWheel', mouse, {
@@ -217,7 +224,7 @@ async function act(page, devtools, step, mouse) {
     case 'touch': {
       const { left, top } = await page.evaluate(placeOf, step.at);
       mouse.isHere = false;
-      return touch(devtools, step, told(left + step.x), told(top + step.y));
+      return mouse.fingers.play(step, told(left + step.x), told(top + step.y));
     }
     case 'resize':
       return resize(devtools, step);

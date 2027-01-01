@@ -137,12 +137,24 @@ const ODD = [
     goesByLines(key) &&
     node?.type.name === 'google_object' &&
     !node.attrs.label,
-  // With a whole cell or row selected, or everything in a document that starts with a table, Chrome doesn't know the line
-  // either. Its keys for both ends of a line on Windows and Linux lead to an end of the document.
+  // With a whole cell, row or rule selected, or everything in a document that starts or ends with a table, Chrome doesn't know
+  // the line either. Its keys for both ends of a line on Windows and Linux lead into the text before it or behind it.
   (key, { node, jsonID }, doc) =>
     /^(Shift\+)?(Home|End)$/.test(key) &&
-    (/^google_(cell|row)$/.test(node?.type.name) ||
-      (jsonID === 'all' && doc.firstChild.type.name === 'google_table')),
+    (/^(google_(cell|row)|horizontal_rule)$/.test(node?.type.name) ||
+      (jsonID === 'all' &&
+        [doc.firstChild, doc.lastChild].some(
+          ({ type }) => type.name === 'google_table'
+        ))),
+  // A letter of Khmer or Burmese with another one below it is one character for Unicode, for ours and for the rest of Chrome.
+  // Only Chrome's keys that go by one stop between the two.
+  (key, { $head: { nodeBefore, nodeAfter } }) =>
+    /^(Shift\+)?(Arrow(Left|Right)|Delete)$|^Control\+(Shift\+)?[bdft]$/.test(
+      key
+    ) &&
+    [nodeBefore?.text?.slice(-8), nodeAfter?.text?.slice(0, 8)].some((text) =>
+      /[\u1039\u17d2]/.test(text)
+    ),
   // A table without any cell is only in documents made at random. With Shift, Chrome starts from the text before it on systems
   // that know where a selection began.
   (key, { node }) => node?.type.name === 'google_table' && !hasCells(node),

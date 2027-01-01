@@ -1,0 +1,80 @@
+/// What a Mac does with the text of the window for somebody who asks for it in a menu or with the trackpad: other programs get what
+/// is selected and may give back something for that, a voice reads aloud, and the dictionary shows a word. An Electron app has all
+/// of it from Chromium, which does it in `render_widget_host_view_cocoa.mm` and `render_widget_host_view_mac.mm`.
+namespace page.native
+
+/// What another program could do with the text now.
+@derive(Copy, Eq, Show)
+pub struct Serves {
+    /// Whether something is selected that it would get.
+    pub has_text: bool = false
+    /// Whether it may give back something for that.
+    pub takes_text: bool = false
+}
+pub fn Window.serves(w: Window) -> Serves {
+    let screen: view view.native.Screen = w.program.screen
+    let s: view page.State = w.program.desk.state
+    let (has_text, takes_text) = (screen.selected_field() is .Some(_) || screen.selected() is .Some(_), screen.takes_text())
+    if s.editor.open is .Some(o) && w.paper.view is .Some(v) {
+        has_text = has_text || screen.shows_selection(screen.named(page.editor.DOCUMENT)) && v.has_selected_text(o.pool)
+        takes_text = takes_text || s.editor.has_focus && v.takes_text(o.pool)
+    }
+    Serves { has_text, takes_text }
+}
+/// What is selected: in a field, in the document, or in the text beside them. A space that keeps two words in one line there is
+/// like any other for somebody else.
+pub fn Window.selected_text(w: Window) -> str {
+    let screen: view view.native.Screen = w.program.screen
+    if screen.selected_field() is .Some(f) { return f.selected() }
+    if screen.selected() is .Some(_) { return screen.selected_text().replace("\u{a0}", " ") }
+    if !screen.shows_selection(screen.named(page.editor.DOCUMENT)) { return "" }
+    if w.program.desk.state.editor.open is .Some(o) && w.paper.view is .Some(v) { v.served_text(o.pool) } else { "" }
+}
+/// Puts in what another program gives back. It can be undone as anything else that somebody writes.
+pub fn Window.take_text(mut w: Window, text: str) needs { lines.Measure } {
+    if w.program.screen.takes_text() { return w.program.screen.take_text(text) }
+    if !w.serves().takes_text { return }
+    let _ = w.paper.use_view(mut w.program.desk, mut w.program.screen) { mut v, mut pool, _ => v.take_text(mut pool, text) }
+}
+
+/// What the voice reads: what is selected, or else every text of the window in a line of its own. A password that is selected stays
+/// a secret.
+pub fn Window.words_to_speak(w: Window) -> str {
+    let screen: view view.native.Screen = w.program.screen
+    let selected = w.selected_text()
+    if screen.selects_password() || !selected.is_empty() { return selected }
+    let (out, left, things): (Vec<str>, u64, access.Things) = ([], MOST_PARTS, screen.things())
+    // Nobody hears of the document while a dialog is in front of it. Otherwise it comes before all that is behind it in the window.
+    let document = if screen.open_dialog() == view.NOWHERE { screen.elements.node(screen.named(page.editor.DOCUMENT)) } else { view.NOWHERE }
+    for i in 0..things.all.len() {
+        if document != view.NOWHERE && things.spots[i].node > document {
+            out.append_move(w.texts(mut left))
+            document = view.NOWHERE
+        }
+        if left == 0 { break }
+        left -= 1
+        let one: view access.Thing = things.all[i]
+        if one.role is .Text { out.push(one.name.clone()) } else if one.role.is_text_field() && !one.value.is_empty() { out.push(one.value.clone()) }
+    }
+    if document != view.NOWHERE { out.append_move(w.texts(mut left)) }
+    std.text.join(out, "\n")
+}
+/// The texts of the document, as long as `left` parts of the window are still read.
+priv fn Window.texts(w: Window, mut left: u64) -> Vec<str> {
+    if w.program.desk.state.editor.open is .Some(o) && w.paper.view is .Some(v) { v.texts(o.pool, mut left) } else { [] }
+}
+/// Chrome stops after so many parts of a page, because nobody wants to hear all of a long one.
+priv const MOST_PARTS: u64 = 5000
+
+/// The word at a point of the window, in points of the system. There is none beside all letters.
+pub fn Window.word_at(mut w: Window, x: f64, y: f64) -> Option<view.native.Word> needs { lines.Measure, std.sys.Fs } {
+    let zoom = w.program.screen.window.zoom
+    let (left, top) = (x / zoom, y / zoom)
+    if w.program.screen.word_at(left, top) is .Some(word) { return .Some(word) }
+    let (element, document) = (w.program.screen.below(left, top), w.program.screen.named(page.editor.DOCUMENT))
+    if document == view.NOWHERE || w.program.screen.guest_around(element) != document { return .None }
+    let .Some(v) = w.paper.view.take() else { return .None }
+    let found = if w.program.desk.state.editor.open is .Some(o) { v.word_at(o.pool, mut w.program.screen, left, top) } else { .None }
+    w.paper.view = .Some(move v)
+    found
+}

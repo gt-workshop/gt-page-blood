@@ -26,7 +26,8 @@ export const negativeOrIndirect = /* @__PURE__ */ english('negativeOrIndirect');
 export const intensifier = /* @__PURE__ */ english('intensifier');
 export const adverb = /* @__PURE__ */ english('adverb');
 
-/** The US English checks in default order, ready to extend or filter. */
+/** The default US English checks in order, ready to extend or filter.
+ * Add `adverb()` to flag every adverb. */
 export const defaultPlugins = /* @__PURE__ */ Object.freeze([
   sentenceDifficulty(),
   passive(),
@@ -37,5 +38,4 @@ export const defaultPlugins = /* @__PURE__ */ Object.freeze([
   complex(),
   negativeOrIndirect(),
   intensifier(),
-  adverb(),
 ]);

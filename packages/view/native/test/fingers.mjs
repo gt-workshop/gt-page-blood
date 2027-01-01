@@ -1,7 +1,6 @@
 // What fingers do on a touch screen, as sessions with a name. They touch nothing less than ten points beside something else
 // that could be meant, because Chrome takes a tap there for one on that.
 import {
-  ask,
   hold,
   key,
   mouse,
@@ -17,7 +16,7 @@ import {
 
 const CSS = `
   button, input, textarea, a, p, label, summary { display: block; box-sizing: border-box; width: 300px; height: 40px; margin: 0 0 20px }
-  input[type='checkbox'] { width: 40px }
+  input[type='checkbox'] { width: 40px; height: 40px }
   textarea { height: 100px }
   .low { height: 120px; overflow: auto }
   .high { height: 600px }
@@ -27,6 +26,7 @@ const CSS = `
   .wide { width: 2000px }
   .row { margin: 0; touch-action: none }
   details, summary { display: block }
+  summary { margin: 0 }
   summary::before { display: none }
   details:not([open]) > :not(summary) { display: none }
   [popover] { position: fixed; inset: auto; margin: 0; padding: 0; border: 0; background: #fff }
@@ -45,10 +45,20 @@ const again = (at, x, y) => tap(at, x, y, { ms: 100 });
 
 const button = (name, { depth = 0, ...more } = {}) =>
   named(depth, 'button', name, { text: name, hears: HEARS, ...more });
-const field = (name, value, { tag = 'input', depth = 0 } = {}) =>
+/** Chrome also says that the second tap in a field asks for a menu, and then opens none. */
+const field = (name, value, { tag = 'input', depth = 0, hears = [] } = {}) =>
   named(depth, tag, name, {
-    hears: [...HEARS, 'Input', 'Change'],
+    hears: [
+      ...HEARS.filter((kind) => kind !== 'ContextMenu'),
+      ...['Input', 'Change', ...hears],
+    ],
     given: [['value', value]],
+  });
+const link = (name) =>
+  named(0, 'a', name, {
+    text: 'A link',
+    given: [['href', '#nowhere']],
+    hears: HEARS,
   });
 const block = (depth, name, className, more = {}) =>
   named(depth, 'div', name, { class: className, ...more });
@@ -78,11 +88,7 @@ const taps = () => [
   play(
     'taps on what has a use of its own',
     [
-      named(0, 'a', 'link', {
-        text: 'A link',
-        given: [['href', '#nowhere']],
-        hears: HEARS,
-      }),
+      link('link'),
       named(0, 'input', 'box', {
         given: [['type', 'checkbox']],
         hears: ['Change', 'Click', 'Focus'],
@@ -183,24 +189,18 @@ const scrolling = () => [
       touch('up', '', 100, 20 + way),
     ])
   ),
-  play(
-    'some parts of a page let a finger scroll only one way, or not at all',
-    [
-      block(0, 'outer', 'low', { style: [['height', '400px']] }),
-      ...['none', 'across', 'along', 'auto'].map((name) =>
-        block(1, name, `${name} wide`, {
-          hears: HEARS,
-          style: [['height', '80px']],
-        })
-      ),
-      block(1, 'rest', 'high wide'),
-    ],
-    ...[300, 220, 130, 50].flatMap((y) => [
-      ...pull('', [300, y], [300, y - 40]),
-      ...pull('', [300, y], [240, y - 4]),
-      ...pull('', [300, y], [250, y - 50]),
-      ask('Step', { name: 'outer', to: 'First' }),
-    ])
+  ...['none', 'across', 'along', 'auto'].map((name) =>
+    play(
+      `a part of a page that lets a finger scroll: ${name}`,
+      [
+        block(0, 'outer', 'low'),
+        block(1, 'part', `${name} wide high`, { hears: HEARS }),
+      ],
+      ...pull('', [300, 100], [300, 60]),
+      ...pull('', [300, 100], [240, 96]),
+      ...pull('', [300, 100], [250, 50]),
+      ...tap('', 300, 60)
+    )
   ),
   play(
     'a long field scrolls below a finger',
@@ -235,7 +235,7 @@ const scrolling = () => [
 /** Rows that are dragged, in a part of the page that scrolls. */
 const rows = (...names) => [
   block(0, 'area', 'low', { style: [['height', '300px']] }),
-  named(1, 'div', 'rows'),
+  named(1, 'div', 'rows', { class: 'rows' }),
   ...names.map((name) =>
     button(name, {
       depth: 2,
@@ -261,15 +261,24 @@ const holding = () => [
   play(
     'a finger that stays',
     [
-      field('short', WORDS),
+      field('full', WORDS),
+      field('short', WORDS, { hears: ['ContextMenu'] }),
       button('other'),
       named(0, 'p', 'text', { text: WORDS, hears: HEARS }),
-      field('empty', ''),
+      field('empty', '', { hears: ['ContextMenu'] }),
+      link('link'),
     ],
+    ...tap('full', 46, 20),
+    ...again('full', 46, 20),
+    ...again('full', 46, 20),
+    ...hold('full', 46, 20),
     ...hold('short', 46, 20),
     ...hold('other', 100, 20),
     ...hold('text', 46, 10),
+    ...hold('text', 31, 10),
+    ...hold('text', 250, 10),
     ...hold('empty', 100, 20),
+    ...hold('link', 20, 10),
     ...hold('short', 290, 20),
     ...hold('', 500, 400)
   ),

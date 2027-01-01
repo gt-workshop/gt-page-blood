@@ -13,9 +13,13 @@ import {
   type FixIssue,
   type FixResult,
 } from '../src/editor/fixes.ts';
-import { defaultSettings as settings } from '../src/library/settings.ts';
+import { defaultSettings } from '../src/library/settings.ts';
 import { reviewProblems } from '../src/editor/fixReview.ts';
 import type { Finding } from '../src/grading/document.ts';
+import type { Settings } from '../src/grading/document.ts';
+
+// Turn on every check, including the adverbs that are off by default.
+const settings: Settings = { ...defaultSettings, disabled: [] };
 
 function documentOf(text: string) {
   return schema.node('doc', null, [
