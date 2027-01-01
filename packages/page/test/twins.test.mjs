@@ -22,7 +22,7 @@ pub fn play(mut r: std.rand.Rng, steps: u64, given: str) needs { twins.Out, Arou
         if l.problem() is .Some(problem) { twins.Out.say("problem", problem) }
     }
     for request in host.Asked.requests() { twins.Out.say("request", "$request") }
-    for document in library.Store.list() ?? [] { twins.Out.say("saved", "$document") }
+    for e in library.Store.list() ?? [] { twins.Out.say("saved", "$e \${library.Store.read(e.document.id) ?? .None}") }
     for file in host.Saved.files() { twins.Out.say("file", "$file") }
     twins.Out.say("github", "\${github.Hub.site()}")
     for book in Books.books() { twins.Out.say("google", "$book") }
@@ -49,7 +49,7 @@ fn names_of<T>(work: Vec<(str, T)>) -> str { std.text.join([name.clone() for (na
   {
     layers: [
       'Machine, github.Session.Brief, library.Store.Brief([])',
-      'Crayons, Dice(seed), Internet, view.Files.Told(FILE_TEXTS.clone()), library.Downloads.Straight, library.files.Pictures.Fetched',
+      'Listed(seed % 4 < 2), Crayons, Dice(seed), Internet, view.Files.Told(FILE_TEXTS.clone()), library.Downloads.Straight, library.files.Pictures.Fetched',
     ],
     tests: [
       'page/person_tests.blood',
