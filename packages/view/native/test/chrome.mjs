@@ -125,6 +125,11 @@ async function act(page, devtools, step, mouse) {
       return page.evaluate((lines) => window.tell('Show', lines), step.lines);
     case 'ask':
       return page.evaluate((want) => window.tell('Ask', want), step.want);
+    case 'swap':
+      return page.evaluate(({ lines, want }) => {
+        window.tell('Show', lines);
+        window.tell('Ask', want);
+      }, step);
     case 'key': {
       if (step.phase === 'press') {
         await press(page, devtools, step);

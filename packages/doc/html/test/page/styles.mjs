@@ -107,6 +107,8 @@ const VALUES = {
     '12px "a" b',
     '12px inherit',
     '12px a, unset',
+    '12px a, serif b',
+    '12px system-ui, a',
     '12px initial a',
     'oblique 5deg bold 12px a',
     'oblique bold 12px a',
