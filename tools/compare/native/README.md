@@ -65,4 +65,4 @@ The world outside is the same as in scenes of the app: the same servers with the
 
 A Mac's own display has two pixels to a point, and most others have one. Windows can show everything larger, which makes 1.25 or 1.5 of it. Zooming in twice in the app's View menu makes 1.2 times as many, so 2.4 on a Mac. Most things are the same at each scale, but lines and letters are on other pixels, and what is rounded to whole pixels can have another size.
 
-Each run keeps what it found in `results.json`, and [together.mjs](together.mjs) makes one report of several. [window.mjs](window.mjs) talks to the window. Anybody else can do that too: each order is a line of JSON, and [player.blood](../../../packages/page/native/trial/player.blood) lists them.
+Each run keeps what it found in `results.json`, and [together.mjs](together.mjs) makes one report of several. [window.mjs](window.mjs) talks to the window. Anybody else can do that too, as [the random test of the window](../../../packages/page/native/test/window.test.mjs) does: each order is a line of JSON, and [player.blood](../../../packages/page/native/trial/player.blood) lists them.
