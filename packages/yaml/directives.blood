@@ -1,0 +1,93 @@
+/// The lines before a document that start with `%`, and the names of tags, which depend on them.
+namespace yaml
+
+/// What the directives up to here ask for.
+struct Directives {
+    /// Whether the version is 1.1, and whether a directive says so.
+    is_old: bool = false
+    is_explicit: bool = false
+    /// Whether the next directive belongs to another document than these do.
+    is_over: bool = false
+    /// The start of each tag and what it stands for. The last one counts.
+    handles: Vec<(str, str)> = usual_handles()
+}
+priv fn usual_handles() -> Vec<(str, str)> { [("!!", "tag:yaml.org,2002:")] }
+
+/// Whether a document with these is YAML 1.1.
+fn Directives.asks_old(d: Directives) -> bool { d.is_explicit && d.is_old }
+
+/// Gives the directives of the document that starts here. Those of YAML 1.1 stay for the next one, unless it has its own.
+fn Directives.at_document(mut d: Directives) -> Directives {
+    if d.is_old {
+        d.is_over = true
+        return d.clone()
+    }
+    std.mem.replace(mut d, Directives {})
+}
+
+/// Reads a directive. An error gives how far from its start it is.
+fn Directives.follow(mut d: Directives, line: str) -> Option<u64> {
+    if d.is_over { d = Directives { is_old: true } }
+    let words = words_of(line)
+    match words[0] {
+        "%TAG" => {
+            if words.len() > 2 { d.handles.push((words[1].clone(), words[2].clone())) }
+            if words.len() == 3 { .None } else { .Some(0) }
+        }
+        "%YAML" => {
+            d.is_explicit = true
+            if words.len() != 2 { return .Some(0) }
+            let version = words[1]
+            if version == "1.1" || version == "1.2" {
+                d.is_old = version == "1.1"
+                return .None
+            }
+            // Other versions are read like the one before.
+            if is_version(version) { .None } else { .Some(6) }
+        }
+        _ => .None
+    }
+}
+/// The words of a line, with spaces or tabs between them. There always is one.
+priv fn words_of(line: str) -> Vec<str> {
+    let end = chars.skip_back(line, line.len(), chars.is_space)
+    let out: Vec<str> = []
+    let from: u64 = 0
+    loop {
+        let to = chars.skip(line, from, { c => c != ' ' && c != '\t' && c != chars.END })
+        if to >= end {
+            out.push(line[from..end].clone())
+            return out
+        }
+        out.push(line[from..to].clone())
+        from = chars.skip(line, to, { c => c == ' ' || c == '\t' })
+    }
+}
+priv fn is_version(text: str) -> bool {
+    let dot = digits(text, 0)
+    if dot == 0 || chars.at(text, dot) != '.' { return false }
+    let end = digits(text, dot + 1)
+    end > dot + 1 && end == text.len()
+}
+
+/// The whole name of a tag, unless it has none, and how many things are wrong with it.
+fn Directives.tag_name(d: Directives, tag: str) -> (Option<str>, u64) {
+    if tag == "!" { return (.Some("!"), 0) }
+    if chars.at(tag, 1) == '<' {
+        let last = chars.before(tag, tag.len())
+        let name = tag[2..std.num.max(tag.len() - chars.width(last), 2)]
+        if name == "!" || name == "!!" { return (.None, 1) }
+        return (if name.is_empty() { .None } else { .Some("$name") }, if last == '>' { 0 } else { 1 })
+    }
+    let split = chars.skip_back(tag, tag.len(), { c => c != '!' && c != chars.END })
+    let handle = tag[0..split]
+    let rest = tag[split..tag.len()]
+    let is_bare: u64 = if rest.is_empty() { 1 } else { 0 }
+    let i = d.handles.len()
+    while i > 0 {
+        i -= 1
+        let (own, start) = d.handles[i]
+        if own == handle { return if urls.decode(rest) is .Some(end) { (.Some("$start$end"), is_bare) } else { (.None, 1) } }
+    }
+    if handle == "!" { (.Some("$tag"), 0) } else { (.None, 1 + is_bare) }
+}

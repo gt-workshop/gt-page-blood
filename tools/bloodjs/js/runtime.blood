@@ -858,6 +858,72 @@ export const refusing = (f) => async (...args) => {
   return result.value;
 };
 
+// Workers. A line is one end of what a page and a worker say to each other: what came and nobody took yet, and who waits
+// for more.
+export const line = (port) => {
+  const own = { port, came: [], waiting: [] };
+  port.onmessage = ({ data }) => {
+    // One that waited in a task that was stopped takes nothing.
+    while (own.waiting[0]?.signal?.aborted) own.waiting.shift();
+    const next = own.waiting.shift();
+    if (next) next.resolve(data); else if (own.hear) own.hear(data); else own.came.push(data);
+  };
+  return own;
+};
+/** Ends a line for those who wait and those who will. */
+const cut = (line, message) => {
+  if (line.error) return;
+  line.error = { name: "Error", message };
+  line.port.terminate();
+  for (const one of line.waiting.splice(0)) one.reject(fail("js.Error", line.error));
+  line.broke?.(line.error);
+};
+export const nextFrom = (line, signal) => new Promise((resolve, reject) => {
+  if (line.came.length > 0) resolve(line.came.shift());
+  else if (line.error) reject(fail("js.Error", line.error));
+  else line.waiting.push({ resolve, reject, signal });
+});
+/** It waits without a signal: the answer to someone who was stopped is still theirs, and no one else's. */
+export const ask = (line, message) => { line.port.postMessage(message); return nextFrom(line); };
+/** What came, and what arrives first of all that this thread had no time for. */
+export const tryNext = async (line) => {
+  if (line.came.length === 0) await new Promise((resolve) => {
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = () => { port1.close(); resolve(); };
+    port2.postMessage(0);
+  });
+  return line.came.length > 0 ? some(line.came.shift()) : undefined;
+};
+export const listen = (line, hear) => { line.hear = hear; for (const x of line.came.splice(0)) hear(x); };
+export const listenAll = (line, tell) => {
+  line.broke = (error) => tell({ $$: "Err", error });
+  listen(line, (value) => tell({ $$: "Ok", value }));
+  if (line.error) line.broke(line.error);
+};
+export const startWorker = (worker) => {
+  const own = line(worker);
+  worker.onerror = ({ message }) => cut(own, message ?? "The worker could not be loaded");
+  worker.onmessageerror = () => cut(own, "A message could not be read");
+  return own;
+};
+export const endWorker = (line) => { line.broke = undefined; cut(line, "The worker was ended"); };
+/** The code of a worker in the page. Its messages are copied too, and it starts when the page has a moment. */
+export const here = (run) => {
+  const own = new AbortController();
+  const { port1, port2 } = new MessageChannel();
+  port1.terminate = () => { own.abort(); port1.close(); };
+  const page = line(port1);
+  const inner = line(port2);
+  setTimeout(async () => {
+    try { await run(inner, own.signal); } catch (error) {
+      if (ended(own.signal, error)) return;
+      cut(page, caught(error).message);
+      throw error;
+    }
+  });
+  return page;
+};
+
 // Iterators.
 /** What `next()` gave as an `Option`. */
 export const step = (got) => (got.done ? undefined : some(got.value));

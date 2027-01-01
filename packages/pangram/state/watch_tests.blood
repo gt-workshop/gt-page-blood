@@ -1,0 +1,466 @@
+namespace pangram
+
+priv const SAMPLE: str = "Private sample."
+priv const CHECKING_MARKS: Marks = Marks { is_checking: true }
+
+/// A world in which somebody has signed in and lets documents be checked.
+priv fn watching() -> World needs { Around } {
+    let w = World.start(HERE)
+    w.connect(true)
+    w
+}
+/// What the settings say is wrong, as they are opened and closed again.
+fn World.problem(mut w: World) -> str needs { Around } {
+    w.tell(.Press)
+    let error = if w.state.settings_window() is .Some(window) { window.error.clone() } else { "closed" }
+    w.tell(.Settings(.Close))
+    error
+}
+
+// When a document is checked.
+
+test "a document is checked as it opens, and again two seconds after the last edit" { provide { Around } {
+    let w = watching()
+    w.show("one", SAMPLE)
+    assert w.texts() == [SAMPLE] && w.state.marks() == .Some(Marks { passages: FLAGGED })
+    w.tell(.Edit)
+    // What is shown moves along with the text until the page has read it.
+    assert w.state.marks() is .None
+    w.wait(60)
+    w.tell(.Read { text: "$SAMPLE More.", gaps: [] })
+    assert w.state.marks() == .Some(Marks { is_checking: true, waiting: [Span { from: 0, to: 21 }] })
+    w.wait(1900)
+    w.write("$SAMPLE More and more.")
+    w.wait(1939)
+    assert w.sent.len() == 1
+    w.wait(1)
+    assert w.texts() == [SAMPLE, "$SAMPLE More and more."] && w.state.marks() == .Some(Marks { passages: FLAGGED })
+    // The page can read the same text again, such as after a change of the rules.
+    w.tell(.Read { text: "$SAMPLE More and more.", gaps: [] })
+    w.wait(5000)
+    assert w.sent.len() == 2 && w.jobs.is_empty() && w.timers.is_empty()
+} }
+
+test "an edit that was undone leaves nothing to check" { provide { Around } {
+    let w = watching()
+    w.show("one", SAMPLE)
+    w.write(SAMPLE)
+    assert w.state.marks() == .Some(Marks { passages: FLAGGED })
+    w.wait(5000)
+    assert w.sent.len() == 1 && w.state.marks() == .Some(Marks { passages: FLAGGED }) && w.problem() == ""
+} }
+
+test "the page can need longer to read a text than somebody to stop typing" { provide { Around } {
+    let w = watching()
+    w.tell(.Open { document: "one", barrier: .None })
+    assert w.state.marks() is .None
+    w.tell(.Edit)
+    w.wait(3000)
+    assert w.sent.is_empty() && w.state.marks() is .None
+    w.tell(.Read { text: SAMPLE, gaps: [] })
+    assert w.texts() == [SAMPLE]
+} }
+
+test "code and expressions stay on this computer, and the passages are where they were" { provide { Around } {
+    let w = watching()
+    let text = "A 🍏. const hidden = 1;\nA passage from a model."
+    let (from, to) = (text.find("const")?, text.find("\n")?)
+    let masked = "${text[0..from]}${" ".repeat(to - from)}${text[to..text.len()]}"
+    let at = text.find("A passage")?
+    w.answers = [.Ok([Passage { from: at, to: text.len(), confidence: .None }])]
+    w.tell(.Open { document: "one", barrier: .None })
+    w.tell(.Read { text: text.clone(), gaps: [Span { from, to }] })
+    assert w.texts() == [masked.clone()] && w.passages() == [Passage { from: at, to: text.len(), confidence: .None }]
+    assert digest_of(masked) == w.state.known.texts[0].digest
+} }
+
+test "there is nothing to check in an empty document" { provide { Around } {
+    let w = watching()
+    let empty: Vec<(str, Vec<Span>)> = [("", []), (" \n\n ", []), ("const hidden = 1;", [Span { from: 0, to: 17 }])]
+    for (text, gaps) in empty {
+        w.tell(.Open { document: "about $text", barrier: .None })
+        w.tell(.Read { text: text.clone(), gaps: gaps.clone() })
+        assert w.state.marks() == .Some(Marks {})
+    }
+    w.write("")
+    assert w.state.marks() == .Some(Marks {})
+    w.wait(5000)
+    assert w.sent.is_empty() && w.problem() == ""
+} }
+
+test "a text that Pangram can't take isn't sent" { provide { Around } {
+    let w = watching()
+    let invalid = "Pangram couldn’t check this text. Try a different length of prose, up to 200,000 characters."
+    w.show("long", "é".repeat(200001))
+    assert w.state.marks() == .Some(Marks {}) && w.problem() == invalid
+    w.show("strange", "Private \u{0} sample.")
+    assert w.state.marks() == .Some(Marks {}) && w.problem() == invalid && w.sent.is_empty()
+    w.show("right", "é".repeat(200000))
+    assert w.sent.len() == 1 && w.problem() == ""
+} }
+
+/// Paragraphs of thirty words each, one of which can have another text.
+priv fn long_text(other: u64, text: str) -> str {
+    let out = ""
+    for i in 0..40u64 { out.push(if i == other { "$text\n" } else { "Paragraph$i${" word".repeat(29)}\n" }) }
+    out
+}
+test "in a long document only the text around an edit is sent, and the other passages stay" { provide { Around } {
+    let w = watching()
+    let (before, after) = (long_text(40, ""), long_text(5, "Something else."))
+    let (near, far) = (before.find("Paragraph5 ")?, before.find("Paragraph30 ")?)
+    w.answers = [.Ok([Passage { from: near, to: near + 20, confidence: .Some(.High) }, Passage { from: far, to: far + 20, confidence: .Some(.Low) }])]
+    w.show("one", before)
+    w.write(after)
+    let moved = after.find("Paragraph30 ")?
+    let kept = Passage { from: moved, to: moved + 20, confidence: .Some(.Low) }
+    let change = Span { from: near, to: after.find("\nParagraph6 ")? }
+    assert w.state.marks() == .Some(Marks { passages: [kept], is_checking: true, waiting: [change] })
+    w.answers = [.Ok([Passage { from: near, to: near + 9, confidence: .Some(.Share(0.9569)) }])]
+    w.wait(2000)
+    assert w.sent.len() == 2 && after.contains(w.texts()[1]) && w.texts()[1].len() < after.len() / 2
+    assert w.texts()[1].starts_with("Paragraph0 ") && w.passages() == [Passage { from: near, to: near + 9, confidence: .Some(.Share(0.9569)) }, kept]
+    assert advice(w.passages()[0].confidence) == "Pangram flagged this passage with 95.6% confidence."
+} }
+
+// What ends a check.
+
+test "a check ends with its text, and what comes of it later doesn't count" { provide { Around } {
+    for way in ["edit", "document", "barrier", "off", "sign out", "stop"] {
+        let w = watching()
+        w.held = ["Check"]
+        w.show("one", SAMPLE)
+        assert w.has_job("Check") && w.state.marks() == .Some(CHECKING_MARKS)
+        match way {
+            "edit" => w.tell(.Edit)
+            "document" => w.tell(.Open { document: "two", barrier: .None })
+            "barrier" => w.tell(.Open { document: "one", barrier: .Some(.CustomEditor) })
+            "off" => w.turn(false)
+            "sign out" => w.disconnect()
+            _ => {
+                w.tell(.Press)
+                w.tell(.Settings(.StopCheck))
+            }
+        }
+        assert !w.has_job("Check")
+        let marks = w.state.marks()
+        w.tell(.Done(.Checked { run: 1, found: .Ok(FLAGGED) }))
+        std.test.assert_eq(way, w.state.marks(), marks)
+        assert w.passages().is_empty() && w.sent.is_empty() && w.state.known.texts.is_empty()
+        host.Settings.remove("pangram-account")
+    }
+} }
+
+test "whoever stops a check in the settings sees no progress until the next edit" { provide { Around } {
+    let w = watching()
+    w.show("one", SAMPLE)
+    w.held = ["Check"]
+    w.write("$SAMPLE More.")
+    w.wait(2000)
+    w.tell(.Press)
+    assert w.state.settings_window() == .Some(SettingsWindow { is_on: true, can_choose: true, can_save: false, can_stop_check: true, is_busy: false, error: "" })
+    w.tell(.Settings(.StopCheck))
+    assert !(w.state.settings_window() ?? fail Trouble.Failed).can_stop_check
+    w.tell(.Settings(.Close))
+    w.wait(10000)
+    assert w.state.marks() == .Some(Marks { passages: [] }) && w.jobs.is_empty()
+    w.write("$SAMPLE More again.")
+    w.wait(2000)
+    assert w.has_job("Check") && (w.state.marks() ?? Marks {}).is_checking
+} }
+
+test "a check that fails says why in the settings, and keeps what is still true" { provide { Around } {
+    let w = watching()
+    let (before, after) = ("One passage that was flagged.\nAnother one.", "One passage that was flagged.\nSomething else.")
+    w.answers = [.Ok([Passage { from: 0, to: 29, confidence: .None }, Passage { from: 30, to: 42, confidence: .None }]), .Err(.Credits)]
+    w.show("one", before)
+    w.write(after)
+    w.wait(2000)
+    assert w.passages() == [Passage { from: 0, to: 29, confidence: .None }] && !(w.state.marks() ?? Marks {}).is_checking
+    assert w.state.button() == Button { label: SETTINGS }
+    let credits = "Pangram needs API credits for this check. Check your developer balance in Pangram."
+    assert w.problem() == credits && w.problem() == credits
+    // Nobody asks again about the same text by itself.
+    w.wait(60000)
+    assert w.sent.len() == 2
+    w.tell(.Edit)
+    assert w.problem() == ""
+} }
+
+test "a check may take two minutes, without the wait for room" { provide { Around } {
+    let w = watching()
+    w.held = ["Unlock", "Check"]
+    w.show("one", SAMPLE)
+    w.wait(30000)
+    w.held = ["Check"]
+    w.work()
+    assert w.jobs.any { j => j.1 is .Check { wait_ms, .. } && wait_ms == 90000 }
+    w.held = ["Unlock"]
+    w.show("two", "Another sample.")
+    w.wait(120000)
+    w.let_go("Unlock")
+    assert w.sent.is_empty() && w.state.pace.wait() == 0
+    assert w.problem() == "GT Page couldn’t finish the Pangram check. Check your connection and API usage before trying again."
+} }
+
+/// Pangram on a day when nothing comes back.
+priv layer Silent: host.Net needs { std.tasks.Tasks } {
+    fn send(move _request: host.Request) -> host.Response fails { host.NoAnswer } {
+        std.tasks.sleep(std.time.seconds(20)) ?? ()
+        fail .Late
+    }
+}
+test "nobody waits longer than that" { provide { std.tasks.PoolTasks, Silent } {
+    assert (try ask_within(SAMPLE, Pass { token: "private-access" }, std.time.millis(20))) is .Err(.Failed)
+} }
+
+test "a document that can't be checked says why" { provide { Around } {
+    let w = watching()
+    w.tell(.Open { document: "one", barrier: .Some(.NoCopy) })
+    w.tell(.Read { text: SAMPLE, gaps: [] })
+    assert w.sent.is_empty() && w.state.marks() == .Some(Marks {})
+    assert w.problem() == "This document’s sharing settings don’t allow copying its text."
+    w.tell(.Open { document: "one", barrier: .Some(.CustomEditor) })
+    w.tell(.Press)
+    let error = "Use the built-in editor to check this document."
+    assert w.state.settings_window() == .Some(SettingsWindow { is_on: true, can_choose: true, can_save: false, can_stop_check: false, is_busy: false, error })
+    w.tell(.Settings(.Choose(false)))
+    w.tell(.Settings(.Save))
+    w.tell(.Press)
+    assert !(w.state.settings_window() ?? fail Trouble.Failed).can_choose
+    w.tell(.Settings(.Close))
+    w.tell(.Open { document: "one", barrier: .None })
+    w.turn(true)
+    assert w.texts() == [SAMPLE]
+} }
+
+// What is remembered, and how often Pangram is asked.
+
+test "the same text isn't sent again, whether something was found in it or not" { provide { Around } {
+    let w = watching()
+    w.show("one", SAMPLE)
+    w.answers = [.Ok([])]
+    w.show("two", "Another sample.")
+    for _ in 0..2u32 {
+        w.show("one", SAMPLE)
+        assert w.passages() == FLAGGED
+        w.show("two", "Another sample.")
+        assert w.passages().is_empty() && !(w.state.marks() ?? Marks {}).is_checking
+    }
+    assert w.sent.len() == 2
+    w.answers = [.Err(.Credits)]
+    w.show("three", "A third sample.")
+    w.show("one", SAMPLE)
+    w.show("three", "A third sample.")
+    assert w.sent.len() == 4 && w.passages() == FLAGGED
+    w.turn(false)
+    w.turn(true)
+    assert w.sent.len() == 4
+    w.disconnect()
+    w.connect(true)
+    assert w.sent.len() == 5
+} }
+
+test "only the last 64 texts are remembered, for a day, and none with too many passages" { provide { Around } {
+    let w = watching()
+    for i in 0..65u64 {
+        w.wait(3000)
+        w.show("$i", "Document $i")
+    }
+    w.show("1 again", "Document 1")
+    assert w.sent.len() == 65 && w.state.known.texts.len() == 64
+    w.show("0 again", "Document 0")
+    assert w.sent.len() == 66
+    w.wait(24 * 60 * 60 * 1000)
+    w.show("1 tomorrow", "Document 1")
+    assert w.sent.len() == 67
+    let many = [Passage { from: i, to: i + 1, confidence: .None } for i in 0..1025u64]
+    w.answers = [.Ok(many.clone()), .Ok(many.clone()), .Ok([many[i] for i in 0..1024u64])]
+    for name in ["a", "b", "c", "d"] { w.show(name, "A".repeat(1025)) }
+    assert w.sent.len() == 70 && w.passages().len() == 1024
+} }
+
+test "only 24 checks begin in any minute, whatever document they are about" { provide { Around } {
+    let w = watching()
+    w.show("first", SAMPLE)
+    w.wait(10000)
+    for i in 1..24u64 { w.show("$i", "Document $i") }
+    assert w.sent.len() == 24
+    w.show("new", "A new draft.")
+    assert w.sent.len() == 24 && w.state.marks() == .Some(CHECKING_MARKS)
+    // What is known needs no room.
+    w.show("first again", SAMPLE)
+    assert w.passages() == FLAGGED && w.timers.is_empty()
+    w.show("new", "A new draft.")
+    w.turn(false)
+    assert w.timers.is_empty()
+    w.turn(true)
+    w.wait(49999)
+    assert w.sent.len() == 24
+    w.wait(1)
+    assert w.sent.len() == 25 && w.passages() == FLAGGED
+    w.show("newer", "Another draft.")
+    w.wait(9999)
+    assert w.sent.len() == 25
+    w.wait(1)
+    assert w.sent.len() == 26
+} }
+
+test "a check that nobody wants any more counts once it was sent" { provide { Around } {
+    let w = watching()
+    w.held = ["Check"]
+    for i in 0..30u64 { w.show("$i", "Document $i") }
+    assert w.state.runs == 30 && w.state.pace.wait() == 60000
+} }
+
+// The account.
+
+test "only the build in which somebody turned the checks on makes them" { provide { Around } {
+    let w = watching()
+    let reads = Keys.reads()
+    w.restart(HERE)
+    assert w.label() == SETTINGS && w.state.setup_window() is .None && Keys.reads() == reads
+    w.show("one", SAMPLE)
+    assert w.sent.len() == 1
+    w.restart("another build")
+    w.show("two", "Another sample.")
+    w.tell(.Press)
+    assert w.sent.len() == 1 && !(w.state.settings_window() ?? fail Trouble.Failed).is_on && w.label() == SETTINGS
+    // What the settings of this computer say isn't enough. The account has to say so too.
+    let account = json.try_decode<Account>(Keys.all()[0]) ?? fail Trouble.Storage
+    host.Secrets.set("pangram", json.encode(Account { automatic: .None, ..account }))?
+    w.restart(HERE)
+    w.show("one", "$SAMPLE Again.")
+    assert w.sent.len() == 1 && w.problem() == "" && w.state.marks() == .Some(Marks {})
+    w.restart(HERE)
+    let later = Keys.reads()
+    w.show("one", "$SAMPLE Again.")
+    assert Keys.reads() == later
+    w.turn(true)
+    assert w.sent.len() == 2
+    w.restart(HERE)
+    w.turn(false)
+    w.restart(HERE)
+    w.show("two", "Another sample.")
+    assert w.sent.len() == 2
+} }
+
+test "after the keychain refused once, nobody is asked for it again until the person wants to" { provide { Around } {
+    let w = watching()
+    Keys.lock(true, false)
+    w.show("one", SAMPLE)
+    let locked = "GT Page couldn’t access your saved Pangram sign-in. Unlock your computer’s keychain and try again."
+    assert w.sent.is_empty() && w.state.button() == Button { label: SETTINGS } && w.problem() == locked && w.problem() == ""
+    let reads = Keys.reads()
+    w.write("$SAMPLE More.")
+    w.wait(5000)
+    w.restart(HERE)
+    w.show("one", SAMPLE)
+    assert Keys.reads() == reads && w.label() == SETTINGS
+    w.turn(true)
+    assert (w.state.settings_window() ?? fail Trouble.Failed).error == locked
+    Keys.lock(false, false)
+    w.tell(.Settings(.Save))
+    assert w.state.settings_window() is .None && w.texts() == [SAMPLE]
+} }
+
+test "renewed tokens are saved before they are used, and no text is sent twice" { provide { Around } {
+    host.Stock.put(grant(1))
+    let w = watching()
+    host.Stock.put(post_to("token", 200, GRANT_JSON.replace("test-token", "rotated")))
+    w.held = ["Check"]
+    w.show("one", SAMPLE)
+    assert Keys.all()[0].contains("rotated") && Keys.all()[0].contains("private-refresh") && Keys.all()[0].contains(HERE)
+    w.answers = [.Err(.Credits)]
+    w.let_go("Check")
+    w.wait(10000)
+    w.show("two", "Another sample.")
+    assert ([s.0.clone() for s in w.sent]) == ["rotated", "rotated"] && asked_of("token").len() == 2
+    w.answers = [.Err(.Expired)]
+    w.show("three", "A third sample.")
+    assert w.state.button() == Button { label: CONNECT } && Keys.all().is_empty() && asked_of("revoke").len() == 1
+} }
+
+test "a session that ends during a check is over before anybody hears of it" { provide { Around } {
+    let w = watching()
+    w.answers = [.Err(.Expired)]
+    w.held = ["SignOut"]
+    w.show("one", SAMPLE)
+    assert w.label() == SETTINGS && w.state.marks() == .Some(CHECKING_MARKS) && w.state.watch.run is .Some
+    // Somebody can disconnect in the meantime, or go on writing.
+    w.write("$SAMPLE More.")
+    w.wait(2000)
+    w.disconnect()
+    assert w.state.button() == Button { label: SETTINGS, is_busy: true }
+    host.Stock.put(post_to("revoke", 503, ""))
+    w.let_go("SignOut")
+    assert w.sent.len() == 1 && asked_of("revoke").len() == 1 && Keys.all().is_empty()
+    assert w.state.button() == Button { label: CONNECT, error: "GT Page disconnected but couldn’t confirm revocation. Check your connected apps in Pangram." }
+    w.sign_in()
+    assert w.label() == SETTINGS && w.state.setup_window() == .Some(true)
+} }
+
+test "whoever disconnects during a renewal gives the new token back, and no text is sent" { provide { Around } {
+    host.Stock.put(grant(1))
+    let w = watching()
+    host.Stock.put(post_to("token", 200, with(GRANT_JSON, [("refresh_token", "\"private-rotated\"")])))
+    w.held = ["Unlock"]
+    w.show("one", SAMPLE)
+    let .Some((_name, unlocking)) = w.jobs.try_remove(0) else { fail Trouble.Failed }
+    let renewed = perform(move unlocking, ENDINGS)
+    w.disconnect()
+    assert w.state.button() == Button { label: SETTINGS, is_busy: true } && w.jobs.is_empty() && asked_of("revoke").is_empty()
+    w.tell(move renewed)
+    let revoked = asked_of("revoke")
+    assert revoked.len() == 1 && urls.param(revoked[0].body, "token") == .Some("private-rotated")
+    assert w.sent.is_empty() && Keys.all().is_empty() && w.state.button() == Button { label: CONNECT }
+} }
+
+test "an account survives an outage, but not a server that refuses its token" { provide { Around } {
+    host.Stock.put(grant(1))
+    let w = watching()
+    host.Stock.put(post_to("token", 500, "private-service-error"))
+    w.show("one", SAMPLE)
+    assert w.label() == SETTINGS && w.problem() == "GT Page couldn’t finish the Pangram check. Check your connection and API usage before trying again."
+    host.Stock.put(post_to("token", 400, r#"{"error":"invalid_grant"}"#))
+    w.show("two", SAMPLE)
+    assert w.state.button() == Button { label: CONNECT, error: "Your Pangram session has ended. Connect Pangram again to check your text." }
+    assert w.sent.is_empty() && Keys.all().is_empty()
+} }
+
+test "disconnecting doesn't need the keychain to open, but to let go" { provide { Around } {
+    let w = watching()
+    w.show("one", SAMPLE)
+    Keys.lock(true, true)
+    w.tell(.Press)
+    w.tell(.Settings(.Disconnect))
+    let window = w.state.settings_window() ?? fail Trouble.Failed
+    assert window.error.starts_with("GT Page couldn’t access your saved Pangram sign-in.") && !window.is_busy
+    assert w.label() == SETTINGS && w.sent.len() == 1
+    Keys.lock(true, false)
+    w.tell(.Settings(.Disconnect))
+    assert Keys.all().is_empty() && asked_of("revoke").is_empty() && w.state.settings_window() is .None
+    assert w.state.button() == Button { label: CONNECT, error: "GT Page disconnected but couldn’t confirm revocation. Check your connected apps in Pangram." }
+} }
+
+test "the settings keep a choice until it is saved" { provide { Around } {
+    let w = watching()
+    w.tell(.Press)
+    w.tell(.Settings(.Save))
+    assert w.jobs.is_empty() && w.state.settings_window() is .Some
+    w.tell(.Settings(.Choose(false)))
+    assert (w.state.settings_window() ?? fail Trouble.Failed).can_save
+    w.tell(.Settings(.Close))
+    w.tell(.Press)
+    assert (w.state.settings_window() ?? fail Trouble.Failed).is_on
+    w.tell(.Settings(.Choose(false)))
+    w.hear(.Settings(.Save))
+    // It has to say how it went before the window can close.
+    w.hear(.Settings(.Close))
+    w.hear(.Settings(.Disconnect))
+    assert w.state.settings_window() == .Some(SettingsWindow { is_on: false, can_choose: false, can_save: false, can_stop_check: false, is_busy: true, error: "" })
+    w.work()
+    assert w.state.settings_window() is .None && World.start(HERE).state.button().label == SETTINGS
+    w.show("one", SAMPLE)
+    assert w.sent.is_empty()
+} }

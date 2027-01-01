@@ -1,0 +1,75 @@
+/// Opening and following links to GitHub. What everybody can read never needs the account, even when someone is signed in.
+namespace github
+
+/// What people read while a link opens.
+pub fn opening(name: str) -> str { "Opening $name from GitHub" }
+pub fn following(href: str) -> str { "Opening $href" }
+
+/// What came of a link.
+pub enum Opened {
+    /// The document is in the library already.
+    Known(str)
+    New(library.Document)
+}
+
+/// The file on GitHub that a document came from.
+pub fn source_of(d: library.Document) -> Option<Link> { link(d.github_url.clone()?) }
+
+/// The document that was opened from this address before. One whose edits go somewhere doesn't count, so that a pasted link
+/// never leads to text that is pushed.
+pub fn opened_before(entries: [library.Entry], url: str) -> Option<str> {
+    for e in entries { if e.document.github_target is .None && e.document.github_url == .Some(url.clone()) { break .Some(e.document.id.clone()) } } else { .None }
+}
+
+/// Opens the file that a link leads to as a draft. `has_account` says whether the person signed in, even if GitHub has
+/// forgotten that by now: then they hear so.
+pub fn open_link(l: Link, has_account: bool) -> library.Document needs { host.Net, host.Secrets, Session, std.sys.Clock, std.sys.Random } fails { Failure } {
+    let answer = try read_public(l)
+    if answer is .Err(.NotPublic) && has_account { return open_with_account(l)? }
+    draft_of(l, answer?)?
+}
+
+/// A link in a draft from GitHub, with what leads to the file behind it.
+pub struct Trail {
+    /// The file with the link.
+    pub from: Link
+    pub href: str
+    /// Whether only the account may see that file, so that the link can't be looked up without it.
+    pub is_private: bool
+    pub has_account: bool
+    /// Drafts of files that were opened before, by their address.
+    pub known: Vec<(str, str)> = []
+    /// Set when the file belongs to the repository that is open as a whole.
+    pub project: Option<Imported> = .None
+}
+/// What is known about such a repository.
+pub struct Imported {
+    pub workspace: Workspace
+    /// The file with the link.
+    pub path: str
+    /// All files, unless nobody listed them yet.
+    pub files: Option<Vec<str>>
+    pub drafts: Vec<Draft>
+}
+/// The way from a document along a link in it, or nothing when it isn't from GitHub.
+pub fn Trail.of(d: library.Document, href: str, entries: [library.Entry], has_account: bool) -> Option<Trail> {
+    let known: Vec<(str, str)> = []
+    for e in entries {
+        if e.document.github_target is .None && e.document.github_url is .Some(url) { known.push((url.clone(), e.document.id.clone())) }
+    }
+    .Some(Trail { from: source_of(d)?, href: href.clone(), is_private: d.github_access is .Some, has_account, known })
+}
+
+/// Opens the file at the end of the way.
+pub fn Trail.open(t: Trail) -> Opened needs { host.Net, host.Secrets, Session, Trees, std.sys.Clock, std.sys.Random } fails { Failure } {
+    if t.is_private && !t.has_account { fail .NotPublic }
+    if t.is_private && t.project is .Some(m) { return m.open(t.href)? }
+    let to = if t.is_private { follow_with_account(t.from, t.href)? } else { follow_public(t.from, t.href)? }
+    for (url, id) in t.known { if url == to.url { return .Known(id.clone()) } }
+    .New(if t.is_private { open_with_account(to)? } else { draft_of(to, read_public(to)?)? })
+}
+fn Imported.open(m: Imported, href: str) -> Opened needs { host.Net, host.Secrets, Session, std.sys.Clock, std.sys.Random } fails { Failure } {
+    let files = if m.files is .Some(own) { own.clone() } else { project_files(m.workspace)? }
+    let path = find_project_page(files, m.drafts, m.path, href)?
+    if draft_at(m.drafts, path) is .Some(id) { .Known(id) } else { .New(open_project_file(m.workspace, path)?) }
+}

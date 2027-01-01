@@ -12,6 +12,12 @@ const tree = find(page, 'mdast-util-from-markdown');
 const { characterEntities } = await import(
   find(find(tree, 'decode-named-character-reference'), 'character-entities')
 );
+const { characterEntitiesLegacy } = await import(
+  find(
+    find(find(page, 'mdast-util-mdx'), 'mdast-util-mdx-jsx'),
+    'parse-entities'
+  ).replace('parse-entities/index.js', 'character-entities-legacy/index.js')
+);
 
 const escaped = (text) =>
   text
@@ -22,7 +28,10 @@ const escaped = (text) =>
     .replaceAll('\t', '\\t');
 
 const entries = Object.entries(characterEntities)
-  .map(([name, text]) => [`${name}:`, text])
+  .map(([name, text]) => [
+    name + (characterEntitiesLegacy.includes(name) ? ';' : ':'),
+    text,
+  ])
   .sort(([a], [b]) => (a < b ? -1 : 1));
 const lines = [];
 let line = '';
@@ -41,7 +50,7 @@ writeFileSync(
   `/// Written by \`scripts/entities.mjs\` from character-entities. Don't edit it.
 namespace markdown
 
-/// The names of characters in HTML, and the characters. The lines are in the order of \`name:\`.
+/// The names of characters in HTML, and the characters. The lines are in the order of \`name:\`. An old name has a semicolon.
 priv const ENTITIES: [str; ${lines.length}] = [
 ${lines.map((text) => `    "${text}"`).join('\n')}
 ]

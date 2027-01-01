@@ -1,6 +1,14 @@
 // Builds a small program natively. Tests ask it many questions in one run and compare the answers with the browser's.
 import { execFileSync } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  closeSync,
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after } from 'node:test';
@@ -48,11 +56,19 @@ export function native(source, uses = []) {
     stdio: ['ignore', 'ignore', 'inherit'],
   });
   return (questions) => {
-    const answers = execFileSync(join(cwd, 'demo.out'), {
-      input: questions.join(BETWEEN),
-      encoding: 'utf8',
-      maxBuffer: 1 << 30,
-    });
-    return answers.split(BETWEEN).slice(0, -1);
+    // From a file, because on a busy Mac Node can wait forever after writing a lot to a pipe.
+    const file = join(cwd, 'questions.txt');
+    writeFileSync(file, questions.join(BETWEEN));
+    const input = openSync(file);
+    try {
+      const answers = execFileSync(join(cwd, 'demo.out'), {
+        stdio: [input, 'pipe', 'inherit'],
+        encoding: 'utf8',
+        maxBuffer: 1 << 30,
+      });
+      return answers.split(BETWEEN).slice(0, -1);
+    } finally {
+      closeSync(input);
+    }
   };
 }

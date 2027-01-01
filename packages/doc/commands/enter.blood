@@ -1,0 +1,103 @@
+/// What Enter does.
+namespace doc
+
+/// Starts a new line in code, and a new block elsewhere. In an empty block, it leaves what is around that.
+pub fn State.enter(s: State, mut p: Pool) -> Option<Transaction> {
+    .Some(s.newline_in_code(mut p)
+        ?? s.create_paragraph_near(mut p)
+        ?? s.lift_empty_block(mut p)
+        ?? s.split_block(mut p)?)
+}
+
+pub fn State.newline_in_code(s: State, mut p: Pool) -> Option<Transaction> {
+    let _ = head_in_code(p, s)?
+    s.edit { tr => try tr.insert_text(mut p, "\n") }
+}
+/// Goes on in a new paragraph after a block of code.
+pub fn State.exit_code(s: State, mut p: Pool) -> Option<Transaction> {
+    let head = head_in_code(p, s)?
+    let above = head.node(head.depth - 1)
+    let index = head.index_after(head.depth - 1)
+    let t = p.match_at(above, index)?.default_textblock()?
+    if !p.can_replace_with(above, index, index, t) { return .None }
+    insert_textblock(s, mut p, head.after(head.depth), t)
+}
+/// Where the selection ends that is all in one block of code.
+priv fn head_in_code(p: Pool, s: State) -> Option<ResolvedPos> {
+    let head = p.resolve(s.doc, s.selection.head())
+    if !p.type_of(head.parent()).is_code() || !head.same_parent(p.resolve(s.doc, s.selection.anchor())) { return .None }
+    .Some(move head)
+}
+/// Puts an empty textblock at a position, and the cursor into it.
+priv fn insert_textblock(s: State, mut p: Pool, pos: u64, t: Type) -> Option<Transaction> {
+    let block = p.fragment([p.create(t)?])
+    s.edit { tr => try {
+        tr.insert(mut p, pos, block)?
+        tr.set_selection(p.selection_near(resolve_in(tr, p, pos)?))
+    } }
+}
+
+/// Puts an empty paragraph after a block that is selected, or before it when it is the first one.
+pub fn State.create_paragraph_near(s: State, mut p: Pool) -> Option<Transaction> {
+    if s.selection is .All { .. } { return .None }
+    let from = p.resolve(s.doc, s.selection.from())
+    let to = p.resolve(s.doc, s.selection.to())
+    if p.type_of(from.parent()).has_inline_content() || p.type_of(to.parent()).has_inline_content() { return .None }
+    let t = p.match_at(to.parent(), to.index_after(to.depth))?.default_textblock()?
+    let is_first = from.parent_offset == 0 && to.index(to.depth) < p.count(to.parent())
+    insert_textblock(s, mut p, if is_first { from.pos } else { to.pos }, t)
+}
+
+/// In an empty textblock, splits what is around it there, or lifts it out when nothing comes after it.
+pub fn State.lift_empty_block(s: State, mut p: Pool) -> Option<Transaction> {
+    let cursor = p.resolve(s.doc, s.selection.cursor()?)
+    if !p.content(cursor.parent()).is_empty() { return .None }
+    let depth = cursor.depth
+    if depth > 1 && cursor.after(depth) != cursor.end(depth - 1) {
+        let pos = cursor.before(depth)
+        if p.can_split(s.doc, pos) { return s.edit { tr => try tr.split(mut p, pos) } }
+    }
+    lift_blocks(s, mut p, cursor, cursor)
+}
+
+/// Splits the block that the cursor is in, after deleting what is selected. A paragraph follows the end of a heading,
+/// and the empty block before its start becomes one too.
+pub fn State.split_block(s: State, mut p: Pool) -> Option<Transaction> {
+    let start = p.resolve(s.doc, s.selection.from())
+    if s.selection is .Node { from, .. } && p.type_of(p.node_at(s.doc, from)?).is_block() {
+        if start.parent_offset == 0 || !p.can_split(s.doc, from) { return .None }
+        return s.edit { tr => try tr.split(mut p, from) }
+    }
+    if start.depth == 0 { return .None }
+    let selected = s.selection is .Text { anchor, head } && anchor != head
+    let tr = if selected { s.delete_selection(mut p)? } else { s.tr() }
+    let at = p.resolve(tr.doc, tr.selection(p).from())
+    // The block to split, and how much is open up to there.
+    let depth = at.depth
+    while depth > 0 && p.type_of(at.node(depth)).is_inline() { depth -= 1 }
+    if depth == 0 { return .None }
+    let inside = at.depth - depth
+    let index = at.index_after(depth - 1)
+    let usual = p.match_at(at.node(depth - 1), index)?.default_textblock()
+    let at_end = at.end(depth) == at.pos + inside
+    let after = next_kinds(if at_end { usual } else { .None }, inside)
+    if !p.can_split(tr.doc, at.pos, inside + 1, after) {
+        after = next_kinds(usual, inside)
+        if !p.can_split(tr.doc, at.pos, inside + 1, after) { return .None }
+    }
+    (try tr.split(mut p, at.pos, inside + 1, after)).ok()?
+    if !at_end && at.start(depth) + inside == at.pos && usual is .Some(t) && p.type_of(at.node(depth)) != t {
+        let first = at.index(depth - 1)
+        if p.can_replace_with(at.node(depth - 1), first, first + 1, t) {
+            (try tr.set_node_markup(mut p, at.before(depth), t.default_kind()?)).ok()?
+        }
+    }
+    tr.scroll_into_view = true
+    .Some(move tr)
+}
+/// The kinds after a split: a block of this type, if any, with the same nodes in it as before.
+priv fn next_kinds(t: Option<Type>, inside: u64) -> Vec<Option<Kind>> {
+    let out: Vec<Option<Kind>> = [if t is .Some(known) { known.default_kind() } else { .None }]
+    for _ in 0..inside { out.push(.None) }
+    out
+}

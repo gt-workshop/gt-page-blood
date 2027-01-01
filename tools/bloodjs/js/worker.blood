@@ -1,0 +1,135 @@
+/// Workers. `js.Worker.start` takes a function by its name, and a module of its own runs that function in the worker:
+/// `page.colors.serve.worker.js`. A page only names this file, so what a worker does is no part of what a page loads.
+namespace blood.js
+
+priv const STARTS_WORKER: str = "js.Worker.start"
+/// Whether a binding takes the code of a worker.
+priv fn takes_worker(name: str) -> bool { name == STARTS_WORKER || name == "js.Worker.here" }
+
+/// The worker that runs the function `a` names, which lowering leaves as a `Worker` with that name.
+priv fn worker_of(c: Low, m: Member, g: Body, a: blood.cfg.Arg) -> Js fails { Refused } {
+    let code = closure_of(g, a) ?? fail nameless()
+    let .Some(def) = forwards_to(m, written_in(c, m)[blood.Ordinal.index(code)]) else { fail nameless() }
+    let name = def.text
+    let sig = sig_named(m, name)
+    if (sig.generics.any { p => p.bounds.len() > 0 }) { fail Refused { text: "starts a worker with `$name`, which needs to know its type's traits; write a function for the type and start that" } }
+    for service in needed(m, name, sig) { if service != TASKS { fail Refused { text: "starts a worker with `$name`, which needs `$service`, and nothing of the page is there to provide it; `provide` it inside of `$name`" } } }
+    js_named(.Worker, name, [])
+}
+priv fn nameless() -> Refused { Refused { text: "starts a worker with something else than the name of a function, and a worker shares no variables with the page; write a function for it: `$STARTS_WORKER(page.colors.serve)`" } }
+
+/// Refuses the code of a worker whose messages can't be copied. `a` is a function that takes a `js.Port<In, Out>`.
+priv fn check_messages(c: Low, m: Member, g: Body, a: blood.cfg.Arg) fails { Refused } {
+    let blood.TyNode.Closure { params, .. } = ty_node(g.cfg, arg_ty(g, a)) else { return }
+    let blood.TyNode.Named { args, .. } = ty_node(g.cfg, params[0].ty) else { return }
+    for t in args {
+        let seen = Set.new<str>()
+        if uncopied(c.w, Place { m, types: g.cfg.types, at: .None, ns: "" }, t, "a message", [], mut seen) is .Some(why) { fail Refused { text: "sends messages between a page and a worker that can't be copied: $why" } }
+    }
+}
+/// What in a value of type `t`, which is `where`, a browser doesn't copy from one thread to another. `options` says of
+/// each type parameter around it whether it stands for something that may be absent.
+priv fn uncopied(w: Whole, p: Place, t: blood.TyId, where: str, options: Vec<bool>, mut seen: Set<str>) -> Option<str> {
+    match p.types.nodes[blood.Ordinal.index(t)] {
+        .View { elem } | .Mut { elem } | .Slice { elem } | .Buf { elem } | .Array { elem, .. } => uncopied(w, p, elem, where, options, mut seen)
+        .Tuple { items } => for i in items { if uncopied(w, p, i, where, options, mut seen) is .Some(why) { break .Some(why) } } else { .None }
+        .Fn | .Closure => .Some("$where is a function")
+        .Named { slot, args } => {
+            let row = ts_row(p, slot) ?? return .None
+            let name = (row_label(p.m, .Some(row)) ?? return .None).to_owned()
+            for a in args { if uncopied(w, p, a, where, options, mut seen) is .Some(why) { return .Some(why) } }
+            let given = [stands_for_option(w, p, a, options) for a in args]
+            match name {
+                "std.Vec" | "js.Record" | "js.Bytes" | "js.Value" | "js.Text" => return .None
+                // Only the runtime's own `Some` tells `.Some(.None)` from `.None`, and a copy of one is an ordinary object.
+                "std.Option" => return if given[0] { .Some("$where is an option of something that may be absent itself; give the two a name each with an enum") } else { .None }
+                "std.Map" | "std.OrderedMap" => return .Some("$where is a `$name`; send a list of its entries")
+                "std.Set" => return .Some("$where is a `$name`; send a list of its items")
+                _ => ()
+            }
+            if name.starts_with("std.sync.") || name.starts_with("std.tasks.") { return .Some("$where is a `$name`, and the two share nothing") }
+            if !seen.insert("$name ${std.text.join([if g { "1" } else { "0" } for g in given], "")}") { return .None }
+            let sig = p.m.env.sig_view(row.to_u64())
+            let inner = Place { m: p.m, types: sig.types, at: .Some(row), ns: "" }
+            match sig.node {
+                .Struct { fields, .. } => {
+                    if fields.len() == 1 && is_raw(fields[0]) { return .Some("$where is a `$name`; if the browser can copy it, send it as a `js.Value`") }
+                    for f in fields { if uncopied(w, inner, f.ty, "`$name.${f.name}`", given, mut seen) is .Some(why) { return .Some(why) } }
+                    .None
+                }
+                .Enum { variants, .. } => {
+                    for v in variants { for f in v.fields { if uncopied(w, inner, f.ty, "`$name.${v.name}`", given, mut seen) is .Some(why) { return .Some(why) } } }
+                    .None
+                }
+                .Refined { base, .. } => uncopied(w, inner, base, where, given, mut seen)
+                _ => .None
+            }
+        }
+        _ => .None
+    }
+}
+priv fn stands_for_option(w: Whole, p: Place, t: blood.TyId, options: Vec<bool>) -> bool {
+    match p.types.nodes[blood.Ordinal.index(t)] {
+        .Param { index } => options.get_cloned(index.to_u64()) ?? false
+        _ => ts_may_be_absent(w, p, t)
+    }
+}
+
+/// The functions that the workers run which `n` starts.
+priv fn workers_in(n: Js, mut out: Set<str>) {
+    if n.op is .Worker { let _ = out.insert(n.text.clone()) }
+    for k in n.kids { workers_in(k, mut out) }
+}
+priv fn workers_of(items: Vec<Item>) -> Vec<str> {
+    let all = Set.new<str>()
+    for it in items { workers_in(it.code, mut all) }
+    [name.clone() for name in all.items_view()]
+}
+/// The file a worker starts from, beside each module that starts it. Its address is the same wherever a bundler puts that
+/// module, as long as the two stay together: Vite sees to it, and esbuild and rolldown do when they get both as entries.
+pub fn worker_name(name: str) -> str { "$name.worker.js" }
+
+/// The files for the workers that modules of these definitions start.
+priv fn worker_files(all: Homes) -> Vec<File> {
+    let out: Vec<File> = []
+    let seen = Set.new<str>()
+    for it in all.items {
+        let started = Set.new<str>()
+        workers_in(it.code, mut started)
+        for name in started.items_view() {
+            let path = "${folder_of(module_path(it.ns))}${worker_name(name)}"
+            let (home, js) = all.homes.lookup(name) ?? continue
+            if !seen.insert(path.clone()) { continue }
+            let (taken, run) = if all.mains.contains(name) { ("default as run", "run") } else { (js.clone(), js) }
+            out.push(File { path: path.clone(), text: """
+// Written by `blood build --emit js` to run `$name` in a worker.
+import { work } from "${import_path(path, "blood-worker.js")}";
+import { $taken } from "${import_path(path, "${module_path(home)}${all.ends.lookup(home) ?? ".js"}")}";
+
+work($run);
+
+""" })
+        }
+    }
+    if out.len() > 0 { out.push(File { path: "blood-worker.js", text: WORKER_START }) }
+    out
+}
+/// The part of a path before the last name, `page/`.
+priv fn folder_of(path: str) -> str {
+    let slash: Option<u64> = try std.text.rfind(path, "/")
+    if slash is .Some(at) { path[0..at + 1].clone() } else { "" }
+}
+/// What every worker loads first. A browser hands over messages as soon as the modules of a worker run, and one of
+/// those may wait for something, such as a Wasm module.
+priv const WORKER_START: str = """
+// Written by `blood build --emit js`. It takes what the page sends from the start, before the code for it is there.
+import { line } from "./blood-runtime.js";
+
+const page = line(self);
+
+/** Runs the worker's function. What it stops on is an error of the worker, which the page hears of. */
+export const work = async (run) => {
+  try { await run(page); } catch (error) { setTimeout(() => { throw error; }); }
+};
+
+"""

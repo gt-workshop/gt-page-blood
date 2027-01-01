@@ -1,0 +1,67 @@
+/// What stays on this computer about the account, as one secret of the system.
+namespace chatgpt
+
+/// The client and the person that OpenAI knows this copy of the app by. They stay after signing out, so that the same
+/// person comes back to the same client.
+@derive(json.Json)
+pub struct Account { pub client_id: str, pub subject: str, pub email: Option<str> }
+
+@derive(json.Json)
+pub struct Profile {
+    /// The name that this copy of the app gave itself.
+    pub host_id: str
+    pub account: Option<Account>
+    /// The client that OpenAI gave in a sign-in that didn't finish.
+    pub registering: Option<str>
+    /// Whether OpenAI has to ask for permission again.
+    pub reconsent: bool = false
+    /// The tokens, while somebody is signed in.
+    pub active: Option<Credentials>
+    /// The model that the person chose for fixes. An empty text leaves that to GT Page.
+    pub model: str
+    /// Whether ChatGPT suggests fixes. Signing in alone never turns that on.
+    pub enabled: bool
+    /// Encrypts the file with the fixes.
+    priv cache_key: str = ""
+}
+
+priv const HOST: str = "urn:uuid:"
+
+/// A copy of the app in which nobody has signed in.
+pub fn Profile.new() -> Profile needs { std.sys.Random } fails { Trouble } {
+    let id = std.Uuid.v4() catch { std.os.Errno { .. } => fail .Storage }
+    Profile {
+        host_id: "$HOST${id.text()}", account: .None, registering: .None, active: .None, model: "", enabled: false, cache_key: secret(32)?
+    }
+}
+
+pub fn Profile.write(p: Profile) -> str { json.encode(p) }
+
+/// Reads what was saved, perhaps by another version of the app. Tokens that can't be right sign nobody in.
+pub fn Profile.read(text: str) -> Profile fails { Trouble } {
+    let saved = json.parse(text) catch { json.Bad { .. } => fail .Storage }
+    let p = Profile.from_json(without(saved, "active")) catch { json.Bad { .. } => fail .Storage }
+    if !p.host_id.starts_with(HOST) { fail .Storage }
+    let .Some(tokens) = saved.get("active") else { return p }
+    let active = try Credentials.from_json(tokens)
+    if active is .Ok(c) && c.is_sound() && p.is_for(c) { return Profile { active: .Some(c.clone()), ..p } }
+    p.signed_out(true)
+}
+priv fn without(v: json.Value, key: str) -> json.Value {
+    let o = json.object()
+    for (own, value) in v.entries() { if own != key { o.put(own, value.clone()) } }
+    o.done()
+}
+fn Profile.is_for(p: Profile, c: Credentials) -> bool { p.account is .Some(a) && a.client_id == c.client_id && a.subject == c.subject }
+
+/// The profile once somebody signed in. A model that was chosen stays with its client.
+pub fn Profile.signed_in(p: Profile, c: Credentials) -> Profile {
+    let is_same = p.account is .Some(a) && a.client_id == c.client_id
+    let account = Account { client_id: c.client_id.clone(), subject: c.subject.clone(), email: c.email.clone() }
+    Profile {
+        account: .Some(account), registering: .None, reconsent: false, active: .Some(c.clone())
+        model: if is_same { p.model.clone() } else { "" }, enabled: false, ..p.clone()
+    }
+}
+/// The profile without its tokens, and whether the next sign-in has to ask for permission again.
+pub fn Profile.signed_out(p: Profile, reconsent: bool) -> Profile { Profile { active: .None, enabled: false, reconsent, ..p.clone() } }

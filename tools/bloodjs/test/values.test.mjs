@@ -1,0 +1,149 @@
+// Enums that are values of JavaScript's own, enums that are numbers, and the `switch` a match on numbers is.
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { build } from './build.mjs';
+
+const value = `
+/// js: untagged
+@derive(Copy)
+pub enum Value {
+    /// Nothing was said.
+    /// js: undefined
+    Undefined
+    /// js: null
+    Null
+    Bool(bool)
+    Number(f64)
+    Text(Words)
+    Object(Handle)
+    Symbol(Sign)
+}
+@derive(Copy)
+pub struct Handle { id: u32 }
+@derive(Copy)
+pub struct Sign { symbol: u32, name: Option<u32> = .None }
+/// ts: string
+@derive(Copy)
+pub struct Words { place: u32 }
+pub fn kind(v: Value) -> str {
+    match v {
+        .Undefined => "undefined"
+        .Null => "null"
+        .Object(h) => "object \${h.id}"
+        .Number(n) => "number"
+        .Bool(b) => if b { "yes" } else { "no" }
+        .Symbol(s) => "symbol \${s.symbol}"
+        .Text => "text"
+    }
+}
+pub fn all() -> Vec<Value> { [.Undefined, .Null, .Bool(true), .Number(1.5), .Object(Handle { id: 3 }), .Symbol(Sign { symbol: 4 })] }
+pub fn at(xs: Vec<Value>, i: u64) -> Option<Value> { xs.get_cloned(i) }
+pub fn kind_at(xs: Vec<Value>, i: u64) -> str { if at(xs, i) is .Some(v) { kind(v) } else { "nothing" } }`;
+
+test('an untagged enum can have variants that are undefined, null and several structs', async () => {
+  const { checked, fast, text, types } = await build(value);
+  const list = [undefined, null, true, 1.5, { id: 3 }, { symbol: 4 }];
+  for (const program of [checked, fast]) {
+    assert.deepEqual(
+      program.all().map((v) => program.kind(v)),
+      ['undefined', 'null', 'yes', 'number', 'object 3', 'symbol 4']
+    );
+    for (let i = 0; i < 6; i++)
+      assert.equal(program.kindAt(program.all(), i), program.kind(list[i]));
+    assert.equal(program.kindAt(program.all(), 6), 'nothing');
+    assert.equal(program.kind('a'), 'text');
+  }
+  assert.deepEqual(fast.all(), list);
+  assert.match(text, /v === undefined/);
+  assert.match(text, /v !== null && v\.id !== undefined/);
+  assert.match(types, /export type Value = undefined \| null \| boolean/);
+});
+
+test('an enum can be numbers, and a match on many of them is a switch', async () => {
+  const { checked, fast, text, types } = await build(`
+/// js: numbers
+@derive(Copy, Eq, Show)
+pub enum Op { Add, Sub, Mul, Div, Neg, Halt }
+/// js: numbers
+pub enum Shape { Dot, Line(f64), Box { w: f64, h: f64 }, Round(f64), Text(str) }
+pub fn ops() -> Vec<Op> { [.Add, .Sub, .Mul, .Div, .Neg, .Halt, .Add] }
+pub fn run(ops: Vec<Op>, move a: f64, b: f64) -> f64 {
+    for op in ops {
+        match op {
+            .Add => a += b
+            .Sub => a -= b
+            .Mul => { if b == 1.0 { continue }; a *= b }
+            .Div | .Neg => a = 0.0 - a / b
+            .Halt => break
+        }
+    }
+    a
+}
+pub fn area(s: Shape) -> f64 {
+    match s {
+        .Dot => 0.0
+        .Line => 0.0
+        .Box { w, h } => w * h
+        .Round(r) => r * r * 3.0
+        .Text(t) => t.len().to_f64()
+    }
+}
+pub fn areas() -> Vec<f64> { [area(.Dot), area(.Line(2.0)), area(.Box { w: 2.0, h: 3.0 }), area(.Round(2.0)), area(.Text("four"))] }
+pub fn names() -> str { "\${Op.Add} \${Op.Halt}" }
+pub fn same(a: Op, b: Op) -> bool { a == b }`);
+  for (const program of [checked, fast]) {
+    assert.equal(program.run(program.ops(), 10, 2), 5);
+    assert.equal(program.run(program.ops(), 10, 1), 10);
+    assert.deepEqual(program.areas(), [0, 0, 6, 12, 4]);
+    assert.match(program.names(), /Add .*Halt/);
+    assert.deepEqual(program.ops(), [0, 1, 2, 3, 4, 5, 0]);
+    assert.ok(program.same(3, 3) && !program.same(3, 4));
+  }
+  assert.match(text, /switch \(ops\w*\[i\]\) \{/);
+  assert.match(text, /case 3: case 4: \{/);
+  assert.match(text, /switch \(s\.\$\) \{/);
+  assert.match(types, /export type Op = 0 \| 1 \| 2 \| 3 \| 4 \| 5;/);
+});
+
+test('a switch keeps what loops, returns and later steps do', async () => {
+  const { checked, fast, text } = await build(`
+pub fn f(xs: Vec<u32>) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for i in 0..xs.len() {
+        let x = xs[i]
+        match x {
+            0 => continue
+            1 => { for y in 0..3 { if y == 2 { break }; out.push(y.to_u32()) } }
+            2 => break
+            3 | 7 => return [99]
+            4 => if out.len() > 2 { out.push(44) }
+            5 => { let k: u32 = 0; while true { k += 1; if k > 3 { break } }; out.push(k) }
+            _ => out.push(x)
+        }
+        out.push(100)
+    }
+    out.push(200)
+    out
+}
+pub fn kind(c: u32) -> u32 {
+    if c == 'a' { return 1 }
+    if c == 'b' || c == 'c' { return 2 }
+    if c == 'd' { return 3 }
+    if c > 200 { return 9 }
+    if c == 'e' { return 4 }
+    0
+}`);
+  assert.match(text, /switch \(x\) \{/);
+  for (const program of [checked, fast]) {
+    const f = program.f;
+    assert.deepEqual(f([0, 1, 9]), [0, 1, 100, 9, 100, 200]);
+    assert.deepEqual(f([9, 2, 9]), [9, 100, 200]);
+    assert.deepEqual(f([9, 7]), [99]);
+    assert.deepEqual(f([4, 9, 4]), [100, 9, 100, 44, 100, 200]);
+    assert.deepEqual(f([5]), [4, 100, 200]);
+    assert.deepEqual(
+      [97, 98, 99, 100, 101, 102, 201].map(program.kind),
+      [1, 2, 2, 3, 4, 0, 9]
+    );
+  }
+});

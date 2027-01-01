@@ -50,15 +50,20 @@ function address({ url, headers }: IncomingMessage) {
   return `${scheme}://${headers.host}${url}`;
 }
 
-/** What was sent, or nothing when it is more than that. */
-async function read(request: IncomingMessage) {
-  const parts: Buffer[] = [];
-  let size = 0;
-  // The connection stays open for the answer.
-  for await (const part of request.iterator({ destroyOnReturn: false })) {
-    size += (part as Buffer).length;
-    if (size > MOST) return '';
-    parts.push(part as Buffer);
-  }
-  return Buffer.concat(parts).toString('utf8');
-}
+/**
+ * What was sent, or nothing when it is more than that. All of it is read,
+ * because the next request on this connection comes after it.
+ */
+const read = (request: IncomingMessage) =>
+  new Promise<string>((done, fail) => {
+    const parts: Buffer[] = [];
+    let size = 0;
+    request.on('data', (part: Buffer) => {
+      size += part.length;
+      if (size <= MOST) parts.push(part);
+    });
+    request.on('end', () =>
+      done(size > MOST ? '' : Buffer.concat(parts).toString('utf8'))
+    );
+    request.on('error', fail);
+  });

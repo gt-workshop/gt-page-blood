@@ -1,0 +1,62 @@
+namespace host.native
+
+priv const HOME: str = "127.0.0.1:9465"
+priv fn read(text: str) -> Reading { read_request(std.bytes.of_str(text), HOME) }
+/// The status that a request is refused with, 0 when it is let in and 1 when more has to come.
+priv fn status_of(text: str) -> u32 { match read(text) { .Partial => 1, .Whole { .. } => 0, .Refused { status } => status } }
+priv fn get(path: str, more: str) -> u32 { status_of("GET $path HTTP/1.1\r\nHost: $HOME\r\n$more\r\n") }
+priv fn post(more: str, body: str) -> u32 { status_of("POST /a HTTP/1.1\r\nHost: $HOME\r\n$more\r\n$body") }
+
+test "a request of a browser" {
+    let text = "POST /auth/callback?code=a%20b&state=c HTTP/1.1\r\nHost: $HOME\r\nSec-Fetch-Site:  same-origin \r\nContent-Length: 8\r\n\r\n{\"é\":1}"
+    let .Whole { visit } = read(text) else { fail std.NotFound {} }
+    assert visit.method == .Post && visit.path == "/auth/callback" && visit.query == "code=a%20b&state=c" && visit.body == "{\"é\":1}"
+    assert visit.headers[1].0 == "sec-fetch-site" && visit.headers[1].1 == "same-origin"
+    // However little of it has come.
+    let data = std.bytes.of_str(text)
+    for n in 0..data.len() { assert read_request(data[0..n], HOME) is .Partial }
+}
+
+test "only this computer's own address is answered" {
+    for host in ["", "localhost:9465", "127.0.0.1", "127.0.0.1:80", "evil.example:9465", "127.0.0.1:9465.evil.example", "[::1]:9465", "$HOME, evil.example"] {
+        assert status_of("GET / HTTP/1.1\r\nHost: $host\r\n\r\n") == 403
+    }
+    assert status_of("GET / HTTP/1.1\r\n\r\n") == 403
+    assert status_of("GET / HTTP/1.1\r\nHost: $HOME\r\nHost: $HOME\r\n\r\n") == 403
+    assert get("/", "") == 0
+}
+
+test "a request that was passed on is refused" {
+    for name in ["Forwarded", "X-Forwarded-For", "x-forwarded-host"] { assert get("/", "$name: 10.0.0.1\r\n") == 403 && get("/", "$name:\r\n") == 403 }
+}
+
+test "odd paths are refused" {
+    for path in ["//evil.example/", "http://$HOME/", "*", "a", "/a\\b", "/?a\\b", "\\\\a"] { assert get(path, "") == 403 }
+    assert get("/a?//b", "") == 0
+}
+
+test "what no browser writes is refused" {
+    for line in ["GET /", "GET  / HTTP/1.1", "GET / HTTP/1.1 ", " GET / HTTP/1.1", "GET / HTTP/2.0", "GET /\tHTTP/1.1", "GET / HTTP/1.1\nA: b", "GET /\0 HTTP/1.1", ""] {
+        assert status_of("$line\r\nHost: $HOME\r\n\r\n") == 400
+    }
+    for header in ["a", ": b", "a b: c", "a : b", " a: b", "\ta: b", "a: b\n c", "a: b\0", "é: b", "a: \u{1b}[2J"] { assert get("/", "$header\r\n") == 400 }
+    assert status_of("OPTIONS / HTTP/1.1\r\nHost: $HOME\r\n\r\n") == 404
+    assert status_of("get / HTTP/1.1\r\nHost: $HOME\r\n\r\n") == 404
+}
+
+test "a body says how long it is" {
+    assert post("Content-Length: 2\r\n", "ab") == 0 && post("", "") == 0
+    assert post("Content-Length: 3\r\n", "ab") == 1
+    for size in ["-1", "+1", "1 2", "0x1", "1,1", "", "1e3", "x"] { assert post("Content-Length: $size\r\n", "ab") == 400 }
+    assert post("Content-Length: 1\r\nContent-Length: 1\r\n", "a") == 400
+    assert post("Transfer-Encoding: chunked\r\n", "0\r\n\r\n") == 411
+    assert post("Content-Length: 1\r\nTransfer-Encoding: chunked\r\n", "a") == 411
+    for size in ["1500001", "99999999999999999999999"] { assert post("Content-Length: $size\r\n", "") == 413 }
+}
+
+test "a request can't be endless" {
+    let long = std.text.repeat("a", 40000)
+    assert status_of("GET /$long") == 431
+    assert get("/", "a: $long\r\n") == 431
+    assert get("/${std.text.repeat("a", 20000)}", "") == 0
+}

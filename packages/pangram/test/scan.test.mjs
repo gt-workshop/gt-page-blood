@@ -54,11 +54,16 @@ function edit(text) {
     const i = below(lines.length);
     const kind = below(6);
     if (kind === 0 && lines.length > 1) lines.splice(i, 1);
-    else if (kind === 1) lines.splice(i, 0, prose(below(40)).replaceAll('\n', ' '));
+    else if (kind === 1)
+      lines.splice(i, 0, prose(below(40)).replaceAll('\n', ' '));
     else if (kind === 2) lines.splice(i, 2, lines.slice(i, i + 2).join(''));
     else {
       const chars = Array.from(lines[i]);
-      chars.splice(below(chars.length + 1), below(8), ...Array.from(prose(below(3)).replaceAll('\n', ' ')));
+      chars.splice(
+        below(chars.length + 1),
+        below(8),
+        ...Array.from(prose(below(3)).replaceAll('\n', ' '))
+      );
       lines[i] = chars.join('');
     }
   }
@@ -74,7 +79,15 @@ function findings(sent) {
     if (to > chars.length) break;
     const start = chars.slice(0, from).join('').length;
     const range = { start, end: start + chars.slice(from, to).join('').length };
-    const confidence = pick([undefined, 'High', 'Medium', 'Low', 0.2, 0.9, 0.9]);
+    const confidence = pick([
+      undefined,
+      'High',
+      'Medium',
+      'Low',
+      0.2,
+      0.9,
+      0.9,
+    ]);
     out.push(confidence === undefined ? range : { ...range, confidence });
     at = maybe(5) ? to - 1 : to;
   }
@@ -86,7 +99,9 @@ test('what is checked again after an edit', async () => {
   let parts = 0;
   for (let round = 0; round < 600; round++) {
     const lines = 1 + below(60);
-    let text = Array.from({ length: lines }, () => prose(below(40)).replaceAll('\n', ' ')).join('\n');
+    let text = Array.from({ length: lines }, () =>
+      prose(below(40)).replaceAll('\n', ' ')
+    ).join('\n');
     const versions = [];
     const answers = [];
     const expected = [];
@@ -116,7 +131,11 @@ test('what is checked again after an edit', async () => {
       text = edit(text);
     }
     for (const [name, { follow }] of Object.entries(builds(round)))
-      assert.deepEqual(JSON.parse(follow(versions, JSON.stringify(answers))), expected, `${name}, seed ${seed}, round ${round}`);
+      assert.deepEqual(
+        JSON.parse(follow(versions, JSON.stringify(answers))),
+        expected,
+        `${name}, seed ${seed}, round ${round}`
+      );
   }
   assert.ok(parts > 50, `${parts} excerpts`);
 });

@@ -3,7 +3,7 @@
 /// It gives the tree that the original gets from micromark and mdast, also for text that is broken.
 namespace markdown
 
-/// Which kinds of Markdown to read.
+/// What to read besides plain Markdown.
 @derive(Copy)
 pub struct Syntax {
     /// YAML between lines of `---` at the start.
@@ -11,35 +11,75 @@ pub struct Syntax {
     pub table: bool = false
     /// The rest of GFM: tasks, footnotes, `~~strikethrough~~`, and addresses as links.
     pub gfm: bool = false
-    pub mdx: bool = false
 }
+
+/// A mistake in MDX. Lines and columns start at 1, and columns count UTF-16 units.
+@derive(Copy)
+pub struct Mistake { pub at: u64, pub line: u64, pub column: u64 }
+
+/// The same while the text is read.
+@derive(Copy)
+priv struct SyntaxError { at: u64 }
 
 /// Reads a text. A byte order mark at its start doesn't count, not even for the places of what follows.
 pub fn parse(text: str, syntax: Syntax) -> Tree {
-    if chars.at(text, 0) == 0xfeff { parse_marked(text[chars.width(0xfeff)..], syntax) } else { parse_marked(text, syntax) }
+    // Without MDX nothing is wrong.
+    read(text[after_mark(text)..], syntax, false) ?? Tree {}
+}
+
+/// Reads a text with the tags and the JavaScript of MDX in it, which can have mistakes.
+pub fn parse_mdx(text: str, syntax: Syntax) -> Tree fails { Mistake } {
+    let start = after_mark(text)
+    read(text[start..], syntax, true) catch { SyntaxError { at } => fail mistake(text[start..], at) }
+}
+
+priv fn after_mark(text: str) -> u64 { if chars.at(text, 0) == 0xfeff { chars.width(0xfeff) } else { 0 } }
+
+priv fn mistake(text: str, at: u64) -> Mistake {
+    let (i, line, start): (u64, u64, u64) = (0, 1, 0)
+    let returns = text.contains("\r")
+    loop {
+        i = after_ending(text, line_end(text, start, returns))
+        if i > at || i == start || i == text.len() && !is_ending(unit(text, i - 1, i)) { break }
+        start = i
+        line += 1
+    }
+    Mistake { at, line, column: chars.units(text[start..at]) + 1 }
 }
 
 /// Reads a text without the byte order mark.
-priv fn parse_marked(text: str, syntax: Syntax) -> Tree {
-    if text.contains("\0") { return parse_without_nul(text, syntax) }
-    let b = read_blocks(text, syntax)
-    read_texts(move b)
+priv fn read(text: str, syntax: Syntax, mdx: bool) -> Tree fails { SyntaxError } {
+    if text.contains("\0") { return read_without_nul(text, syntax, mdx)? }
+    read_texts(read_blocks(text, syntax, mdx)?)?
 }
 
 /// Reads a text with the character 0 in it, which counts as the one for what can't be shown.
-priv fn parse_without_nul(text: str, syntax: Syntax) -> Tree {
+priv fn read_without_nul(text: str, syntax: Syntax, mdx: bool) -> Tree fails { SyntaxError } {
     let shown = text.replace("\0", "\u{fffd}")
-    let tree = parse_marked(shown, syntax)
     // Natively that one is wider, so the places after it are too far.
     let more = chars.width(0xfffd) - 1
+    let nuls: Vec<u64> = if more == 0 { [] } else { [i for i in 0..text.len() if text.byte(i) == 0] }
+    let tree = read_texts(read_blocks(shown, syntax, mdx)?)? catch { SyntaxError { at } => fail SyntaxError { at: without_shift(at, nuls, more) } }
     if more == 0 { return tree }
-    let nuls: Vec<u64> = [i for i in 0..text.len() if text.byte(i) == 0]
     for n in mut tree.nodes {
         if n.from == UNKNOWN { continue }
         n.from = without_shift(n.from, nuls, more)
         n.to = without_shift(n.to, nuls, more)
+        n.kind = match std.mem.replace(mut n.kind, .Root) {
+            .FlowElement { name, attributes } => .FlowElement { name, attributes: attributes_without_shift(attributes, nuls, more) }
+            .TextElement { name, attributes } => .TextElement { name, attributes: attributes_without_shift(attributes, nuls, more) }
+            kind => kind
+        }
     }
     tree
+}
+
+priv fn attributes_without_shift(move list: Vec<Attribute>, nuls: Vec<u64>, more: u64) -> Vec<Attribute> {
+    for a in mut list {
+        a.from = without_shift(a.from, nuls, more)
+        a.to = without_shift(a.to, nuls, more)
+    }
+    list
 }
 
 /// The place in the text for one in the text where each character at `nuls` takes `more` units more.
@@ -53,14 +93,17 @@ priv fn without_shift(at: u64, nuls: Vec<u64>, more: u64) -> u64 {
 }
 
 /// Reads what is in the texts of the blocks.
-priv fn read_texts(move b: Blocks) -> Tree {
-    let Blocks { tree, stretches, texts, links, notes, syntax, .. } = b
-    let t = Inline { syntax, links, notes, missing: Missing {}, addresses: Lookout {} }
+priv fn read_texts(move b: Blocks) -> Tree fails { SyntaxError } {
+    let Blocks { tree, stretches, texts, links, notes, syntax, mdx, .. } = b
+    let t = Inline { syntax, mdx, links, notes, missing: Missing {}, addresses: Lookout {} }
     let w = Writer { tree, words: Gathered {} }
     for p in texts {
-        t.read(stretches[p.stretch.to_u64()].text, p.from, p.to, p.boxed)
-        w.write(t, stretches[p.stretch.to_u64()], stretches[0].text, p)
+        let source = stretches[0].text
+        t.read(stretches[p.stretch.to_u64()], source, p)?
+        w.write(t, stretches[p.stretch.to_u64()], source, p)
     }
     let Writer { tree: done, .. } = w
+    done.join_tags()?
+    for (node, from) in done.tasks { done.nodes[node.to_u64()].from = from }
     Tree { nodes: done.nodes }
 }

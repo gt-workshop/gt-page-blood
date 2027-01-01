@@ -19,12 +19,15 @@ async function build(...flags) {
     { cwd: root }
   );
   const load = (name) => import(pathToFileURL(join(dir, name)).href);
-  const [script, syntax, pattern] = await Promise.all([
+  const names = ['syntax', 'pattern', 'number', 'big'];
+  const [script, ...parts] = await Promise.all([
     load('script.js'),
-    load('script/syntax.js'),
-    load('script/pattern.js'),
+    ...names.map((name) => load(`script/${name}.js`)),
   ]);
-  return { script, syntax, pattern };
+  return {
+    script,
+    ...Object.fromEntries(names.map((name, i) => [name, parts[i]])),
+  };
 }
 const [fast, checked] = await Promise.all([build('--fast'), build()]);
 export const builds = { fast, checked };

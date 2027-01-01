@@ -22,3 +22,5 @@ IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
 CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
 TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+The examples in `test/examples.json` are from the [CommonMark specification](https://spec.commonmark.org/0.31.2/) by John MacFarlane and from the [GitHub Flavored Markdown specification](https://github.github.com/gfm/), both under the [Creative Commons license BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).

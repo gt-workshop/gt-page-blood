@@ -1,0 +1,61 @@
+/// The address on this computer that a browser comes back to after a sign-in.
+namespace host.native
+
+/// Listens for browsers. There is one for the whole app. Each task that waits for visits provides [[Visits]] on top.
+pub shareable service Listener {
+    fn open() fails { host.Occupied }
+    fn next(paths: Vec<str>) -> host.Visit
+    fn answer(visit: u32, move page: host.Page)
+    fn close()
+    /// The port that is open, or 0.
+    fn port() -> u16
+}
+
+/// Listens at 127.0.0.1, so that only this computer reaches it, and at this port. 0 is any free one. A thread of its
+/// own sleeps until the port is opened.
+pub layer Listener.On(port: u16, patience: Patience): Listener needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Threads } {
+    let board: Board = Board.new()
+    let thread: std.sync.Mutex<Option<std.sys.Thread<()>>> = start(board, port, patience)
+    defer end(move thread, move board)
+    fn open() fails { host.Occupied } { if board.open() is .Some(detail) { fail host.Occupied { detail } } }
+    fn next(paths: Vec<str>) -> host.Visit { board.take(paths) ?? host.Visit { id: 0, path: "" } }
+    fn answer(visit: u32, move page: host.Page) { board.answer(visit, page) }
+    fn close() { board.close() }
+    fn port() -> u16 { board.port() }
+}
+
+/// The visits of a [[Listener]], for the tasks of one thread.
+pub layer Visits: host.Visits needs { Listener } {
+    fn listen() fails { host.Occupied } { Listener.open()? }
+    fn next(paths: Vec<str>) -> host.Visit { Listener.next(paths) }
+    fn answer(visit: u32, move page: host.Page) { Listener.answer(visit, move page) }
+    fn close() { Listener.close() }
+}
+
+priv fn start(board: Board, port: u16, patience: Patience) -> std.sync.Mutex<Option<std.sys.Thread<()>>> needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Threads } {
+    match std.sys.Thread.spawn(Work { board: board.share(), port, patience }, { move w => w.go() }) {
+        .Ok(thread) => std.sync.Mutex.new<Option<std.sys.Thread<()>>>(.Some(move thread))
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, error } = move e
+            let Work { board: share, .. } = move arg
+            share.end(why(error))
+            share.release()
+            std.sync.Mutex.new<Option<std.sys.Thread<()>>>(.None)
+        }
+    }
+}
+priv fn end(move thread: std.sync.Mutex<Option<std.sys.Thread<()>>>, move board: Board) {
+    board.ask(.Over)
+    if std.sync.Mutex.into_inner(move thread) is .Some(t) { std.sys.Thread.join(move t) }
+    board.release()
+}
+
+/// Where the button of a sign-in's last page asks for the app's window again.
+pub const RETURN_PATH: str = "/return"
+/// Answers a visit to [[RETURN_PATH]], and calls `show` when it comes from a page of ours. Browsers themselves say where
+/// a request comes from, so that no other website can bring the window forward.
+pub fn answer_return(visit: host.Visit, show: || -> ()) needs { host.Visits } {
+    let is_ours = visit.method == .Post && values_of(visit, "sec-fetch-site") == ["same-origin"]
+    if is_ours { show() }
+    host.Visits.answer(visit.id, host.Page { status: if is_ours { 204 } else { 403 } })
+}

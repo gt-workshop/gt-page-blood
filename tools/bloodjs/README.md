@@ -13,7 +13,7 @@ It is the official compiler at a pinned commit with one more backend laid over i
 - `js/` is the backend, the namespace `blood.js`. It lowers checked Blood to JavaScript syntax trees, tidies them (`tidy.blood`, `shorten.blood`) and prints one ES module per namespace with its declarations (`types.blood`). `runtime.blood` and `fast.blood` hold the small runtime it writes beside them.
 - `driver/` is the `blood build --emit js` command.
 - `upstream.patch` changes the few official files that need to know about the command.
-- `bloodjs` fetches the commit, adds all of this and caches the build by the hash of its sources. Edit a file and run it again to rebuild.
+- `bloodjs` fetches the commit, adds all of this and caches the build by the hash of its sources. Edit a file and run it again to rebuild. Several can start at once: one builds and the others wait for it.
 
 ## Checked and fast builds
 
@@ -33,6 +33,26 @@ This prints `(await import("./markdown.js")).parse(text)`, and a bundler puts th
 
 The program is split by definition, not by namespace. Where a page uses `markdown.title` at once and the rest later, `markdown.js` holds `title` and `markdown-later.js` the rest. Everything `pub` in the namespace you build is an export and stays in its module, so build the function that a page starts with: `bloodjs build page.main`. The build prints a `note:` for a block that has nothing to load and says what uses its code at once.
 
+## Workers
+
+`js.Worker` runs a function in a thread of its own, so that a page never waits for it. The two share nothing: each message is copied.
+
+```blood
+// The worker's side, in `page.colors`. What it keeps from one message to the next is in its variables.
+pub fn serve(page: js.Port<Job, Colors>) needs { std.tasks.Tasks } {
+    let known = Known.new()
+    while true { page.post(known.colors(page.next())) }
+}
+
+// The page's side.
+let worker = js.Worker.start(page.colors.serve)?
+let colors = worker.ask(job)?
+```
+
+`start` takes the name of a function and prints `new Worker(new URL("./page.colors.serve.worker.js", import.meta.url), { type: "module" })`. The build writes that file beside the module, and it loads only what the function needs. A page loads none of that, as long as you build what the page starts with.
+
+Vite finds such a worker by itself. Give it `worker: { format: 'es' }` when the worker loads code later or uses Wasm. esbuild and rolldown leave the address as it is, so give them the `.worker.js` files as entries too and keep both in one folder.
+
 ## Types
 
 Each module comes with a `.d.ts` file that says all the Blood code knows: names in camel case, `///` docs as JSDoc, which fields may be missing, which lists are only read, what a function throws, and the exact value of a constant made of texts and numbers.
@@ -50,6 +70,8 @@ A few lines in a `///` comment speak to this compiler. The declarations leave th
 | `js: readonly`                                  | a struct or an enum          | Callers only read it.                                                                                                                              |
 | `js: camel`, `kebab`, `snake`, `lower`, `upper` | an enum                      | How its variants are spelled.                                                                                                                      |
 | `js: untagged`                                  | an enum                      | A value is what its variant holds, with no tag.                                                                                                    |
+| `js: undefined`, `js: null`                     | a variant                    | What this variant of an untagged enum is.                                                                                                          |
+| `js: numbers`                                   | an enum                      | Its variants are 0, 1, 2 and so on. One that holds something is an object with its number in `$`.                                                  |
 | `ts: Set<#0>`                                   | a type                       | The TypeScript type it stands for. `#0` is its first type argument.                                                                                |
 | `ts: 10`                                        | a field                      | The type of this field.                                                                                                                            |
 | `args: text, listener(event)`                   | a field, a variant or a type | Names for the parameters of the function it holds.                                                                                                 |
@@ -61,6 +83,8 @@ pub fn char_at(text: str, i: u64) -> u32 { .. }
 ```
 
 The Blood body stays the definition: native and checked builds run it, and tests should cover both.
+
+A `match` or a row of `if` that compares one value with four or more whole numbers prints as a `switch`, in every build. Together with `js: numbers`, that is the fastest way to choose between many things, as an interpreter does for every step.
 
 `s.lower()` and `s.upper()` print as `toLowerCase()` and `toUpperCase()`, which turn a few characters such as `ß` and `İ` into two where Blood's own don't. `chars.lower` is the same in every build.
 
