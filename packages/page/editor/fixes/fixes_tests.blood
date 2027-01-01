@@ -1,0 +1,234 @@
+/// Somebody lets ChatGPT suggest fixes, and the test answers in its place.
+namespace page.editor.fixes
+
+priv const PROFILE: str = r#"{"hostId": "urn:uuid:1", "account": {"clientId": "oaiapp_example", "subject": "abc", "email": null}, "registering": null,
+    "reconsent": false, "active": {"clientId": "oaiapp_example", "subject": "abc", "email": null, "idToken": "id", "accessToken": "access",
+    "refreshToken": null, "expiresAt": 9007199254740991, "scopes": ["resource.invoke", "chatgpt.tokens.use.direct"]},
+    "model": "", "enabled": true, "cacheKey": ""}"#
+
+priv fn document(id: str, lines: Vec<str>) -> library.Document { page.page_with(id, "", [("paragraph", line.clone()) for line in lines]) }
+
+priv const SUGGEST: str = chatgpt.SUGGEST_FIX
+priv const DRAFTING: str = chatgpt.DRAFTING_FIX
+priv const REVIEWING: str = chatgpt.REVIEWING_FIX
+priv fn fix_of(what: str) -> str { "${chatgpt.SUGGESTED_FIX}${chatgpt.APPLY}$what" }
+
+/// A person whose app is connected to ChatGPT, and the number of the request that it is at.
+priv struct Writer { p: page.Person, request: u32 = 0 }
+
+/// Opens the app, and grades the document.
+priv fn Writer.start() -> Writer needs { library.Store, page.Desk } {
+    host.Settings.set("chatgpt", "active") ?? ()
+    let p = page.Person { s: page.start(1440.0, false) }
+    page.connections.add(mut p.s, "build")
+    p.tell(.Start)
+    p.errands.clear()
+    p.tell(.Chatgpt(.Done(.Opened { profile: try chatgpt.Profile.read(PROFILE), fixes: chatgpt.Cache {} })))
+    p.ring("grade")
+    Writer { p }
+}
+/// Waits until nobody has typed for a while, and gives what ChatGPT is asked then: each passage, and the draft with its
+/// problems if it is a review.
+priv fn Writer.asked(mut w: Writer) -> str needs { library.Store, page.Desk } {
+    w.p.ring("chatgpt quiet")
+    loop {
+        let (_, errand) = w.p.errands.pop() ?? return ""
+        match move errand {
+            .Chatgpt(.List { reader, .. }) => {
+                let models: Vec<chatgpt.Model> = [chatgpt.Model { id: "gpt-6.2-sol", name: "GPT-6.2-Sol", is_default: true }]
+                w.p.tell(.Chatgpt(.Done(.Listed { reader, token: "access", models: .Ok(models) })))
+            }
+            .Chatgpt(.Suggest { id, questions, .. }) => {
+                w.request = id
+                return std.text.join([in_words(q) for q in questions], " | ")
+            }
+            _ => ()
+        }
+    }
+}
+priv fn in_words(q: chatgpt.Question) -> str {
+    let .Some(r) = q.review else { return q.passage.text.clone() }
+    "${q.passage.text} → ${r.draft.replacement}${[" ($check)" for check in r.problems].fold("", { all, one => "$all$one" })}"
+}
+/// Answers that. What ChatGPT has decided is kept on the computer first.
+priv fn Writer.answer(mut w: Writer, replies: Vec<chatgpt.Reply>) needs { library.Store, page.Desk } {
+    w.p.tell(.Chatgpt(.Done(.Suggested { id: w.request, token: "access", replies: .Ok(replies.clone()) })))
+    let at = w.p.errands.find_index { work => work.1 is .Chatgpt(.Keep { .. }) } ?? return
+    let _ = w.p.errands.try_remove(at)
+    w.p.tell(.Chatgpt(.Done(.Kept)))
+}
+priv fn draft(text: str) -> chatgpt.Reply { .Change { draft: chatgpt.Draft { replacement: text.clone(), original: .None } } }
+priv fn yes(text: str) -> chatgpt.Reply { .Approved { draft: chatgpt.Draft { replacement: text.clone(), original: .None } } }
+
+/// Lets ChatGPT draft these texts for all that it is asked about, and approve them.
+priv fn Writer.fix_all(mut w: Writer, texts: Vec<str>) needs { library.Store, page.Desk } {
+    let _ = w.asked()
+    w.answer([draft(text) for text in texts])
+    let _ = w.asked()
+    w.answer([yes(text) for text in texts])
+}
+/// Types somewhere in the document.
+priv fn Writer.types(mut w: Writer, at: u64, text: str) needs { library.Store, page.Desk } {
+    let c = view.Commands<page.Msg, page.Job>.none()
+    let _ = page.editor.carry_out(mut w.p.s, mut c) { now, mut pool => now.edit { tr => try tr.insert_text_at(mut pool, text, at, at) } }
+    w.p.carry_out(move c)
+}
+
+/// The notes from the top, each with what it says about a fix.
+priv fn Writer.notes(w: Writer) -> str {
+    let t = w.p.tree()
+    let out: Vec<str> = []
+    for i in 0..t.nodes.len() {
+        let n = t.nodes[i]
+        if n.class.starts_with("note ") { out.push("") }
+        if n.tag == .Text && n.text.starts_with("“") && out.len() > 0 { out[out.len() - 1] = n.text.clone() }
+        if n.class.starts_with("note-fix") { out[out.len() - 1] = "${out[out.len() - 1]} ${page.text_in(t, i.to_u32())}" }
+    }
+    std.text.join(out, " | ")
+}
+priv fn Writer.text(w: Writer) -> str {
+    let .Some(o) = w.p.s.editor.open else { return "" }
+    o.pool.text_between(o.now.doc, 0, o.pool.content(o.now.doc).size(), .{ blocks: " / " })
+}
+
+test "a fix is drafted, tried and reviewed before anybody sees it, and it goes into the document in one step" {
+    provide { page.Desk, library.Store.Brief([document("a", ["We quickly left.", "It was very cold."])]) } {
+        let w = Writer.start()
+        assert w.notes() == "“quickly” $DRAFTING | “very” $DRAFTING"
+        assert w.asked() == "quickly | very"
+        // The checks try both drafts, and ChatGPT hears what they say to them.
+        w.answer([draft("slowly"), draft("bitterly")])
+        assert w.asked() == "quickly → slowly (english.adverb) | very → bitterly (english.adverb)"
+        assert w.notes() == "“quickly” $REVIEWING | “very” $REVIEWING"
+        // It would rather take the word away, and the other draft is right as it is.
+        w.answer([draft(""), yes("bitterly")])
+        assert w.notes() == "“quickly” $REVIEWING | “very” ${fix_of("bitterly")}"
+        assert w.asked() == "quickly → "
+        w.answer([yes("")])
+        assert w.notes() == "“quickly” ${fix_of("Remove “quickly”")} | “very” ${fix_of("bitterly")}"
+        assert w.text() == "We quickly left. / It was very cold."
+        let _ = w.p.asks()
+        assert w.p.press(chatgpt.APPLY) && w.p.asks() == "focus document"
+        // The note goes at once, and the others keep their fixes back until the document has been graded.
+        assert w.text() == "We left. / It was very cold." && w.notes() == "“very”"
+        w.p.ring("grade")
+        assert w.notes() == "“very” ${fix_of("bitterly")}"
+        // Undoing it brings the passage back, and its fix with it, without another question.
+        w.p.tell(.Editor(.Tool(.Undo)))
+        assert w.text() == "We quickly left. / It was very cold."
+        w.p.ring("grade")
+        assert w.notes() == "“quickly” ${fix_of("Remove “quickly”")} | “very” ${fix_of("bitterly")}"
+        assert w.asked() == ""
+    }
+}
+
+test "an old fix never gets into a document that has changed" {
+    provide { page.Desk, library.Store.Brief([document("a", ["We quickly left.", "It was cold."])]) } {
+        let w = Writer.start()
+        w.fix_all([""])
+        let shown = "“quickly” ${fix_of("Remove “quickly”")}"
+        assert w.notes() == shown
+        w.types(26, "not ")
+        // Its note has no button now, and a click that came too late does nothing.
+        assert w.notes() == "“quickly”" && !w.p.press(chatgpt.APPLY)
+        if w.p.s.editor.writing.checks.report is .Some(r) { w.p.tell(.Editor(.Fixes(.Apply(r.findings[0].id)))) }
+        assert w.text() == "We quickly left. / It was not cold."
+        w.p.ring("grade")
+        assert w.notes() == shown && w.p.press(chatgpt.APPLY) && w.text() == "We left. / It was not cold."
+    }
+}
+
+test "somebody can type while ChatGPT is at work" {
+    provide { page.Desk, library.Store.Brief([document("a", ["We quickly left.", "It was cold."])]) } {
+        let w = Writer.start()
+        assert w.asked() == "quickly"
+        w.types(26, "really ")
+        w.answer([draft("")])
+        // The draft waits until there is a grade again, and what is new waits for its turn.
+        assert w.asked() == "" && w.notes() == "“quickly” $DRAFTING"
+        w.p.ring("grade")
+        assert w.asked() == "quickly → " && w.notes() == "“quickly” $REVIEWING | “really” $DRAFTING"
+        w.answer([yes("")])
+        assert w.asked() == "really" && w.notes() == "“quickly” ${fix_of("Remove “quickly”")} | “really” $DRAFTING"
+    }
+}
+
+test "what went wrong stands in the note until somebody tries again" {
+    provide { page.Desk, library.Store.Brief([document("a", ["We quickly left.", "It was cold."])]) } {
+        let w = Writer.start()
+        assert w.asked() == "quickly"
+        w.p.tell(.Chatgpt(.Done(.Suggested { id: w.request, token: "access", replies: .Err(.Limit) })))
+        let failed = "“quickly” ${chatgpt.Trouble.Limit.problem().text()}${chatgpt.TRY_AGAIN}"
+        assert w.notes() == failed && w.asked() == ""
+        // Not while nobody knows whether the note is still right.
+        w.types(19, "Then ")
+        assert w.notes() == failed && !w.p.press(chatgpt.TRY_AGAIN)
+        w.p.ring("grade")
+        assert w.p.press(chatgpt.TRY_AGAIN) && w.asked() == "quickly"
+    }
+}
+
+test "in a document with many comments, ChatGPT only hears of those that somebody asks about" {
+    provide { page.Desk, library.Store.Brief([document("a", ["We quickly left town $i." for i in 0..40])]) } {
+        let w = Writer.start()
+        let offer = "$SUGGEST${chatgpt.SUGGEST_FIX_HELP}"
+        assert w.asked() == "" && w.notes() == std.text.join(["“quickly” $offer" for _ in 0..40], " | ")
+        assert w.p.press(offer) && w.p.press(offer)
+        assert w.notes().starts_with("“quickly” $DRAFTING | “quickly” ${chatgpt.QUEUED} | “quickly” $offer")
+        assert w.asked() == "quickly"
+        w.types(2, "e")
+        assert !w.p.press(offer)
+    }
+}
+
+test "what nobody may change or copy is shown to nobody" {
+    provide { page.Desk, library.Store.Brief([document("a", ["We quickly left."])]) } {
+        let w = Writer.start()
+        assert w.asked() == "quickly"
+        w.p.s.editor.can_copy = false
+        w.p.tell(.Nothing)
+        assert w.notes() == "“quickly”" && w.asked() == ""
+        w.p.s.editor.can_copy = true
+        w.p.tell(.Nothing)
+        assert w.notes() == "“quickly” $DRAFTING" && w.asked() == "quickly"
+        w.p.s.editor.can_edit = false
+        w.p.tell(.Nothing)
+        assert w.notes() == "“quickly”" && w.asked() == ""
+    }
+}
+
+test "other rules and other documents have fixes of their own" {
+    provide { page.Desk, library.Store.Brief([document("a", ["We quickly left."]), document("b", ["It was very cold."])]) } {
+        let w = Writer.start()
+        w.fix_all([""])
+        let shown = "“quickly” ${fix_of("Remove “quickly”")}"
+        assert w.notes() == shown
+        w.p.tell(.Editor(.Writing(.Toggle("english.passive"))))
+        w.p.ring("grade")
+        assert w.notes() == "“quickly” $DRAFTING"
+        w.p.tell(.Editor(.Writing(.Toggle("english.passive"))))
+        w.p.ring("grade")
+        assert w.notes() == shown
+        w.p.tell(.Files(.Open("b")))
+        assert w.notes() == ""
+        w.p.ring("grade")
+        assert w.notes() == "“very” $DRAFTING" && w.asked() == "very"
+        w.p.tell(.Files(.Open("a")))
+        w.p.ring("grade")
+        assert w.notes() == shown && w.asked() == ""
+    }
+}
+
+test "a change far away in the same sentence makes a fix void" {
+    let start = "We quickly took the path along the river past the stone bridge, through the open fields of the old farm and up the wooded hillside to the lookout above the lake on the far side of town "
+    provide { page.Desk, library.Store.Brief([document("a", ["${start}and really enjoyed the walk."])]) } {
+        let w = Writer.start()
+        w.p.tell(.Editor(.Writing(.Limit(.{ hard: 100, very_hard: 101 }))))
+        w.p.ring("grade")
+        w.fix_all(["", ""])
+        assert w.notes() == "“quickly” ${fix_of("Remove “quickly”")} | “really” ${fix_of("Remove “really”")}"
+        w.types(start.len() + 1, "then ")
+        w.p.ring("grade")
+        assert w.notes() == "“quickly” $DRAFTING | “really” $DRAFTING"
+    }
+}

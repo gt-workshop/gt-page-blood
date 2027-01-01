@@ -22,6 +22,7 @@ const {
   pullNumber,
   saveWorkspace,
 } = await library('githubWorkspace');
+const { githubErrors } = await library('errors');
 
 const { fast } = await build(
   `
@@ -757,13 +758,14 @@ async function play(number, steps, options, run) {
   }
   return person.log;
 }
+/** The original breaks off where GitHub says `null` in place of a list, which it never does. Ours says that nothing came. */
+const problem = (error) =>
+  '!' + (error instanceof TypeError ? githubErrors.unavailable : error.message);
 const original = (person) =>
   inApp(person.server, async (kept) => {
     const integration = createGitHubIntegration();
     for (let last = '', step; (step = person.next(last)); ) {
-      const result = await act(JSON.parse(step), integration).catch(
-        (error) => '!' + error.message
-      );
+      const result = await act(JSON.parse(step), integration).catch(problem);
       for (const [name, text] of kept)
         person.kept.set(name.replace('gt-page-', ''), text);
       last = JSON.stringify(result);

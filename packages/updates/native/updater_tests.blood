@@ -1,0 +1,127 @@
+/// The way of a new version, from the first look to the app that runs afterwards.
+namespace updates.native
+
+/// Waits until the updater has had this many news.
+fn phase_at(count: u32) -> updates.Phase needs { updates.Updater } {
+    let seen: u32 = 0
+    while updates.Updater.look(seen) is .Some(news) {
+        if news.count >= count { return news.state.phase }
+        seen = news.count
+    }
+    .Idle
+}
+/// Waits until the download has ended, and gives what came of it.
+fn end_of_download() -> updates.Phase needs { updates.Updater } {
+    let seen: u32 = 0
+    while updates.Updater.look(seen) is .Some(news) {
+        if !(news.state.phase is .Downloading { .. }) { return news.state.phase }
+        seen = news.count
+    }
+    .Idle
+}
+
+@target(os: "macos")
+test "from a quiet look to the new version that runs" {
+    provide { Machine } {
+        let temp = std.test.TempDir.new()?
+        defer temp.close_quiet()
+        let shop = Workshop.open(temp.path())
+        shop.signed_app(shop.setup().place, "1.0.0")
+        shop.signed_app("${shop.folder}/new/Made up.app", "1.2.0")
+        let zip = read(shop.pack("new"))
+        let web = open_shop([])?
+        defer web.close()
+        let setup = Setup { folder: "${shop.folder}/cache", first_ms: 1, ..shop.setup() }
+        setup.feed.url = web.feed().url
+        let release = updates.Release { version: "1.2.0", file: updates.File { name: ZIP, size: zip.len(), sha512: digest_of(zip) } }
+        provide { Updater(setup) } {
+            scope {
+                let selling = fork { web.sell() }
+                let working = fork { updates.Updater.work() }
+                // Nobody has asked for the first look, and nobody hears that it failed.
+                assert phase_at(3) is .Idle
+                updates.Updater.tell(.Check { is_asked: true })
+                assert phase_at(5) == .Failed(.Check)
+
+                web.put("latest-mac.yml", list_of("1.2.0", ZIP, zip))
+                updates.Updater.tell(.Check { is_asked: true })
+                assert phase_at(7) == .Available(release.clone())
+                updates.Updater.tell(.Download)
+                assert end_of_download() == .Failed(.Download)
+
+                web.put(ZIP, zip)
+                updates.Updater.tell(.Check { is_asked: true })
+                assert phase_at(11) == .Available(release.clone())
+                updates.Updater.tell(.Download)
+                assert end_of_download() == .Ready(release)
+                // A window closes, but not for the new version.
+                assert !updates.Updater.replace()
+                updates.Updater.tell(.Restart)
+                updates.Updater.tell(.Stay)
+                assert !updates.Updater.replace() && version_of(setup.place) == "1.0.0"
+                updates.Updater.tell(.Restart)
+                assert updates.Updater.replace() && version_of(setup.place) == "1.2.0" && shop.has_started()
+                working.cancel()
+                selling.cancel()
+            }
+        }
+    }
+}
+
+test "a file that has changed since isn't installed" {
+    provide { Machine } {
+        let temp = std.test.TempDir.new()?
+        defer temp.close_quiet()
+        let data = std.bytes.of_str("version 2")
+        let web = open_shop([("latest-mac.yml", list_of("1.2.0", ZIP, data)), (ZIP, data.clone())])?
+        defer web.close()
+        let folder = temp.join("cache")?
+        provide { Updater(Setup { feed: web.feed(), here: mac(), place: temp.join("Made up.app")?, folder: folder.clone(), first_ms: 1 }) } {
+            scope {
+                let selling = fork { web.sell() }
+                let working = fork { updates.Updater.work() }
+                assert phase_at(3) is .Available(_)
+                updates.Updater.tell(.Download)
+                assert end_of_download() is .Ready(_)
+                updates.Updater.tell(.Restart)
+                write("$folder/$ZIP", "version 3")
+                assert !updates.Updater.replace() && phase_at(1) == .Failed(.Install)
+                working.cancel()
+                selling.cancel()
+            }
+        }
+    }
+}
+
+test "it looks again after a while, and forgets what an older version has left" {
+    provide { Machine } {
+        let temp = std.test.TempDir.new()?
+        defer temp.close_quiet()
+        let web = open_shop([("latest-mac.yml", list_of("1.0.0", ZIP, [1u8]))])?
+        defer web.close()
+        let folder = temp.join("cache")?
+        make_folders(folder)
+        write("$folder/$ZIP", "version 1")
+        write("$folder/update-info.json", "{}")
+        provide { Updater(Setup { feed: web.feed(), here: mac(), place: "", folder: folder.clone(), first_ms: 10, every_ms: 100 }) } {
+            scope {
+                let selling = fork { web.sell() }
+                let working = fork { updates.Updater.work() }
+                // Each look is two news.
+                assert phase_at(3) is .Current && names_in(folder).is_empty()
+                assert !(phase_at(8) is .Failed(_)) && web.asked().len() >= 3
+                // It ends with the app.
+                working.cancel()
+                selling.cancel()
+            }
+        }
+    }
+}
+
+test "an app that somebody has built doesn't look for anything" {
+    provide { updates.Updater.Never } {
+        updates.Updater.tell(.Check { is_asked: true })
+        updates.Updater.work()
+        assert updates.Updater.look(0) is .None && !updates.Updater.replace()
+    }
+}

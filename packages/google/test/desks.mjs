@@ -1,5 +1,6 @@
 // GT Page on two desks, the original's and ours, each with a Google Drive of its own. What is pressed in the original is what
 // ours is told.
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { document, Event, window } from './browser.mjs';
 import { ours } from './app.mjs';
 import { load } from './original.mjs';
@@ -12,6 +13,8 @@ const CONFIG = { clientId: 'client', desktopClientId: 'desktop', apiKey: 'key', 
 const whole = (content) => content && schema.nodeFromJSON(content).toJSON();
 const text = (node) => node?.textContent ?? '';
 export { connect, originals };
+/** The requests that look at a document together, for everything that one of them does. */
+const look = new AsyncLocalStorage();
 
 /** The original's GT Page, with the parts that it shows of Google Docs. */
 export class Original {
@@ -30,6 +33,7 @@ export class Original {
       if (!(await drive.keep())) throw new UserError(libraryErrors.quota);
     };
     this.client = new originals.GoogleClient(CONFIG, true);
+    this.#joinLooks();
     this.shown = originals.show(this.root, this.client, this.page);
     drive.time.saveLast(this.shown.integration.session);
   }
@@ -43,11 +47,32 @@ export class Original {
     return this.page.google;
   }
 
+  /**
+   * Two requests for a document that go together. Once one of them has failed, ours stops the other. The original lets it go
+   * on for nobody, and could still hear from it that the access has ended. So here it finds nobody any more either.
+   */
+  #joinLooks() {
+    let last;
+    for (const name of ['metadata', 'get', 'revision']) {
+      const ask = this.client[name].bind(this.client);
+      this.client[name] = (id) => {
+        if (last?.id !== id || last.at !== Date.now()) last = { id, at: Date.now(), hasFailed: false };
+        const own = last;
+        return look
+          .run(own, () => ask(id))
+          .catch((error) => {
+            own.hasFailed = true;
+            throw error;
+          });
+      };
+    }
+  }
+
   async #fetch(url, { method = 'GET', headers, body, signal }) {
     const answer = (status, data) => ({ ok: status < 300, status, json: async () => data });
     if (!url.startsWith('/google/')) {
       const reply = await globalThis.googleReply(JSON.stringify({ token: headers.get('Authorization'), method, url, body: body ?? '' }));
-      if (!reply) throw new TypeError('Failed to fetch');
+      if (!reply || look.getStore()?.hasFailed) throw new TypeError('Failed to fetch');
       return answer(Number(reply.slice(0, 3)), JSON.parse(reply.slice(3)));
     }
     const data = JSON.parse(body);

@@ -78,6 +78,9 @@ export class Theirs {
   make(tr, marks) {
     this.view.dispatch(tr.setMeta('marks', marks));
   }
+  mark(marks) {
+    this.make(this.view.state.tr, marks);
+  }
   setEditable(on) {
     this.editable = on;
     this.view.setProps({});

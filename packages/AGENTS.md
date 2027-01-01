@@ -25,11 +25,14 @@ Read the Blood section of [the root instructions](../AGENTS.md) first. This page
 | `library.files`                                | Documents from the files that people have, and as files                                    |
 | `library.native.electron`                      | Reads what GT Page kept on a computer when it was an Electron app                          |
 | `github`, `google`, `chatgpt`, `pangram`       | What each connection does, without its screens                                             |
+| `updates`, `updates.native`                    | New versions of the app: which ones it accepts, what happens until one runs, installing    |
 | `grading`                                      | Grades the document in the editor with `grader`, and keeps the marks in place              |
+| `rules`, `rules.web`                           | Runs people's own writing checks, and does that in a worker of a page                      |
 | `grader.*`                                     | gt-grader                                                                                  |
 | `view`                                         | A screen as a tree of typed elements                                                       |
 | `view.dom`, `view.native`                      | Run a program with such screens in a page, and in a window                                 |
 | `styles`                                       | Reads our stylesheets and works out how an element looks, for the window                   |
+| `lines`, `lines.native`                        | Puts text into lines where Chrome breaks them, and measures it with the fonts of a window  |
 | `paint`, `paint.native`                        | What a window shows, as plain data, and the window that shows it                           |
 | `icons`                                        | Icons                                                                                      |
 | `page`, `page.web`                             | GT Page: its state, its messages and its screens, and how it starts in a browser           |
