@@ -114,8 +114,9 @@ test(`30 selected texts look as in Chrome, from seed ${seed}`, (t) => {
   return expectSame(t, list, r);
 });
 
-test('words in six scripts of India look as in Chrome', (t) => {
+test('words in Armenian and in six scripts of India look as in Chrome', (t) => {
   const texts = [
+    'Ուսումնասիրություն և ուղղություն',
     'नमस्ते दुनिया, त्योहार की शुभकामनाएँ',
     'বিশ্বের প্রত্যেক ব্যক্তি স্বাধীন',
     'ਪੰਜਾਬੀ ਵਿੱਚ ਪ੍ਰਬੰਧ',
