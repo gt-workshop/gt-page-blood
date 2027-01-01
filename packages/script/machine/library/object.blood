@@ -1,0 +1,405 @@
+/// `Object` and what every object inherits.
+namespace script.machine
+
+/// js: numbers
+@derive(Copy, Eq)
+pub enum ObjectFunction {
+    Create
+    GetPrototypeOf
+    SetPrototypeOf
+    DefineProperty
+    DefineProperties
+    GetOwnPropertyNames
+    GetOwnPropertySymbols
+    GroupBy
+    Keys
+    Values
+    Entries
+    IsExtensible
+    PreventExtensions
+    GetOwnPropertyDescriptor
+    GetOwnPropertyDescriptors
+    Is
+    Assign
+    Seal
+    Freeze
+    IsSealed
+    IsFrozen
+    FromEntries
+    HasOwn
+    // What objects inherit.
+    ToText
+    ToLocaleText
+    ValueOf
+    HasOwnProperty
+    IsPrototypeOf
+    PropertyIsEnumerable
+    GetProto
+    SetProto
+    DefineGetter
+    DefineSetter
+    LookupGetter
+    LookupSetter
+}
+priv const OBJECT_FUNCTIONS: [(str, u32, ObjectFunction); 23] = [
+    ("create", 2, .Create)
+    ("getPrototypeOf", 1, .GetPrototypeOf)
+    ("setPrototypeOf", 2, .SetPrototypeOf)
+    ("defineProperty", 3, .DefineProperty)
+    ("defineProperties", 2, .DefineProperties)
+    ("getOwnPropertyNames", 1, .GetOwnPropertyNames)
+    ("getOwnPropertySymbols", 1, .GetOwnPropertySymbols)
+    ("groupBy", 2, .GroupBy)
+    ("keys", 1, .Keys)
+    ("values", 1, .Values)
+    ("entries", 1, .Entries)
+    ("isExtensible", 1, .IsExtensible)
+    ("preventExtensions", 1, .PreventExtensions)
+    ("getOwnPropertyDescriptor", 2, .GetOwnPropertyDescriptor)
+    ("getOwnPropertyDescriptors", 1, .GetOwnPropertyDescriptors)
+    ("is", 2, .Is)
+    ("assign", 2, .Assign)
+    ("seal", 1, .Seal)
+    ("freeze", 1, .Freeze)
+    ("isSealed", 1, .IsSealed)
+    ("isFrozen", 1, .IsFrozen)
+    ("fromEntries", 1, .FromEntries)
+    ("hasOwn", 2, .HasOwn)
+]
+priv const OBJECT_METHODS: [(str, u32, ObjectFunction); 6] = [
+    ("toString", 0, .ToText)
+    ("toLocaleString", 0, .ToLocaleText)
+    ("valueOf", 0, .ValueOf)
+    ("hasOwnProperty", 1, .HasOwnProperty)
+    ("isPrototypeOf", 1, .IsPrototypeOf)
+    ("propertyIsEnumerable", 1, .PropertyIsEnumerable)
+]
+priv const OLD_OBJECT_METHODS: [(str, u32, ObjectFunction); 4] = [
+    ("__defineGetter__", 2, .DefineGetter)
+    ("__defineSetter__", 2, .DefineSetter)
+    ("__lookupGetter__", 1, .LookupGetter)
+    ("__lookupSetter__", 1, .LookupSetter)
+]
+fn Machine.fill_object(mut m: Machine, o: Handle) -> () {
+    for (name, length, does) in OBJECT_FUNCTIONS { m.give(o, name, length, .Object(does)) }
+}
+fn Machine.fill_object_prototype(mut m: Machine, o: Handle) -> () {
+    let shape = m.objects[o.id.to_u64()].shape.to_u64()
+    m.shapes[shape].proto = .Null
+    for (name, length, does) in OBJECT_METHODS { m.give(o, name, length, .Object(does)) }
+    let get = m.new_builtin(PROTO_NAME, 0, .Object(.GetProto), GET)
+    let set = m.new_builtin(PROTO_NAME, 1, .Object(.SetProto), SET)
+    let pair = m.new_pair(get, set)
+    m.add(o, PROTO_NAME, pair, CONFIGURABLE | ACCESSOR)
+    for (name, length, does) in OLD_OBJECT_METHODS { m.give(o, name, length, .Object(does)) }
+}
+
+/// `new Object(value)` and `Object(value)`
+fn Machine.construct_object(mut m: Machine, args: Args) -> Value needs { World } fails { Thrown } {
+    if args.target is .Object(target) && target.id != OBJECT {
+        return .Object(m.new_from(args.target, .Plain, OBJECT_PROTOTYPE)?)
+    }
+    let value = m.argument(args, 0)
+    if is_nothing(value) { .Object(m.new_plain()) } else { .Object(m.to_object(value)?) }
+}
+fn Machine.do_object(
+    mut m: Machine, does: ObjectFunction, args: Args
+) -> Value needs { World } fails { Thrown } {
+    let (first, second) = (m.argument(args, 0), m.argument(args, 1))
+    match does {
+        .Create => {
+            if !(first is .Object | .Null) { fail m.type_error("not a prototype") }
+            let o = m.new_object(.Plain, first)
+            if !(second is .Undefined) { m.define_all(o, second)? }
+            .Object(o)
+        }
+        .GetPrototypeOf => m.prototype_of(first, false)?
+        .SetPrototypeOf => {
+            if is_nothing(first) || !(second is .Object | .Null) { fail m.type_error("not an object") }
+            if first is .Object(o) { m.must_set_proto(o, second)? }
+            first
+        }
+        .DefineProperty => {
+            let .Object(o) = first else { fail m.type_error("not an object") }
+            let key = m.to_key(second)?
+            let p = m.read_property(m.argument(args, 2))?
+            m.must_define(o, key, p)?
+            first
+        }
+        .DefineProperties => {
+            let .Object(o) = first else { fail m.type_error("not an object") }
+            m.define_all(o, second)?
+            first
+        }
+        .GetOwnPropertyNames => m.own_names(first, false)?
+        .GetOwnPropertySymbols => m.own_names(first, true)?
+        .GroupBy => m.group_object(first, second)?
+        .Keys => m.list_properties(first, .Keys)?
+        .Values => m.list_properties(first, .Values)?
+        .Entries => m.list_properties(first, .Entries)?
+        .IsExtensible => .Bool(if first is .Object(o) { m.is_open(o)? } else { false })
+        .PreventExtensions => {
+            if first is .Object(o) { m.must_close(o)? }
+            first
+        }
+        .GetOwnPropertyDescriptor => {
+            let o = m.to_object(first)?
+            let key = m.to_key(second)?
+            if m.own(o, key)? is .Some(p) { .Object(m.show_property(full(p))) } else { .Undefined }
+        }
+        .GetOwnPropertyDescriptors => {
+            let o = m.to_object(first)?
+            let out = m.new_plain()
+            for key in m.keys_of(o)? {
+                let .Some(p) = m.own(o, key)? else { continue }
+                let shown = m.show_property(full(p))
+                m.add(out, key, .Object(shown), OPEN)
+            }
+            .Object(out)
+        }
+        .Is => .Bool(m.is_identical(first, second))
+        .Assign => {
+            let to = m.to_object(first)?
+            for i in 1..args.count { m.assign(to, m.argument(args, i))? }
+            .Object(to)
+        }
+        .Seal => m.lock_all(first, false)?
+        .Freeze => m.lock_all(first, true)?
+        .IsSealed => .Bool(m.is_locked(first, false)?)
+        .IsFrozen => .Bool(m.is_locked(first, true)?)
+        .FromEntries => m.from_entries(first)?
+        .HasOwn => {
+            let o = m.to_object(first)?
+            let key = m.to_key(second)?
+            .Bool(m.own(o, key)? is .Some)
+        }
+        _ => m.do_object_method(does, args)?
+    }
+}
+priv fn Machine.do_object_method(
+    mut m: Machine, does: ObjectFunction, args: Args
+) -> Value needs { World } fails { Thrown } {
+    let (this, first) = (m.this_of(args), m.argument(args, 0))
+    match does {
+        .ToText => .Text(m.class_text(this)?)
+        .ToLocaleText => {
+            let method = m.get_of(this, TO_STRING)?
+            m.call(method, this, [])?
+        }
+        .HasOwnProperty => {
+            let key = m.to_key(first)?
+            let o = m.to_object(this)?
+            .Bool(m.own(o, key)? is .Some)
+        }
+        .PropertyIsEnumerable => {
+            let key = m.to_key(first)?
+            let o = m.to_object(this)?
+            .Bool(m.own(o, key)? is .Some(p) && p.flags & ENUMERABLE != 0)
+        }
+        .IsPrototypeOf => {
+            let .Object(v) = first else { return .Bool(false) }
+            let o = m.to_object(this)?
+            .Bool(m.inherits(v, o)?)
+        }
+        .GetProto => {
+            let o = m.to_object(this)?
+            m.proto_of(o)?
+        }
+        .SetProto => {
+            if is_nothing(this) { fail m.type_error("not an object") }
+            if this is .Object(o) && first is .Object | .Null { m.must_set_proto(o, first)? }
+            .Undefined
+        }
+        .DefineGetter | .DefineSetter => {
+            let o = m.to_object(this)?
+            let f = m.argument(args, 1)
+            if !m.is_callable(f) { fail m.type_error("not a function") }
+            let key = m.to_key(first)?
+            let said = ENUMERABLE | CONFIGURABLE | if does == .DefineGetter { SAYS_GET } else { SAYS_SET }
+            m.must_define(o, key, Property { get: f, set: f, flags: ENUMERABLE | CONFIGURABLE, said })?
+            .Undefined
+        }
+        .LookupGetter | .LookupSetter => {
+            let o = m.to_object(this)?
+            let key = m.to_key(first)?
+            m.look_up_accessor(o, key, does == .LookupSetter)?
+        }
+        _ => .Object(m.to_object(this)?)
+    }
+}
+
+/// The prototype of a value. Only `Reflect` wants an object.
+priv fn Machine.prototype_of(mut m: Machine, v: Value, is_strict: bool) -> Value needs { World } fails { Thrown } {
+    if v is .Object(o) { return m.proto_of(o)? }
+    if is_strict || is_nothing(v) { fail m.type_error("not an object") }
+    m.known(m.proto_of_plain_value(v))
+}
+/// Gives an object another prototype, or says why not.
+priv fn Machine.must_set_proto(mut m: Machine, o: Handle, proto: Value) -> () needs { World } fails { Thrown } {
+    if m.set_proto(o, proto)? { return }
+    if m.kind_of(o) == .Proxy { fail m.type_error("proxy: bad prototype") }
+    let locks = m.objects[o.id.to_u64()].locks
+    if locks & IMMUTABLE_PROTO != 0 { fail m.type_error("prototype is immutable") }
+    if locks & CLOSED != 0 { fail m.type_error("object is not extensible") }
+    fail m.type_error("circular prototype chain")
+}
+priv fn Machine.must_close(mut m: Machine, o: Handle) -> () needs { World } fails { Thrown } {
+    if !m.close(o)? { fail m.type_error("proxy preventExtensions handler returned false") }
+}
+/// Whether an object inherits from another.
+fn Machine.inherits(mut m: Machine, first: Handle, from: Handle) -> bool needs { World } fails { Thrown } {
+    let o = first
+    loop {
+        let .Object(next) = m.proto_of(o)? else { return false }
+        if next.id == from.id { return true }
+        m.spend(1)?
+        o = next
+    }
+}
+priv fn Machine.look_up_accessor(
+    mut m: Machine, first: Handle, key: u32, is_set: bool
+) -> Value needs { World } fails { Thrown } {
+    let o = first
+    loop {
+        if m.own(o, key)? is .Some(p) {
+            return if p.flags & ACCESSOR == 0 { .Undefined } else if is_set { p.set } else { p.get }
+        }
+        let .Object(next) = m.proto_of(o)? else { return .Undefined }
+        m.spend(1)?
+        o = next
+    }
+}
+
+/// What `Object.prototype.toString` says.
+fn Machine.class_text(mut m: Machine, v: Value) -> Words needs { World } fails { Thrown } {
+    if v is .Undefined { return m.text_of("[object Undefined]") }
+    if v is .Null { return m.text_of("[object Null]") }
+    let o = m.to_object(v)?
+    let name = if m.is_list(.Object(o))? { "Array" } else if m.is_callable(.Object(o)) { "Function" } else {
+        match m.kind_of(o) {
+            .Text => "String"
+            .Arguments => "Arguments"
+            .Error => "Error"
+            .Bool => "Boolean"
+            .Number => "Number"
+            .Date => "Date"
+            .Regex => "RegExp"
+            _ => "Object"
+        }
+    }
+    let tag = m.get(o, SYMBOL_TO_STRING_TAG)?
+    if tag is .Text(t) { name = m.str_of(t) }
+    m.text_of("[object $name]")
+}
+
+/// js: numbers
+@derive(Copy, Eq)
+pub enum Listed { Keys, Values, Entries }
+/// The keys of the own properties of a value that a loop goes through, or their values, or both.
+priv fn Machine.list_properties(mut m: Machine, v: Value, what: Listed) -> Value needs { World } fails { Thrown } {
+    let o = m.to_object(v)?
+    let out = m.new_list([])
+    for key in m.keys_of(o)? {
+        if m.is_symbol(key) { continue }
+        let .Some(p) = m.own(o, key)? else { continue }
+        if p.flags & ENUMERABLE == 0 { continue }
+        m.spend(1)?
+        m.room_for(out, 1)?
+        let item: Value = match what {
+            .Keys => .Text(m.text_of_key(key))
+            .Values => m.get(o, key)?
+            .Entries => {
+                let name = Value.Text(m.text_of_key(key))
+                let value = m.get(o, key)?
+                .Object(m.new_list([name, value]))
+            }
+        }
+        m.push(out, item)
+    }
+    .Object(out)
+}
+priv fn Machine.own_names(mut m: Machine, v: Value, wants_symbols: bool) -> Value needs { World } fails { Thrown } {
+    let o = m.to_object(v)?
+    let out = m.new_list([])
+    for key in m.keys_of(o)? {
+        if m.is_symbol(key) != wants_symbols { continue }
+        m.room_for(out, 1)?
+        let name = m.value_of_key(key)
+        m.push(out, name)
+    }
+    .Object(out)
+}
+fn Machine.assign(mut m: Machine, to: Handle, from: Value) -> () needs { World } fails { Thrown } {
+    if is_nothing(from) { return }
+    let o = m.to_object(from)?
+    for key in m.keys_to_copy(o)? {
+        if m.kind_of(o) == .Proxy && !m.is_visible(o, key)? { continue }
+        m.spend(1)?
+        let value = m.get(o, key)?
+        m.put(to, key, value)?
+    }
+}
+priv fn Machine.from_entries(mut m: Machine, v: Value) -> Value needs { World } fails { Thrown } {
+    let out = m.new_plain()
+    let w = m.walk(v)?
+    while m.next_of(w)? is .Some(entry) {
+        m.add_entry(out, entry) catch { Thrown { .. } => fail m.give_up_walk(w) }
+    }
+    m.end_walk(w)
+    .Object(out)
+}
+priv fn Machine.add_entry(mut m: Machine, out: Handle, entry: Value) -> () needs { World } fails { Thrown } {
+    let .Object(pair) = entry else { fail m.type_error("not an object") }
+    let name = m.get(pair, 0)?
+    let value = m.get(pair, 1)?
+    let key = m.to_key(name)?
+    m.create(out, key, value)?
+}
+priv fn Machine.group_object(mut m: Machine, v: Value, f: Value) -> Value needs { World } fails { Thrown } {
+    if !m.is_callable(f) { fail m.type_error("not a function") }
+    let w = m.walk(v)?
+    let out = m.new_object(.Plain, .Null)
+    let i: f64 = 0.0
+    while m.next_of(w)? is .Some(item) {
+        m.add_to_group(out, f, item, i) catch { Thrown { .. } => fail m.give_up_walk(w) }
+        i += 1.0
+    }
+    m.end_walk(w)
+    .Object(out)
+}
+priv fn Machine.add_to_group(
+    mut m: Machine, out: Handle, f: Value, item: Value, i: f64
+) -> () needs { World } fails { Thrown } {
+    let name = m.call(f, m.known(GLOBAL_OBJECT), [item, .Number(i)])?
+    let key = m.to_key(name)?
+    if m.get(out, key)? is .Object(group) {
+        m.room_for(group, 1)?
+        return m.push(group, item)
+    }
+    let group = m.new_list([item])
+    m.add(out, key, .Object(group), OPEN)
+}
+
+/// Closes an object and keeps its properties. When `is_frozen`, they also keep their values.
+priv fn Machine.lock_all(mut m: Machine, v: Value, is_frozen: bool) -> Value needs { World } fails { Thrown } {
+    let .Object(o) = v else { return v }
+    if m.kind_of(o) != .Proxy && m.kind_of(o) != .Typed {
+        m.lock(o, is_frozen)
+        return v
+    }
+    m.must_close(o)?
+    for key in m.keys_of(o)? {
+        let p = Property { said: CONFIGURABLE }
+        if is_frozen && m.own(o, key)? is .Some(there) && there.flags & WRITABLE != 0 { p.said |= WRITABLE }
+        m.must_define(o, key, p)?
+    }
+    v
+}
+priv fn Machine.is_locked(mut m: Machine, v: Value, is_frozen: bool) -> bool needs { World } fails { Thrown } {
+    let .Object(o) = v else { return true }
+    for key in m.keys_of(o)? {
+        let .Some(p) = m.own(o, key)? else { continue }
+        if p.flags & CONFIGURABLE != 0 || is_frozen && p.flags & WRITABLE != 0 { return false }
+    }
+    !m.is_open(o)?
+}

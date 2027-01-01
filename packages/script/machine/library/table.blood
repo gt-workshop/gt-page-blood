@@ -1,0 +1,163 @@
+/// What maps and sets hold: keys in the order in which they came, each with a value.
+namespace script.machine
+
+pub struct Table {
+    /// The keys, with [[MISSING]] where one was deleted
+    keys: Vec<Value> = []
+    /// What belongs to them. A set has nothing here.
+    values: Vec<Value> = []
+    has_values: bool
+    index: TableIndex
+    /// How many keys there are, and where the first one is
+    size: u64 = 0
+    front: u64 = 0
+    /// Every key gets a number when it comes, one more than the last one. This is the next one's. What goes through the
+    /// table remembers the number, which stays right when places change.
+    next: f64 = 0.0
+    /// The number of each key. This is empty as long as they are in a row.
+    numbers: Vec<f64> = []
+}
+/// Where keys are. Two keys are the same when `===` says so, and `NaN` is the same as itself.
+/// ts: Map<unknown, number>
+priv struct TableIndex { map: Map<TableKey, u32> }
+/// js: new Map()
+priv fn TableIndex.new() -> TableIndex { TableIndex { map: Map.new() } }
+@derive(Eq, Hash)
+priv enum TableKey {
+    Undefined
+    Null
+    Bool(bool)
+    Number(u64)
+    Text(script.Text)
+    Big(str)
+    Object(u32)
+    Symbol(u32)
+}
+priv fn Machine.table_key(mut m: Machine, v: Value) -> TableKey {
+    match v {
+        .Undefined | .Cell => .Undefined
+        .Null => .Null
+        .Bool(b) => .Bool(b)
+        .Number(n) => .Number(if n.is_nan() { std.f64.NAN.to_bits() } else { (n + 0.0).to_bits() })
+        .Text(t) => .Text(m.copy_of(t))
+        .Big(b) => .Big(script.big.show(m.integer(b), 16))
+        .Object(o) => .Object(o.id)
+        .Symbol(s) => .Symbol(s.symbol)
+    }
+}
+
+/// An object with a table.
+fn Machine.new_table(mut m: Machine, kind: Kind, proto: Value) -> Handle {
+    let o = m.new_object(kind, proto)
+    m.blocks += 2
+    let table = Table { has_values: kind is .Map | .WeakMap, index: TableIndex.new() }
+    if m.free_tables.try_pop() is .Some(at) {
+        m.tables[at.to_u64()] = move table
+        m.objects[o.id.to_u64()].at = at
+    } else {
+        m.tables.push(move table)
+        m.objects[o.id.to_u64()].at = (m.tables.len() - 1).to_u32()
+    }
+    o
+}
+/// The table of an object.
+fn Machine.table_in(m: Machine, o: Handle) -> u64 { m.objects[o.id.to_u64()].at.to_u64() }
+
+/// The place of a key, or -1.
+/// js: (#0.tables[#1].index.get(#2) ?? -1)
+fn Machine.find_key(mut m: Machine, at: u64, key: Value) -> i64 {
+    let wanted = m.table_key(key)
+    if m.tables[at].index.map.lookup(wanted) is .Some(i) { i.to_i64() } else { -1 }
+}
+fn Machine.has_key(mut m: Machine, at: u64, key: Value) -> bool { m.find_key(at, key) >= 0 }
+/// js: !#0.tables[#1].index.set(#2, #3)
+priv fn Machine.place_key(mut m: Machine, at: u64, key: Value, i: u64) -> () {
+    let k = m.table_key(key)
+    m.tables[at].index.map.insert(move k, i.to_u32())
+}
+/// js: !#0.tables[#1].index.delete(#2)
+priv fn Machine.lose_key(mut m: Machine, at: u64, key: Value) -> () {
+    let k = m.table_key(key)
+    let _ = m.tables[at].index.map.remove(k)
+}
+/// Gives a key a value, or only adds it to a set.
+fn Machine.put_key(mut m: Machine, at: u64, key: Value, value: Value) -> () {
+    let i = m.find_key(at, key)
+    if i < 0 { m.add_key(at, key, value) } else if m.tables[at].has_values { m.tables[at].values[i.to_u64()] = value }
+}
+/// Adds a key that isn't there.
+fn Machine.add_key(mut m: Machine, at: u64, key: Value, value: Value) -> () {
+    m.blocks += 1
+    let i = m.tables[at].keys.len()
+    m.place_key(at, key, i)
+    m.tables[at].keys.push(if key is .Number(n) { Value.Number(n + 0.0) } else { key })
+    if m.tables[at].has_values { m.tables[at].values.push(value) }
+    if m.tables[at].numbers.len() > 0 { m.tables[at].numbers.push(m.tables[at].next) }
+    m.tables[at].next += 1.0
+    m.tables[at].size += 1
+}
+/// Deletes a key. Answers whether it was there.
+fn Machine.delete_key(mut m: Machine, at: u64, key: Value) -> bool {
+    let found = m.find_key(at, key)
+    if found < 0 { return false }
+    m.lose_key(at, key)
+    let i = found.to_u64()
+    m.tables[at].keys[i] = MISSING
+    if m.tables[at].has_values { m.tables[at].values[i] = .Undefined }
+    m.tables[at].size -= 1
+    let count = m.tables[at].keys.len()
+    if i == m.tables[at].front {
+        let front = i
+        while front < count && is_missing(m.tables[at].keys[front]) { front += 1 }
+        m.tables[at].front = front
+    }
+    let gaps = count - m.tables[at].size
+    if gaps > 32 && gaps > count / 2 { m.tidy_table(at) }
+    true
+}
+/// Closes the gaps that deleted keys left.
+priv fn Machine.tidy_table(mut m: Machine, at: u64) -> () {
+    let (keys, values, numbers): (Vec<Value>, Vec<Value>, Vec<f64>) = ([], [], [])
+    for i in m.tables[at].front..m.tables[at].keys.len() {
+        let key = m.tables[at].keys[i]
+        if is_missing(key) { continue }
+        m.place_key(at, key, keys.len())
+        keys.push(key)
+        if m.tables[at].has_values { values.push(m.tables[at].values[i]) }
+        numbers.push(m.tables[at].number(i))
+    }
+    m.tables[at].keys = move keys
+    m.tables[at].values = move values
+    m.tables[at].numbers = move numbers
+    m.tables[at].front = 0
+}
+fn Machine.clear_table(mut m: Machine, at: u64) -> () {
+    let (next, has_values) = (m.tables[at].next, m.tables[at].has_values)
+    m.tables[at] = Table { has_values, index: TableIndex.new(), next }
+}
+
+/// The number of the key at place `i`.
+fn Table.number(t: Table, i: u64) -> f64 {
+    if t.numbers.len() > 0 { t.numbers[i] } else { t.next - (t.keys.len() - i).to_f64() }
+}
+/// The first place whose number is `number` or more.
+priv fn Table.place_from(t: Table, number: f64) -> u64 {
+    if t.numbers.len() == 0 {
+        let first = t.next - t.keys.len().to_f64()
+        return if number <= first { 0 } else { (number - first).to_u64() }
+    }
+    let (from, to) = (0u64, t.numbers.len())
+    while from < to {
+        let middle = (from + to) / 2
+        if t.numbers[middle] < number { from = middle + 1 } else { to = middle }
+    }
+    from
+}
+/// The place of the next key from a number on, or -1 when there is none.
+fn Machine.key_from(mut m: Machine, at: u64, number: f64) -> i64 needs { World } fails { Thrown } {
+    let i = std.num.max(m.tables[at].place_from(number), m.tables[at].front)
+    let start = i
+    while i < m.tables[at].keys.len() && is_missing(m.tables[at].keys[i]) { i += 1 }
+    if i > start { m.spend((i - start) / 8)? }
+    if i < m.tables[at].keys.len() { i.to_i64() } else { -1 }
+}

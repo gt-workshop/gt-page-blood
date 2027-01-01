@@ -34,6 +34,7 @@ priv fn ranges(mut r: Reader) -> Vec<ClassItem> fails { Error } {
             items.push(move from)
             continue
         }
+        let sign = r.at
         r.at += 1
         let to = class_atom(mut r)?
         if from is .Range { from: first, .. } && to is .Range { from: last, .. } {
@@ -42,6 +43,11 @@ priv fn ranges(mut r: Reader) -> Vec<ClassItem> fails { Error } {
         }
         if r.is_unicode { fail Error { message: "Invalid character class" } }
         items.push(move from)
+        if r.rules == .QuickJs {
+            // It reads on from the sign, which can start a range of its own.
+            r.at = sign
+            continue
+        }
         items.push(one('-'))
         items.push(move to)
     }
@@ -61,7 +67,12 @@ priv fn class_atom(mut r: Reader) -> ClassItem fails { Error } {
         r.at += 2
         return one(letter % 32)
     }
-    if class_escape(mut r)? is .Some(item) { return item.clone() }
+    match class_escape(mut r)? {
+        .Some(item) => return move item
+        .None => {}
+    }
+    // No group can be meant here, so QuickJS takes it for a letter.
+    if r.rules == .QuickJs && !r.is_unicode && eat(mut r, 'k') { return one('k') }
     if character_escape(mut r)? is .Some(code) { return one(code) }
     if r.is_unicode {
         let is_old = escaped == 'c' || script.syntax.digit(escaped) < 8
@@ -75,9 +86,7 @@ priv fn class_atom(mut r: Reader) -> ClassItem fails { Error } {
 
 priv fn set(mut r: Reader) -> Class fails { Error } {
     let found = Class { items: [] }
-    if set_range(mut r)? is .Some(first) {
-        found.items.push(first.clone())
-    } else {
+    if !add_range(mut r, mut found)? {
         let .Some(first) = operand(mut r)? else { fail Error { message: "Invalid character in character class" } }
         found.has_texts = is_text(first)
         found.items.push(move first)
@@ -88,10 +97,7 @@ priv fn set(mut r: Reader) -> Class fails { Error } {
         }
     }
     loop {
-        if set_range(mut r)? is .Some(next) {
-            found.items.push(next.clone())
-            continue
-        }
+        if add_range(mut r, mut found)? { continue }
         let .Some(next) = operand(mut r)? else { return found }
         if is_text(next) { found.has_texts = true }
         found.items.push(move next)
@@ -124,19 +130,23 @@ priv fn is_text(item: ClassItem) -> bool {
     }
 }
 
-/// Reads `a-z`.
-priv fn set_range(mut r: Reader) -> Option<ClassItem> fails { Error } {
+/// Reads `a-z` into a class. Answers whether that stood there.
+priv fn add_range(mut r: Reader, mut found: Class) -> bool fails { Error } {
     let start = r.at
     if set_character(mut r)? is .Some(from) && eat(mut r, '-') {
-        if set_character(mut r)? is .Some(to) { return .Some(range(from, to)?) }
+        if set_character(mut r)? is .Some(to) {
+            found.items.push(range(from, to)?)
+            return true
+        }
     }
     r.at = start
-    .None
+    false
 }
 /// Reads one item of a set that isn't a range.
 priv fn operand(mut r: Reader) -> Option<ClassItem> fails { Error } {
     if set_character(mut r)? is .Some(c) { return .Some(one(c)) }
-    if texts(mut r)? is .Some(found) { return .Some(found.clone()) }
+    let found = texts(mut r)?
+    if found is .Some { return move found }
     let start = r.at
     if eat(mut r, '[') {
         if r.depth >= MAX_DEPTH { fail Error { message: "Regular expression too large" } }
@@ -148,7 +158,8 @@ priv fn operand(mut r: Reader) -> Option<ClassItem> fails { Error } {
             return .Some(.Nested(move inner))
         }
     } else if eat(mut r, '\\') {
-        if class_escape(mut r)? is .Some(item) { return .Some(item.clone()) }
+        let item = class_escape(mut r)?
+        if item is .Some { return move item }
     }
     r.at = start
     .None
@@ -159,7 +170,7 @@ priv fn set_character(mut r: Reader) -> Option<u32> fails { Error } {
     if eat(mut r, '\\') {
         if character_escape(mut r)? is .Some(code) { return .Some(code) }
         let escaped = current(r)
-        if is_punctuator(escaped) || escaped == 'b' {
+        if (if r.rules == .QuickJs { escaped == '-' && !r.in_texts } else { is_punctuator(escaped) }) || escaped == 'b' {
             r.at += 1
             return .Some(if escaped == 'b' { 8 } else { escaped })
         }
@@ -179,7 +190,9 @@ priv fn texts(mut r: Reader) -> Option<ClassItem> fails { Error } {
     let found: Vec<Vec<u32>> = []
     loop {
         let text: Vec<u32> = []
+        r.in_texts = true
         while set_character(mut r)? is .Some(c) { text.push(c) }
+        r.in_texts = false
         found.push(move text)
         if !eat(mut r, '|') { break }
     }
