@@ -1,0 +1,174 @@
+/// What a backslash stands for in a pattern.
+namespace script.pattern
+
+/// Reads what follows a backslash outside brackets. Nothing means that it stands for itself, as in `\c` in old patterns.
+priv fn escape(mut r: Reader) -> Option<Node> fails { Error } {
+    let c = current(r)
+    if c >= '1' && c <= '9' {
+        let start = r.at
+        let number = digits(mut r) ?? 0.0
+        if r.is_unicode {
+            if number > r.most_used { r.most_used = number }
+            return .Some(.Same(as_count(number)))
+        }
+        if number <= r.all_groups.to_f64() { return .Some(.Same(as_count(number))) }
+        r.at = start
+    }
+    if class_escape(mut r)? is .Some(item) {
+        return .Some(.Class(Class { items: [item.clone()], has_texts: is_of_texts(item) }))
+    }
+    if character_escape(mut r)? is .Some(code) { return .Some(.Char(code)) }
+    if r.has_names && eat(mut r, 'k') {
+        let .Some(name) = group_name(mut r)? else { fail Error { message: "Invalid named reference" } }
+        r.used_names.push(name.clone())
+        return .Some(.SameNamed(name))
+    }
+    if r.is_unicode { fail Error { message: if c == 'c' { "Invalid unicode escape" } else { "Invalid escape" } } }
+    .None
+}
+
+/// `\d` and the other escapes that stand for many characters.
+priv fn class_escape(mut r: Reader) -> Option<ClassItem> fails { Error } {
+    let c = current(r)
+    let kind: Kind = match c {
+        'd' | 'D' => .Digit
+        's' | 'S' => .Space
+        'w' | 'W' => .Word
+        'p' | 'P' if r.is_unicode => {
+            r.at += 1
+            return .Some(property(mut r, c == 'P')?)
+        }
+        _ => return .None
+    }
+    r.at += 1
+    .Some(.Kind { kind, is_negated: c <= 'Z' })
+}
+/// Reads `{name}` or `{name=value}`.
+priv fn property(mut r: Reader, is_negated: bool) -> ClassItem fails { Error } {
+    if !eat(mut r, '{') { fail Error { message: "Invalid property name" } }
+    let name = property_word(mut r)
+    let value = ""
+    if eat(mut r, '=') {
+        value = property_word(mut r)
+        if name.is_empty() || value.is_empty() || !(name is "General_Category" | "gc" | "Script" | "sc" | "Script_Extensions" | "scx") {
+            fail Error { message: "Invalid property name" }
+        }
+        let is_known = if name is "General_Category" | "gc" { is_category(value) } else { is_script(value) }
+        if !is_known { fail Error { message: "Invalid property value" } }
+    } else if !is_category(name) && !is_binary_property(name) && !(r.has_sets && is_property_of_texts(name)) {
+        fail Error { message: "Invalid property name" }
+    }
+    if !eat(mut r, '}') || is_negated && is_property_of_texts(name) { fail Error { message: "Invalid property name" } }
+    .Property { name, value, is_negated }
+}
+priv fn property_word(mut r: Reader) -> str {
+    let word = ""
+    loop {
+        let c = current(r)
+        if !(script.syntax.digit(c) < 36 || c == '_') { return word }
+        std.text.push_scalar(mut word, c)
+        r.at += 1
+    }
+}
+priv fn is_of_texts(item: ClassItem) -> bool { item is .Property { name, .. } && is_property_of_texts(name) }
+
+/// An escape that stands for one character.
+priv fn character_escape(mut r: Reader) -> Option<u32> fails { Error } {
+    let c = current(r)
+    let simple: u32 = match c { 't' => 9, 'n' => 10, 'v' => 11, 'f' => 12, 'r' => 13, _ => 0 }
+    if simple != 0 {
+        r.at += 1
+        return .Some(simple)
+    }
+    match c {
+        'c' => {
+            let letter = ahead(r, 1)
+            if !is_letter(letter) { return .None }
+            r.at += 2
+            .Some(letter % 32)
+        }
+        '0' if !is_digit(ahead(r, 1)) => {
+            r.at += 1
+            .Some(0)
+        }
+        'x' => {
+            r.at += 1
+            if hex(mut r, 2) is .Some(code) { return .Some(code) }
+            if r.is_unicode { fail Error { message: "Invalid escape" } }
+            .Some(c)
+        }
+        'u' => {
+            r.at += 1
+            .Some(read_unicode_escape_after(mut r, r.is_unicode)? ?? c)
+        }
+        _ => {
+            if old_octal(mut r) is .Some(code) { return .Some(code) }
+            itself(mut r)
+        }
+    }
+}
+priv fn is_letter(c: u32) -> bool { script.syntax.digit(c) >= 10 && script.syntax.digit(c) < 36 }
+priv fn is_digit(c: u32) -> bool { c >= '0' && c <= '9' }
+
+/// Reads up to three octal digits below 0o400, which old patterns allow.
+priv fn old_octal(mut r: Reader) -> Option<u32> {
+    if r.is_unicode || script.syntax.digit(current(r)) > 7 { return .None }
+    let code: u32 = 0
+    let count: u32 = 0
+    while count < 3 && script.syntax.digit(current(r)) < 8 && code < 32 {
+        code = code * 8 + script.syntax.digit(current(r))
+        count += 1
+        r.at += 1
+    }
+    .Some(code)
+}
+/// A character that an escape doesn't change.
+priv fn itself(mut r: Reader) -> Option<u32> {
+    let c = current(r)
+    let is_allowed = if r.is_unicode { is_syntax(c) || c == '/' } else { c != 'c' && !(c == 'k' && r.has_names) }
+    if !is_allowed || c == chars.END { return .None }
+    r.at += 1
+    .Some(c)
+}
+priv fn is_syntax(c: u32) -> bool {
+    c == '$' || c >= '(' && c <= '+' || c == '.' || c == '?' || c >= '[' && c <= '^' || c >= '{' && c <= '}'
+}
+
+/// Reads `u0061` and its other forms. With `is_unicode`, a pair of halves makes one character.
+priv fn read_unicode_escape(mut r: Reader, is_unicode: bool) -> Option<u32> fails { Error } {
+    if !eat(mut r, 'u') { return .None }
+    read_unicode_escape_after(mut r, is_unicode)?
+}
+priv fn read_unicode_escape_after(mut r: Reader, is_unicode: bool) -> Option<u32> fails { Error } {
+    if hex(mut r, 4) is .Some(code) {
+        if !is_unicode || !script.is_first_half(code) { return .Some(code) }
+        let end = r.at
+        if eat(mut r, '\\') && eat(mut r, 'u') {
+            if hex(mut r, 4) is .Some(second) && script.is_second_half(second) { return .Some(script.joined(code, second)) }
+        }
+        r.at = end
+        return .Some(code)
+    }
+    if !is_unicode { return .None }
+    if eat(mut r, '{') {
+        let start = r.at
+        let code: u32 = 0
+        while script.syntax.digit(current(r)) < 16 {
+            if code <= 0x10ffff { code = code * 16 + script.syntax.digit(current(r)) }
+            r.at += 1
+        }
+        if r.at > start && eat(mut r, '}') && code <= 0x10ffff { return .Some(code) }
+    }
+    fail Error { message: "Invalid unicode escape" }
+}
+/// Reads exactly `length` hexadecimal digits.
+priv fn hex(mut r: Reader, length: u64) -> Option<u32> {
+    let code: u32 = 0
+    for i in 0..length {
+        let d = script.syntax.digit(ahead(r, i))
+        if d >= 16 { return .None }
+        code = code * 16 + d
+    }
+    r.at += length
+    .Some(code)
+}

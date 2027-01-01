@@ -1,0 +1,81 @@
+namespace script
+
+/// What is wrong with a text, as `12 Wrong: message`.
+priv fn mistake(source: str, goal: Goal) -> str {
+    try { let _ = check(source, goal)?; "nothing" } catch {
+        SyntaxError { message, at, kind } => {
+            let name = match kind { .Unfinished => "unfinished", .Wrong => "wrong", .Misplaced => "misplaced" }
+            "$at $name: $message"
+        }
+    }
+}
+priv fn value_of(source: str) -> Option<Literal> {
+    let found = check(source, .Expression) catch { SyntaxError { .. } => return .None }
+    found.value
+}
+
+test "an expression ends with the text" {
+    assert mistake(r#"a.b?.[c](...d) ?? `e${f}`"#, .Expression) == "nothing"
+    assert mistake("(a, { b = 1, ...c }) => <a href={b} {...c}>d {e}</a>", .Expression) == "nothing"
+    assert mistake("a /* b */ // c\n", .Expression) == "nothing"
+    assert mistake("a b", .Expression) == "1 wrong: Unexpected content after expression"
+    assert mistake("a // b", .Expression) == "1 wrong: Unexpected content after expression"
+    assert mistake("a +", .Expression) == "3 wrong: Unexpected token"
+    assert mistake("<a></b>", .Expression) == "3 wrong: Expected corresponding JSX closing tag for <a>"
+    assert mistake("/(/", .Expression) == "1 wrong: Invalid regular expression: /(/: Unterminated group"
+}
+
+test "blank expressions" {
+    assert(check("", .Expression)?.is_blank && check(" /* a */ // b\n", .Expression)?.is_blank)
+    assert !check("1", .Expression)?.is_blank
+    // The brace after the text would belong to this comment.
+    assert mistake("// a", .Expression) == "4 wrong: Unexpected token"
+}
+
+test "literal values" {
+    assert value_of("'it\\'s'") is .Some(.Text(text)) && text == "it's"
+    assert value_of("(0x10)") is .Some(.Number(n)) && n == 16.0
+    assert value_of("false") is .Some(.Bool(b)) && !b
+    assert value_of("['a', ('b')]") is .Some(.Texts(texts)) && texts == ["a", "b"]
+    assert(value_of("-1") is .None && value_of("['a', 1]") is .None && value_of("1e999") is .None && value_of("(('a'))") is .None)
+}
+
+test "one spread" {
+    assert mistake("...a", .Spread) == "nothing"
+    assert check(" ", .Spread)?.is_blank
+    assert mistake("...", .Spread) == "3 unfinished: Unexpected token"
+    assert mistake("...) a", .Spread) == "3 wrong: Unexpected token"
+    assert mistake("...a, b", .Spread) == "6 misplaced: Unexpected extra content in spread: only a single spread is supported"
+    assert mistake("a", .Spread) == "0 misplaced: Unexpected `Property` in code: only spread elements are supported"
+}
+
+test "imports and exports" {
+    let source = "import a, { b as c } from 'd'\nexport const e = () => {}\nexport * from 'f'"
+    assert check(source, .Module { names: [] })?.imports == ["a", "c"]
+    assert mistake("import a from 'b'", .Module { names: ["a"] }) == "7 wrong: Identifier 'a' has already been declared"
+    assert mistake("export { a }", .Module { names: [] }) == "9 unfinished: Export 'a' is not defined"
+    assert mistake("export { a }", .Module { names: ["a"] }) == "nothing"
+    assert mistake("export const a = {", .Module { names: [] }) == "18 unfinished: Unexpected token"
+    assert mistake("export const a = 1 /* b", .Module { names: [] }) == "19 unfinished: Unterminated comment"
+    assert mistake("export const a = }\n", .Module { names: [] }) == "17 wrong: Unexpected token"
+    let message = "22 misplaced: Unexpected `IfStatement` in code: only import/exports are supported"
+    assert mistake("export * from 'a'\n    if (b) {}", .Module { names: [] }) == message
+}
+
+test "places in a text count its own units" {
+    assert mistake("'é' b", .Expression) == "${"'é'".len()} wrong: Unexpected content after expression"
+}
+
+test "nothing runs away" {
+    let pairs = [("(", ")"), ("[", "]"), ("{a:", "}"), ("a=>", ""), ("-", ""), ("a[", "]"), ("<a>", "</a>"), ("a?b:", "")]
+    for (open, close) in pairs {
+        let source = ""
+        for _ in 0..100_000 { source.push(open) }
+        source.push("1")
+        for _ in 0..100_000 { source.push(close) }
+        assert mistake("($source)", .Expression).ends_with("wrong: Not enough stack space to parse input")
+    }
+    let long = ""
+    for _ in 0..100_000 { long.push("a+b.c||'d',") }
+    assert mistake("${long}e", .Expression) == "nothing"
+}

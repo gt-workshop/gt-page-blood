@@ -1,0 +1,158 @@
+/// A parser for JavaScript, ported from acorn. It reads what acorn reads and stops where acorn stops.
+///
+/// Each file holds one part: `scan`, `number`, `string` and `context` make the tokens, `scope` knows the names,
+/// and the others read one kind of thing each. Functions take the parser first and answer with the number of the
+/// node that they added.
+namespace script.syntax
+
+/// Why a text can't be read.
+pub struct Error {
+    pub message: str
+    /// Where the mistake is
+    pub at: u64
+    /// How far the text was read by then. When that is its end, more text could still make it right.
+    pub read: u64
+}
+
+/// What a text is read as.
+@derive(Copy, Eq)
+pub struct Dialect {
+    /// Modules can import and export, and everything in them is strict.
+    pub is_module: bool = false
+    /// Whether everything is strict anyway
+    pub is_strict: bool = false
+    /// Whether an expression can be an element, such as `<a href="b">c</a>`
+    pub has_elements: bool = false
+}
+
+pub struct Parser {
+    source: str
+    dialect: Dialect
+    /// Where the next token is looked for
+    at: u64 = 0
+
+    // The current token.
+    token: Token = .End
+    start: u64 = 0
+    end: u64 = 0
+    /// Whether a line ended between the last token and this one
+    after_line: bool = false
+    /// Whether it is one of JavaScript's own words
+    is_keyword: bool = false
+    /// Whether the word was written with an escape
+    is_escaped: bool = false
+    op: Op = .Add
+    /// The word, for names and keywords, and the digits for a `BigInt`
+    word: str = ""
+    text: script.Text
+    number: f64 = 0.0
+    flags: str = ""
+
+    // The token before it.
+    last_start: u64 = 0
+    last_end: u64 = 0
+
+    // What surrounds the current token.
+    contexts: Vec<Context>
+    /// Whether a slash would start a regular expression
+    wants_expression: bool = true
+    is_strict: bool
+    scopes: Vec<Scope>
+    labels: Vec<Label> = []
+    /// The private names of the classes around it, innermost last
+    private_names: Vec<PrivateNames> = []
+    exports: Exports
+    depth: u32 = 0
+
+    // Where things were seen that aren't allowed everywhere. The start of the text stands for nowhere.
+    yield_at: u64 = 0
+    await_at: u64 = 0
+    await_name_at: u64 = 0
+    /// Where a name or a parenthesis could be the start of an arrow function
+    arrow_at: u64 = NOWHERE
+    /// Whether that is in the head of a `for await`
+    arrow_in_for_await: bool = false
+    statement_at: u64 = NOWHERE
+
+    tree: Tree
+}
+
+/// A position that no text has.
+priv const NOWHERE: u64 = 0xffff_ffff_ffff
+
+/// How many statements and expressions can stand inside one another. acorn stops when the stack is full, which
+/// is at 500 to 7000 of them.
+priv const MAX_DEPTH: u32 = 1000
+
+pub fn Parser.new(source: str, dialect: Dialect) -> Parser {
+    let p = Parser {
+        source: source.clone(), dialect, text: script.Text.new(), contexts: [.Statements],
+        is_strict: dialect.is_module || dialect.is_strict, scopes: [], exports: Exports { names: Map.new(), local: [] },
+        tree: Tree {}
+    }
+    enter_scope(mut p, TOP)
+    if !p.is_strict { p.is_strict = starts_strict(p, 0) }
+    if p.source.starts_with("#!") { skip_line_comment(mut p, 2) }
+    p
+}
+
+/// Counts `name` as declared with `var` in front of the text.
+pub fn Parser.know(mut p: Parser, name: str) -> () { add_name(mut p, 0, name, AS_VAR) }
+
+/// Reads a whole program. The tree's last node is the program.
+pub fn Parser.program(mut p: Parser) -> u64 fails { Error } {
+    scan(mut p)?
+    let body: Vec<u64> = []
+    while p.token != .End { body.push(statement(mut p, .Top)?) }
+    check_exports(p)?
+    next(mut p)?
+    finish(mut p, 0, .Program(move body))
+}
+
+/// Reads the expression that the text starts with.
+pub fn Parser.expression(mut p: Parser) -> u64 fails { Error } {
+    scan(mut p)?
+    expression(mut p, .Anywhere)?
+}
+
+priv fn wrong(p: Parser, at: u64, message: str) -> Error { Error { message: message.clone(), at, read: p.at } }
+priv fn unexpected(p: Parser) -> Error { wrong(p, p.start, "Unexpected token") }
+
+/// Adds a node that starts at `start` and ends with the last token.
+priv fn finish(mut p: Parser, start: u64, move node: Node) -> u64 { p.tree.add(start, p.last_end, move node) }
+
+/// Counts one more thing inside another. Without an end to that, a text could fill the stack.
+priv fn descend(mut p: Parser) -> () fails { Error } {
+    if p.depth >= MAX_DEPTH { fail wrong(p, p.start, "Not enough stack space to parse input") }
+    p.depth += 1
+}
+
+/// Goes on when the current token is `t`.
+priv fn eat(mut p: Parser, t: Token) -> bool fails { Error } {
+    if p.token != t { return false }
+    next(mut p)?
+    true
+}
+/// Goes on when the current token is `t`, and stops otherwise.
+priv fn expect(mut p: Parser, t: Token) -> () fails { Error } {
+    if p.token != t { fail unexpected(p) }
+    next(mut p)?
+}
+
+/// Whether the current token is `word`, which has a meaning only in some places.
+priv fn is_word(p: Parser, word: str) -> bool { p.token == .Name && p.word == word && !p.is_escaped }
+priv fn eat_word(mut p: Parser, word: str) -> bool fails { Error } {
+    if !is_word(p, word) { return false }
+    next(mut p)?
+    true
+}
+priv fn expect_word(mut p: Parser, word: str) -> () fails { Error } {
+    if !eat_word(mut p, word)? { fail unexpected(p) }
+}
+
+/// Whether a statement can end here without a semicolon.
+priv fn can_end(p: Parser) -> bool { p.token == .End || p.token == .BraceR || p.after_line }
+/// Ends a statement.
+priv fn semicolon(mut p: Parser) -> () fails { Error } {
+    if !eat(mut p, .Semicolon)? && !can_end(p) { fail unexpected(p) }
+}

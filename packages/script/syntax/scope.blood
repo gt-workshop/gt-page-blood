@@ -1,0 +1,180 @@
+/// Which names are declared where, and what is allowed there.
+namespace script.syntax
+
+/// The names declared in a block or a function. Each has the ways it was declared, as bits.
+priv struct Scope {
+    flags: u32
+    names: Map<str, u32>
+    /// The name of a plain `catch (error)`, which a `var` may declare again
+    caught: str = ""
+}
+
+// What a scope is. Several can be true.
+priv const TOP: u32 = 1
+priv const FUNCTION: u32 = 2
+priv const ASYNC: u32 = 4
+priv const GENERATOR: u32 = 8
+priv const ARROW: u32 = 16
+/// Where `super.name` is allowed
+priv const SUPER: u32 = 64
+/// Where `super()` is allowed
+priv const SUPER_CALL: u32 = 128
+priv const STATIC_BLOCK: u32 = 256
+priv const FIELD: u32 = 512
+/// The scopes that a `var` belongs to
+priv const VARS: u32 = 259
+
+// The ways to declare a name.
+priv const AS_VAR: u32 = 1
+priv const AS_LEXICAL: u32 = 2
+priv const AS_FUNCTION: u32 = 4
+
+/// What happens to the names in a pattern.
+@derive(Copy, Eq)
+priv enum Binding {
+    /// They get a value.
+    Assigned
+    Var
+    /// Like a `var`, but each only once
+    Param
+    /// `let`, `const`, `class` and `import`
+    Lexical
+    Function
+    Caught
+    /// The name of a function inside itself
+    Own
+}
+
+/// A statement's label, or the loop or `switch` that a `break` without one leaves.
+priv struct Label {
+    name: str
+    kind: LabelKind
+    statement: u64
+}
+@derive(Copy, Eq)
+priv enum LabelKind { Loop, Switch, Other }
+
+priv fn enter_scope(mut p: Parser, flags: u32) -> () { p.scopes.push(Scope { flags, names: Map.new() }) }
+priv fn leave_scope(mut p: Parser) -> () { let _ = p.scopes.try_pop() }
+priv fn function_flags(is_async: bool, is_generator: bool) -> u32 {
+    FUNCTION | (if is_async { ASYNC } else { 0 }) | (if is_generator { GENERATOR } else { 0 })
+}
+
+/// The flags of the innermost scope.
+priv fn here(p: Parser) -> u32 { p.scopes[p.scopes.len() - 1].flags }
+/// The flags of the innermost function, field or block that `yield` and `return` belong to.
+priv fn around(p: Parser) -> u32 {
+    let i = p.scopes.len() - 1
+    while p.scopes[i].flags & (VARS | FIELD) == 0 { i -= 1 }
+    p.scopes[i].flags
+}
+/// The flags of the innermost scope that has a `this` of its own.
+priv fn around_this(p: Parser) -> u32 {
+    let i = p.scopes.len() - 1
+    while p.scopes[i].flags & (VARS | FIELD) == 0 || p.scopes[i].flags & ARROW != 0 { i -= 1 }
+    p.scopes[i].flags
+}
+priv fn in_generator(p: Parser) -> bool { around(p) & GENERATOR != 0 }
+priv fn in_async(p: Parser) -> bool { around(p) & ASYNC != 0 }
+priv fn can_await(p: Parser) -> bool {
+    let i = p.scopes.len()
+    while i > 0 {
+        i -= 1
+        let flags = p.scopes[i].flags
+        if flags & (STATIC_BLOCK | FIELD) != 0 { return false }
+        if flags & FUNCTION != 0 { return flags & ASYNC != 0 }
+    }
+    p.dialect.is_module
+}
+/// Whether `new.target` means something.
+priv fn has_new_target(p: Parser) -> bool {
+    for s in p.scopes {
+        if s.flags & (STATIC_BLOCK | FIELD) != 0 || s.flags & FUNCTION != 0 && s.flags & ARROW == 0 { return true }
+    }
+    false
+}
+/// Whether functions declared in a scope behave like a `var` there.
+priv fn hoists_functions(p: Parser, flags: u32) -> bool {
+    flags & FUNCTION != 0 || !p.dialect.is_module && flags & TOP != 0
+}
+
+/// Declares a name, unless it is declared already in a way that leaves no room for another.
+priv fn declare(mut p: Parser, name: str, binding: Binding, at: u64) -> () fails { Error } {
+    let i = p.scopes.len() - 1
+    let known = p.scopes[i].names.lookup(name) ?? 0
+    let is_taken = match binding {
+        .Lexical => {
+            add_name(mut p, i, name, AS_LEXICAL)
+            known != 0
+        }
+        .Caught => {
+            add_name(mut p, i, name, AS_LEXICAL)
+            p.scopes[i].caught = name.clone()
+            false
+        }
+        .Function => {
+            let clashes = if hoists_functions(p, p.scopes[i].flags) { AS_LEXICAL } else { AS_LEXICAL | AS_VAR }
+            add_name(mut p, i, name, AS_FUNCTION)
+            known & clashes != 0
+        }
+        _ => !declare_var(mut p, name)
+    }
+    if is_taken { fail wrong(p, at, "Identifier '$name' has already been declared") }
+}
+/// A `var` goes through all blocks up to its function.
+priv fn declare_var(mut p: Parser, name: str) -> bool {
+    let i = p.scopes.len()
+    while i > 0 {
+        i -= 1
+        let known = p.scopes[i].names.lookup(name) ?? 0
+        let flags = p.scopes[i].flags
+        if known & AS_LEXICAL != 0 && p.scopes[i].caught != name { return false }
+        if known & AS_FUNCTION != 0 && !hoists_functions(p, flags) { return false }
+        add_name(mut p, i, name, AS_VAR)
+        if flags & VARS != 0 { break }
+    }
+    true
+}
+priv fn add_name(mut p: Parser, scope: u64, name: str, how: u32) -> () {
+    let known = p.scopes[scope].names.lookup(name) ?? 0
+    if known & how == 0 { p.scopes[scope].names.insert(name.clone(), known | how) }
+}
+
+/// Words that can't be names, or only in some places.
+priv fn is_reserved(p: Parser, word: str) -> bool {
+    match word {
+        "enum" => true
+        "await" => p.dialect.is_module
+        "implements" | "interface" | "let" | "package" | "private" | "protected" | "public" | "static" | "yield" => {
+            p.is_strict
+        }
+        _ => false
+    }
+}
+/// The same for the name of a variable.
+priv fn is_reserved_binding(p: Parser, word: str) -> bool {
+    p.is_strict && (word == "eval" || word == "arguments" || is_reserved(p, word))
+}
+
+/// Stops at a word that can't be a name where it stands.
+priv fn check_name(p: Parser, word: str, at: u64) -> () fails { Error } {
+    let flags = around(p)
+    if word == "yield" && flags & GENERATOR != 0 {
+        fail wrong(p, at, "Cannot use 'yield' as identifier inside a generator")
+    }
+    if word == "await" && flags & ASYNC != 0 {
+        fail wrong(p, at, "Cannot use 'await' as identifier inside an async function")
+    }
+    let is_arguments = word == "arguments" && !(at == p.statement_at && p.token == .Colon)
+    if is_arguments && around_this(p) & VARS == 0 {
+        fail wrong(p, at, "Cannot use 'arguments' in class field initializer")
+    }
+    if flags & STATIC_BLOCK != 0 && (is_arguments || word == "await") {
+        fail wrong(p, at, "Cannot use $word in class static initialization block")
+    }
+    if keyword(word) is .Some { fail wrong(p, at, "Unexpected keyword '$word'") }
+    if is_reserved(p, word) {
+        if word == "await" { fail wrong(p, at, "Cannot use keyword 'await' outside an async function") }
+        fail wrong(p, at, "The keyword '$word' is reserved")
+    }
+}
