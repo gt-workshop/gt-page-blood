@@ -2,7 +2,16 @@
 import { pass } from './time.mjs';
 import { schema } from 'app/editor/schema.ts';
 import { Chance, randomDocument } from '../../../test/random.mjs';
-import { copy, dragged, dropFrom, instead, paste, randomClipboard, randomForeign, transferOf } from './clipboard.mjs';
+import {
+  copy,
+  dragged,
+  dropFrom,
+  instead,
+  paste,
+  randomClipboard,
+  randomForeign,
+  transferOf,
+} from './clipboard.mjs';
 import { randomFeatures, randomLongDocument } from './draw.mjs';
 import { Ours } from './ours.mjs';
 import { selected } from './places.mjs';
@@ -23,7 +32,9 @@ const program = {
   },
   paste(slice, isPlain, formats) {
     // A clipboard is empty once its event is over.
-    told.push(`paste ${JSON.stringify([slice, isPlain, formats.filter(([, text]) => text)])}`);
+    told.push(
+      `paste ${JSON.stringify([slice, isPlain, formats.filter(([, text]) => text)])}`
+    );
     return taken === 'paste';
   },
   copied(slice) {
@@ -34,13 +45,23 @@ const program = {
 
 addEventListener('dragstart', (event) => told.push(`drags ${dragged(event)}`));
 // Without a focus, some keys would scroll the window, and how far depends on how fast the computer is.
-addEventListener('keydown', (event) => event.target === document.body && event.preventDefault());
+addEventListener(
+  'keydown',
+  (event) => event.target === document.body && event.preventDefault()
+);
 
 const VIEWS = { ours: Ours, theirs: Theirs };
 /** Shows a document in the place of the last one: a random one for a seed, or that of `json`. */
-export async function start(kind, { seed = 1, json, editable = true, isMarked = true }) {
+export async function start(
+  kind,
+  { seed = 1, json, editable = true, isMarked = true }
+) {
   const c = new Chance(seed);
-  const doc = json ? schema.nodeFromJSON(json) : c.is(0.5) ? randomDocument(c) : randomLongDocument(c);
+  const doc = json
+    ? schema.nodeFromJSON(json)
+    : c.is(0.5)
+      ? randomDocument(c)
+      : randomLongDocument(c);
   const marks = isMarked ? randomFeatures(c, doc) : [];
   // The original breaks when its view is gone before the end of what it has put off.
   await pass(1000);
@@ -56,10 +77,17 @@ export async function start(kind, { seed = 1, json, editable = true, isMarked = 
 /** Points from which something can be dragged: on what is selected, and on pictures. */
 function grips() {
   const selection = document.getSelection();
-  const selected = selection.isCollapsed ? [] : [...selection.getRangeAt(0).getClientRects()];
-  const pictures = [...view.dom.querySelectorAll('img:not(.ProseMirror-separator)')].map((n) => n.getBoundingClientRect());
+  const selected = selection.isCollapsed
+    ? []
+    : [...selection.getRangeAt(0).getClientRects()];
+  const pictures = [
+    ...view.dom.querySelectorAll('img:not(.ProseMirror-separator)'),
+  ].map((n) => n.getBoundingClientRect());
   return [...selected, ...pictures]
-    .map(({ left, right, top, bottom }) => [(left + right) / 2, (top + bottom) / 2])
+    .map(({ left, right, top, bottom }) => [
+      (left + right) / 2,
+      (top + bottom) / 2,
+    ])
     .filter(([x, y]) => x > 0 && y > 0 && x < innerWidth && y < innerHeight);
 }
 /** What there is to see and to know some time after something was done, and where the document is in the window. */
@@ -88,10 +116,13 @@ export function pasteRandom(seed) {
   return paste(view.dom, randomClipboard(c), randomForeign(c));
 }
 /** Drops something random from another window at a point. */
-export const dropRandom = (seed, point) => dropFrom(randomClipboard(new Chance(seed)), point);
-const nodeNow = () => schema.nodeFromJSON(view.state.doc.toJSON?.() ?? view.state.doc);
+export const dropRandom = (seed, point) =>
+  dropFrom(randomClipboard(new Chance(seed)), point);
+const nodeNow = () =>
+  schema.nodeFromJSON(view.state.doc.toJSON?.() ?? view.state.doc);
 /** Puts other decorations over the document, as a program does after its checks. */
-export const mark = (seed) => view.mark(randomFeatures(new Chance(seed), nodeNow()));
+export const mark = (seed) =>
+  view.mark(randomFeatures(new Chance(seed), nodeNow()));
 /** Lets people edit the document, or only read it. */
 export async function allow(on) {
   view.setEditable(on);
@@ -105,16 +136,32 @@ export function correct(seed) {
   const words = [];
   const walker = document.createTreeWalker(view.dom, NodeFilter.SHOW_TEXT);
   while (walker.nextNode())
-    for (const { index, 0: word } of walker.currentNode.data.matchAll(/\p{L}+/gu))
-      if (walker.currentNode.parentNode.isContentEditable) words.push([walker.currentNode, index, word.length]);
+    for (const { index, 0: word } of walker.currentNode.data.matchAll(
+      /\p{L}+/gu
+    ))
+      if (walker.currentNode.parentNode.isContentEditable)
+        words.push([walker.currentNode, index, word.length]);
   if (!words.length || document.activeElement !== view.dom) return 'nothing';
   const [node, start, length] = c.pick(words);
   document.getSelection().setBaseAndExtent(node, start, node, start + length);
-  const dataTransfer = transferOf({ 'text/plain': c.pick(['word', 'a', 'two words']) });
-  const how = { inputType: 'insertReplacementText', dataTransfer, bubbles: true };
-  if (!view.dom.dispatchEvent(new InputEvent('beforeinput', { ...how, cancelable: true }))) return 'prevented';
+  const dataTransfer = transferOf({
+    'text/plain': c.pick(['word', 'a', 'two words']),
+  });
+  const how = {
+    inputType: 'insertReplacementText',
+    dataTransfer,
+    bubbles: true,
+  };
+  if (
+    !view.dom.dispatchEvent(
+      new InputEvent('beforeinput', { ...how, cancelable: true })
+    )
+  )
+    return 'prevented';
   node.replaceData(start, length, dataTransfer.getData('text/plain'));
-  document.getSelection().collapse(node, start + dataTransfer.getData('text/plain').length);
+  document
+    .getSelection()
+    .collapse(node, start + dataTransfer.getData('text/plain').length);
   view.dom.dispatchEvent(new InputEvent('input', how));
   return 'corrected';
 }
