@@ -122,7 +122,7 @@ For something new, begin with what Chrome does. `packages/view/native/test` has 
 
 **Time and chance** come from `std.sys.Clock` and `std.sys.Random`, never from JavaScript directly, so that tests can set them.
 
-**The original decides.** `apps/page`, `apps/desktop` and `apps/docs` hold the version in TypeScript. Behavior, texts, limits and timing have to be the same, down to the order of what happens. Port its tests along with the code. Where it uses a library, port what the app needs of that library and compare with the real one on many inputs, including random ones. Such a package gets a `LICENSE` file with the library's. [Before the original can go](ORIGINAL.md) says what still takes something from it.
+**The original decides.** `apps/page`, `apps/desktop` and `apps/docs` hold the version in TypeScript. Behavior, texts, limits and timing have to be the same, down to the order of what happens. Port its tests along with the code. Where it uses a library, port what the app needs of that library and compare with the real one on many inputs, including random ones. Such a package gets a `LICENSE` file with the library's. [The page about it](ORIGINAL.md) says how we follow its changes, and what still takes something from it.
 
 ## Working here
 
