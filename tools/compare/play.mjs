@@ -213,7 +213,9 @@ export async function play(
 
 /** Puts documents and settings into the browser before the app opens. */
 async function prepare({ page, devtools, origin, scene, unchecked }) {
-  const { stored } = scene;
+  const { stored: given } = scene;
+  // What takes a while to make is only made when its scene is played.
+  const stored = typeof given === 'function' ? await given() : given;
   if (!stored && !scene.theme && !unchecked) return;
   const address = `${origin}/nothing-here-yet`;
   const blank = (route) =>
@@ -230,6 +232,7 @@ async function prepare({ page, devtools, origin, scene, unchecked }) {
       ...stored?.settings,
     },
     raw: stored?.raw ?? {},
+    session: stored?.session ?? {},
     documents: stored?.documents ?? [],
     versions: stored?.versions ?? [],
     rules: stored?.rules ?? [],
