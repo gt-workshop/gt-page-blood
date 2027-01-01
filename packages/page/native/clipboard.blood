@@ -1,0 +1,90 @@
+/// Cut, copy and paste in the document of the window. What becomes of something that is pasted is in
+/// `page.editor.clipboard`.
+namespace page.native
+
+/// Does what somebody wants from the app's Edit menu or with its keys. While a button has the focus, that is only about what
+/// is selected in the document, as in a browser.
+fn edit(mut desk: view.native.Desk<page.State, page.Msg, page.Job>, action: typing.Action) needs { host.Clipboard } {
+    if action is .SelectAll { return desk.send(.Editor(.SelectEverything)) }
+    let .Some(o) = desk.state.editor.open else { return }
+    if !desk.state.editor.has_focus && (o.now.selection.is_empty() || action is .Undo | .Redo) { return }
+    let msg: Option<page.Msg> = match action {
+        .Cut => cut(mut desk.state, .None)
+        .Copy => copy(mut desk.state, .None)
+        .Paste | .PastePlain => paste(mut desk.state, action is .PastePlain)
+        .Delete => delete(mut desk.state, .None)
+        .Undo | .Redo => page.editor.undo(mut desk.state, action is .Redo)
+        .SelectAll => .None
+    }
+    if move msg is .Some(m) { desk.send(move m) }
+}
+/// Does what only the view of a document can do with the clipboard.
+fn use_clipboard(
+    mut desk: view.native.Desk<page.State, page.Msg, page.Job>, move ask: page.editor.clipboard.Ask
+) needs { host.Clipboard } {
+    let msg: Option<page.Msg> = match move ask {
+        .Cut => cut(mut desk.state, .Some(.Editor(.Clipboard(.Refused(.Cut)))))
+        .Copy => copy(mut desk.state, .Some(.Editor(.Clipboard(.Refused(.Copy)))))
+        .Html(html) => take_in(mut desk.state, .{}, .{ html, text: "" })
+        .Text(text) => take_in(mut desk.state, .{}, .{ html: "", text, is_plain: true })
+    }
+    if move msg is .Some(m) { desk.send(move m) }
+}
+
+/// Copies what is selected, unless the document forbids that. Gives `refused` when the system doesn't take it.
+priv fn copy(mut s: page.State, move refused: Option<page.Msg>) -> Option<page.Msg> needs { host.Clipboard } {
+    let clip = selected(mut s) ?? return .None
+    if (try host.Clipboard.write(clip)) is .Err(_) { refused } else { .None }
+}
+/// The same, and takes it out of the document.
+priv fn cut(mut s: page.State, move refused: Option<page.Msg>) -> Option<page.Msg> needs { host.Clipboard } {
+    let clip = selected(mut s) ?? return .None
+    if !s.editor.can_edit { return .None }
+    if (try host.Clipboard.write(clip)) is .Err(_) { refused } else { delete(mut s, .Some(.Cut)) }
+}
+priv fn delete(mut s: page.State, event: Option<doc.UiEvent>) -> Option<page.Msg> {
+    let found = page.editor.edit_by(mut s) { now, mut p => now.delete_selection(mut p) }
+    let tr = move found?
+    tr.ui_event = event
+    .Some(.Editor(.Edit(move tr)))
+}
+
+/// What is selected as other programs get it, or nothing when nobody may have it.
+fn selected(mut s: page.State) -> Option<host.Clip> {
+    if !s.editor.can_copy { return .None }
+    let was = std.mem.take(mut s.editor.open)
+    let o = move was?
+    let what = o.now.selection
+    let clip: Option<host.Clip> = if what.is_empty() { .None } else { .Some(clip_of(mut o.pool, what, o.pool.selected(o.now.doc, what))) }
+    s.editor.open = .Some(move o)
+    clip
+}
+/// A piece of the document for other programs.
+fn clip_of(mut p: doc.Pool, selection: doc.Selection, slice: doc.Slice) -> host.Clip {
+    let made = doc.html.copy(mut p, page.editor.clipboard.copied(p, selection, slice))
+    host.Clip { html: made.html, text: made.text }
+}
+
+/// What happens when somebody pastes what is on the clipboard. A picture can only be there by itself, and code takes none.
+priv fn paste(mut s: page.State, is_plain: bool) -> Option<page.Msg> needs { host.Clipboard } {
+    if !s.editor.can_edit { return .None }
+    let clip = host.Clipboard.read() ?? return .None
+    let picture = clip.picture.clone()
+    let what = doc.html.Pasted { html: clip.html.clone(), text: words_in(clip), is_plain }
+    if take_in(mut s, move clip, what) is .Some(msg) { return .Some(msg) }
+    if picture.is_empty() || is_plain || s.editor.open is .Some(o) && page.editor.clipboard.is_in_source(o.pool, o.now) { return .None }
+    take_in(mut s, .{}, .{ html: "<img src=\"$picture\" alt=\"\">", text: "" })
+}
+/// The text, or without one the addresses, which come in lines of their own.
+fn words_in(clip: host.Clip) -> str {
+    if clip.text.is_empty() { clip.addresses.replace("\r\n", "\n").replace("\n", " ") } else { clip.text.clone() }
+}
+/// What happens when something takes the place of what is selected. Nothing when there is nothing to read in it.
+priv fn take_in(mut s: page.State, move clip: host.Clip, what: doc.html.Pasted) -> Option<page.Msg> {
+    let was = std.mem.take(mut s.editor.open)
+    let o = move was?
+    let at = o.pool.resolve(o.now.doc, o.now.selection.from())
+    let slice = doc.html.paste(mut o.pool, what, at, doc.html.parse)
+    s.editor.open = .Some(move o)
+    page.editor.clipboard.paste(mut s, .{ clip: move clip, slice, is_plain: what.is_plain })
+}
