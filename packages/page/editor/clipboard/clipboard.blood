@@ -1,0 +1,220 @@
+/// Cut, copy and paste.
+///
+/// What someone pastes in the document comes from its view, which calls [[paste]]. The commands of a menu read the clipboard
+/// first. [[plan]] says what becomes of either.
+namespace page.editor.clipboard
+
+pub struct State {
+    /// What reads Markdown, once its code is here.
+    reader: Option<Reader> = .None
+    is_loading: bool = false
+    /// What was pasted before that, from the first on.
+    waiting: Vec<Kept> = []
+    /// An address that was pasted, while the library looks for a document behind it.
+    offered: Option<Kept> = .None
+    /// How many documents were opened so far.
+    opened: u32 = 0
+}
+/// Something to paste later, if the same is selected in the same document then.
+priv struct Kept { place: Place, clip: host.Clip }
+/// What is selected at some moment.
+@derive(Copy, Eq)
+pub struct Place { root: doc.Node, selection: doc.Selection, opened: u32 }
+
+/// Something that someone pastes.
+pub struct Pasted {
+    pub clip: host.Clip
+    /// What the view makes of it, if it knows one of the formats.
+    pub slice: Option<doc.Slice> = .None
+    /// The person wants only the text.
+    pub is_plain: bool = false
+}
+
+/// What a menu does with the clipboard.
+@derive(Copy, Eq, Show)
+pub enum Action { Cut, Copy, Paste, PastePlain }
+
+pub enum Msg {
+    Do(Action)
+    /// What is on the clipboard for a command, or nothing when the program may not have it.
+    Read { action: Action, place: Place, clip: Option<host.Clip> }
+    /// The view couldn't cut or copy.
+    Refused(Action)
+    /// Opens the document behind an address, or pastes the address when the library can't open any.
+    Open { address: str, pasted: Pasted }
+    /// The library found no document behind the address.
+    NoDocument
+    /// Pastes something as soon as Markdown can be read.
+    Wait(host.Clip)
+    /// What reads Markdown, or nothing when its code didn't come.
+    Loaded(Option<Reader>)
+    /// Pastes an ordinary text.
+    Text(str)
+}
+
+@derive(Copy)
+pub enum Job {
+    /// Loads the code that reads Markdown.
+    Load
+    Read { action: Action, place: Place, is_plain: bool }
+}
+pub fn perform(move job: Job) -> page.Msg needs { host.Clipboard, std.tasks.Tasks } {
+    match move job {
+        .Load => .Editor(.Clipboard(.Loaded((try js.try_later { => reader() }).ok())))
+        .Read { action, place, is_plain } => .Editor(.Clipboard(.Read { action, place, clip: read(is_plain) }))
+    }
+}
+priv fn read(is_plain: bool) -> Option<host.Clip> needs { host.Clipboard } {
+    if !is_plain { return (try host.Clipboard.read()).ok() }
+    .Some(host.Clip { text: (try host.Clipboard.read_text()).ok()? })
+}
+
+/// What happens when someone pastes something in the document, or nothing when there is nothing for a document in it.
+pub fn paste(mut s: page.State, move pasted: Pasted) -> Option<page.Msg> {
+    let .Some(msg) = put(mut s, pasted, true) else { return .None }
+    .Some(.Editor(move msg))
+}
+
+/// What a paste does, or nothing when only the view can tell. `can_open` is false when there is no document behind what may
+/// be an address.
+priv fn put(mut s: page.State, pasted: Pasted, can_open: bool) -> Option<page.editor.Msg> {
+    let how = How { is_plain: pasted.is_plain, is_linked: s.editor.tools.is_linked, can_open, reader: s.editor.clipboard.reader }
+    in_document(mut s) { now, mut p =>
+        let plan = plan(now, mut p, pasted.clip, how)
+        message_of(now, mut p, pasted, move plan)
+    }
+}
+/// Gives what a function makes of the open document, or nothing without one.
+priv fn in_document(mut s: page.State, make: |doc.State, mut doc.Pool| -> Option<page.editor.Msg>) -> Option<page.editor.Msg> {
+    let was = std.mem.take(mut s.editor.open)
+    let .Some(o) = move was else { return .None }
+    let made = make(o.now, mut o.pool)
+    s.editor.open = .Some(move o)
+    made
+}
+priv fn message_of(now: doc.State, mut p: doc.Pool, pasted: Pasted, move plan: Plan) -> Option<page.editor.Msg> {
+    match move plan {
+        .Edit(tr) => .Some(.Edit(tr))
+        .Open(address) => .Some(.Clipboard(.Open { address, pasted: pasted.clone() }))
+        .Read => .Some(.Clipboard(.Wait(pasted.clip.clone())))
+        .Source(text) => .Some(.Clipboard(.Text(text)))
+        .Usual => .Some(.Edit(paste_slice(now, mut p, pasted.slice?, pasted.is_plain)?))
+    }
+}
+
+pub fn on(mut s: page.State, move msg: Msg, mut c: view.Commands<page.Msg, page.Job>) {
+    match move msg {
+        .Do(action) => start(s, action, mut c)
+        .Read { action, place, clip } => if !paste_read(mut s, action, place, move clip, mut c) { s.editor.problem = refusal(action, s.platform) }
+        .Refused(action) => s.editor.problem = refusal(action, s.platform)
+        .Open { address, pasted } => open(mut s, address, move pasted, mut c)
+        .NoDocument => paste_offered(mut s, mut c)
+        .Wait(clip) => wait(mut s, move clip, mut c)
+        .Loaded(reader) => {
+            s.editor.clipboard.reader = reader
+            s.editor.clipboard.is_loading = false
+            paste_waiting(mut s, mut c)
+        }
+        .Text(text) => page.editor.ask(mut c, .PasteText(text))
+    }
+}
+
+/// Another document is open, and nothing that was pasted before goes into that one.
+pub fn start_over(mut own: State) {
+    own.opened += 1
+    own.waiting = []
+    own.offered = .None
+}
+/// What is selected now.
+priv fn here(s: page.State) -> Option<Place> {
+    let .Some(o) = s.editor.open else { return .None }
+    .Some(Place { root: o.now.doc, selection: o.now.selection, opened: s.editor.clipboard.opened })
+}
+priv fn is_here(s: page.State, place: Place) -> bool { here(s) == .Some(place) }
+
+// The commands of a menu.
+
+priv fn start(s: page.State, action: Action, mut c: view.Commands<page.Msg, page.Job>) {
+    match action {
+        // The view takes care of it, as it does for the keys.
+        .Cut => page.editor.ask(mut c, .Cut)
+        .Copy => page.editor.ask(mut c, .Copy)
+        .Paste | .PastePlain => {
+            let .Some(o) = s.editor.open else { return }
+            let .Some(place) = here(s) else { return }
+            let is_plain = action is .PastePlain || is_in_source(o.pool, o.now)
+            c.run(.Clipboard(.Read { action, place, is_plain }))
+        }
+    }
+}
+/// Pastes what a command has read, unless the person went on to something else in the meantime: the system can ask them
+/// first. Says whether it did.
+priv fn paste_read(mut s: page.State, action: Action, place: Place, move clip: Option<host.Clip>, mut c: view.Commands<page.Msg, page.Job>) -> bool {
+    let .Some(read) = move clip else { return false }
+    if !s.editor.has_focus || !is_here(s, place) { return false }
+    paste_or_ask(mut s, Pasted { clip: read, is_plain: action is .PastePlain }, true, mut c)
+}
+
+/// Pastes something. Says whether there was anything to paste.
+priv fn paste_or_ask(mut s: page.State, pasted: Pasted, can_open: bool, mut c: view.Commands<page.Msg, page.Job>) -> bool {
+    let .Some(msg) = put(mut s, pasted, can_open) else { return ask_view(pasted.clip, mut c) }
+    page.editor.on(mut s, move msg, mut c)
+    true
+}
+/// Lets the view paste the HTML, or an ordinary text when there is none. Says whether there was either.
+priv fn ask_view(clip: host.Clip, mut c: view.Commands<page.Msg, page.Job>) -> bool {
+    if !clip.html.is_empty() {
+        page.editor.ask(mut c, .PasteHtml(clip.html.clone()))
+        return true
+    }
+    let texts = [clip.text.clone(), clip.mdx.clone(), clip.markdown.clone(), addresses_in(clip.addresses)]
+    let i = texts.find_index({ text => !text.is_empty() }) ?? return false
+    page.editor.ask(mut c, .PasteText(texts[i].clone()))
+    true
+}
+
+// Addresses.
+
+priv fn open(mut s: page.State, address: str, move pasted: Pasted, mut c: view.Commands<page.Msg, page.Job>) {
+    let .Some(place) = here(s) else { return }
+    let clip = pasted.clip.clone()
+    if library_opens(mut s, address, mut c) {
+        s.editor.clipboard.offered = .Some(Kept { place, clip })
+    } else { let _ = paste_or_ask(mut s, pasted, false, mut c) }
+}
+priv fn library_opens(mut s: page.State, address: str, mut c: view.Commands<page.Msg, page.Job>) -> bool { false }
+/// Pastes the address that has no document behind it.
+priv fn paste_offered(mut s: page.State, mut c: view.Commands<page.Msg, page.Job>) {
+    let .Some(Kept { place, clip }) = std.mem.take(mut s.editor.clipboard.offered) else { return }
+    if !is_here(s, place) { return }
+    let text = text_in(clip)
+    let is_link = page.editor.carry_out(mut s, mut c) { now, mut p =>
+        let address = address_in(mut p, now, text)?
+        paste_address(now, mut p, address, !clip.html.is_empty())
+    }
+    if !is_link { let _ = ask_view(host.Clip { html: clip.html, text }, mut c) }
+}
+
+// Markdown.
+
+priv fn wait(mut s: page.State, move clip: host.Clip, mut c: view.Commands<page.Msg, page.Job>) {
+    let .Some(place) = here(s) else { return }
+    s.editor.clipboard.waiting.push(Kept { place, clip })
+    if s.editor.clipboard.is_loading { return }
+    s.editor.clipboard.is_loading = true
+    c.run(.Clipboard(.Load))
+}
+/// Pastes the first thing that waited and has its place left, as Markdown if it can be read and is that. Then the document
+/// is another one, in which the others have none.
+priv fn paste_waiting(mut s: page.State, mut c: view.Commands<page.Msg, page.Job>) {
+    let waiting = std.mem.replace(mut s.editor.clipboard.waiting, [])
+    let .Some(place) = here(s) else { return }
+    let i = waiting.find_index({ kept => kept.place == place }) ?? return
+    let clip = waiting[i].clip.clone()
+    let read = s.editor.clipboard.reader
+    let msg = in_document(mut s) { now, mut p =>
+        let plan = plan_markdown(now, mut p, clip, read?)
+        message_of(now, mut p, Pasted { clip: clip.clone() }, move plan)
+    }
+    if move msg is .Some(found) { page.editor.on(mut s, move found, mut c) } else { let _ = ask_view(clip, mut c) }
+}
