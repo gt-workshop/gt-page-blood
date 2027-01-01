@@ -119,10 +119,12 @@ async function compare(t, rounds) {
   const results = [];
   async function work() {
     while (left.length) {
-      const data = { folder, names, seed, calls: 2 * times };
+      const data = { folder, names, calls: 2 * times };
       data.rounds = left.splice(0, 5);
       const file = new URL('rounds.mjs', import.meta.url);
-      const worker = new Worker(file, { workerData: data });
+      // Otherwise each worker would say that it has a seed of its own.
+      const env = { ...process.env, SEED: String(seed) };
+      const worker = new Worker(file, { workerData: data, env });
       const [result] = await once(worker, 'message');
       results.push(result);
     }
