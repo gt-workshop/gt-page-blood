@@ -416,18 +416,15 @@ export const scenes = [
   {
     name: 'their editor does not load',
     stored: {
-      documents: library(
-        { title: 'Plain', content: [p('Text.')] },
-        {
-          title: 'guide.mdx',
-          importFormat: 'mdx',
-          content: mdx(component('Note', '', p('Mind the gap.'))),
-        }
+      documents: guide(
+        ...Array.from({ length: 40 }, (_, i) => p(`Line ${i + 1}.`)),
+        component('Note', '', p('Mind the gap.'))
       ),
     },
-    async play({ connect, click, capture }) {
+    async play({ connect, scroll, capture }) {
+      // The component comes near only now. In a document that is opened now, the original couldn't check the writing either.
       await connect(false);
-      await click('button', 'guide.mdx · MDX');
+      await scroll({ text: 'Line 1.' }, 5000);
       await capture();
     },
   },

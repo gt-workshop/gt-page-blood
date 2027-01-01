@@ -1,42 +1,53 @@
-// The original as somebody has it on their computer. Its main process, its connection, the plugin that reads the document
-// and its screens are as they are. Only the editor shows nothing.
+// The original as somebody has it on their computer. Its main process, its connection, its checks and its screens are as they
+// are. Only the editor shows nothing.
 import { appOrigin } from '../../../../../apps/page/src/library/platform.ts';
 import { state } from '../../../../doc/test/original.mjs';
+import { marksOf } from '../../../../grading/test/marks.mjs';
+import { SlowWorker } from '../../../../grading/test/plugin.mjs';
 import { TheirMain } from '../../../../pangram/test/theirs.mjs';
 import { plain } from '../../../test/html.mjs';
 import { AS_APP, original } from '../../../test/original.mjs';
 import { Screen, element } from '../../../test/react.mjs';
 
-export const page = await original(
+const page = await original(
   `
 import { useEffect, useSyncExternalStore } from 'react';
+import { WritingNotes } from '../editor/WritingNotes';
 import { createGradingPlugin, pendingPassages, updateExternalCheck } from '../grading';
-import { project } from '../grading/document';
-import { externalFindings } from '../grading/projection';
 import { pangram as texts } from '../library/messages.en-US';
 import { ConnectionSetups } from './ConnectionSetup';
 import { PangramConnection } from './PangramConnection';
-import { pangramRule as rule, usePangram } from './usePangram';
-export { createGradingPlugin, externalFindings, pendingPassages, project, rule };
+import { usePangram } from './usePangram';
+export { createGradingPlugin };
 
-/** What the workspace and the page of a document do about Pangram. */
+/** What the workspace and the page of a document show about Pangram. */
 export function Workspace({ paper }) {
-  const { key, canCopy, view } = useSyncExternalStore(paper.listen, paper.read);
+  const { key, canCopy, view, graded } = useSyncExternalStore(paper.listen, paper.read);
   const { controls, check, progress } = usePangram(false, key, canCopy ? '' : texts.restricted);
   const own = canCopy ? check : undefined;
   useEffect(() => { if (view) updateExternalCheck(view, own); }, [view, own]);
-  paper.progress = own && progress;
   paper.isOn = controls.enabled;
-  return <><PangramConnection account={controls} /><ConnectionSetups pangram={controls} /></>;
+  return <>
+    <PangramConnection account={controls} />
+    {graded && <Notes view={view} {...graded} check={own} progress={progress} />}
+    <ConnectionSetups pangram={controls} />
+  </>;
+}
+function Notes({ view, report, doc, check, progress }) {
+  const now = view.state.doc;
+  const passages = pendingPassages(view.state);
+  const checking = check && progress && passages && now.textContent.trim() ? { rule: check.rule, label: progress, passages } : undefined;
+  if (!report.issues.length && !checking) return null;
+  return <WritingNotes report={report} stale={doc !== now} checking={checking} select={() => {}} view={view} paper={{ current: null }} />;
 }`,
   { folder: 'workspace', define: AS_APP }
 );
 
-/** Grades a text at once and finds nothing in it. */
-globalThis.Worker = class {
-  postMessage({ id }) {
-    const result = { score: 100, counts: {}, issues: [] };
-    queueMicrotask(() => this.onmessage({ data: { id, result } }));
+/** Grades a text at once. */
+globalThis.Worker = class extends SlowWorker {
+  postMessage(job) {
+    super.postMessage(job);
+    queueMicrotask(() => this.answer());
   }
   terminate() {
     this.onmessage = () => {};
@@ -44,24 +55,28 @@ globalThis.Worker = class {
 };
 const SETTINGS = { target: { hard: 10, veryHard: 14 }, disabled: [] };
 
-/** The view of a document, as far as its plugins see it. */
+/** The view of a document, as far as its plugins see it. `tell` hears when something has changed. */
 class View {
   isDestroyed = false;
-  constructor(doc) {
-    const plugin = page.createGradingPlugin(SETTINGS, (report, doc) => {
+  constructor(doc, tell) {
+    this.tell = tell;
+    this.plugin = page.createGradingPlugin(SETTINGS, (report, doc) => {
       this.graded = { report, doc };
+      tell();
     });
-    this.state = state.EditorState.create({ doc, plugins: [plugin] });
-    this.plugin = plugin.spec.view(this);
+    this.state = state.EditorState.create({ doc, plugins: [this.plugin] });
+    this.mounted = this.plugin.spec.view(this);
   }
   dispatch(tr) {
     const before = this.state;
     this.state = before.apply(tr);
-    this.plugin.update(this, before);
+    this.mounted.update(this, before);
+    this.tell();
   }
+  focus() {}
   destroy() {
     this.isDestroyed = true;
-    this.plugin.destroy();
+    this.mounted.destroy();
   }
 }
 
@@ -78,27 +93,39 @@ class Paper {
     let { view } = this.#now;
     if (key !== this.#now.key) {
       view?.destroy();
-      view = new View(doc);
+      view = new View(doc, () => this.#change({ graded: view.graded }));
     }
-    this.#now = { key, canCopy, view };
+    this.#change({ key, canCopy, view, graded: view.graded });
+  }
+  #change(changes) {
+    this.#now = { ...this.#now, ...changes };
     for (const notify of this.#listeners) notify();
   }
 }
-/** Where a card about a passage belongs. */
-export const place = ({ from, to }) => ({ from, to });
 
 export class TheirComputer extends TheirMain {
   /** Whether the browser is back from a sign-in and GT Page is at it. */
   isSigningIn = false;
   /** Whether that is over, and the page hasn't asked about it since. */
-  isBehind = false;
+  #isUnaware = false;
+  /** How much the page asks of the main process right now. */
+  #asks = 0;
   start(build) {
     super.start(build);
-    this.isSigningIn = this.isBehind = false;
+    this.isSigningIn = this.#isUnaware = false;
+    this.#asks = 0;
     this.screen?.close();
     const paper = (this.paper = new Paper());
     this.screen = new Screen(() => element(page.Workspace, { paper }));
     this.screen.html();
+  }
+  /**
+   * Whether the page doesn't know yet what the main process does: that a sign-in is over, or that it checks nothing any more,
+   * because a new token came after an edit had stopped the check, and couldn't be saved.
+   */
+  get isBehind() {
+    const hasStopped = this.paper.isOn && !this.#asks && !this.kept().build;
+    return this.#isUnaware || hasStopped;
   }
   /** What the page asks its main process. */
   async ask({ headers, body, signal }) {
@@ -109,9 +136,14 @@ export class TheirComputer extends TheirMain {
     const stopped = new Promise((_, fail) =>
       signal?.addEventListener('abort', () => fail(signal.reason))
     );
-    const response = await Promise.race([answer, stopped]);
-    if (JSON.parse(body).action === 'status') this.isBehind = false;
-    return response;
+    this.#asks++;
+    try {
+      const response = await Promise.race([answer, stopped]);
+      if (JSON.parse(body).action === 'status') this.#isUnaware = false;
+      return response;
+    } finally {
+      this.#asks--;
+    }
   }
   async visit({ query, isAnswer }) {
     this.isSigningIn = isAnswer;
@@ -119,31 +151,19 @@ export class TheirComputer extends TheirMain {
     await super.visit({ method: 'GET', query: `?${query}`, headers });
     if (!isAnswer) return;
     this.isSigningIn = false;
-    this.isBehind = true;
+    this.#isUnaware = true;
   }
   press = (name) =>
     name === 'Escape' ? this.screen.dismiss() : this.screen.press(name);
   open = (document) => this.paper.open(document);
   edit = (tr) => this.paper.read().view.dispatch(tr);
 
-  html = () => plain(this.screen.html());
-  /** What the editor shows of the check, once the newest text was read. */
+  /** It cuts a long quote anywhere, even in the middle of a character. Ours never does. */
+  html = () => plain(this.screen.html()).replace(/[\ud800-\udbff](?=”)/g, '');
+  /** What is marked in the document. */
   marks() {
     const { view } = this.paper.read();
-    if (!view || view.graded?.doc !== view.state.doc) return;
-    const waiting = page.pendingPassages(view.state);
-    const isChecking = !!(
-      this.paper.progress &&
-      waiting &&
-      view.state.doc.textContent.trim()
-    );
-    return {
-      // A note says the advice of the rule when a passage has none of its own.
-      passages: view.graded.report.issues
-        .filter(({ type }) => type === page.rule.id)
-        .map((issue) => ({ advice: page.rule.description, ...issue })),
-      waiting: isChecking ? waiting.map(place) : [],
-      isChecking,
-    };
+    const own = view.plugin.getState(view.state);
+    return marksOf(own, own.issues);
   }
 }

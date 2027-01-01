@@ -32,8 +32,7 @@ const { checked, fast } = await build(source, uses);
 const words = ['a', 'However,', 'café', '😀', '你好', '\n', ' ', 'é', '👩‍🚀'];
 /** A text, and a few that are too long or nearly so. */
 function text() {
-  if (once(40))
-    return pick(['x', 'é']).repeat(pick([1_000_000, 1_000_001]));
+  if (once(40)) return pick(['x', 'é']).repeat(pick([1_000_000, 1_000_001]));
   const long = once(10);
   return some(long ? 4000 : 20, () => pick(words)).join('');
 }

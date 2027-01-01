@@ -281,6 +281,45 @@ export const scenes = [
     },
   },
   {
+    name: 'everything is replaced from outside of the document',
+    stored: { documents: few() },
+    async play({ click, press, type, paste, capture }) {
+      const selectAll = async () => {
+        await click('button', 'Toggle writing suggestions');
+        await press('Mod+a');
+      };
+      await selectAll();
+      await press('Mod+x');
+      await capture('cut');
+      await selectAll();
+      await press('Mod+v');
+      await capture('pasted again');
+      await selectAll();
+      await type('New text');
+      await capture('typed over');
+      await press('Mod+z');
+      await capture('undone');
+      await selectAll();
+      await paste('# A heading\n\nand *text*');
+      await capture('pasted over');
+    },
+  },
+  {
+    name: 'everything in a field or a dialog is selected there',
+    stored: { documents: few() },
+    async play({ clickText, click, press, type, capture }) {
+      await clickText('river', { times: 2 });
+      await press('Mod+k');
+      await type('example.com/river');
+      await press('Mod+a');
+      await capture('an address');
+      await press('Escape');
+      await click('button', 'Settings');
+      await press('Mod+a');
+      await capture('in a dialog');
+    },
+  },
+  {
     name: 'undo goes back step by step',
     stored: { documents: text() },
     async play({ clickText, type, wait, press, capture }) {
