@@ -59,6 +59,9 @@ bool gt_app_withdraw(uint64_t window) { return (void)window, true; }
 // Only a Mac hands what is selected to other programs, and has a dictionary and a voice for every app.
 void gt_app_serve(uint64_t window, bool has_text, bool takes_text) { (void)window, (void)has_text, (void)takes_text; }
 void gt_app_give(uint64_t window, const uint8_t *text, size_t size) { (void)window, (void)text, (void)size; }
+void gt_app_surround(uint64_t window, const uint8_t *text, size_t size, uint64_t from, uint64_t to) {
+    (void)window, (void)text, (void)size, (void)from, (void)to;
+}
 int64_t gt_app_returned(uint64_t window) { return (void)window, -1; }
 void gt_app_take(uint64_t window, uint8_t *out, size_t room) { (void)window, (void)out, (void)room; }
 bool gt_app_looked_up(uint64_t window, double *out, size_t room) { return (void)window, (void)out, (void)room, false; }
