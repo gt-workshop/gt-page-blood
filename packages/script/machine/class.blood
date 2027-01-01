@@ -89,9 +89,12 @@ fn Machine.run_fields(
 /// Ends the constructor of a derived class.
 fn Machine.return_object(mut m: Machine, this: Value, value: Value) -> bool fails { Thrown } {
     if value is .Object { return m.leave(value) }
-    if !(value is .Undefined) { fail m.type_error("derived class constructor must return an object or undefined") }
-    if is_missing(this) { fail m.reference_error("this is not initialized") }
-    m.leave(this)
+    if value is .Undefined && !is_missing(this) { return m.leave(this) }
+    let error = if value is .Undefined { m.reference_error("this is not initialized") }
+        else { m.type_error("derived class constructor must return an object or undefined") }
+    // Whoever called the constructor gets this. Nothing around its `return` catches it.
+    m.pc = NOWHERE.to_u64()
+    fail error
 }
 
 // `super`
@@ -101,55 +104,60 @@ fn Machine.super_of(mut m: Machine, method: Value) -> Value needs { World } fail
     if m.functions[m.function_at(method)].home is .Object(home) { m.proto_of(home)? } else { .Undefined }
 }
 fn Machine.set_super(
-    mut m: Machine, this: Value, key: u32, value: Value, method: Value
+    mut m: Machine, this: Value, key: u32, value: Value, base: Value
 ) -> () needs { World } fails { Thrown } {
-    let .Object(proto) = m.super_of(method)? else { fail m.type_error("not an object") }
-    if !m.write(proto, key, value, this)? {
-        fail m.cannot_write(proto, key, this)
-    }
+    let .Object(proto) = base else { fail m.type_error("not an object") }
+    let is_strict = m.codes[m.frames[m.depth].code].is_strict
+    if !m.write(proto, key, value, this)? && is_strict { fail m.refused() }
 }
 
 // Private names.
 
-priv fn Machine.private_slot(mut m: Machine, v: Value, name: Value) -> (Handle, u32, u32) fails { Thrown } {
+/// The object, and where it has a private member.
+priv fn Machine.private_slot(
+    mut m: Machine, v: Value, name: Value, is_field: bool
+) -> (Handle, u64) fails { Thrown } {
     let .Object(o) = v else { fail m.type_error("not an object") }
     let .Symbol(sign) = name else { fail m.type_error("not a symbol") }
     let slot = m.slot_of(o, sign.symbol)
-    if slot == NOWHERE { fail m.type_error("private class field ${m.quoted(sign.symbol)} does not exist") }
-    (o, slot, sign.symbol)
+    if slot != NOWHERE { return (o, slot.to_u64()) }
+    if !is_field { fail m.type_error("invalid brand on object") }
+    fail m.type_error("private class field ${m.quoted(sign.symbol)} does not exist")
 }
-fn Machine.get_private(mut m: Machine, v: Value, name: Value) -> Value needs { World } fails { Thrown } {
-    let (o, slot, key) = m.private_slot(v, name)?
-    let held = m.objects[o.id.to_u64()].slots[slot.to_u64()]
-    if m.slot_flags(o, slot) & ACCESSOR == 0 { return held }
-    let get = m.pair_of(held).0
-    if get is .Undefined { fail m.read_only(key) }
-    m.call(get, v, [])?
+// Nobody gets here to read a setter, or to change a method or a getter. Such a program has other steps.
+fn Machine.get_private(
+    mut m: Machine, v: Value, name: Value, is_field: bool
+) -> Value needs { World } fails { Thrown } {
+    let (o, slot) = m.private_slot(v, name, is_field)?
+    let held = m.objects[o.id.to_u64()].slots[slot]
+    if m.slot_flags(o, slot.to_u32()) & ACCESSOR == 0 { held } else { m.call(m.pair_of(held).0, v, [])? }
 }
 fn Machine.set_private(
-    mut m: Machine, v: Value, name: Value, value: Value
+    mut m: Machine, v: Value, name: Value, value: Value, is_field: bool
 ) -> () needs { World } fails { Thrown } {
-    let (o, slot, key) = m.private_slot(v, name)?
-    let flags = m.slot_flags(o, slot)
-    if flags & ACCESSOR != 0 {
-        let set = m.pair_of(m.objects[o.id.to_u64()].slots[slot.to_u64()]).1
-        if set is .Undefined { fail m.read_only(key) }
-        let _ = m.call(set, v, [value])?
-        return
+    let (o, slot) = m.private_slot(v, name, is_field)?
+    if is_field { m.objects[o.id.to_u64()].slots[slot] = value } else {
+        let _ = m.call(m.pair_of(m.objects[o.id.to_u64()].slots[slot]).1, v, [value])?
     }
-    if flags & WRITABLE == 0 { fail m.read_only(key) }
-    m.objects[o.id.to_u64()].slots[slot.to_u64()] = value
 }
 fn Machine.add_private(mut m: Machine, v: Value, name: Value, value: Value, what: u32) -> () fails { Thrown } {
     let .Object(o) = v else { fail m.type_error("not an object") }
     let .Symbol(sign) = name else { fail m.type_error("not a symbol") }
     let key = sign.symbol
     let slot = m.slot_of(o, key)
-    let is_pair = what is script.code.GETTER | script.code.SETTER
-    if slot != NOWHERE && !is_pair { fail m.type_error("private class field ${m.quoted(key)} already exists") }
-    if !is_pair { return m.add(o, key, value, if what == script.code.METHOD { 0 } else { WRITABLE }) }
+    if what == script.code.PLAIN {
+        if slot != NOWHERE { fail m.type_error("private class field ${m.quoted(key)} already exists") }
+        return m.add(o, key, value, WRITABLE)
+    }
+    if what == script.code.METHOD {
+        if slot != NOWHERE { fail m.type_error("private method is already present") }
+        return m.add(o, key, value, 0)
+    }
+    // A getter and a setter have one place.
     let (get, set): (Value, Value) =
         if slot != NOWHERE { m.pair_of(m.objects[o.id.to_u64()].slots[slot.to_u64()]) } else { (.Undefined, .Undefined) }
+    let before = if what == script.code.GETTER { get } else { set }
+    if !(before is .Undefined) { fail m.type_error("private method is already present") }
     let pair = if what == script.code.GETTER { m.new_pair(value, set) } else { m.new_pair(get, value) }
     m.add(o, key, pair, ACCESSOR)
 }

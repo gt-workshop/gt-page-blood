@@ -23,16 +23,18 @@ pub struct Dialect {
     pub is_strict: bool = false
     /// Whether an expression can be an element, such as `<a href="b">c</a>`
     pub has_elements: bool = false
-    /// Whose regular expressions it allows
-    pub patterns: script.pattern.Rules = .Standard
+    /// Whose rules it follows where they differ: those of ES2024 as acorn reads them, mistakes included, or QuickJS's
+    pub rules: script.pattern.Rules = .Standard
     /// What a program is in, when it is the code of an `eval`
     pub inside: Inside = .Nothing
 }
-/// What code is in, which decides whether it can use `new.target` and `super`.
+/// What code is in, which decides whether it can use `new.target`, `super` and `arguments`.
 @derive(Copy, Eq)
 pub enum Inside {
     Nothing
     Function
+    /// The first value of a field or a block of a class, which have no `arguments`
+    Field
     /// Something with a home, where `super.name` has a meaning
     Method
     /// The constructor of a class with `extends`, which also has `super()`
@@ -116,7 +118,12 @@ pub fn Parser.new(source: str, dialect: Dialect) -> Parser {
         is_strict: dialect.is_module || dialect.is_strict, scopes: [], exports: Exports { names: Map.new(), local: [] },
         tree: Tree {}
     }
-    let inside = match dialect.inside { .Nothing | .Function => 0, .Method => SUPER, .Constructor => SUPER | SUPER_CALL }
+    let inside = match dialect.inside {
+        .Nothing | .Function => 0
+        .Field => SUPER | FIELD
+        .Method => SUPER
+        .Constructor => SUPER | SUPER_CALL
+    }
     enter_scope(mut p, TOP | inside)
     if !p.is_strict { p.is_strict = starts_strict(p, 0) }
     if p.source.starts_with("#!") { skip_line_comment(mut p, 2) }
@@ -125,6 +132,13 @@ pub fn Parser.new(source: str, dialect: Dialect) -> Parser {
 
 /// Counts `name` as declared with `var` in front of the text.
 pub fn Parser.know(mut p: Parser, name: str) -> () { add_name(mut p, 0, name, AS_VAR) }
+/// Counts `#name` as a member of a class around the text.
+pub fn Parser.know_private(mut p: Parser, name: str) -> () {
+    if p.private_names.len() == 0 { p.private_names.push(PrivateNames { declared: Map.new(), used: [] }) }
+    p.private_names[0].declared.insert(name.clone(), .Whole)
+}
+/// Whether a program that was read is strict.
+pub fn Parser.found_strict(p: Parser) -> bool { p.is_strict }
 
 /// Reads a whole program. The tree's last node is the program.
 pub fn Parser.program(mut p: Parser) -> u64 fails { Error } {
@@ -132,6 +146,7 @@ pub fn Parser.program(mut p: Parser) -> u64 fails { Error } {
     let body: Vec<u64> = []
     while p.token != .End { body.push(statement(mut p, .Top)?) }
     check_exports(p)?
+    leave_private_names(mut p)?
     next(mut p)?
     finish(mut p, 0, .Program(move body))
 }

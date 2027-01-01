@@ -68,7 +68,10 @@ priv fn Machine.run_call(
 ) -> () needs { World } fails { Thrown } {
     m.spend(10)?
     let depth = m.depth
+    // A function of the library can call another one, and so on.
+    m.go_deeper()?
     if target is .Undefined { m.begin(f, row, count, row, .Plain)? } else { m.begin_new(f, row, count, row, target)? }
+    m.inner -= 1
     if m.depth == depth { return }
     m.frames[m.depth].is_last = true
     m.run()?
@@ -126,6 +129,7 @@ priv fn Machine.unwind(mut m: Machine) -> Way {
 priv fn Machine.catch_error(mut m: Machine) -> bool {
     let code = m.frames[m.depth].code
     let at = m.pc - 1
+    m.pay(m.codes[code].handlers.len() / 8)
     for i in 0..m.codes[code].handlers.len() {
         let handler = m.codes[code].handlers[i]
         if at < handler.from || at >= handler.to { continue }
@@ -243,6 +247,7 @@ priv fn Machine.begin_other(
     let f = first
     let at = row
     let n = count
+    let used: u64 = 0
     loop {
         let .Object(o) = f else { fail m.type_error("not a function") }
         let kind = m.kind_of(o)
@@ -275,6 +280,7 @@ priv fn Machine.begin_other(
             .Bound => {
                 f = m.functions[place].held[0]
                 n = m.lay_bound(place, at, n)
+                used = m.more_used(used, n)?
             }
             .Generator(way) => return m.ask_generator(way, Args { row: at, count: n }, to, how)?
             .AsyncGenerator(way) => return m.ask_async_generator(way, Args { row: at, count: n }, to, how)?
@@ -311,6 +317,15 @@ priv fn Machine.lay_bound(mut m: Machine, place: u64, row: u64, count: u64) -> u
     m.stack[row + 1] = m.functions[place].held[1]
     count + more
 }
+/// What a bound function takes of the memory for calls, besides its arguments
+priv const BOUND_COST: u64 = 22
+/// Counts a bound function in a chain of them, where each one calls the next.
+fn Machine.more_used(mut m: Machine, used: u64, count: u64) -> u64 needs { World } fails { Thrown } {
+    m.spend(1 + count / 16)?
+    let more = used + BOUND_COST + count
+    if m.frames[m.depth].used + more > MOST_VALUES { fail m.internal_error("stack overflow") }
+    more
+}
 /// The most arguments that a call can have.
 priv const MOST_ARGUMENTS: u64 = 65_534
 /// Lays the elements of a list out from a place of the stack on. Answers how many there are.
@@ -341,6 +356,7 @@ fn Machine.begin_new(
     let f = first
     let target = wanted
     let n = count
+    let used: u64 = 0
     loop {
         let .Object(o) = f else { fail m.type_error("not a function") }
         if !m.is_constructor(f) { fail m.not_a_constructor(f)? }
@@ -366,6 +382,7 @@ fn Machine.begin_new(
             if m.is_same(f, target) { target = inner }
             f = inner
             n = m.lay_bound(place, row, n)
+            used = m.more_used(used, n)?
             continue
         }
         let top = m.top
@@ -390,8 +407,31 @@ pub fn Machine.new_from(
     m.new_object(kind, proto)
 }
 fn Machine.proto_from(mut m: Machine, target: Value, usual: u32) -> Value needs { World } fails { Thrown } {
-    let wanted: Value = if target is .Object(t) { m.get(t, PROTOTYPE)? } else { .Undefined }
-    if wanted is .Object { wanted } else { m.known(usual) }
+    let .Object(t) = target else { return m.known(usual) }
+    let wanted = m.get(t, PROTOTYPE)?
+    if wanted is .Object { return wanted }
+    m.check_origin(t)?
+    m.known(usual)
+}
+/// Fails when a proxy in front of a function was revoked, since nobody can say then where the function is from.
+priv fn Machine.check_origin(mut m: Machine, f: Handle) -> () needs { World } fails { Thrown } {
+    let o = f
+    loop {
+        let at = m.objects[o.id.to_u64()].at.to_u64()
+        match m.kind_of(o) {
+            .Proxy => {
+                if m.proxies[at].handler is .Undefined { fail m.type_error("revoked proxy") }
+                o = m.proxies[at].target
+            }
+            .Function => {
+                if !(m.functions[at].does is .Bound) { return }
+                let .Object(target) = m.functions[at].held[0] else { return }
+                o = target
+            }
+            _ => return
+        }
+        m.spend(1)?
+    }
 }
 
 /// Whether a value can be called.
@@ -411,7 +451,6 @@ fn Machine.is_constructor(m: Machine, v: Value) -> bool {
         .Function => {
             let code = m.functions[at].code.to_u64()
             if code != NOWHERE.to_u64() { return m.codes[code].can_construct() }
-            if m.functions[at].does is .Bound { return m.is_constructor(m.functions[at].held[0]) }
             m.functions[at].is_constructor
         }
         .Proxy => m.proxies[at].is_constructor
