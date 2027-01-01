@@ -5,12 +5,13 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { chromium, type Browser, type Page } from 'playwright-core';
+import { CHROME } from '../../../tools/bloodjs/test/chrome.mts';
 import { stage } from '../signin/looks.ts';
 
 const APP = 'http://127.0.0.1:9465';
 let browser: Browser;
 before(async () => {
-  browser = await chromium.launch({ channel: 'chrome' });
+  browser = await chromium.launch({ executablePath: CHROME });
 });
 after(() => browser.close());
 

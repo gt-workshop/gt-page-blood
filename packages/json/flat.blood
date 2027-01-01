@@ -2,9 +2,10 @@
 /// takes long to copy, and nothing changes a value once it is made.
 namespace json
 
+@derive(Default)
 struct Flat {
     /// The value as JavaScript writes it, without spaces.
-    text: str
+    text: str = ""
     /// A mark for each value and each key inside it, in the order of the text. A text or a number has none.
     inside: Vec<Mark> = []
 }
@@ -13,85 +14,109 @@ struct Flat {
 struct Mark { size: u32, count: u32 }
 /// Where a value or a key begins in the text, and which mark is its own.
 @derive(Copy)
-struct Place { at: u64 = 1, mark: u64 = 0 }
+struct Place { at: u64, mark: u64 }
 
-fn Flat.begins_with(f: Flat, c: u8) -> bool { f.text.byte(0) == c }
-fn Flat.has(f: Flat, p: Place) -> bool { p.mark < f.inside.len() }
 /// What comes next, after one byte. After a key, that is its value.
 fn Flat.after(f: Flat, p: Place) -> Place {
     let m = f.inside[p.mark]
     Place { at: p.at + m.size.to_u64() + 1, mark: p.mark + m.count.to_u64() }
 }
-fn Flat.part(f: Flat, p: Place) -> Flat {
-    let next = f.after(p)
-    Flat { text: f.text[p.at..next.at - 1].clone(), inside: f.inside[p.mark + 1..next.mark].to_vec() }
+/// The place of what comes so many values later.
+fn Flat.later(f: Flat, move p: Place, count: u64) -> Place {
+    for _ in 0..count { p = f.after(p) }
+    p
 }
-/// The value that an object has for a key. If there are two, the last one counts.
-fn Flat.find(f: Flat, key: str) -> Option<Place> {
-    if f.begins_with('{') { f.find_from(Place {}, f.inside.len(), key) } else { .None }
-}
-/// The same for the keys from a place on, up to a mark.
-priv fn Flat.find_from(f: Flat, move p: Place, end: u64, key: str) -> Option<Place> {
-    let found: Option<Place> = .None
-    while p.mark < end {
-        let value = f.after(p)
-        if std.json.key_eq(f.text[p.at + 1..value.at - 2], key) { found = .Some(value) }
-        p = f.after(value)
-    }
-    found
-}
-/// The text that the object at a place has for a key, or "" when there is none.
-fn Flat.text_in(f: Flat, p: Place, key: str) -> str {
-    if f.text.byte(p.at) != '{' { return "" }
-    let value = f.find_from(Place { at: p.at + 1, mark: p.mark + 1 }, f.after(p).mark, key) ?? return ""
-    if f.text.byte(value.at) == '"' { f.unquoted(value.at, f.after(value).at - 1) } else { "" }
-}
-/// All of it with `items` in place of those from `from` to `to` in the list at a place.
-fn Flat.with_items(f: Flat, list: Place, from: u64, to: u64, items: Vec<Value>) -> Flat {
-    let end = f.after(list)
-    let first = Place { at: list.at + 1, mark: list.mark + 1 }
-    for _ in 0..from { first = f.after(first) }
-    let next = first
-    for _ in from..to { next = f.after(next) }
-    // What stays before them and after them, without the commas beside them.
-    let (has_before, has_after) = (from > 0, next.mark < end.mark)
-    let before = f.text[..if has_before { first.at - 1 } else { first.at }]
-    let after = f.text[if has_after { next.at } else { end.at - 2 }..]
-    let more: u64 = 0
-    for item in items { more += item.flat.text.len() + 1 }
-    let text = std.text.with_capacity(before.len() + more + 1 + after.len())
-    let out = Flat { text, inside: f.inside[..first.mark].to_vec() }
-    out.text.push(before)
-    let is_first = !has_before
-    for item in items {
-        if !is_first { out.text.push(",") }
-        is_first = false
-        out.add(item.flat.text, item.flat.inside)
-    }
-    if has_after && !is_first { out.text.push(",") }
-    out.text.push(after)
-    out.inside.append_copy(f.inside[next.mark..].to_vec())
-    let own = f.inside[list.mark]
-    out.inside[list.mark] = Mark {
-        size: (own.size.to_u64() + out.text.len() - f.text.len()).to_u32()
-        count: (own.count.to_u64() + out.inside.len() - f.inside.len()).to_u32()
-    }
-    out
-}
-/// What stands between two quotes.
+
+/// A text or a key that has its quotes there.
 fn Flat.unquoted(f: Flat, from: u64, to: u64) -> str {
     let own = f.text[from + 1..to - 1]
     if own.contains("\\") { std.json.key_str(own) ?? "" } else { own.clone() }
 }
 
+/// All of it with `items` in place of those from `from` to `to` in the list at the end of a way.
+fn Flat.with_items(move f: Flat, way: Vec<Place>, from: u64, to: u64, items: Vec<Value>) -> Flat {
+    let list = way[way.len() - 1]
+    let (first, end) = (f.later(Place { at: list.at + 1, mark: list.mark + 1 }, from), f.after(list))
+    let next = f.later(first, to - from)
+    let new = Flat {}
+    for item in items { new.add_item(item.flat) }
+    // What stays before them and after them, without the commas beside them.
+    let (has_before, has_after) = (from > 0, next.mark < end.mark)
+    let before = f.text[..if has_before { first.at - 1 } else { first.at }]
+    let after = f.text[if has_after { next.at } else { end.at - 2 }..]
+    let text = std.text.with_capacity(before.len() + new.text.len() + after.len() + 2)
+    text.push(before)
+    if has_before && !items.is_empty() { text.push(",") }
+    text.push(new.text)
+    if has_after && (has_before || !items.is_empty()) { text.push(",") }
+    text.push(after)
+
+    let (size, count) = (f.text.len(), f.inside.len())
+    let inside = move f.inside
+    put_marks(mut inside, first.mark, next.mark, new.inside)
+    for p in way {
+        let own = inside[p.mark]
+        inside[p.mark] = Mark {
+            size: (own.size.to_u64() + text.len() - size).to_u32()
+            count: (own.count.to_u64() + inside.len() - count).to_u32()
+        }
+    }
+    Flat { text, inside }
+}
+/// Puts marks in the place of some others. Those after them only move when there are more or fewer.
+priv fn put_marks(mut all: Vec<Mark>, from: u64, to: u64, marks: Vec<Mark>) {
+    let (end, rest) = (from + marks.len(), all.len() - to)
+    for _ in to..end { all.push(Mark { size: 0, count: 0 }) }
+    if end != to { all.copy_within(end, to, rest) }
+    all.truncate(end + rest)
+    for i in 0..marks.len() { all[from + i] = marks[i] }
+}
+
 // Making one.
 
-fn quoted(text: str) -> str { std.json.Value.Str { value: text.clone() }.encode() }
-/// Adds a value or a key to a list or an object that isn't complete yet.
-fn Flat.add(mut f: Flat, text: str, inside: Vec<Mark>) {
-    f.text.push(text)
-    f.inside.push(Mark { size: text.len().to_u32(), count: (inside.len() + 1).to_u32() })
-    f.inside.append_copy(inside)
+fn quoted(text: str) -> str {
+    let out = std.text.with_capacity(text.len() + 2)
+    push_quoted(mut out, text)
+    out
+}
+/// Adds a text or a key with its quotes. In most of them there is nothing that JSON writes in another way.
+priv fn push_quoted(mut out: str, text: str) {
+    if std.json.find_escape(text, 0) == text.len() {
+        out.push("\"")
+        out.push(text)
+        out.push("\"")
+    } else { out.push(std.json.Value.Str { value: text.clone() }.encode()) }
+}
+/// Begins the next value or key of a list or an object that isn't complete yet. Whatever is added up to [[Flat.end]] is in it.
+fn Flat.begin(mut f: Flat) -> Place {
+    f.inside.push(Mark { size: 0, count: 0 })
+    Place { at: f.text.len(), mark: f.inside.len() - 1 }
+}
+fn Flat.end(mut f: Flat, p: Place) {
+    f.inside[p.mark] = Mark { size: (f.text.len() - p.at).to_u32(), count: (f.inside.len() - p.mark).to_u32() }
+}
+/// Adds a comma, unless nothing is in the list or the object yet.
+fn Flat.separate(mut f: Flat) {
+    let last = if f.text.is_empty() { '[' } else { f.text.byte(f.text.len() - 1) }
+    if last != '[' && last != '{' { f.text.push(",") }
+}
+fn Flat.add(mut f: Flat, value: Flat) {
+    let p = f.begin()
+    f.text.push(value.text)
+    f.inside.append_copy(value.inside)
+    f.end(p)
+}
+fn Flat.add_item(mut f: Flat, item: Flat) {
+    f.separate()
+    f.add(item)
+}
+/// Adds a key, after which its value has to come.
+fn Flat.add_key(mut f: Flat, key: str) {
+    f.separate()
+    let p = f.begin()
+    push_quoted(mut f.text, key)
+    f.end(p)
+    f.text.push(":")
 }
 
 /// A number as JavaScript writes it, which is without an exponent while it has up to 21 digits before the point, or up to

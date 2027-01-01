@@ -1,0 +1,307 @@
+/// What stays the same: the variables that nothing changes, so that a callback may keep them, and those of them that code
+/// can also read a part of later than it was written. For this, everything in a body is tied to what it depends on.
+namespace blood.js
+
+/// How one variable or temp depends on another.
+@derive(Copy)
+priv enum Tie {
+    /// It looks into it, or is a part of it.
+    Looks
+    /// It is all of it, for a pattern or a loop, which may only look.
+    Stages
+    /// It is all of it, and nothing can reach that under the old name again.
+    Takes
+    /// What is done to the other one shows only in a read that happens later than it was written: it gave its value to
+    /// it, or has a view of it in itself.
+    Later
+}
+
+/// What depends on what in a body. Its variables come first, then what each of them was given, which stays the same when
+/// the variable changes, and then the temps of each graph.
+priv struct Ties {
+    variables: u32
+    /// Which of them change, and which give their value away, so that something unknown may change it.
+    changed: Vec<bool>
+    gone: Vec<bool>
+    /// The one that depends, and the one that it depends on.
+    rows: Vec<(u32, u32, Tie)> = []
+}
+priv const NO_TIE: u32 = 4294967295
+priv fn ties_of(variables: u64) -> Ties {
+    let t = Ties { variables: variables.to_u32(), changed: Vec.filled(2 * variables, false), gone: Vec.filled(2 * variables, false) }
+    for i in 0..t.variables { t.tie(i, .Some(t.variables + i), .Looks) }
+    t
+}
+
+/// All that depends on something in `from`, by the ties that count.
+priv fn Ties.reached(t: Ties, move from: Vec<bool>, counts: |Tie| -> bool) -> Vec<bool> {
+    // The ties to each one, linked: the first of them, and the next after each.
+    let first: Vec<u32> = Vec.filled(from.len(), NO_TIE)
+    let next: Vec<u32> = Vec.filled(t.rows.len(), NO_TIE)
+    for i in 0..t.rows.len() {
+        let on = t.rows[i].1.to_u64()
+        next[i] = first[on]
+        first[on] = i.to_u32()
+    }
+    let work: Vec<u64> = [i for i in 0..from.len() if from[i]]
+    while work.try_pop() is .Some(n) {
+        let at = first[n]
+        while at != NO_TIE {
+            let (of, _, how) = t.rows[at.to_u64()]
+            if counts(how) && !from[of.to_u64()] { from[of.to_u64()] = true; work.push(of.to_u64()) }
+            at = next[at.to_u64()]
+        }
+    }
+    from
+}
+priv fn Ties.tie(mut t: Ties, of: u32, on: Option<u32>, how: Tie) {
+    if on is .Some(n) { t.rows.push((of, n, how)) } else { t.changed[of.to_u64()] = true }
+}
+
+/// Marks the locals nobody writes twice, lends as `mut`, or borrows from something that changes, and those of them whose
+/// value also stays the same once it has moved on.
+priv fn find_frozen(mut c: Low, m: Member, root: blood.cfg.Cfg, params: u64) {
+    let n = root.locals.rows.len()
+    let t = ties_of(n)
+    let writes: Vec<u32> = Vec.filled(n, 0)
+    for i in 0..params {
+        writes[i] = 1
+        if root.locals.rows[i].binder is .Mut { t.changed[i] = true }
+    }
+    note_changes(mut c, m, root, mut writes, mut t.changed)
+    for i in 0..n { if writes[i] > 1 { t.changed[i] = true } }
+    t.add_graph(c.w, m, root, params)
+    for cl in root.closures.rows { t.add_graph(c.w, m, cl.body, params) }
+    let loose = t.reached(t.changed.clone(), { how => how is .Looks })
+    c.frozen = [!loose[i] for i in 0..n]
+    let late = t.reached([t.changed[i] || t.gone[i] for i in 0..t.changed.len()], { how => !(how is .Takes) })
+    c.steady = [!late[i] for i in 0..n]
+    if c.given.len() == 0 { return }
+    let given = t.reached([i < n && c.given.contains(i.to_u32()) for i in 0..t.changed.len()], { how => !(how is .Later) })
+    for i in 0..n { if given[i] { let _ = c.given.insert(i.to_u32()) } }
+}
+/// Notes what a graph, and the functions in it, write, lend as `mut`, and get from a hook.
+priv fn note_changes(mut c: Low, m: Member, g: blood.cfg.Cfg, mut writes: Vec<u32>, mut changed: Vec<bool>) {
+    for u in g.uses.rows {
+        if u.how is .Mut && g.places.rows[blood.Ordinal.index(u.place)].root is .Local { local } {
+            changed[blood.Ordinal.index(local)] = true
+            let _ = c.touched.insert(blood.Ordinal.index(local).to_u32())
+        }
+    }
+    let makers = makers_of(g)
+    for op in g.ops.rows {
+        if op is .Bind { local, .. } { writes[blood.Ordinal.index(local)] += 1 }
+        let .Fill { dst, src } = op else { continue }
+        let to = g.places.rows[blood.Ordinal.index(dst)]
+        let blood.cfg.Root.Local { local } = to.root else { continue }
+        let k = blood.Ordinal.index(local)
+        writes[k] += 1
+        if g.locals.rows[k].binder is .Mut && to.steps.len() == 0 { let _ = c.refilled.insert(k.to_u32()) }
+        if to.steps.len() > 0 { changed[k] = true }
+        if is_value(m, g, g.locals.rows[k].ty) { continue }
+        if to.steps.len() > 0 { let _ = c.touched.insert(k.to_u32()) }
+        if makers[blood.Ordinal.index(src)] is .Some(at) && g.ops.rows[blood.Ordinal.index(at)] is .Call { callee, .. } && fact_of(c.w.facts, callee_name(m, callee)).kind is .Hook | .Use { let _ = c.given.insert(k.to_u32()) }
+    }
+    for cl in g.closures.rows {
+        for p in cl.params {
+            writes[blood.Ordinal.index(p)] += 1
+            if g.locals.rows[blood.Ordinal.index(p)].binder is .Mut { changed[blood.Ordinal.index(p)] = true }
+        }
+        note_changes(mut c, m, cl.body, mut writes, mut changed)
+    }
+}
+/// Refuses to change what a hook gave: React hands the same object out again on the next render.
+pub fn check_given(c: Low) fails { Refused } {
+    for l in c.given.items_view() {
+        if !c.touched.contains(l) { continue }
+        let name = c.vars[l.to_u64()].name.clone()
+        fail Refused { text: "changes ${if name.is_empty() { "the result of a hook" } else { "`$name`, which a hook gave" }}, and React may give the same one again; change a `.clone()` of it" }
+    }
+}
+
+/// Adds the temps of a graph, and ties together what its operations do. `params` is how many locals the body was given.
+priv fn Ties.add_graph(mut t: Ties, w: Whole, m: Member, g: blood.cfg.Cfg, params: u64) {
+    let temps = t.changed.len().to_u32()
+    for _ in g.temps.rows { t.changed.push(false); t.gone.push(false) }
+    let makers = makers_of(g)
+    for u in g.uses.rows {
+        if u.how is .Mut && g.places.rows[blood.Ordinal.index(u.place)].root is .Temp { temp } { t.changed[temps.to_u64() + blood.Ordinal.index(temp)] = true }
+    }
+    for op in g.ops.rows {
+        match op {
+            .Read { dst, site } => {
+                let u = g.uses.rows[blood.Ordinal.index(site)]
+                let ty = g.places.rows[blood.Ordinal.index(u.place)].ty
+                if never_changes(w, m, g, ty) { continue }
+                let of = temps + blood.Ordinal.index(dst).to_u32()
+                let sees = has_view(w.lookers, m, g.types, ty, false)
+                match u.how {
+                    .Copy => if sees { t.tie(of, root_node(g, temps, u.place), .Later) }
+                    .Move if !sees => t.tie(of, root_node(g, temps, u.place), .Takes)
+                    _ => t.tie(of, root_node(g, temps, u.place), .Looks)
+                }
+                if moved_from(m, g, temps, site) is .Some(from) { t.tie(from, .Some(of), .Later) }
+            }
+            .Fill { dst, src } => {
+                let to = g.places.rows[blood.Ordinal.index(dst)]
+                let from = temps + blood.Ordinal.index(src).to_u32()
+                let .Some(of) = root_node(g, temps, dst) else { t.gone[from.to_u64()] = true; continue }
+                // What it becomes a part of may change that part.
+                if to.steps.len() > 0 { t.changed[of.to_u64()] = true; t.gone[from.to_u64()] = true; continue }
+                if never_changes(w, m, g, g.temp_ty(src)) { continue }
+                let blood.cfg.Root.Local { local } = to.root else { t.tie(of, .Some(from), .Later); t.tie(from, .Some(of), .Later); continue }
+                let given = t.variables + of
+                match taken_whole(w, m, g, makers, local, src, params) {
+                    .Some((was, true)) => { t.tie(given, .Some(was), .Takes); t.tie(given, .Some(t.variables + was), .Later) }
+                    .Some((was, false)) => t.tie(given, .Some(was), .Stages)
+                    .None => t.tie(given, .Some(from), .Looks)
+                }
+                // Nothing but the loop itself reads what it goes through.
+                if !(g.locals.rows[blood.Ordinal.index(local)].role is .LoopSource) { t.tie(from, .Some(of), .Later) }
+            }
+            .Bind { local, site } => {
+                let u = g.uses.rows[blood.Ordinal.index(site)]
+                if never_changes(w, m, g, g.places.rows[blood.Ordinal.index(u.place)].ty) { continue }
+                let of = blood.Ordinal.index(local).to_u32()
+                let on = root_node(g, temps, u.place)
+                t.tie(t.variables + of, on, .Looks)
+                if keeps_part(m, g, local, site) && on is .Some(from) { t.tie(from, .Some(of), .Later) }
+            }
+            .Make { dst, parts, .. } => for p in parts {
+                if never_changes(w, m, g, g.temp_ty(p)) { continue }
+                let (of, on) = (temps + blood.Ordinal.index(dst).to_u32(), temps + blood.Ordinal.index(p).to_u32())
+                if has_view(w.lookers, m, g.types, g.temp_ty(p), false) { t.tie(of, .Some(on), .Later) }
+                t.tie(on, .Some(of), .Later)
+            }
+            .Call { dst, callee, args, conventions, .. } => {
+                for i in 0..args.len() { if !(i < conventions.len() && conventions[i] is .View) { t.give(m, g, temps, args[i]) } }
+                // A call can hand back a borrow of its arguments, and only its type says so.
+                let ty = g.temp_ty(dst)
+                if never_changes(w, m, g, ty) || !has_view(w.lookers, m, g.types, ty, false) { continue }
+                let how: Tie = if g.types.nodes[blood.Ordinal.index(ty)] is .View | .Slice | .Param { .Looks } else { .Later }
+                let of = temps + blood.Ordinal.index(dst).to_u32()
+                for a in args { t.tie_arg(w, m, g, temps, of, a, how) }
+                if callee is .Local { local } { t.tie(of, .Some(local), .Later) }
+            }
+            .Intrinsic { dst, args, .. } => {
+                for a in args { t.give(m, g, temps, a) }
+                if never_changes(w, m, g, g.temp_ty(dst)) { continue }
+                for i in 0..args.len() { t.tie_arg(w, m, g, temps, temps + blood.Ordinal.index(dst).to_u32(), args[i], if i == 0 { .Looks } else { .Later }) }
+            }
+            .Closure { dst, captures, .. } => for u in captures {
+                t.tie(temps + blood.Ordinal.index(dst).to_u32(), root_node(g, temps, g.uses.rows[blood.Ordinal.index(u)].place), .Later)
+                if moved_from(m, g, temps, u) is .Some(from) { t.gone[from.to_u64()] = true }
+            }
+            _ => ()
+        }
+    }
+}
+/// The variable that a temp has all of, which goes to the variable `to`, and whether nothing can reach it there again.
+priv fn taken_whole(w: Whole, m: Member, g: blood.cfg.Cfg, makers: Vec<Option<blood.cfg.OpId>>, to: blood.LocalId, t: blood.cfg.TempId, params: u64) -> Option<(u32, bool)> {
+    let .Read { site, .. } = g.ops.rows[blood.Ordinal.index(makers[blood.Ordinal.index(t)]?)] else { return .None }
+    let u = g.uses.rows[blood.Ordinal.index(site)]
+    let place = g.places.rows[blood.Ordinal.index(u.place)]
+    let .Local { local: from } = place.root else { return .None }
+    // A parameter or a view is someone else's.
+    if !(u.how is .Value | .Move) || place.steps.len() > 0 || blood.Ordinal.index(from) < params { return .None }
+    if g.types.nodes[blood.Ordinal.index(place.ty)] is .View | .Mut | .Slice { return .None }
+    // Without a `move`, a pattern or a loop may only look at it, and so may a variable that has it from a pattern.
+    let keeps = u.how is .Move || g.locals.rows[blood.Ordinal.index(to)].role is .User && g.locals.rows[blood.Ordinal.index(from)].role is .User
+    .Some((blood.Ordinal.index(from).to_u32(), keeps && !has_view(w.lookers, m, g.types, place.ty, false)))
+}
+/// Ties the result of a call to what it may be a view of.
+priv fn Ties.tie_arg(mut t: Ties, w: Whole, m: Member, g: blood.cfg.Cfg, temps: u32, of: u32, a: blood.cfg.Arg, how: Tie) {
+    match a {
+        .Temp { temp } => if !never_changes(w, m, g, g.temp_ty(temp)) { t.tie(of, .Some(temps + blood.Ordinal.index(temp).to_u32()), how) }
+        .Site { site } => {
+            let p = g.uses.rows[blood.Ordinal.index(site)].place
+            if never_changes(w, m, g, g.places.rows[blood.Ordinal.index(p)].ty) { return }
+            t.tie(of, root_node(g, temps, p), how)
+        }
+    }
+}
+/// A call may change what it gets, or keep it where somebody changes it.
+priv fn Ties.give(mut t: Ties, m: Member, g: blood.cfg.Cfg, temps: u32, a: blood.cfg.Arg) {
+    match a {
+        .Temp { temp } => t.gone[temps.to_u64() + blood.Ordinal.index(temp)] = true
+        .Site { site } => if moved_from(m, g, temps, site) is .Some(n) { t.gone[n.to_u64()] = true }
+    }
+}
+/// The number of what a place is reached through.
+priv fn root_node(g: blood.cfg.Cfg, temps: u32, p: blood.cfg.PlaceId) -> Option<u32> {
+    match g.places.rows[blood.Ordinal.index(p)].root {
+        .Local { local } => .Some(blood.Ordinal.index(local).to_u32())
+        .Temp { temp } => .Some(temps + blood.Ordinal.index(temp).to_u32())
+        .Arena => .None
+    }
+}
+/// What a use moves an object out of, or a part of one.
+priv fn moved_from(m: Member, g: blood.cfg.Cfg, temps: u32, site: blood.cfg.UseId) -> Option<u32> {
+    let u = g.uses.rows[blood.Ordinal.index(site)]
+    let ty = g.places.rows[blood.Ordinal.index(u.place)].ty
+    if !(u.how is .Move | .Value) || is_value(m, g, ty) || g.types.nodes[blood.Ordinal.index(ty)] is .View { .None } else { root_node(g, temps, u.place) }
+}
+
+/// Whether reading a part of it later gives the same.
+priv fn is_steady(c: Low, m: Member, g: Body, root: blood.cfg.Root) -> bool {
+    match root {
+        .Local { local } => c.steady[blood.Ordinal.index(local)]
+        .Temp { temp } => g.steady[blood.Ordinal.index(temp)] || never_changes(c.w, m, g.cfg, g.cfg.temp_ty(temp))
+        .Arena => false
+    }
+}
+/// Which temps of a graph that is being lowered are steady, by what is known of the variables.
+priv fn steady_temps(c: Low, m: Member, g: blood.cfg.Cfg) -> Vec<bool> {
+    let t = ties_of(c.steady.len())
+    for i in 0..c.steady.len() { t.changed[i] = !c.steady[i] }
+    t.add_graph(c.w, m, g, m.graphs[c.at].header.param_count.to_u64())
+    let temps = 2 * c.steady.len()
+    for op in g.ops.rows { if op is .Call { dst, .. } { t.changed[temps + blood.Ordinal.index(dst)] = true } }
+    t.rows.retain { row => row.0.to_u64() >= temps }
+    let late = t.reached([t.changed[i] || t.gone[i] for i in 0..t.changed.len()], { how => !(how is .Takes) })
+    [!late[temps + i] for i in 0..g.temps.rows.len()]
+}
+
+/// The types of `std` that hold nothing but what their arguments say.
+priv const OWNERS: [str; 10] = ["std.Vec", "std.Option", "std.Result", "std.Map", "std.Set", "std.OrderedMap", "std.OrderedSet", "std.Box", "std.bytes.Bytes", "std.sync.Mutex"]
+
+/// Whether a value of the type may be a view of something that changes, or have one in it. `lookers` are the types of the
+/// project that do, and `declared` stands for a part in the declaration of a type, whose parameters are asked for apart.
+priv fn has_view(lookers: Set<str>, m: Member, types: blood.Types, t: blood.TyId, declared: bool) -> bool {
+    match types.nodes[blood.Ordinal.index(t)] {
+        .View { elem } | .Mut { elem } => !(types.nodes[blood.Ordinal.index(elem)] is .Bool | .Int | .Float | .Str)
+        .Slice | .Closure => true
+        .Param => !declared
+        .Buf { elem } | .Array { elem, .. } => has_view(lookers, m, types, elem, declared)
+        .Tuple { items } => items.any { i => has_view(lookers, m, types, i, declared) }
+        .Named { slot, args } => {
+            let .Some(name) = row_label(m, if declared { m.row(slot) } else { blood.row_at(m.env, slot) }) else { return true }
+            lookers.contains_str(name) || is_std(name) && !OWNERS.any({ o => o == name }) || args.any({ a => has_view(lookers, m, types, a, declared) })
+        }
+        _ => false
+    }
+}
+/// The structs and enums of the project that may have a view in them, whatever their arguments are.
+pub fn find_lookers(members: Map<str, Member>) -> Set<str> {
+    let out = Set.new<str>()
+    loop {
+        let known = out.len()
+        for m in members.values_view() {
+            if out.contains(m.name) { continue }
+            let is = match m.sig.node {
+                .Struct { fields, .. } => fields.any { f => has_view(out, m, m.sig.types, f.ty, true) }
+                .Enum { variants, .. } => variants.any { v => v.fields.any { f => has_view(out, m, m.sig.types, f.ty, true) } }
+                _ => false
+            }
+            if is { let _ = out.insert(m.name.clone()) }
+        }
+        if out.len() == known { return out }
+    }
+}
+/// Whether a value of this type is the same for ever: nothing can change it, and it looks at nothing that changes.
+priv fn never_changes(w: Whole, m: Member, g: blood.cfg.Cfg, t: blood.TyId) -> bool {
+    if !is_value(m, g, t) { return false }
+    let i = blood.Ordinal.index(t)
+    loop { match g.types.nodes[i] { .View { elem } | .Mut { elem } => i = blood.Ordinal.index(elem), _ => break } }
+    !(g.types.nodes[i] is .Named | .Tuple | .Array) || !has_view(w.lookers, m, g.types, blood.Ordinal.of(i), false)
+}
