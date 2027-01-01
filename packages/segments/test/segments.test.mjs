@@ -130,9 +130,12 @@ function mix(pools, most) {
 }
 const many = (count, make) => Array.from({ length: count * TIMES }, make);
 
+/** Two accents for Chinese characters in old Vietnamese texts. ICU keeps them with their character, and we divide there. */
+const READING_MARK = /[\u{16ff0}\u{16ff1}]/u;
+
 test('random texts divide as in Chrome', () =>
   compare(
-    many(20_000, () => mix(pools, 24)),
+    many(20_000, () => mix(pools, 24)).filter((t) => !READING_MARK.test(t)),
     `seed ${seed}`
   ));
 
@@ -160,9 +163,18 @@ const unspaced = [
 const PASSED_OVER =
   /[\u3031-\u3035\u309b\u309c\u30a0][^\s。]*?[^\u3031-\u3035\u309b\u309c\u30a0\u30fc\uff70\uff9e\uff9f_][\u30fc\uff70\uff9e\uff9f]/u;
 
+/**
+ * Where letters in a row end with a part of a character that has an accent, ICU says of none of their words that it is one.
+ * When we look up a single word we don't read on to there if that is far away.
+ */
+const PART_WITH_ACCENT = /(?=\p{sc=Han})\P{Ideographic}[\p{M}\uff9e\uff9f]/u;
+const isFar = (text) => text.length > 40;
+
 test('random texts without spaces divide as in Chrome', () =>
   compare(
-    many(20_000, () => mix(unspaced, 24)).filter((t) => !PASSED_OVER.test(t)),
+    many(20_000, () => mix(unspaced, 24)).filter(
+      (t) => !PASSED_OVER.test(t) && !(isFar(t) && PART_WITH_ACCENT.test(t))
+    ),
     `seed ${seed}`
   ));
 

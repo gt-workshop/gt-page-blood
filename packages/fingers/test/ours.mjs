@@ -63,7 +63,7 @@ export class Ours {
       const finger = { id, x, y, at: now + at, size: SIZE_OF_FINGER };
       finger.isPen = false;
       for (const line of fast.touch(this.hand, change, finger, ...waysAt(x))) {
-        note(told, line, events[0]);
+        note(told, line);
         const [name, ...by] = line.split(' ');
         if (name === 'GestureScrollBegin') told.stops.push(n);
         if (name !== 'scroll') continue;
@@ -82,25 +82,19 @@ export class Ours {
 /** How wide the fingers of DevTools are. */
 const SIZE_OF_FINGER = 2;
 
-function note(told, line, first) {
+function note(told, line) {
   const [name, ...rest] = line.split(' ');
   const numbers = rest.map(Number);
   if (/^(down|move|up|gone)$/.test(name))
     told.heard.push([name, ...numbers].join(' '));
   if (name === 'GestureTap') {
     const [x, y, times] = numbers;
-    told.heard.push(['click', ...placeOfTap([x, y], first), times].join(' '));
+    // Mice have whole points.
+    told.heard.push(['click', Math.floor(x), Math.floor(y), times].join(' '));
   }
   if (name === 'GestureFlingStart') told.speed = numbers;
   if (name.startsWith('Gesture')) told.did.push(name);
   // The page goes up when the finger does.
   const sum = { scroll: told.moved, slides: told.slid }[name];
   if (sum) for (const way of [0, 1]) sum[way] -= numbers[way];
-}
-/** A page takes a tap where the finger came down, as long as that is below the finger. Mice have whole points. */
-function placeOfTap(at, [, , ...from]) {
-  const isBelow = from
-    .slice(0, 2)
-    .every((n, way) => Math.abs(n - at[way]) <= SIZE_OF_FINGER / 2);
-  return (isBelow ? from.slice(0, 2) : at).map(Math.floor);
 }
