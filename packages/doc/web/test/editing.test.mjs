@@ -10,6 +10,7 @@ import {
   Both,
   Broken,
   holding,
+  holdLetter,
   scrollTo,
   use,
   writeForGood,
@@ -147,6 +148,35 @@ async function writeFarAway(browser, both) {
       for (const write of WAYS[way]) await both.do(way, write, 300);
     }
 }
+/**
+ * Holds a letter right after scrolling. Until something else happens, no block above it may be left out: on a Mac, somebody
+ * may be choosing another letter for it, and the system finds its place by the number of letters before it.
+ */
+async function holdAfterScrolling(_, both) {
+  const look = (page) => page.evaluate(() => window.tests.laidOutAbove());
+  await both.show({ json: LONG, long: true });
+  await both.do(...scrollTo(2000), 500);
+  await both.do('holding a letter right after scrolling', async (page) => {
+    const seen = [];
+    const wait = async () => {
+      await page.evaluate(() => window.tests.pass(500));
+      seen.push(await look(page));
+    };
+    await page.evaluate(() => window.tests.scroll(3000));
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+    await page.mouse.click(60, 100);
+    await holdLetter(page, async () => {
+      seen.push(await look(page));
+      await wait();
+    });
+    await wait();
+    return new Set(seen).size === 1 ? 'nothing came or went' : seen;
+  });
+  const before = await look(both.pages[0]);
+  await both.do('typing', (page) => page.keyboard.type('x'), 500);
+  const after = await look(both.pages[0]);
+  if (before === after) throw new Error(`Nobody has left out any of ${after}`);
+}
 /** So long may one document take, in milliseconds. Now and then WebKit stops answering for good. */
 const LONGEST = 120_000;
 /** Waits for something that is done with both pages, and says what was done last if that takes too long. */
@@ -224,5 +254,8 @@ describe('a person at random', () => {
       compare(name, 1, typeAmongMarks));
     test(`${name}, writing where it's far away`, () =>
       compare(name, 1, writeFarAway));
+    if (name === 'chrome')
+      test(`${name}, holding a letter`, () =>
+        compare(name, 1, holdAfterScrolling));
   }
 });

@@ -454,6 +454,17 @@ export const writeOn = async (page, text, caret = text.length) =>
   });
 export const writeForGood = async (page, text) =>
   (await protocol(page)).send('Input.insertText', { text });
+/** Writes an "e" and holds its key while something is done. On a Mac, that writes nothing more, and offers other letters. */
+export async function holdLetter(page, act) {
+  const key = { key: 'e', code: 'KeyE', windowsVirtualKeyCode: 69 };
+  const session = await protocol(page);
+  const press = (type, more) =>
+    session.send('Input.dispatchKeyEvent', { type, ...key, ...more });
+  await press('keyDown', { text: 'e' });
+  for (let i = 0; i < 3; i++) await press('rawKeyDown', { autoRepeat: true });
+  await act();
+  await press('keyUp');
+}
 /** Writes on with an input method, takes over what was written, or gives up. */
 function randomWriting(c) {
   const text = c.pick(WRITTEN);

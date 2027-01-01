@@ -22,6 +22,8 @@ priv struct Following {
     top: f64 = 0.0
     /// Whether more blocks get their decorations after the next frame.
     is_drawing: bool = false
+    /// The letter that somebody presses or holds.
+    letter: Letter = Letter {}
     /// Ends what this listens to.
     stops: Vec<js.Fn<fn() -> ()>> = []
 }
@@ -50,6 +52,8 @@ pub fn follow(v: doc.web.View) {
         // no longer keeps what somebody reads in its place.
         js.document().listen("scroll", true) { _ => let _ = js.next_frame { => look_further(own) } }
         js.document().listen("selectionchange", false) { _ => bring_selected(own) }
+        js.document().listen("keyup", true) { event => let_go(own, event.key_code()) }
+        js.window().listen("blur", false) { _ => forget_letter(own) }
         js.window().listen("resize", false) { _ => take_size(own) }
         js.watch_sizes([v.dom()], js.on_done { => take_size(own) })
         // A picture that arrives makes its block higher.
@@ -59,7 +63,7 @@ pub fn follow(v: doc.web.View) {
     own.use { mut k => for stop in stops { k.stops.push(stop) } }
     v.set_follower(doc.web.Follower {
         changed: js.on_done { => change(own) }
-        pressed: js.on { event => bring_for_key(own, event) }
+        pressed: js.on { event => press(own, event) }
         sought: js.on { pos => seek(own, pos) }
         tops: js.answer { positions => tops_at(own, positions) }
         is_measuring: js.getter { => own.use { mut k => k.v.dom().height() == k.height } }
@@ -159,25 +163,14 @@ priv fn look(own: js.Ref<Following>) {
         has_come = true
         if bring(own, out) { break }
     }
+    if has_come { count_again(own) }
     if has_come || own.use({ mut k => k.stop_waiting is .None }) { wait_for_calm(own) }
-}
-/// Before the browser does what a key is for, lets it lay out what the cursor may go to. Most keys only write something
-/// where it is.
-priv fn bring_for_key(own: js.Ref<Following>, event: js.Event) {
-    let (key, is_command) = (event.key(), event.ctrl() || event.meta())
-    if !is_command && !key.starts_with("Arrow") && !(key is "Home" | "End" | "PageUp" | "PageDown") { return }
-    let v = own.use { mut k => k.v }
-    let goes_far = is_command && key is "Home" | "End" | "ArrowUp" | "ArrowDown"
-    let out = blocks_out(v, around(index_at(v, v.selection().head()), REACH))
-    if goes_far { for some in both_ends(v) { for t in blocks_out(v, some) { out.push(t) } } }
-    if out.is_empty() { return }
-    let _ = bring(own, out)
-    wait_for_calm(own)
 }
 /// Lets the browser lay out the blocks around the ends of its own selection, which a dictionary can put far away. It
 /// would write at the start of a block that is left out, wherever the cursor is in it.
 priv fn bring_selected(own: js.Ref<Following>) {
     let v = own.use { mut k => k.v }
+    go_on(own)
     let .Some(tree) = v.tree() else { return }
     let .Some(s) = js.selection() else { return }
     let out: Vec<doc.web.Part> = []
@@ -206,6 +199,7 @@ priv fn seek(own: js.Ref<Following>, pos: u64) {
     measure_all(own, Blocks { from: std.num.min(near.from, here.from), to: std.num.max(near.to, here.to) })
     let (r, height) = (tree.child(std.num.min(at, tree.count() - 1)).dom().rect(), js.window_height())
     let _ = bring(own, blocks_out(v, blocks_between(tree, r.top - height, r.bottom + height)))
+    count_again(own)
     wait_for_calm(own)
 }
 
@@ -213,6 +207,8 @@ priv fn seek(own: js.Ref<Following>, pos: u64) {
 
 /// Looks at all blocks again once nothing has happened for a moment.
 priv fn wait_for_calm(own: js.Ref<Following>) { wait(own, own.use({ mut k => k.v }).calm()) }
+/// Does that if it has stopped for something that may be over now.
+priv fn go_on(own: js.Ref<Following>) { if own.use({ mut k => k.stop_waiting is .None }) { wait_for_calm(own) } }
 priv fn wait(own: js.Ref<Following>, ms: u32) {
     let was = own.use { mut k =>
         k.walk = .None
@@ -235,6 +231,8 @@ priv fn walk(own: js.Ref<Following>) {
         wait_for_calm(own)
         return
     }
+    // Once somebody lets go of a letter, this goes on.
+    if is_holding(own) { return }
     let at = leave_out_some(own, was ?? walk_from(blocks_within(v, NEAR)))
     own.use { mut k => k.walk = at }
     if at is .Some(_) {

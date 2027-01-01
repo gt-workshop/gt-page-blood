@@ -169,6 +169,17 @@ export function choose() {
 export function scroll(top) {
   scrollTo(scrollX, top);
 }
+/** Which blocks are laid out, up to the one with the cursor. */
+export function laidOutAbove() {
+  const blocks = [...view.dom.children];
+  const { anchorNode } = document.getSelection();
+  const end = blocks.findIndex((block) => block.contains(anchorNode)) + 1;
+  return [...blocks.slice(0, end).entries()]
+    .filter(([, block]) => !block.classList.contains('far'))
+    .map(([at]) => at)
+    .join(' ');
+}
+export { pass };
 /** What there is to see and to know some time after something was done. */
 export async function look(ms = 30) {
   await pass(ms);
