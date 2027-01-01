@@ -19,7 +19,15 @@ priv enum Property {
 
 /// What the style of an element says, in the words in which a browser gives it back, such as `bold` and `12.5pt`.
 pub struct Style { priv set: Vec<Setting> = [] }
-priv struct Setting { property: Property, value: str, is_important: bool }
+priv struct Setting {
+    property: Property
+    /// Empty when it is set to something that a browser can't tell.
+    value: str
+    is_important: bool
+    /// The name of CSS that set it together with others when a browser can't split the value, as in `font: caption` and
+    /// `font: var(--x)`. When one of them gets another value, it can't tell the others anymore.
+    together: str = ""
+}
 
 pub fn Style.new() -> Style { Style {} }
 /// Whether it says nothing that matters here.
@@ -38,15 +46,17 @@ pub fn Style.add(mut s: Style, css: str) {
         i = end
     }
 }
-/// Adds what another style says, as if its declarations came after those of this one.
-fn Style.add_style(mut s: Style, more: Style) { for one in more.set { s.put(one.clone()) } }
+/// Adds what another style says, as if both had been written as CSS and read again one after the other.
+fn Style.add_style(mut s: Style, more: Style) {
+    s.set.retain({ one => !one.value.is_empty() })
+    for one in more.set { if !one.value.is_empty() { s.put(one.clone()) } }
+}
 /// The style as CSS that says the same.
 fn Style.write(s: Style) -> str {
     let out = ""
     for one in s.set {
-        // What nobody can read back only has to stay in its place.
-        let value = if one.value == WHOLE || one.value == "other" { "var(--other)" } else { one.value.clone() }
-        out.push("${name_of(one.property)}: $value${if one.is_important { " !important;" } else { ";" }}")
+        if one.value.is_empty() { continue }
+        out.push("${name_of(one.property)}: ${one.value}${if one.is_important { " !important;" } else { ";" }}")
     }
     out
 }
@@ -76,23 +86,22 @@ priv fn Style.declare(mut s: Style, css: str, name: Token, to: u64) {
     let value = Value { css: css.clone(), parts }
     let meant = value.meaning(named) ?? { return }
     let is_whole = properties.len() > 1 && named != "all" && meant.len() == 1 && !WIDE.contains(" ${meant[0]} ")
+    let together = if is_whole { named } else { "" }
     for k in 0..properties.len() {
-        let value = if is_whole { WHOLE } else { meant[if meant.len() == 1 { 0 } else { k }].clone() }
-        s.put(Setting { property: properties[k], value, is_important })
+        let value = meant[if meant.len() == 1 { 0 } else { k }].clone()
+        s.put(Setting { property: properties[k], value, is_important, together: together.clone() })
     }
 }
-/// What a value such as `font: caption` or `font: var(--x)` sets each property to. A browser can't split it, and forgets
-/// all of it when one of the properties gets another value.
-priv const WHOLE: str = "whole"
 
 /// Sets something, unless it is set to something more important.
 priv fn Style.put(mut s: Style, move setting: Setting) {
     for i in 0..s.set.len() {
         if s.set[i].property != setting.property { continue }
         if s.set[i].is_important && !setting.is_important { return }
-        let is_split = s.set[i].value == WHOLE && setting.value != WHOLE
+        let before = s.set[i].together.clone()
+        let is_split = !before.is_empty() && setting.together != before
         s.set[i] = move setting
-        if is_split { s.set.retain({ one => one.value != WHOLE }) }
+        if is_split { for one in mut s.set { if one.together == before { one.value = ""; one.together = "" } } }
         return
     }
     s.set.push(move setting)
