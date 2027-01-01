@@ -76,7 +76,7 @@ export async function capture({
     address: [seen.address],
     stored: seen.stored.flatMap(([key, value]) => entry(key, value)),
     requests: once(inOrder(outside.asked.splice(0))),
-    messages: once([...log.splice(0), ...hints])
+    messages: [...log.splice(0), ...hints]
       .filter((text) => !silent.some((p) => p.test(text)))
       .toSorted((a, b) => (kind(a) < kind(b) ? -1 : kind(a) > kind(b) ? 1 : 0)),
     clipboard: copies.flatMap(([type, text]) => block(type, text)),
@@ -89,7 +89,7 @@ export async function capture({
       lines[i] = line
         .replaceAll(origin, 'http://page')
         .replace(hashes, '$1$2')
-        .replace(secrets, '$1=(made up)')
+        .replace(secrets, '(made up)')
         .replace(uuid, (id) => {
           if (!ids.has(id)) ids.set(id, `id-${ids.size + 1}`);
           return ids.get(id);

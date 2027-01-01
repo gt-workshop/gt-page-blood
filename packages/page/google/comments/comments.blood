@@ -1,0 +1,111 @@
+/// The panel with the comments of a Google Doc: what it shows of them, and what it asks before one is deleted.
+namespace page.google.comments
+
+pub struct State {
+    /// Whether the person wants to see the resolved comments.
+    shows_resolved: bool = false
+    /// The comments and replies that ask whether they should go.
+    asked: Vec<Asked> = []
+    /// Where the person is writing, and the comment that was chosen, when this last made sure that they are in sight.
+    field: str = ""
+    seen: str = ""
+}
+/// A question stays with its comment, until that is somewhere else or not on the screen any more.
+priv struct Asked { post: google.PostId, is_resolved: bool }
+
+pub enum Msg {
+    /// Shows the resolved comments, or hides them.
+    Resolved(bool)
+    /// Asks whether a comment or a reply should go, and hears the answer.
+    Ask(google.PostId)
+    Keep(google.PostId)
+    Delete(google.PostId)
+}
+
+pub fn on(mut s: page.State, move msg: Msg, mut c: view.Commands<page.Msg, page.Job>) {
+    match move msg {
+        .Resolved(yes) => {
+            // Hiding them also lets go of the one that was chosen.
+            if !yes { page.google.tell(mut s, .Comments(.Release), mut c) }
+            s.google.looks.comments.shows_resolved = yes
+        }
+        .Ask(post) => {
+            let is_resolved = s.google.docs.threads.find(post.thread) is .Some(t) && t.is_resolved
+            s.google.looks.comments.asked.push(Asked { post, is_resolved })
+        }
+        .Keep(post) => s.google.looks.comments.drop_question(post)
+        .Delete(post) => {
+            s.google.looks.comments.drop_question(post)
+            page.google.tell(mut s, .Comments(.Delete(post)), mut c)
+        }
+    }
+}
+priv fn State.drop_question(mut own: State, post: google.PostId) { own.asked.retain { other => other.post != post } }
+fn State.is_asked(own: State, post: google.PostId) -> bool { own.asked.any { other => other.post == post } }
+
+/// Comes after everything that happens. What someone writes gets the focus, and a comment that was chosen is in sight.
+pub fn follow(mut s: page.State, mut c: view.Commands<page.Msg, page.Job>) {
+    if !s.google.docs.has_panel() {
+        s.google.looks.comments = .{}
+        return
+    }
+    let asked = std.mem.take(mut s.google.looks.comments.asked)
+    asked.retain { own => is_there(s, own) }
+    s.google.looks.comments.asked = move asked
+    let field = place_of_field(s)
+    if field != s.google.looks.comments.field && !field.is_empty() { c.focus(FIELD) }
+    s.google.looks.comments.field = field
+    let (seen, row) = place_of_chosen(s)
+    if seen != s.google.looks.comments.seen && !seen.is_empty() { c.scroll(row, .Nearest) }
+    s.google.looks.comments.seen = seen
+}
+
+// What commands call the field and a comment.
+priv const FIELD: str = "google comment field"
+priv fn row_of(thread: str) -> str { "google comment $thread" }
+
+priv fn is_there(s: page.State, asked: Asked) -> bool {
+    let .Some(t) = s.google.docs.threads.find(asked.post.thread) else { return false }
+    if t.is_resolved != asked.is_resolved || t.is_resolved && !shows_resolved(s) { return false }
+    let .Some(reply) = asked.post.reply else { return true }
+    t.replies.any { r => r.id == reply }
+}
+
+/// Which place the field is in, or nothing without one. It starts anew in another place.
+priv fn place_of_field(s: page.State) -> str {
+    let .Some(own) = s.google.docs.composing() else { return "" }
+    let (kind, thread) = match own.draft.aim {
+        .Comment { .. } => return "new"
+        .Reply(id) => ("reply", id.clone())
+        .Edit(post) => ("edit ${post.reply ?? ""}", post.thread.clone())
+    }
+    if own.is_missing { "new" } else { "$kind in ${section_of(s, thread)} $thread" }
+}
+/// Which place the chosen comment is in, and the name of its row. Another one or the same again has another place.
+priv fn place_of_chosen(s: page.State) -> (str, str) {
+    let .Some(own) = s.google.docs.chosen else { return ("", "") }
+    let section = section_of(s, own.thread)
+    if section.is_empty() { ("", "") } else { ("${own.turn} $section", row_of(own.thread)) }
+}
+/// Whether a comment is among the open or the resolved ones, or nothing when it isn't on the screen.
+priv fn section_of(s: page.State, thread: str) -> str {
+    let .Some(t) = s.google.docs.threads.find(thread) else { return "" }
+    if !t.is_resolved { "open" } else if shows_resolved(s) { "resolved" } else { "" }
+}
+
+/// Whether the resolved comments are on the screen: because the person wants that, writes to one of them, or chose one.
+priv fn shows_resolved(s: page.State) -> bool {
+    let docs = s.google.docs
+    if s.google.looks.comments.shows_resolved { return true }
+    let target: Option<str> = match docs.threads.draft { .Some(d) => thread_of(d.aim), .None => .None }
+    target is .Some(id) && is_resolved(docs, id) || docs.chosen is .Some(own) && is_resolved(docs, own.thread)
+}
+priv fn is_resolved(docs: google.State, thread: str) -> bool { docs.threads.find(thread) is .Some(t) && t.is_resolved }
+/// The comment that someone writes to, unless it is a new one.
+priv fn thread_of(aim: google.Aim) -> Option<str> {
+    match aim {
+        .Comment { .. } => .None
+        .Reply(thread) => .Some(thread.clone())
+        .Edit(post) => .Some(post.thread.clone())
+    }
+}

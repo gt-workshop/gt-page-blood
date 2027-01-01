@@ -1,0 +1,105 @@
+/// What fields hold, and numbers between two others.
+namespace access
+
+/// What a field holds as people see it, or how the program says a number. None for what can't hold anything.
+fn Page.value(p: Page, at: u32) -> Option<str> {
+    let role = p.role(at)
+    if role is .Slider | .Separator | .SpinButton | .Progress { return .Some(p.says(at, .AriaValuetext).to_owned()) }
+    match p.tag(at) {
+        .Select => return .Some(p.chosen_text(at))
+        .Textarea => return .Some(p.typed(at))
+        .Input => match p.says(at, .Type) {
+            "checkbox" | "radio" | "button" | "submit" | "reset" | "image" | "hidden" => return .None
+            "file" => return .None
+            "password" => return .Some(dots(p.typed(at)))
+            _ => return .Some(p.typed(at))
+        }
+        _ => ()
+    }
+    let met: Vec<u32> = []
+    if role is .ComboboxButton { .Some(p.contents(at, .{}, mut met)) } else { .None }
+}
+
+priv fn Page.typed(p: Page, at: u32) -> str {
+    if p.now.fields.get_view(at) is .Some(text) { return text.to_owned() }
+    if p.given(at, .Value) is .Some(text) { return text.to_owned() }
+    if p.tag(at) is .Textarea { p.all_text(at) } else { "" }
+}
+
+priv fn dots(text: str) -> str { std.text.repeat("•", chars.count(text)) }
+
+/// The text of the option that a `select` shows.
+priv fn Page.chosen_text(p: Page, at: u32) -> str {
+    let option = p.chosen(at)
+    if option == view.NOWHERE { return "" }
+    let label = p.says(option, .AriaLabel)
+    if label.is_empty() { one_space_inside(p.all_text(option)) } else { label.to_owned() }
+}
+
+/// The option that a `select` shows: the one with its value, or that says it's selected, or the first one.
+fn Page.chosen(p: Page, at: u32) -> u32 {
+    let options = p.options(at)
+    let value: Option<view str> = if p.now.fields.get_view(at) is .Some(text) { .Some(text) } else { p.given(at, .Value) }
+    for option in options {
+        if value is .Some(text) { if p.option_value(option) == text { return option } }
+        else if p.has(option, .Selected) && p.says(option, .Selected) != "false" { return option }
+    }
+    for option in options { if !p.is_disabled_field(option) { return option } }
+    view.NOWHERE
+}
+
+priv fn Page.options(p: Page, select: u32) -> Vec<u32> { [at for at in select + 1..p.end(select) if p.tag(at) is .Option] }
+
+priv fn Page.option_value(p: Page, at: u32) -> str {
+    if p.given(at, .Value) is .Some(text) { text.to_owned() } else { one_space_inside(p.all_text(at)) }
+}
+
+/// What something says about itself in the name of something else, when that isn't its own name: what is in a field, the
+/// number of a slider, what is chosen in a list.
+fn Page.held(p: Page, at: u32, mut met: Vec<u32>) -> Option<str> {
+    let role = p.role(at)
+    if role.is_text_field() { return .Some(p.value(at) ?? "") }
+    if p.range(at) is .Some(range) {
+        if p.given(at, .AriaValuetext) is .Some(text) { return .Some(text.to_owned()) }
+        return .Some(number_text(range.now))
+    }
+    match role {
+        .Select | .ComboboxButton => p.value(at)
+        .ListBox | .ComboboxGroup => {
+            let out = ""
+            for i in at + 1..p.end(at) {
+                if !(p.role(i) is .Choice) || !p.is_true(i, .AriaSelected) || met.contains(i) { continue }
+                met.push(i)
+                if !out.is_empty() { out.push(" ") }
+                out.push(p.name(i).text)
+            }
+            .Some(out)
+        }
+        _ => .None
+    }
+}
+
+priv fn number_text(n: f64) -> str { if n == n.floor() { "${n.to_i64()}" } else { "$n" } }
+
+/// The number that something stands for. None when it has none.
+fn Page.range(p: Page, at: u32) -> Option<Range> {
+    let role = p.role(at)
+    if !(role.has_range() || role is .Separator && p.facts[at.to_u64()].can_focus) { return .None }
+    if p.tag(at) is .Progress {
+        let now = p.number(at, .Value) ?? return .None
+        return .Some(Range { now, least: 0.0, most: p.number(at, .Max) ?? 1.0 })
+    }
+    if p.tag(at) is .Input { return p.range_of_field(at) }
+    let least = p.number(at, .AriaValuemin) ?? 0.0
+    let most = p.number(at, .AriaValuemax) ?? 100.0
+    let now = p.number(at, .AriaValuenow) ?? (if role is .Slider | .Separator { (least + most) / 2.0 } else { return .None })
+    .Some(Range { now: std.num.clamp(now, least, most), least, most })
+}
+
+priv fn Page.range_of_field(p: Page, at: u32) -> Option<Range> {
+    let is_slider = p.says(at, .Type) == "range"
+    let least = p.number(at, .Min) ?? 0.0
+    let most = p.number(at, .Max) ?? (if is_slider { 100.0 } else { 0.0 })
+    let now = number_in(p.typed(at)) ?? (if is_slider { (least + most) / 2.0 } else { 0.0 })
+    .Some(Range { now, least, most, step: p.number(at, .Step) ?? 1.0 })
+}

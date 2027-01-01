@@ -1,0 +1,287 @@
+/// Where words end and start for somebody who holds Option, as Chrome finds them on a Mac.
+namespace doc.native
+
+/// What Chrome reads as one text: that of a block, or of the controls of a component, which nobody can edit.
+priv struct Flow {
+    text: str = ""
+    runs: Vec<Run> = []
+    /// The positions around it, from which the search goes on.
+    from: u64
+    to: u64
+    /// Where the cursor is in it when it has no text.
+    stop: Option<Stop> = .None
+}
+/// A part of the text: one from the document, or what Chrome reads for something else there.
+@derive(Copy)
+priv struct Run {
+    at: u64
+    len: u64
+    kind: RunKind
+    /// The positions before and after it. In text they go on character by character.
+    from: u64
+    to: u64
+}
+@derive(Copy, Eq)
+priv enum RunKind {
+    Text
+    /// A picture or the end of a line.
+    Sign
+    /// The picture that ProseMirror hides at a position.
+    Hidden
+    /// Words that nobody can edit here: those of an object, or of the controls of a component.
+    Object
+    Controls
+}
+
+/// The end of the word at a place or after it, or the start of the next block that has any.
+pub fn next_word(p: doc.Pool, d: doc.Node, from: Stop) -> Option<Stop> {
+    let last: Option<Stop> = .None
+    let is_first = true
+    let pos = from.pos()
+    loop {
+        let .Some(flow) = flow_on(p, d, pos, is_first) else { return last }
+        if find_end(flow.text, if is_first { flow.place_of(from) } else { 0 }, is_first) is .Some(i) {
+            return flow.stop_on(p, d, i)
+        }
+        last = flow.stop_on(p, d, flow.text.len())
+        pos = flow.to
+        is_first = false
+    }
+}
+/// The start of the word before a place, or the end of the block before.
+pub fn previous_word(p: doc.Pool, d: doc.Node, from: Stop) -> Option<Stop> {
+    let last: Option<Stop> = .None
+    let is_first = true
+    let pos = from.pos()
+    loop {
+        let .Some(flow) = flow_back(p, d, pos, is_first) else { return last }
+        if find_start(flow.text, if is_first { flow.place_of(from) } else { flow.text.len() }, is_first) is .Some(i) {
+            return flow.stop_back(p, d, i)
+        }
+        last = flow.stop_back(p, d, 0)
+        pos = flow.from
+        is_first = false
+    }
+}
+
+priv fn find_end(text: str, from: u64, is_first: bool) -> Option<u64> {
+    let end = text.len()
+    if from >= end { return .None }
+    if !is_first && is_solid(chars.at(text, from)) { return .Some(from) }
+    let i = from
+    while word_at(text, i) is .Some(s) && s.to < end {
+        i = s.to
+        let (before, after) = (chars.before(text, i), chars.at(text, i))
+        if is_return(after) { return .Some(i) }
+        // Signs belong to the word after them, unless one comes right before.
+        if is_sign(after) { if is_alphanumeric(before) { return .Some(i) } } else if is_solid(before) { return .Some(i) }
+    }
+    if chars.before(text, end) == 10 { .None } else { .Some(end) }
+}
+priv fn find_start(text: str, from: u64, is_first: bool) -> Option<u64> {
+    if from == 0 { return .None }
+    if !is_first && is_solid(chars.before(text, from)) { return .Some(from) }
+    let i = from
+    let sign: Option<u64> = .None
+    while i > 0 {
+        let .Some(s) = word_at(text, i - chars.width(chars.before(text, i))) else { break }
+        i = s.from
+        if is_sign(chars.at(text, i)) {
+            if is_alphanumeric(chars.before(text, i)) { return .Some(i) }
+            sign = .Some(i)
+        } else if sign is .Some(_) { return sign } else if is_solid(chars.at(text, i)) { return .Some(i) }
+    }
+    .Some(0)
+}
+
+/// The word around a place in a text, or what is between two words. For Chrome a full stop between two letters ends a word,
+/// and the Unicode rules keep them together.
+pub fn word_at(text: str, i: u64) -> Option<segments.Segment> {
+    let s = segments.at(text, i, .Word)?
+    if !s.is_word { return .Some(s) }
+    let (from, to) = (s.from, s.to)
+    let at = s.from
+    while at < s.to {
+        let c = chars.at(text, at)
+        let next = at + chars.width(c)
+        if is_full_stop(c) && !(chars.is_digit(chars.before(text, at)) && chars.is_digit(chars.at(text, next))) {
+            if i >= next { from = next } else if i >= at { return .Some(segments.Segment { from: at, to: next, is_word: false }) } else {
+                to = at
+                break
+            }
+        }
+        at = next
+    }
+    .Some(segments.Segment { from, to, is_word: true })
+}
+priv fn is_full_stop(c: u32) -> bool { c == 46 || c == 0xFF0E }
+
+// Chrome looks at UTF-16 units, so a character of two is neither a letter nor a sign, but both halves of it end words.
+
+priv fn is_alphanumeric(c: u32) -> bool { c < 0x10000 && (chars.is_letter(c) || chars.is_digit(c)) }
+/// Punctuation or a symbol.
+priv fn is_sign(c: u32) -> bool {
+    c >= 0x10000 && c != chars.END || chars.class_of(c) is .Other && !chars.is_space(c) && !is_unseen(c)
+}
+/// What belongs to a word, or ends a line.
+priv fn is_solid(c: u32) -> bool { is_return(c) || c >= 0x21 && c != 0xA0 && c != chars.END && !is_unseen(c) }
+priv fn is_return(c: u32) -> bool { c == 10 || c == 13 }
+/// A control or format character, or one for private use.
+priv fn is_unseen(c: u32) -> bool {
+    c < 0x20 || c >= 0x7F && c < 0xA0 || c == 0xAD || c >= 0x600 && c < 0x606 || c == 0x61C || c == 0x6DD || c == 0x70F
+        || c == 0x180E || c >= 0x200B && c < 0x2010 || c >= 0x202A && c < 0x202F || c >= 0x2060 && c < 0x2070
+        || c >= 0xE000 && c < 0xF900 || c == 0xFEFF || c >= 0xFFF9 && c < 0xFFFC
+}
+
+// From places to texts and back.
+
+/// Where a place of the cursor is in the text.
+priv fn Flow.place_of(f: Flow, stop: Stop) -> u64 {
+    let pos = if stop is .Ahead(inside) { inside - 1 } else { stop.pos() }
+    for run in f.runs {
+        if stop is .Behind(_) && run.kind is .Hidden && run.from == pos { continue }
+        if pos <= run.from { return run.at }
+        if pos < run.to { return if run.kind is .Text { run.at + pos - run.from } else { run.at } }
+    }
+    f.text.len()
+}
+/// The place for a place in the text. Going on, one that can't be edited is left behind.
+priv fn Flow.stop_on(f: Flow, p: doc.Pool, d: doc.Node, i: u64) -> Option<Stop> {
+    for run in f.runs {
+        if i >= run.at + run.len && !(i == f.text.len() && run.at + run.len == i) { continue }
+        return match run.kind {
+            .Text => .Some(.Inside(settled(p, d, run.from + i - run.at)))
+            .Sign if i == run.at => .Some(front_of(p, d, run.from))
+            .Hidden => .Some(.Inside(settled(p, d, run.from)))
+            .Controls if f.is_fixed() => first_stop(p, d, run.to)
+            _ => .Some(.Inside(run.to))
+        }
+    }
+    f.stop
+}
+/// Going back, one that can't be edited is left before it.
+priv fn Flow.stop_back(f: Flow, p: doc.Pool, d: doc.Node, i: u64) -> Option<Stop> {
+    let count = f.runs.len()
+    if i == f.text.len() && count > 0 && !f.is_fixed() { return .Some(.Inside(settled(p, d, f.runs[count - 1].to))) }
+    for run in f.runs {
+        if i >= run.at + run.len && i < f.text.len() { continue }
+        return match run.kind {
+            .Text => .Some(.Inside(settled(p, d, run.from + i - run.at)))
+            .Hidden => .Some(.Inside(settled(p, d, run.from)))
+            .Controls => if f.is_fixed() { last_stop(p, d, run.from) } else { .Some(ahead_of(p, d, run.from)) }
+            _ => .Some(front_of(p, d, run.from))
+        }
+    }
+    f.stop
+}
+/// Whether it is the text of a component's controls between blocks.
+priv fn Flow.is_fixed(f: Flow) -> bool { f.stop is .None }
+
+/// The text with a position in it, or the first one after it.
+priv fn flow_on(p: doc.Pool, d: doc.Node, from: u64, is_first: bool) -> Option<Flow> {
+    let pos = from
+    if is_first && flow_around(p, d, from) is .Some(f) { return .Some(f) }
+    loop {
+        let at = p.resolve(d, pos)
+        let .Some(n) = p.maybe_child(at.parent(), at.index(at.depth)) else {
+            if at.depth == 0 { return .None }
+            pos = at.after(at.depth)
+            continue
+        }
+        if flow_of(p, n, pos) is .Some(f) { return .Some(f) }
+        if p.type_of(n) is .MdxComponent { return .Some(controls(pos)) }
+        pos += if p.type_of(n).is_leaf() { p.size(n) } else { 1 }
+    }
+}
+priv fn flow_back(p: doc.Pool, d: doc.Node, from: u64, is_first: bool) -> Option<Flow> {
+    let pos = from
+    if is_first && flow_around(p, d, from) is .Some(f) { return .Some(f) }
+    loop {
+        let at = p.resolve(d, pos)
+        let .Some(n) = child_before(p, at) else {
+            if at.depth == 0 { return .None }
+            pos = at.before(at.depth)
+            if p.type_of(at.parent()) is .MdxComponent { return .Some(controls(pos)) }
+            continue
+        }
+        if flow_of(p, n, pos - p.size(n)) is .Some(f) { return .Some(f) }
+        if p.type_of(n) is .MdxComponent && p.count(n) == 0 { return .Some(controls(pos - p.size(n))) }
+        pos -= if p.type_of(n).is_leaf() { p.size(n) } else { 1 }
+    }
+}
+/// The text of the block that a position is in.
+priv fn flow_around(p: doc.Pool, d: doc.Node, pos: u64) -> Option<Flow> {
+    let at = p.resolve(d, pos)
+    for up in 0..at.depth {
+        let depth = at.depth - up
+        let n = at.node(depth)
+        if p.type_of(n).is_textblock() || p.type_of(n) is .GoogleCell && p.count(n) == 0 {
+            return flow_of(p, n, at.before(depth))
+        }
+    }
+    .None
+}
+/// The text of a block that starts at a position, or nothing if it holds other blocks or is a picture.
+priv fn flow_of(p: doc.Pool, n: doc.Node, pos: u64) -> Option<Flow> {
+    let to = pos + p.size(n)
+    match p.type_of(n) {
+        .HorizontalRule => .Some(Flow { from: pos, to, stop: .Some(.After(to)) })
+        .GoogleCell if p.count(n) == 0 => .Some(Flow { from: pos, to, stop: .Some(.Inside(pos + 1)) })
+        kind if kind.is_textblock() => {
+            let f = Flow { from: pos, to, stop: .Some(.Inside(pos + 1)) }
+            f.add_all(p, n, pos + 1)
+            // ProseMirror ends a block with a line break where a browser wouldn't show its last line.
+            if needs_break(p, n) { f.add("\n", .Sign, to - 1, to - 1) }
+            .Some(f)
+        }
+        _ => .None
+    }
+}
+/// Whether the last line of a textblock needs a line break after it to be seen.
+pub fn needs_break(p: doc.Pool, n: doc.Node) -> bool {
+    let count = p.count(n)
+    if count == 0 { return true }
+    let last = p.child(n, count - 1)
+    !p.type_of(last).is_text() || p.text(last).ends_with("\n")
+}
+priv fn Flow.add(mut f: Flow, text: str, kind: RunKind, from: u64, to: u64) {
+    if text.is_empty() { return }
+    f.runs.push(Run { at: f.text.len(), len: text.len(), kind, from, to })
+    f.text.push(text)
+}
+priv fn Flow.add_all(mut f: Flow, p: doc.Pool, around: doc.Node, start: u64) {
+    let pos = start
+    let before: Option<doc.Type> = .None
+    for i in 0..p.count(around) {
+        let n = p.child(around, i)
+        let kind = p.type_of(n)
+        let to = pos + p.size(n)
+        if is_hidden_between(before, .Some(kind), p.type_of(around)) { f.add(PICTURE, .Hidden, pos, pos) }
+        match kind {
+            .Text => f.add(p.text(n), .Text, pos, to)
+            .HardBreak => f.add("\n", .Sign, pos, to)
+            .MdxSpan => {
+                f.add(CONTROLS, .Controls, pos, pos + 1)
+                f.add_all(p, n, pos + 1)
+            }
+            .GoogleObject => f.add(label_of(p, n), .Object, pos, to)
+            _ => f.add(PICTURE, .Sign, pos, to)
+        }
+        before = .Some(kind)
+        pos = to
+    }
+    if is_hidden_between(before, .None, p.type_of(around)) { f.add(PICTURE, .Hidden, pos, pos) }
+}
+/// What somebody reads on an object that a Google document has in its text.
+priv fn label_of(p: doc.Pool, n: doc.Node) -> str {
+    if p.kind(n) is .GoogleObject { label, .. } { label.clone() } else { "" }
+}
+/// The controls of a component start at its position. They read as one word, whatever the program draws there.
+priv fn controls(pos: u64) -> Flow {
+    let f = Flow { from: pos, to: pos + 1 }
+    f.add(CONTROLS, .Controls, pos, pos + 1)
+    f
+}
+priv const CONTROLS: str = "xx"
+/// What stands for a picture in a text.
+priv const PICTURE: str = "\u{fffc}"

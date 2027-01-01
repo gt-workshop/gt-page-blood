@@ -1,55 +1,50 @@
 /// The list of documents and folders in the library.
 namespace page.files
 
-/// What the rows of one folder have in common.
-priv struct List { path: str, places: Vec<u64> }
-
-/// How a folder looks in the list.
-@derive(Copy)
-pub struct Fold { pub is_open: bool = true, pub is_empty: bool = false }
-
 // What commands call the rows.
 priv fn row_of(id: str) -> str { "file $id" }
 priv fn folder_row(path: str) -> str { "folder $path" }
+/// The one above all others.
+pub const TOP: str = "folder "
 /// How the names of their menus begin.
 priv const MENUS: str = "list-"
 
+/// Shows the list. It stays as it is until something in it changes, and then only the folders and the rows around that
+/// are drawn again.
 pub fn tree(mut v: view.View<page.Msg>, s: page.State) {
-    v.nav("documents") { mut v =>
-        v.name(AREA)
-        v.label(DOCUMENTS)
-        if is_target(s.files, .End) { v.attr(.DataInsert, "after") }
-        branch(mut v, s, "", 0)
+    let facts = facts_of(s)
+    if s.files.list.facts == facts { v.keep(.Nav, "documents", "", s.files.list, draw_list) } else {
+        v.keep(.Nav, "documents", "", List.new(s.files.shelf, move facts), draw_list)
     }
 }
 
-/// Shows a folder with all that is in it. The one without a path holds everything.
-priv fn branch(mut v: view.View<page.Msg>, s: page.State, path: str, depth: u32) {
-    let folders = s.files.folders_in(path)
-    let list = List { path: path.clone(), places: s.files.places_in(path) }
-    let fold = Fold { is_open: !s.files.closed.contains(path), is_empty: folders.is_empty() && list.places.is_empty() }
-    v.div("folder") { mut v =>
-        v.key(path)
-        v.name(branch_name(path))
-        folder_line(mut v, s, path, fold)
-        if fold.is_open && (path.is_empty() || !fold.is_empty) {
-            v.el(.Fieldset, "folder-contents") { mut v =>
-                v.label(name_of(path))
-                v.style("--level", "${depth + 1}")
-                for i in folders { branch(mut v, s, s.files.folders[i].path, depth + 1) }
-                if !list.places.is_empty() { rows(mut v, s, list) }
-            }
-        }
+priv fn draw_list(l: List, mut v: view.View<page.Msg>) {
+    v.name(AREA)
+    v.label(DOCUMENTS)
+    if l.is_end { v.attr(.DataInsert, "after") }
+    v.keep(.Div, "folder", "", l.top, draw_branch)
+}
+
+priv fn draw_branch(b: Branch, mut v: view.View<page.Msg>) {
+    v.name(branch_name(b.path))
+    folder_line(mut v, b)
+    if !b.is_open || !b.path.is_empty() && b.is_empty { return }
+    v.el(.Fieldset, "folder-contents") { mut v =>
+        v.label(name_of(b.path))
+        v.style("--level", "${b.depth + 1}")
+        if b.tabs is .Some(t) { v.keep(.Div, "google-tabs", "google ${t.id}", t, page.google.draw_tabs) }
+        for inner in b.folders { v.keep(.Div, "folder", inner.path, inner, draw_branch) }
+        if !b.rows.is_empty() { rows(mut v, b) }
     }
 }
 
 priv fn name_of(path: str) -> str { if path.is_empty() { DOCUMENTS } else { library.folder_name(path) } }
 
 /// Shows the row of a folder. The one at the top stays there while the documents are on their way.
-pub fn folder_line(mut v: view.View<page.Msg>, s: page.State, path: str, fold: Fold) {
+pub fn folder_line(mut v: view.View<page.Msg>, b: Branch) {
     v.div("document-row folder-row") { mut v =>
-        if path.is_empty() {
-            v.el(.H2, "") { mut v => folder_button(mut v, s, path, fold.is_open) }
+        if b.path.is_empty() {
+            v.el(.H2, "") { mut v => folder_button(mut v, b) }
             v.button("new-folder") { mut v =>
                 v.title(NEW_FOLDER)
                 v.label(NEW_FOLDER)
@@ -57,106 +52,103 @@ pub fn folder_line(mut v: view.View<page.Msg>, s: page.State, path: str, fold: F
                 icons.show(mut v, icons.FOLDER_PLUS, 16)
             }
         } else {
-            folder_button(mut v, s, path, fold.is_open)
-            folder_menu(mut v, s, path, fold.is_empty)
+            folder_button(mut v, b)
+            folder_menu(mut v, b)
         }
     }
 }
 
-priv fn folder_button(mut v: view.View<page.Msg>, s: page.State, path: str, is_open: bool) {
+priv fn folder_button(mut v: view.View<page.Msg>, b: Branch) {
+    let path = b.path
     v.button("folder-toggle") { mut v =>
         v.name(folder_row(path))
         v.flag(.DataEntry, true)
         v.attr(.DataFolder, path)
-        if is_target(s.files, .Folder(path.clone())) { v.flag(.DataDrop, true) }
-        v.bool(.AriaExpanded, is_open)
+        if b.is_target { v.flag(.DataDrop, true) }
+        v.bool(.AriaExpanded, b.is_open)
         if !path.is_empty() { v.title(path) }
         v.on_click(.Files(.Toggle(path.clone())))
-        v.on_key { key => press_row(s, folder_row(path), path, .Some(is_open), key) }
-        if !path.is_empty() { page.ui.inline_icon(mut v, if is_open { icons.SOLID_FOLDER_OPEN_16 } else { icons.SOLID_FOLDER_16 }) }
+        v.on_key { key => press_row(folder_row(path), key) }
+        if !path.is_empty() { page.ui.inline_icon(mut v, if b.is_open { icons.SOLID_FOLDER_OPEN_16 } else { icons.SOLID_FOLDER_16 }) }
         v.say(.Span, "ellipsis", name_of(path))
         icons.show(mut v, icons.CHEVRON_DOWN, 14)
     }
 }
 
-priv fn folder_menu(mut v: view.View<page.Msg>, s: page.State, path: str, is_empty: bool) {
-    let place = s.files.folders.find_index { folder => folder.path == path } ?? 0
+priv fn folder_menu(mut v: view.View<page.Msg>, b: Branch) {
+    let path = b.path
     let menu = page.ui.Menu {
-        name: "${MENUS}folder-$place", label: actions_for(library.folder_name(path)), class: "document-actions", right: true, within: "nav-scroll"
+        name: "${MENUS}folder-${b.number}", label: actions_for(library.folder_name(path)), class: "document-actions", right: true, within: "nav-scroll"
     }
-    page.ui.dropdown(mut v, s.ui, menu, { mut v => icons.show(mut v, icons.ELLIPSIS, 16) }) { mut v =>
+    page.ui.dropdown_at(mut v, b.menu, menu, { mut v => icons.show(mut v, icons.ELLIPSIS, 16) }) { mut v =>
         page.ui.item(mut v, icons.FILE_PLUS_2, NEW_DOCUMENT, .Files(.New(path.clone())))
         page.ui.item(mut v, icons.FOLDER_PLUS, NEW_FOLDER, .Files(.NewFolder(path.clone())))
         page.ui.item(mut v, icons.PEN_LINE, page.ui.RENAME, .Files(.RenameFolder(path.clone())))
-        if s.files.folders.len() > 1 { page.ui.item(mut v, icons.FOLDER_INPUT, MOVE, .Files(.MoveFolder(path.clone()))) }
+        if b.can_move { page.ui.item(mut v, icons.FOLDER_INPUT, MOVE, .Files(.MoveFolder(path.clone()))) }
         page.ui.line(mut v)
         v.button("danger") { mut v =>
-            v.disabled(!is_empty)
-            if !is_empty { v.title(NOT_EMPTY) }
+            v.disabled(!b.is_empty)
+            if !b.is_empty { v.title(NOT_EMPTY) }
             v.on_click(.Files(.DeleteFolder(path.clone())))
             icons.show(mut v, icons.TRASH_2, 24)
             v.text(page.ui.DELETE)
-            if !is_empty { v.say(.Small, "", FULL) }
+            if !b.is_empty { v.say(.Small, "", FULL) }
         }
     }
 }
 
 // Documents.
 
-priv fn rows(mut v: view.View<page.Msg>, s: page.State, list: List) {
+priv fn rows(mut v: view.View<page.Msg>, b: Branch) {
     v.div("document-list") { mut v =>
-        v.name(list_name(list.path))
-        v.attr(.DataList, list.path)
-        if can_drag(s.files, list.places.len()) { v.attr(.DataSortable, "true") }
-        for i in 0..list.places.len() { row(mut v, s, list, i, s.files.entries[list.places[i]]) }
+        v.name(list_name(b.path))
+        v.attr(.DataList, b.path)
+        if b.can_drag { v.attr(.DataSortable, "true") }
+        for row in b.rows { v.keep(.Div, "document-row", row.id, row, draw_row) }
     }
-    let moved = s.files.moved.find_index { own => own.path == list.path }
-    v.say(.Output, "order-status", if moved is .Some(i) { s.files.moved[i].said } else { "" })
+    v.say(.Output, "order-status", b.said)
 }
 
-priv fn row(mut v: view.View<page.Msg>, s: page.State, list: List, at: u64, e: library.Entry) {
-    let id = e.document.id
-    let kind = if e.format is .Some(format) { format_name(format) } else { PAGE }
-    let label = "${e.name} · ${if library.is_from_github(e.document) { "GitHub · " } else { "" }}$kind"
-    let can_move = list.places.len() > 1
-    v.div("document-row") { mut v =>
-        v.key(id)
-        if shift_of(s.files, list.path, at) is .Some(shift) { v.attr(.DataShift, shift) }
-        if gap_at(s.files, list.path, at, list.places.len()) is .Some(side) { v.attr(.DataInsert, side) }
-        if drag_of(s.files, list.path, at) is .Some(below) { v.style("--drag-y", "${json.number(below).write()}px") }
-        v.button("") { mut v =>
-            v.name(row_of(id))
-            v.flag(.DataEntry, true)
-            v.attr(.DataFile, id)
-            v.label(label)
-            if id == s.files.active { v.attr(.AriaCurrent, "page") }
-            if can_move { v.attr(.AriaKeyshortcuts, "Alt+ArrowUp Alt+ArrowDown") }
-            v.title(if can_move { "$label\n$REORDER" } else { label.clone() })
-            v.on_click(.Files(.Open(id.clone())))
-            v.on_key { key => if can_move && key.held.alt { press_to_move(s.files, list, at, id, key) } else { press_row(s, row_of(id), list.path, .None, key) } }
-            if can_drag(s.files, list.places.len()) {
-                v.behavior(.Draggable(view.Draggable { area: "documents", within: "nav-scroll" }))
-                v.on_drag { drag => .Files(.Drag { id: id.clone(), drag: drag.clone() }) }
-            }
-            v.span("document-grip") { mut v =>
-                v.decorative()
-                if library.is_from_github(e.document) { icons.show(mut v, icons.GITHUB, 16) } else { page.ui.inline_icon(mut v, format_icon(e.format)) }
-            }
-            v.say(.Span, "ellipsis", e.name)
-            if e.format is .Some(_) { v.say(.Small, "file-type", kind) }
+priv fn draw_row(r: Row, mut v: view.View<page.Msg>) {
+    let id = r.id
+    let look = r.look
+    let kind = if look.format is .Some(format) { format_name(format) } else { PAGE }
+    let label = "${look.name} · ${if look.is_from_github { "GitHub · " } else { "" }}$kind"
+    if r.shift is .Some(shift) { v.attr(.DataShift, shift) }
+    if r.gap is .Some(side) { v.attr(.DataInsert, side) }
+    if r.below is .Some(below) { v.style("--drag-y", "${json.number(below).write()}px") }
+    v.button("") { mut v =>
+        v.name(row_of(id))
+        v.flag(.DataEntry, true)
+        v.attr(.DataFile, id)
+        v.label(label)
+        if r.is_active { v.attr(.AriaCurrent, "page") }
+        if r.can_move { v.attr(.AriaKeyshortcuts, "Alt+ArrowUp Alt+ArrowDown") }
+        v.title(if r.can_move { "$label\n$REORDER" } else { label.clone() })
+        v.on_click(.Files(.Open(id.clone())))
+        v.on_key { key => if r.can_move && key.held.alt { press_to_move(r, key) } else { press_row(row_of(id), key) } }
+        if r.can_drag {
+            v.behavior(.Draggable(view.Draggable { area: "documents", within: "nav-scroll" }))
+            v.on_drag { drag => .Files(.Drag { id: id.clone(), drag: drag.clone() }) }
         }
-        if e.is_blank {
-            v.span("document-actions delete-blank") { mut v =>
-                v.button("") { mut v =>
-                    v.label(DELETE_BLANK)
-                    v.title(DELETE_BLANK)
-                    v.on_click(.Files(.Delete(id.clone())))
-                    icons.show(mut v, icons.TRASH_2, 14)
-                }
-            }
+        v.span("document-grip") { mut v =>
+            v.decorative()
+            if look.is_from_github { icons.show(mut v, icons.GITHUB, 16) } else { page.ui.inline_icon(mut v, format_icon(look.format)) }
         }
-        row_menu(mut v, s, e)
+        v.say(.Span, "ellipsis", look.name)
+        if look.format is .Some(_) { v.say(.Small, "file-type", kind) }
     }
+    if look.is_blank {
+        v.span("document-actions delete-blank") { mut v =>
+            v.button("") { mut v =>
+                v.label(DELETE_BLANK)
+                v.title(DELETE_BLANK)
+                v.on_click(.Files(.Delete(id.clone())))
+                icons.show(mut v, icons.TRASH_2, 14)
+            }
+        }
+    }
+    row_menu(mut v, r)
 }
 
 pub fn format_name(format: library.Format) -> str { match format { .Md => "MD", .Mdx => "MDX", .Txt => "TXT" } }
@@ -164,64 +156,75 @@ priv fn format_icon(format: Option<library.Format>) -> icons.Icon {
     if format is .Some(.Md | .Mdx) { icons.SOLID_CODE_BRACKET_16 } else { icons.SOLID_DOCUMENT_TEXT_16 }
 }
 
-priv fn row_menu(mut v: view.View<page.Msg>, s: page.State, e: library.Entry) {
-    let id = e.document.id
-    let menu = page.ui.Menu { name: "${MENUS}file-$id", label: actions_for(e.name), class: "document-actions", right: true, within: "nav-scroll" }
-    page.ui.dropdown(mut v, s.ui, menu, { mut v => icons.show(mut v, icons.ELLIPSIS, 16) }) { mut v =>
+priv fn row_menu(mut v: view.View<page.Msg>, r: Row) {
+    let id = r.id
+    let menu = page.ui.Menu { name: "${MENUS}file-$id", label: actions_for(r.look.name), class: "document-actions", right: true, within: "nav-scroll" }
+    page.ui.dropdown_at(mut v, r.menu, menu, { mut v => icons.show(mut v, icons.ELLIPSIS, 16) }) { mut v =>
         page.ui.item(mut v, icons.PEN_LINE, page.ui.RENAME, .Files(.Rename(id.clone())))
-        if !s.files.folders.is_empty() { page.ui.item(mut v, icons.FOLDER_INPUT, MOVE, .Files(.MoveFile { id: id.clone(), in_bar: false })) }
+        if r.has_folders { page.ui.item(mut v, icons.FOLDER_INPUT, MOVE, .Files(.MoveFile { id: id.clone(), in_bar: false })) }
         page.ui.line(mut v)
         page.ui.danger(mut v, icons.TRASH_2, page.ui.DELETE, .Files(.Delete(id.clone())))
     }
 }
 
-// Keys.
+// Keys. A row doesn't know the others, so it only takes the key and [[on]] finds out where that leads.
 
-/// Moves a document up or down in its list, unless the pointer has one.
-priv fn press_to_move(f: State, list: List, at: u64, id: str, key: view.Key) -> view.Reply<page.Msg> {
-    if f.held is .Some(_) { return .Pass }
+priv fn press_to_move(r: Row, key: view.Key) -> view.Reply<page.Msg> {
+    if r.is_held || !(key.key == "ArrowUp" || key.key == "ArrowDown") { return .Pass }
+    .Take(.Files(.Nudge { id: r.id.clone(), is_down: key.key == "ArrowDown" }))
+}
+pub fn press_row(row: str, key: view.Key) -> view.Reply<page.Msg> {
+    if !key.held.none() { return .Pass }
     match key.key {
-        "ArrowUp" => if at > 0 { .Take(.Files(.Move { id: id.clone(), to: at - 1 })) } else { .Prevent }
-        "ArrowDown" => if at + 1 < list.places.len() { .Take(.Files(.Move { id: id.clone(), to: at + 1 })) } else { .Prevent }
+        "Home" | "End" | "ArrowDown" | "ArrowUp" | "ArrowRight" | "ArrowLeft" => .Take(.Files(.Walk { row: row.clone(), key: key.key.clone() }))
         _ => .Pass
     }
 }
 
-/// Moves the focus from a row to another, or opens and closes a folder. `own` is the name of the row, and `path` the folder
-/// that it is or that it is in. Only a folder is open or not.
-priv fn press_row(s: page.State, own: str, path: str, is_open: Option<bool>, key: view.Key) -> view.Reply<page.Msg> {
-    if !key.held.none() { return .Pass }
-    let rows = s.files.rows()
-    let at = rows.find_index { name => name == own } ?? return .Pass
-    let next: Option<u64> = match key.key {
+/// Moves a document up or down in its list, unless the pointer has one.
+priv fn nudge(mut s: page.State, id: str, is_down: bool, mut c: view.Commands<page.Msg, page.Job>) {
+    let places = s.files.shelf.places_in(s.files.folder_of(id))
+    let own = s.files.place_of(id) ?? return
+    let at = places.find_index { place => place == own } ?? return
+    if s.files.held is .Some(_) || !is_down && at == 0 { return }
+    move_in_list(mut s, id, if is_down { at + 1 } else { at - 1 }, mut c)
+}
+
+/// Moves the focus from a row to another, or opens and closes a folder.
+priv fn walk(mut s: page.State, row: str, key: str, mut c: view.Commands<page.Msg, page.Job>) {
+    let rows = rows_in(s, "")
+    let at = rows.find_index { name => name == row } ?? return
+    let switch = if path_in(row, "folder ") is .Some(path) && s.files.closed.contains(path) { "ArrowRight" } else { "ArrowLeft" }
+    if path_in(row, "folder ") is .Some(path) && key == switch { return toggle(mut s.files, path) }
+    let (left, right) = beside(s, row)
+    let next: Option<u64> = match key {
         "Home" => .Some(0)
         "End" => .Some(rows.len() - 1)
         "ArrowDown" => .Some(at + 1)
         "ArrowUp" => if at > 0 { .Some(at - 1) } else { .None }
-        "ArrowRight" => {
-            if is_open == .Some(false) { return .Take(.Files(.Toggle(path.clone()))) }
-            // The first row in an open folder comes right after its own. An empty one has none.
-            if is_open == .Some(true) && !(s.files.folders_in(path).is_empty() && s.files.places_in(path).is_empty()) { .Some(at + 1) } else { .None }
-        }
-        "ArrowLeft" => {
-            if is_open == .Some(true) { return .Take(.Files(.Toggle(path.clone()))) }
-            let around = if is_open is .None { path.clone() } else { library.parent_folder(path) }
-            rows.find_index { name => name == folder_row(around) }
-        }
-        _ => return .Pass
+        "ArrowRight" => rows.find_index { name => name == right }
+        _ => rows.find_index { name => name == left }
     }
-    if next is .Some(i) && i < rows.len() && i != at { .Take(.Ui(.Focus(rows[i].clone()))) } else { .Prevent }
+    if next is .Some(i) && i < rows.len() && i != at { c.focus(rows[i]) }
+}
+/// Where the arrows to the left and to the right lead: to the row of the folder around a row, and to the first one in it.
+priv fn beside(s: page.State, row: str) -> (str, str) {
+    if path_in(row, "folder ") is .Some(path) { return (folder_row(library.parent_folder(path)), rows_in(s, path).get_cloned(1) ?? "") }
+    if path_in(row, "file ") is .Some(id) { return (folder_row(s.files.folder_of(id)), "") }
+    s.google.beside(row)
 }
 
-/// The names of all rows that are in sight, from the top.
-priv fn State.rows(f: State) -> Vec<str> {
+/// The names of a folder's row and of all those in it that are in sight, from the top.
+priv fn rows_in(s: page.State, path: str) -> Vec<str> {
     let rows: Vec<str> = []
-    add_rows(f, "", mut rows)
+    add_rows(s, path, mut rows)
     rows
 }
-priv fn add_rows(f: State, path: str, mut rows: Vec<str>) {
+priv fn add_rows(s: page.State, path: str, mut rows: Vec<str>) {
+    let f = s.files
     rows.push(folder_row(path))
     if f.closed.contains(path) { return }
-    for i in f.folders_in(path) { add_rows(f, f.folders[i].path, mut rows) }
-    for i in f.places_in(path) { rows.push(row_of(f.entries[i].document.id)) }
+    if path.is_empty() { for name in s.google.rows() { rows.push(name.clone()) } }
+    for i in f.shelf.folders_in(path) { add_rows(s, f.shelf.folders[i].path, mut rows) }
+    for i in f.shelf.places_in(path) { rows.push(row_of(f.shelf.entries[i].document.id)) }
 }

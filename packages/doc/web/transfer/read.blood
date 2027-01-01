@@ -1,0 +1,50 @@
+/// Reading what comes from elsewhere, as a text or as HTML. The first screen of a program can do without the code for that.
+namespace doc.web
+
+/// What is on a clipboard, or what somebody drops. The text and the HTML are empty when there are none.
+struct Clip { text: str, html: str, is_plain: bool, formats: Vec<Format> }
+fn Clip.of(from: js.Transfer, is_plain: bool) -> Clip {
+    let formats: Vec<Format> = [Format { name: name.clone(), text: from.text(name) } for name in from.formats()]
+    Clip { text: text_of(from), html: from.text("text/html"), is_plain, formats }
+}
+fn Clip.is_empty(clip: Clip) -> bool { clip.text.is_empty() && clip.html.is_empty() }
+/// The text there. Without one, that is the addresses there, which come in lines of their own.
+priv fn text_of(from: js.Transfer) -> str {
+    for name in ["text/plain", "Text"] {
+        let text = from.text(name)
+        if !text.is_empty() { return text }
+    }
+    std.text.replace(std.text.replace(from.text("text/uri-list"), "\r\n", "\n"), "\n", " ")
+}
+
+/// What reads it. A program gives it to its views, see [[Asks.reader]].
+@derive(Copy)
+pub struct Reader { priv read: fn(View, Clip, u64) -> Option<doc.Slice> }
+pub fn reader() -> Reader { Reader { read: read_clip } }
+
+/// What something from elsewhere becomes at a position, or nothing when there is nothing to read in it.
+priv fn read_clip(v: View, clip: Clip, pos: u64) -> Option<doc.Slice> {
+    let p = pool()
+    let what = doc.html.Pasted { html: clip.html.clone(), text: clip.text.clone(), is_plain: clip.is_plain, engine: engine() }
+    doc.html.paste(mut p, what, p.resolve(v.doc(), pos), parse_html)
+}
+/// The engine of this browser, which puts spaces of its own on the clipboard.
+priv fn engine() -> doc.html.Engine { if !browser().webkit { .Other } else if browser().chrome { .Chrome } else { .Safari } }
+/// Reads HTML as the content of a `body`. The browser knows best what to do about mistakes in it. Nothing in it runs or
+/// is loaded, because the document around it is never shown.
+priv fn parse_html(html: str) -> doc.html.Tree {
+    let body = new_body()
+    body.set_html(html)
+    let PageCopy { tree, .. } = copy_nodes(body, 0, body.node_count(), false)
+    tree
+}
+priv fn new_body() -> js.Node { js.expr("document.implementation.createHTMLDocument('').body") }
+
+fn View.reader(v: View) -> Option<Reader> {
+    let ask = v.use { mut e => e.asks.reader }
+    ask.get()
+}
+/// Does something later, when there is a reader.
+fn View.put_off(v: View, todo: js.Fn<fn() -> ()>) { v.use { mut e => e.waiting.push(todo) } }
+/// Puts in what has waited for what [[Asks.reader]] gives now.
+pub fn View.catch_up(v: View) { for todo in v.use({ mut e => std.mem.take(mut e.waiting) }) { todo.call() } }

@@ -1,12 +1,12 @@
 import { library } from '../documents.mjs';
 
 export const covers = [
-  'src/editor/markdown.ts',
-  'src/editor/serializeMarkdown.ts',
-  'src/editor/schema.ts',
-  'src/library/markdown.ts',
-  'src/library/documents.ts',
-  'src/editor/page.css',
+  'editor/markdown.ts',
+  'editor/serializeMarkdown.ts',
+  'editor/schema.ts',
+  'library/markdown.ts',
+  'library/documents.ts',
+  'editor/page.css',
 ];
 
 /** Opens a file, and saves it again in both forms. */
