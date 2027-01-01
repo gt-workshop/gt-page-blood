@@ -1,0 +1,84 @@
+/// Where the letters of a text are in the window, as Chrome says it for a page.
+namespace access.live
+
+/// What stands together in a line and is written in one direction, as offsets into its sheet.
+@derive(Copy)
+struct Run {
+    from: u64
+    to: u64
+    left: f64
+    right: f64
+    top: f64
+    height: f64
+    /// What makes it another one than the one before: its direction, or that it is a tab or the end of a line.
+    kind: u8
+}
+priv const TAB: u8 = 254
+priv const BREAK: u8 = 255
+priv fn Run.is_right_to_left(r: Run) -> bool { r.kind < TAB && r.kind & 1 == 1 }
+
+/// What a part of a sheet has in a line, in the order in which it was written.
+fn runs_in(l: lines.Layout, line: u64, part: Part) -> Vec<Run> {
+    let (from, to) = (std.num.max(l.lines[line].from, part.from), std.num.min(l.lines[line].to, part.to))
+    if from >= to { return [] }
+    let found: Vec<Run> = []
+    for p in l.pieces_of(l.lines[line]) {
+        let kind = match p.kind { .Text => p.level, .Tab => TAB, .Break => BREAK, _ => continue }
+        if p.to <= from || p.from >= to { continue }
+        let r = l.whole_rect(l.lines[line], p)
+        found.push(Run { from: std.num.max(p.from, from), to, left: p.left, right: p.left + p.width, top: r.top, height: r.height, kind })
+    }
+    found.sort_by({ a, b => a.from.cmp(b.from) })
+    // Spaces that nobody sees belong to what is before them, and the first ones to what follows.
+    for i in 0..found.len() {
+        if i == 0 { found[0].from = from } else { found[i - 1].to = found[i].from }
+    }
+    found
+}
+
+/// Where a part of a text is, on whole pixels of the screen and with all of its lines. Where nothing is between the two
+/// places it is the edge of the last line that has both of them. None when nobody knows the lines.
+pub fn Register.rect_of(r: Register, thing: u32, from: u64, to: u64) -> Option<paint.Rect> {
+    let e = r.entries[thing.to_u64()]
+    if e.part.sheet == view.NOWHERE { return .None }
+    let l: view lines.Layout = r.sheets[e.part.sheet.to_u64()].lines
+    let corner = r.corners[e.part.sheet.to_u64()]
+    let (start, end) = (e.written(from), e.written(to))
+    let out = paint.rect(0.0, 0.0, 0.0, 0.0)
+    for n in line_of(l, start, true)..l.lines.len() {
+        if l.lines[n].from > end { break }
+        for run in runs_in(l, n, e.part) {
+            if run.to >= start && run.from <= end { out = united(out, r.letters_of(l, corner, run, start, end)) }
+        }
+    }
+    .Some(out)
+}
+/// Where the letters of a run are between two places. Chrome counts how far they are from where the run begins in whole pixels.
+priv fn Register.letters_of(r: Register, l: lines.Layout, c: Corner, run: Run, from: u64, to: u64) -> paint.Rect {
+    let size = c.by * r.scale
+    let (start, end) = ((run.far(l, from) * size).round(), (run.far(l, to) * size).round())
+    let from_left = if run.is_right_to_left() { ((run.right - run.left) * size).round() - end } else { start }
+    let (left, top) = (c.x * r.scale + run.left * size + from_left, c.y * r.scale + run.top * size)
+    r.on_pixels(left, top, left + end - start, top + run.height * size)
+}
+/// How far a place is from where its run begins.
+priv fn Run.far(r: Run, l: lines.Layout, at: u64) -> f64 {
+    if at <= r.from { return 0.0 }
+    if at >= r.to { return r.right - r.left }
+    let x = l.x_of(lines.Spot { at })
+    if r.is_right_to_left() { r.right - x } else { x - r.left }
+}
+
+/// How much of a pixel can come from adding up numbers.
+pub const NOISE: f64 = 0.02
+/// The points of all pixels that something touches, for edges in pixels. Something without a width touches none.
+priv fn Register.on_pixels(r: Register, left: f64, top: f64, right: f64, bottom: f64) -> paint.Rect {
+    let (x, y) = (std.f64.floor(left + NOISE), std.f64.floor(top + NOISE))
+    let end = if right > left { std.f64.ceil(right - NOISE) } else { x }
+    paint.rect(x / r.scale, y / r.scale, (end - x) / r.scale, (std.f64.ceil(bottom - NOISE) - y) / r.scale)
+}
+
+/// Both of them in one. What is empty only counts while there is nothing else.
+pub fn united(a: paint.Rect, b: paint.Rect) -> paint.Rect {
+    if a.is_empty() { b } else if b.is_empty() { a } else { a.joined(b) }
+}

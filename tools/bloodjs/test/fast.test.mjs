@@ -1,5 +1,7 @@
 // What a fast build prints, and that it runs like the checked one.
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { build } from './build.mjs';
 
@@ -139,6 +141,26 @@ test('text functions of std give what a checked build gives', async () => {
         checked[name](text),
         `${name}(${JSON.stringify(text)})`
       );
+});
+
+test('half a character at the end of a part of a text stays half', async () => {
+  const { fast, folder } = await build(`
+pub fn last(s: str) -> std.text.Char { let found = std.text.Char(0); for c in s.chars() { found = c }; found }
+pub fn at(s: str, i: u64) -> u32 { std.text.decode_char(s, i).c }`);
+  const text = 'somebody writes \u{1f600} and more';
+  const half = text.indexOf('\u{1f600}') + 1;
+  let wrong = 0;
+  for (let i = 0; i < 100_000; i++) {
+    const [part, whole] = [text.slice(0, half), text.slice(0, half + 1)];
+    if (fast.last(part) !== 0xd83d || fast.at(part, half - 1) !== 0xd83d)
+      wrong++;
+    if (fast.last(whole) !== 0x1f600 || fast.at(whole, half - 1) !== 0x1f600)
+      wrong++;
+  }
+  assert.equal(wrong, 0);
+  // V8 gets this one wrong now and then, and no test finds that for sure.
+  const runtime = readFileSync(join(folder, 'blood-runtime.js'), 'utf8');
+  assert.doesNotMatch(runtime, /codePointAt\(/);
 });
 
 test('a function that waits can lend what it was given to JavaScript', async () => {

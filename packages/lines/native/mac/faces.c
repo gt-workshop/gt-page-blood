@@ -36,17 +36,21 @@ static bool has_optical_sizes(CTFontRef font) {
   return has;
 }
 
-// The same font with its letters as far apart as its outlines say. Skia asks for that, and CoreText adds a little by itself.
-static CTFontRef without_tracking(CTFontRef font) {
-  int none = 0;
-  const void *key = CFSTR("NSCTFontUnscaledTrackingAttribute"), *value = CFNumberCreate(NULL, kCFNumberIntType, &none);
+// The same font with one thing about it that is different. Releases `value`.
+static CTFontRef copy_with(CTFontRef font, CFStringRef name, CFTypeRef value) {
+  const void *key = name;
   CFDictionaryRef looks = CFDictionaryCreate(NULL, &key, &value, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
   CTFontDescriptorRef wanted = CTFontDescriptorCreateWithAttributes(looks);
-  CTFontRef bare = CTFontCreateCopyWithAttributes(font, CTFontGetSize(font), NULL, wanted);
+  CTFontRef copy = CTFontCreateCopyWithAttributes(font, CTFontGetSize(font), NULL, wanted);
   CFRelease(wanted);
   CFRelease(looks);
   CFRelease(value);
-  return bare;
+  return copy;
+}
+// The same font with its letters as far apart as its outlines say. Skia asks for that, and CoreText adds a little by itself.
+static CTFontRef without_tracking(CTFontRef font) {
+  int none = 0;
+  return copy_with(font, CFSTR("NSCTFontUnscaledTrackingAttribute"), CFNumberCreate(NULL, kCFNumberIntType, &none));
 }
 
 // A new one, which keeps the font, in the size and the weight of another. Faces stay until the program ends, as there are
@@ -112,14 +116,12 @@ static CFArrayRef features_of(bool is_tabular, bool has_ligatures, uint32_t form
 }
 
 CTFontRef without_ligatures(CTFontRef font) {
-  const void *key = kCTFontFeatureSettingsAttribute, *value = features_of(false, false, 0);
-  CFDictionaryRef looks = CFDictionaryCreate(NULL, &key, &value, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
-  CTFontDescriptorRef wanted = CTFontDescriptorCreateWithAttributes(looks);
-  CTFontRef bare = CTFontCreateCopyWithAttributes(font, CTFontGetSize(font), NULL, wanted);
-  CFRelease(wanted);
-  CFRelease(looks);
-  CFRelease(value);
-  return bare;
+  return copy_with(font, kCTFontFeatureSettingsAttribute, features_of(false, false, 0));
+}
+CTFontRef with_feature(CTFontRef font, const char *name) {
+  CFMutableArrayRef features = CFArrayCreateMutable(NULL, 0, &kCFTypeArrayCallBacks);
+  ask_for(features, name, 1);
+  return copy_with(font, kCTFontFeatureSettingsAttribute, features);
 }
 
 // A font of a file in a weight and a size. `size` counts pixels of the screen, and `points` those of CSS.

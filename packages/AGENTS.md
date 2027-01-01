@@ -14,21 +14,25 @@ Read the Blood section of [the root instructions](../AGENTS.md) first. This page
 | `typing`                                       | What the keys of a computer do in a text: moving, deleting, words                          |
 | `fields`                                       | A text that somebody writes in a window, in one line or several, as Chrome has it          |
 | `diff`                                         | What changed between two texts                                                             |
+| `spelling`, `spelling.native`                  | Which words of a text are wrong, as a Mac says, and the line of dots below them            |
 | `host`, `host.web`, `host.native`              | Services of the machine: requests, settings, secrets, files, clipboard, window, browser    |
 | `doc`                                          | The document: nodes, marks, the schema, changes, selections, history and commands          |
 | `doc.markdown`, `doc.html`                     | Documents as Markdown, MDX and HTML: files, copying and pasting                            |
 | `doc.decorations`                              | Highlights and other marks over a document, which follow its changes                       |
 | `doc.web`                                      | The view in which people edit a document in a browser                                      |
+| `doc.native`, `doc.native.paper`               | The same view in a window, and what the document looks like there                          |
 | `markdown`                                     | Markdown, GFM, front matter and MDX as a tree with positions                               |
 | `highlight`                                    | Colors for code                                                                            |
+| `highlight.regex`                              | Regular expressions as the grammars for code have them                                     |
 | `highlight.web`, `highlight.native`            | Find them in a worker, and with the files of the app                                       |
-| `script`                                       | A JavaScript parser and a small interpreter for saved rules                                |
+| `script`                                       | JavaScript: a parser for MDX, and an interpreter for saved rules                           |
 | `library`, `library.web`, `library.native`     | The documents on this machine: saving, versions, folders, links                            |
 | `library.files`                                | Documents from the files that people have, and as files                                    |
 | `library.native.electron`                      | Reads what GT Page kept on a computer when it was an Electron app                          |
 | `github`, `google`, `chatgpt`, `pangram`       | What each connection does, without its screens                                             |
+| `google.web`, `google.native`                  | Sign in to Google, in a page and with the browser of a computer                            |
 | `updates`, `updates.native`                    | New versions of the app: which ones it accepts, what happens until one runs, installing    |
-| `grading`                                      | Grades the document in the editor with `grader`, and keeps the marks in place              |
+| `grading`, `grading.web`                       | Grades the document in the editor with `grader`, and keeps the marks in place              |
 | `rules`, `rules.web`                           | Runs people's own writing checks, and does that in a worker of a page                      |
 | `grader.*`                                     | gt-grader                                                                                  |
 | `view`                                         | A screen as a tree of typed elements                                                       |
@@ -37,13 +41,13 @@ Read the Blood section of [the root instructions](../AGENTS.md) first. This page
 | `lines`, `lines.native`                        | Puts text into lines where Chrome breaks them, and measures it with the fonts of a window  |
 | `layout`                                       | Where every element and every line of text goes in the window, as Chrome puts it           |
 | `paint`, `paint.native`                        | What a window shows, as plain data, and the window that shows it                           |
-| `access`                                       | What a screen reader finds in a window: what things are, their names and their states      |
+| `access`, `access.*`                           | What a screen reader finds in a window: what things are, their names and their states      |
 | `icons`                                        | Icons                                                                                      |
-| `page`, `page.web`                             | GT Page: its state, its messages and its screens, and how it starts in a browser           |
+| `page`, `page.web`, `page.native`              | GT Page: its state, its messages and its screens, and how it starts in a page or a window  |
 | `app.native`                                   | GT Page as an app on a computer: one copy at a time, its window, its menus, its updates    |
 | `site`, `site.web`, `site.node`, `site.google` | The other pages of gt.page, what its server answers, and the page that signs in to Google  |
 | `docs`, `docs.web`                             | The documentation: its guides, its search, and what its pages do in a browser              |
-| `js`, `npm.*`                                  | What only JavaScript needs: bindings, and gt-grader's npm packages                         |
+| `js`, `npm`, `npm.*`                           | What only JavaScript needs: bindings, and gt-grader's npm packages                         |
 
 A package that only works in a browser is named after the one it serves, with `.web` at the end, and one that only works in an app on a computer ends in `.native`. One that ends in `.trial` is a small program that tests talk to. Everything else compiles both ways.
 
@@ -64,7 +68,7 @@ for row in list.rows { v.keep(.Div, "row", row.id, row, draw_row) }
 
 `draw_row` is a function with a name, and Blood makes sure that it sees nothing but `row`. So `row` is a small struct with `Eq` that holds all that the element shows. Don't put a whole state in there, or anything that changes more often than what people see. A listener inside has only `row` too, so it sends a message and leaves the rest to `on`. An element can be kept inside of another one. Leave out `keep` for the few elements of a dialog or a toolbar, where comparing costs as much as drawing.
 
-**What nobody sees costs nothing.** A browser also lays out and paints thousands of rows that are out of sight. Don't leave them out of the tree, because searching in the page and screen readers need them. Put them into groups, as `page.files.List` does in a large library: a `calm` part says with `--calm` how many rows it has, and `apps/web/page/rows.css` lets the browser skip it until it comes near. Whatever reaches out of a part, such as an open menu or a row that is dragged, would be cut off, so a part isn't calm as long as it has something like that. Where a group begins depends on the rows themselves and not on their number. Then a row that comes or goes changes one group and not all of them.
+**What nobody sees costs nothing.** A browser also lays out and paints thousands of rows that are out of sight. Don't leave them out of the tree, because searching in the page and screen readers need them. Put them into groups, as `page.files.List` does in a large library: a `calm` part says with `--calm` how many rows it has, and `apps/web/page/rows.css` lets the browser skip it until it comes near. If it also says `v.fill_later()`, a page that has thousands of elements to make at once makes those inside of it a moment later, and the first rows are there sooner. Whatever reaches out of a part, such as an open menu or a row that is dragged, would be cut off, so a part isn't calm as long as it has something like that. Where a group begins depends on the rows themselves and not on their number. Then a row that comes or goes changes one group and not all of them.
 
 **Documents and folders change through `page.files.shelf.Shelf`.** It knows where each one is, so nobody has to go through all of them, and it counts the changes that someone can see in the list.
 
@@ -72,7 +76,9 @@ for row in list.rows { v.keep(.Div, "row", row.id, row, draw_row) }
 
 **Features don't know the app.** `google`, `github`, `library` and the others hold types, plain functions that say which services they need, and state machines for what goes on for a while. Only `page` turns them into messages and jobs. Errors are typed (`fails { .. }`). What a person reads about them is a `texts.Problem`, in the feature's `texts.blood` with its other texts.
 
-**`page` has a folder for each part of the window**: `page.frame` (bar, library, settings), `page.files`, `page.links`, `page.editor` with parts of its own such as `page.editor.links` and `page.editor.mdx`, `page.connections`, `page.installer`, and `page.ui` for the dialogs, menus and pickers that all of them share. A part has its own `State`, `Msg`, `on` and drawing functions. It adds one field to the state above it, one variant to the messages, one line to `on`, and its jobs to `Job`. Behavior that depends on the platform, such as menus and dialogs, is named in the tree (`v.behavior(..)`), and `view.dom` and `view.native` each do it their way.
+**`page` has a folder for each part of the window**: `page.frame` (bar, library, settings), `page.files`, `page.links`, `page.editor` with parts of its own such as `page.editor.links` and `page.editor.mdx`, `page.google`, `page.github` and `page.connections` for the accounts, `page.installer`, `page.update` and `page.shortcut` for the app itself, `page.own` for the rules and the editor that somebody made with an older version, and `page.ui` for the dialogs, menus and pickers that all of them share. A part has its own `State`, `Msg`, `on` and drawing functions. A new one adds a field to the state above it, a variant to the messages and one to `Job`. Then the compiler names every place that has to handle them. It can't know that a part also shows something, for `draw_parts`, follows what happens elsewhere, for `follow_all`, has a dialog, for `State.has_own_dialog`, or begins with something, for `Msg.Start`. Behavior that depends on the platform, such as menus and dialogs, is named in the tree (`v.behavior(..)`), and `view.dom` and `view.native` each do it their way.
+
+**A browser loads the first screen alone.** What neither that nor the first keys need, such as dialogs, menus, links and the writing checks, is the rest, which [page/rest.blood](page/rest.blood) lists and a browser loads right after. Code that calls a function of the rest would bring it along with the first screen. So it sends a message, which `page.leave` passes on as soon as the rest is there, or it draws with `page.draw_rest`. The document that was open last is there before the others too. Until they have come, `s.files.awaits_others` says so, the library shows only its first row, and `page.leave` also holds back what could be about them. `pnpm build:web` says how much code the editor begins with.
 
 **The document belongs to the editor.** `page.editor.State.open` has the `doc.Pool` with all nodes, the `doc.State` and everything that follows edits. The view asks for edits with `.Edit(transaction)`, and nothing else changes the document, except for commands through `page.editor.carry_out`. What an edit means for the library, the toolbar and the disk waits in `page.editor.settle` until the person has seen what they typed, and always comes before the next message of another kind. `page.editor.follow` comes after every message and opens what the library says is open.
 
@@ -81,6 +87,8 @@ for row in list.rows { v.keep(.Div, "row", row.id, row, draw_row) }
 **The view of the document is a guest on the screen.** It draws itself into the element that `page.editor.DOCUMENT` names. `packages/page/web/document.blood` is where the program and that view meet in a browser: what the view shows, what it asks (`doc.web.Asks`), and what only it can do (`page.editor.Ask`). Each part of the editor adds a line there that calls its own file beside it. Highlights are sets in `Open.decorations`, in the original's order.
 
 **Services** are in `host`, or in the feature that is alone in needing one. An app provides the real ones and a test provides made-up ones, such as `host.Net.Told([..])`. A service that is shared between jobs is `shareable`.
+
+**Another account** is a package like `pangram`, the smallest of them: its state, its texts, and its `Msg`, `Ask` and `Job`. `page` keeps the state in `page.State` and hands on the messages, and the job, the row and the dialogs go into `page.connections`. The page that ends its sign-in is an `Account` of `site`. The compiler asks for all of this except for the row, the dialogs and the `.Start`, so follow `pangram` through `page` for those.
 
 **What only the app has** is behind `page.is_app()`, which the website's build knows to be false, so that its JavaScript doesn't have that code. Work that needs the app's own services, such as the keychain, is a `page.Job.Account`, which only the app's shell does.
 
@@ -100,7 +108,7 @@ for row in list.rows { v.keep(.Div, "row", row.id, row, draw_row) }
 **Tests** beside the code are `*_tests.blood`. Those that run JavaScript or compare with the original are `test/*.test.mjs`. Random tests print their seed and use another one each time. What is rare only shows up after many runs: for a branch that has been pushed, `gh workflow run random.yml --ref BRANCH` plays those of `twins` below on GitHub for 20 minutes, and [the workflow](../.github/workflows/random.yml) says how to name others.
 
 - `page.Person` is somebody who uses GT Page in a Blood test: `let p = page.open_page(1280.0)`, then `p.press("New document")`, `p.types(..)`, `p.keys(..)`, `p.reads("class")` and `p.sees("class")`. The layers `page.Desk` and `library.Store.Brief([..])` are their computer.
-- `build` in [tools/bloodjs/test/build.mjs](../tools/bloodjs/test/build.mjs) makes a small program in JavaScript around the packages that you name, and `native.mjs` beside it asks a native one. They find out themselves what these packages need.
+- `build` in [tools/bloodjs/test/build.mjs](../tools/bloodjs/test/build.mjs) makes a small program in JavaScript around the packages that you name, and `native.mjs` beside it asks a native one. They find out themselves what these packages need. Where the tests ask the checked build a lot already, `remembered` there lets native code repeat all its answers at the end, as in [packages/google/test/ours.mjs](google/test/ours.mjs).
 - Tests that compare a window of ours with Chrome need a Mac, because other systems have other fonts and keys. `ON_A_MAC` in [scripts/check-blood.mjs](../scripts/check-blood.mjs) names their folders, and `pnpm check:blood js --mac` runs them.
 - `twins` in [tools/bloodjs/test/twins.mjs](../tools/bloodjs/test/twins.mjs) proves that the app and the website do the same. You write one program that plays with a seed, step by step, and says after each step what is so. It runs natively and as JavaScript, and where the two say something else, the test shows the step, both lines and the seed. The random lives in `*_tests.blood` are good programs for it, see [packages/github/test/twins.test.mjs](github/test/twins.test.mjs). Say places in a text in the units of JavaScript, `chars.units(text[0..at])`, because natively they are bytes.
 - [packages/page/test](page/test) runs the original's React components in Node and compares what they show, and what their buttons do, with ours. `packages/page/editor/test` does that for the toolbar and the keys, with the original's plugins.
