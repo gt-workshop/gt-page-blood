@@ -111,3 +111,93 @@ test "a number stands for one thing only" (seed: u64) {
         }
     }
 }
+
+priv fn Window.asks(w: Window, of: Item, name: str, numbers: [f64], words: str = "") -> str {
+    let out = ""
+    w.answer_about(of, name, numbers, words).write(mut out)
+    out
+}
+/// The names of all that a search finds in the window.
+priv fn Window.found(w: Window, words: str) -> str {
+    std.text.join([if item is .Thing(at) { w.thing(at).name.clone() } else { "-" } for item in w.search(.Page, words)], ", ")
+}
+
+test "what the rotor goes through" {
+    let w = window(.{}) { mut v =>
+        v.nav("") { mut v => v.label("Pages"); for name in ["Rivers", "Lakes"] { v.a("") { mut v => v.href("/$name"); v.text(name) } } }
+        v.say(.H1, "", "Rivers")
+        v.section("") { mut v => v.say(.P, "", "The Rhine") }
+        v.say(.H2, "", "The Alps")
+        v.button("") { mut v => v.text("Save") }
+        v.input("") { mut v => v.label("Find a river") }
+    }
+    assert w.found("{\"AXSearchKey\":\"AXHeadingSearchKey\"}") == "Rivers, The Alps"
+    assert w.found("{\"AXSearchKey\":\"AXHeadingLevel2SearchKey\"}") == "The Alps"
+    assert w.found("{\"AXSearchKey\":[\"AXButtonSearchKey\",\"AXTextFieldSearchKey\"]}") == "Save, Find a river"
+    // A section without a name is no place to jump to.
+    assert w.found("{\"AXSearchKey\":\"AXLandmarkSearchKey\"}") == "Pages"
+    assert w.found("{\"AXSearchKey\":\"AXLinkSearchKey\",\"AXDirection\":\"AXDirectionPrevious\"}") == ""
+    let field = w.first("AXTextField").number()
+    let back = "\"AXDirection\":\"AXDirectionPrevious\",\"AXStartElement\":$field"
+    assert w.found("{\"AXSearchKey\":\"AXLinkSearchKey\",$back}") == "Lakes, Rivers"
+    assert w.found("{\"AXSearchKey\":\"AXLinkSearchKey\",\"AXResultsLimit\":1,$back}") == "Lakes"
+    assert w.found("{\"AXSearchKey\":\"AXStaticTextSearchKey\",\"AXSearchText\":\"RHINE\"}") == "The Rhine"
+    assert w.asks(.Page, "AXUIElementCountForSearchPredicate", [], "{\"AXSearchText\":\"river\"}") == "5.0"
+    // One that Chrome leaves out finds everything.
+    assert w.found("{\"AXSearchKey\":\"AXMisspelledWordSearchKey\",\"AXResultsLimit\":1}") == "Pages"
+}
+
+test "a field says what is in its lines, and what is selected" {
+    let w = window(.{ focus: 0 }) { mut v => v.el(.Textarea, "") { mut v => v.value("one\n😀 two\n") } }
+    let field = w.first("AXTextArea")
+    // An emoji counts as two here.
+    assert w.says(field, "AXNumberOfCharacters") == "11.0" && w.says(field, "AXVisibleCharacterRange") == "{\"range\":[0,11]}"
+    assert w.asks(field, "AXLineForIndex", [3.0]) == "0.0" && w.asks(field, "AXLineForIndex", [4.0]) == "1.0"
+    assert w.asks(field, "AXLineForIndex", [11.0]) == "9223372036854775807"
+    assert w.asks(field, "AXRangeForLine", [1.0]) == "{\"range\":[4,7]}" && w.asks(field, "AXRangeForLine", [2.0]) == "{\"range\":[11,0]}"
+    assert w.asks(field, "AXStringForRange", [4.0, 6.0]) == "\"😀 two\"" && w.asks(field, "AXStringForRange", [4.0, 8.0]) == "null"
+    assert w.says(field, "AXSelectedTextRange") == "null"
+    // From the end of "two" back to its start.
+    w.register.select(0, .{ anchor: 12, head: 9 })
+    assert w.says(field, "AXSelectedText") == "\"two\"" && w.says(field, "AXSelectedTextRange") == "{\"range\":[7,3]}"
+    assert w.says(field, "AXInsertionPointLineNumber") == "9223372036854775807"
+    let number = field.number()
+    assert w.says(.Page, "AXSelectedTextMarkerRange") == "{\"markers\":[$number,12,0,$number,9,0]}"
+    w.register.select(0, .{ anchor: 9, head: 9 })
+    assert w.says(field, "AXSelectedText") == "\"\"" && w.says(field, "AXInsertionPointLineNumber") == "1.0"
+}
+
+test "what somebody selects in a field" {
+    let w = window(.{ focus: 0 }) { mut v =>
+        v.input("") { mut v => v.value("😀 two") }
+        v.say(.P, "", "Rivers")
+        v.input("") { mut v => v.value("off"); v.disabled(true) }
+    }
+    let (field, text, off) = (w.first("AXTextField"), w.first("AXStaticText"), w.children(.Page)[2])
+    assert w.give(field, "AXSelectedTextRange", [3.0, 2.0], "") == .Some(.Select { node: 0, from: 5, to: 7 })
+    // Markers can be the other way round.
+    assert w.give(field, "AXSelectedTextMarkerRange", between(field), "") == .Some(.Select { node: 0, from: 8, to: 5 })
+    for (to, one) in [(text, text), (.Page, field), (field, text), (off, off)] {
+        assert w.give(to, "AXSelectedTextMarkerRange", between(one), "") is .None
+    }
+}
+/// The numbers of two markers.
+priv fn between(one: Item) -> Vec<f64> { [one.number().to_f64(), 8.0, 0.0, one.number().to_f64(), 5.0, 0.0] }
+
+test "how letters look" {
+    let black = access.live.Color { r: 0, g: 0, b: 0, a: 255 }
+    let plain = access.live.Letters { size: 16.0, color: black }
+    let t = view.draw<u32>({ mut v => v.p("") { mut v => v.text("A "); v.say(.Mark, "", "big"); v.button("") { mut v => v.label("x") }; v.text(" day") } })
+    let w = Window { title: "Trial" }
+    let _ = w.register.show(t, access.read(t, [access.plain_look(n.tag) for n in t.nodes], .{}), view.NOWHERE)
+    let letters: Vec<Option<access.live.Letters>> = [if n.text == "big" {
+        .Some(access.live.Letters { is_bold: true, back: .Some(access.live.Color { r: 255, g: 255, b: 0, a: 255 }), ..plain })
+    } else { .Some(plain) } for n in t.nodes]
+    w.register.write(access.live.Written { parts: Vec.filled(t.nodes.len(), .{}), letters })
+    let says = ""
+    Value.Styled(w.styled(w.range_of(w.first("AXGroup")))).write(mut says)
+    let usual = "\"AXFont\":{\"AXFontSize\":16.0},\"AXForegroundColor\":[0.0,0.0,0.0,1.0]"
+    let marked = "\"AXFont\":{\"AXFontSize\":16.0,\"AXFontBold\":true},\"AXForegroundColor\":[0.0,0.0,0.0,1.0],\"AXBackgroundColor\":[1.0,1.0,0.0,1.0]"
+    // Behind the button, which has no text, only the words are told.
+    assert says == "{\"styled\":[[\"A \",{$usual}],[\"big\",{$marked,\"AXHighlight\":true}],[\"￼ day\",{}]]}"
+}

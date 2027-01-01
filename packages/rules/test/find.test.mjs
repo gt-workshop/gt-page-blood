@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { both } from '../../library/test/both.mjs';
-import { computed, original } from '../../script/test/rules.mjs';
+import { SLOWER, computed, original } from '../../script/test/rules.mjs';
 import { seed } from './chance.mjs';
 import { rule, text } from './programs.mjs';
 
@@ -18,7 +18,7 @@ layer Steady: script.machine.World {
 }
 /// Natively this is how often the machine looked at the clock, which it does after every few thousand steps.
 /// js: globalThis.computed()
-fn computed(looks: u64) -> u64 { looks * 300_000 }
+fn computed(looks: u64) -> u64 { looks * ${300_000 / SLOWER} }
 /// What a rule marks in a text, such as \`0-3\`, or why it can't.
 pub fn answer(question: Vec<str>) -> str {
     match try { provide { Steady } { rules.find(question[0], question[1])? } } {
