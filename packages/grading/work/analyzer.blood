@@ -1,0 +1,60 @@
+/// The side of grading that works: the grader with the last text that it read.
+namespace grading
+
+/// Grades a text again and again while somebody writes it. Everything that it was told is in order, one text at a time.
+pub struct Analyzer {
+    session: Option<grader.Session> = .None
+    /// Which checks are on. The grader finds hard and very hard sentences together.
+    settings: Settings = .{}
+    /// How long the text is, and what was found in it.
+    length: u64 = 0
+    issues: Vec<grader.core.Issue<grader.Plain>> = []
+}
+pub fn Analyzer.new() -> Analyzer { Analyzer {} }
+
+pub fn Analyzer.perform(mut a: Analyzer, move job: Job) -> Done {
+    match move job {
+        .Read(blocks) => .Read([prose_in(block) for block in blocks])
+        .Grade { id, text } => a.grade(id, move text)
+    }
+}
+
+/// Grades a text, as a job asks for it.
+pub fn Analyzer.grade(mut a: Analyzer, id: u32, move change: Change) -> Done {
+    if change is .Open { settings, .. } {
+        a = Analyzer { session: .Some(grader.Session.new(settings.to_grader())), settings: settings.clone() }
+    }
+    let was = a.length
+    let session = a.session.take() ?? return .Failed
+    match move change {
+        .Open { text, opaque, .. } | .All { text, opaque } => {
+            session.update(text, opaque)
+            a.length = text.len()
+        }
+        .Edit(edit) => {
+            a.length = a.length + edit.insert.len() + edit.from - edit.to
+            if (try session.apply(edit)) is .Err(_) { return .Failed }
+        }
+    }
+    let grade = session.grade()
+    a.session = .Some(session)
+    .Graded { id, grade: a.compare(move grade, a.length.to_i64() - was.to_i64()) }
+}
+
+/// Says what is different from the last grade, when the end of the text has moved by `moved`.
+priv fn Analyzer.compare(mut a: Analyzer, move now: grader.core.Grade<grader.Plain>, moved: i64) -> Grade {
+    let issues = now.issues
+    if !a.settings.is_on(CHECKS[0]) || !a.settings.is_on(CHECKS[1]) { issues.retain { issue => a.settings.is_on(issue.code) } }
+    let most = std.num.min(a.issues.len(), issues.len())
+    let before: u64 = 0
+    while before < most && is_moved(a.issues[before], issues[before], 0) { before += 1 }
+    let after: u64 = 0
+    while before + after < most && is_moved(a.issues[a.issues.len() - 1 - after], issues[issues.len() - 1 - after], moved) { after += 1 }
+    let found = [Found { check: index_of(issues[i].code), start: issues[i].start, end: issues[i].end } for i in before..issues.len() - after]
+    a.issues = issues
+    Grade { score: now.score, counts: now.counts, before, after, moved, found }
+}
+priv fn is_moved(a: grader.core.Issue<grader.Plain>, b: grader.core.Issue<grader.Plain>, by: i64) -> bool {
+    a.start.to_i64() + by == b.start.to_i64() && a.end.to_i64() + by == b.end.to_i64() && a.code == b.code
+}
+priv fn index_of(check: str) -> u32 { for i in 0..CHECKS.len() { if CHECKS[i] == check { break i.to_u32() } } else { 0 } }
