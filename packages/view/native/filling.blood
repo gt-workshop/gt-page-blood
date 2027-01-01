@@ -1,0 +1,177 @@
+/// Leaves parts of a long list empty while they are far away. A library can have thousands of rows, and a window shows a few
+/// dozen of them. Everything that can be filled later, see [[view.View.fill_later]], has its room without being filled, so
+/// nobody draws it, looks up its styles or finds its places before it comes near.
+namespace view.native
+
+pub struct Filling {
+    /// What was filled when the program drew last.
+    near: view.Near = .{}
+    /// The keys of what has to be filled the next time.
+    wanted: Vec<str> = []
+    /// Whether everything has to be.
+    is_all: bool = false
+}
+
+/// How far away something is filled, and how far away it's emptied again, as shares of the window's height. In between it
+/// stays as it is, for somebody who scrolls up and down. All that is filled costs something whenever the window changes, and
+/// nothing empty is ever seen, because what comes near is filled before anybody paints it. So this isn't much.
+priv const NEAR: f64 = 0.25
+priv const FAR: f64 = 1.0
+/// One thing that is filled can have others in it that are empty. They come in so many rounds at most.
+priv const ROUNDS: u32 = 32
+
+/// Fills everything from now on, for somebody who goes through all that there is, such as a screen reader.
+pub fn Screen.fill_all(mut s: Screen, is_all: bool) {
+    if s.filling.is_all == is_all { return }
+    s.filling.is_all = is_all
+    s.repaint()
+}
+
+/// Draws again until nothing is empty that is near. Everything has to be settled before this, and is so afterwards.
+fn Program.fill_near<S, Msg: std.Storable, Job: std.Storable>(
+    mut p: Program<S, Msg, Job>, ask: |move Ask<Job>, mut Desk<S, Msg, Job>, mut Screen| -> Answer<Job>
+) needs { lines.Measure } {
+    for _ in 0..ROUNDS {
+        if !p.screen.wants_near() { return }
+        p.draw_again(ask)
+        p.settle(ask)
+    }
+}
+/// Fills what is around an element that the program calls by this name, if it isn't there yet.
+fn Program.fill_around<S, Msg: std.Storable, Job: std.Storable>(
+    mut p: Program<S, Msg, Job>, name: str, ask: |move Ask<Job>, mut Desk<S, Msg, Job>, mut Screen| -> Answer<Job>
+) needs { lines.Measure } {
+    if name.is_empty() || !p.screen.has_empty() || p.screen.node_of(name) != view.NOWHERE { return }
+    let all = view.Near { is_all: true }
+    let whole = view.draw_near<Msg>(mut all) { mut v => (p.draw)(p.desk.state, mut v) }
+    if p.screen.wants_around(whole, name) { p.draw_again(ask) }
+}
+/// Fills what Tab would jump over.
+fn Program.fill_for_tab<S, Msg: std.Storable, Job: std.Storable>(
+    mut p: Program<S, Msg, Job>, is_back: bool, ask: |move Ask<Job>, mut Desk<S, Msg, Job>, mut Screen| -> Answer<Job>
+) needs { lines.Measure } {
+    for _ in 0..ROUNDS {
+        if !p.screen.has_empty() { return }
+        p.screen.settle()
+        if !p.screen.wants_next(is_back) { return }
+        p.draw_again(ask)
+    }
+}
+
+/// What the program should fill now that it draws again: what is wanted, and what was filled until now, apart from what is
+/// far away by now and has nothing going on in it.
+fn Screen.take_filling(mut s: Screen) -> view.Near {
+    let near = std.mem.replace(mut s.filling.near, .{})
+    near.is_all = s.filling.is_all
+    // Nobody knows how far away something is before it has a place.
+    if !near.keys.is_empty() && s.is_settled() { near.keys = s.stays_filled(near.keys) }
+    for key in move std.mem.take(mut s.filling.wanted) { near.keys.insert(move key) }
+    near
+}
+priv fn Screen.stays_filled(s: Screen, keys: Set<str>) -> Set<str> {
+    let out: Set<str> = Set.new()
+    for element in s.in_use() { for key in s.keys_around(s.tree, s.elements.node(element)) { out.insert(key.clone()) } }
+    let sight: Option<Sight> = .None
+    for i in 0..s.tree.nodes.len().to_u32() {
+        let n = s.tree.nodes[i.to_u64()]
+        if n.fills_later && keys.contains(n.key) && s.way_to(i, mut sight) <= FAR { out.insert(n.key.clone()) }
+    }
+    out
+}
+/// The elements that somebody uses in some way, whether they see them or not.
+priv fn Screen.in_use(s: Screen) -> Vec<u32> {
+    let m: view Mouse = s.mouse
+    let drag: view Dragging = s.front.drag
+    let out: Vec<u32> = [s.place_for_keys(), s.controls.held_down, m.over, m.hover, m.pressed, m.catcher, drag.element, drag.dragged]
+    for one in s.front.open {
+        out.push(one.element)
+        out.push(one.back)
+    }
+    out
+}
+/// The keys of everything around a node that can be filled later.
+priv fn Screen.keys_around(s: Screen, tree: view.Tree, node: u32) -> Vec<str> {
+    let out: Vec<str> = []
+    let at = node
+    while at != view.NOWHERE {
+        let n = tree.nodes[at.to_u64()]
+        if n.fills_later { out.push(n.key.clone()) }
+        at = n.parent
+    }
+    out
+}
+
+priv fn is_empty_part(n: view.Node, at: u32) -> bool { n.fills_later && n.end == at + 1 }
+/// Whether anything is empty that can be filled.
+fn Screen.has_empty(s: Screen) -> bool {
+    for i in 0..s.tree.nodes.len().to_u32() { if is_empty_part(s.tree.nodes[i.to_u64()], i) { return true } }
+    false
+}
+/// Wants everything that is near and empty. Says whether there is something like that.
+priv fn Screen.wants_near(mut s: Screen) -> bool {
+    if s.filling.near.is_all { return false }
+    let found: Vec<str> = []
+    let sight: Option<Sight> = .None
+    for i in 0..s.tree.nodes.len().to_u32() {
+        let n = s.tree.nodes[i.to_u64()]
+        if !is_empty_part(n, i) { continue }
+        // What is filled can still have nothing in it.
+        if !s.filling.near.keys.contains(n.key) && (s.filling.is_all || s.way_to(i, mut sight) <= NEAR) { found.push(n.key.clone()) }
+    }
+    s.filling.wanted = move found
+    !s.filling.wanted.is_empty()
+}
+/// Wants everything around an element with this name in a tree in which nothing is empty. Says whether there is one.
+priv fn Screen.wants_around(mut s: Screen, whole: view.Tree, name: str) -> bool {
+    let at = whole.nodes.find_index({ n => n.name == name }) ?? return false
+    s.filling.wanted = s.keys_around(whole, at.to_u32())
+    !s.filling.wanted.is_empty()
+}
+/// Wants the first empty thing between the focus and where Tab goes now, or the last one before the focus. Says whether there
+/// is one.
+priv fn Screen.wants_next(mut s: Screen, is_back: bool) -> bool {
+    let count = s.tree.nodes.len().to_i64()
+    let from = s.elements.node(s.place_for_keys())
+    let start: i64 = if from != view.NOWHERE { from.to_i64() } else if is_back { count } else { -1 }
+    let most = if s.next_stop(is_back) is .Some(stop) { way_of_tab(stop, start, count, is_back) } else { count }
+    let found: Option<str> = .None
+    for i in 0..count.to_u32() {
+        let n = s.tree.nodes[i.to_u64()]
+        if !is_empty_part(n, i) { continue }
+        let way = way_of_tab(i, start, count, is_back)
+        if way >= most || s.filling.near.keys.contains(n.key) || !s.is_reachable(i) { continue }
+        found = .Some(n.key.clone())
+        most = way
+    }
+    let .Some(key) = move found else { return false }
+    s.filling.wanted.push(move key)
+    true
+}
+/// How many nodes lie between `start` and another one when Tab goes there. Behind the last one comes the first.
+priv fn way_of_tab(node: u32, start: i64, count: i64, is_back: bool) -> i64 {
+    let way = node.to_i64() - start
+    ((if is_back { -way } else { way }) - 1 + count) % count
+}
+
+/// What can be seen of all that one box carries: how far that is scrolled, and from where to where it can be seen in the
+/// window.
+@derive(Copy)
+priv struct Sight { carrier: u32, scrolled: f64, top: f64, bottom: f64 }
+
+/// How far a node is from what can be seen, as a share of the window's height. What has no place is as far as can be. `last`
+/// has the answer for the node before, which almost always has the same carrier.
+priv fn Screen.way_to(s: Screen, node: u32, mut last: Option<Sight>) -> f64 {
+    let plan = s.layout.plan()
+    let i = plan.box_of(node)
+    if i == view.NOWHERE { return std.f64.INFINITY }
+    let b = plan.boxes[i.to_u64()]
+    let sight = if last is .Some(known) && known.carrier == b.carrier { known } else { s.sight_of(i, b.carrier) }
+    last = .Some(sight)
+    let top = b.at.y - sight.scrolled
+    std.num.max(std.num.max(sight.top - top - b.at.h, top - sight.bottom), 0.0) / s.window.height
+}
+priv fn Screen.sight_of(s: Screen, i: u32, carrier: u32) -> Sight {
+    let plan = s.layout.plan()
+    let seen = plan.window_of(s.looks, i, paint.rect(0.0, 0.0, s.window.width, s.window.height))
+    Sight { carrier, scrolled: plan.moved(i).y, top: seen.y, bottom: seen.bottom() }
+}
