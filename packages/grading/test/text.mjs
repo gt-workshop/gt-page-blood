@@ -3,7 +3,15 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Chance, seed } from '../../doc/test/random.mjs';
 import { builds } from './demo.mjs';
-import { gradedDocument, hasGuesses, isUnspaced, json, randomEdit, someYaml, transaction } from './documents.mjs';
+import {
+  gradedDocument,
+  hasGuesses,
+  isUnspaced,
+  json,
+  randomEdit,
+  someYaml,
+  transaction,
+} from './documents.mjs';
 import { project, projectEdit, readYaml, valueRanges } from './original.mjs';
 
 /** Questions for one build after the other, and TIMES as many when that is set. The native one gets some of them. */
@@ -11,13 +19,20 @@ function compare(name, often, make) {
   const count = often * Number(process.env.TIMES ?? 1);
   for (const { name: kind, ask } of builds)
     test(`${name}, ${kind}`, () => {
-      const made = Array.from({ length: kind === 'fast' ? count : count / 5 }, (_, i) => {
-        const own = (seed + i * 7919) >>> 0;
-        return { own, ...make(new Chance(own)) };
-      }).filter(({ isGuess }) => kind === 'fast' || !isGuess);
+      const made = Array.from(
+        { length: kind === 'fast' ? count : count / 5 },
+        (_, i) => {
+          const own = (seed + i * 7919) >>> 0;
+          return { own, ...make(new Chance(own)) };
+        }
+      ).filter(({ isGuess }) => kind === 'fast' || !isGuess);
       const answers = ask(made.map(({ question }) => question));
       made.forEach(({ own, question, wanted }, i) =>
-        assert.deepEqual(answers[i], wanted, `SEED=${own} ${JSON.stringify(question)}`),
+        assert.deepEqual(
+          answers[i],
+          wanted,
+          `SEED=${own} ${JSON.stringify(question)}`
+        )
       );
     });
 }
@@ -26,7 +41,11 @@ compare('prose in blocks of data', 3000, (c) => {
   const format = c.pick(['json', 'yaml']);
   const source = format === 'json' ? json(c) : someYaml(c);
   const wanted = valueRanges({ format, source }, readYaml);
-  return { question: { about: 'prose', format, source }, wanted, isGuess: isUnspaced(source) };
+  return {
+    question: { about: 'prose', format, source },
+    wanted,
+    isGuess: isUnspaced(source),
+  };
 });
 
 compare('the text of documents and of their edits', 1000, (c) => {

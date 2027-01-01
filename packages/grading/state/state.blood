@@ -8,14 +8,16 @@
 /// ```
 namespace grading
 
+@derive(doc.Holder)
 pub struct State {
     pub settings: Settings
     /// The marks of the findings. They move along with every edit.
     pub marks: doc.decorations.DecorationSet = no_marks()
     /// The last grade. It stays until there is another one.
     pub report: Option<Report> = .None
-    /// How often the report has changed, so that nobody has to compare it.
+    /// How often the report has changed, so that nobody has to compare it, and how often in more than what a service found.
     pub turn: u32 = 0
+    pub own_turn: u32 = 0
     /// Whether the document or the settings have changed since then.
     pub is_stale: bool = true
     /// The passages that a service still looks at. It is missing when the service is done. After an edit that follows, it
@@ -91,6 +93,7 @@ pub fn State.open(mut s: State, p: doc.Pool, document: doc.Node, mut asks: Vec<A
     s.service.rule = old.service.rule
     s.shown.last = old.shown.last
     s.turn = old.turn
+    s.own_turn = old.own_turn
     s.extra = extra_in(p, document, 0, p.content(document).size())
     s.wake(0, mut asks)
 }
@@ -102,6 +105,7 @@ pub fn State.close(mut s: State) -> Ask {
     s.service.rule = old.service.rule
     s.shown.last = old.shown.last
     s.turn = old.turn
+    s.own_turn = old.own_turn
     .Sleep
 }
 
@@ -120,8 +124,8 @@ pub fn State.edit(mut s: State, p: doc.Pool, tr: doc.Transaction, mut asks: Vec<
     let wait = s.time_after(p, tr)
     s.change(if mended is .Some(_) { 0 } else { wait }, mut asks)
 }
-/// The next edit mends a finding. Its marks go with that edit, and the document is graded at once.
-pub fn State.mend(mut s: State, id: u32) { s.mended = .Some(id) }
+/// The next edit mends a finding, or none any more. Its marks go with that edit, and the document is graded at once.
+pub fn State.mend(mut s: State, id: Option<u32>) { s.mended = id }
 
 /// Grades the document again after so many milliseconds.
 priv fn State.change(mut s: State, ms: u32, mut asks: Vec<Ask>) {
@@ -149,9 +153,10 @@ pub fn State.on(mut s: State, move msg: Msg, p: doc.Pool, document: doc.Node, mu
         }
         .Dismiss(id) => {
             if s.is_stale { return }
-            let .Some(f) = s.finding(id) else { return }
-            let at = s.dismissed.find_index({ other => f.from < other.from }) ?? s.dismissed.len()
-            s.dismissed.insert(at, f.to_owned()) ?? ()
+            let .Some(found) = s.finding(id) else { return }
+            let f = found.to_owned()
+            if !(s.service.rule is .Some(rule) && rule.id == f.check) { s.own_turn += 1 }
+            s.dismissed.insert(s.dismissed.find_index({ other => f.from < other.from }) ?? s.dismissed.len(), f) ?? ()
             s.show(p, document)
         }
         .Ruled { id, answer } => {
@@ -159,6 +164,7 @@ pub fn State.on(mut s: State, move msg: Msg, p: doc.Pool, document: doc.Node, mu
             if id == s.work.id && !s.work.is_due {
                 let failed = [rule.id.clone() for rule in s.settings.rules if s.settings.is_on(rule.id)]
                 s.rules.ruling = .Some(answer ?? Ruling { matches: [], failed })
+                s.own_turn += 1
                 s.show(p, document)
             }
             s.start_rules(mut asks)
@@ -211,9 +217,6 @@ pub fn State.finding_at(s: State, pos: u64, number: u32) -> u32 {
     }
     found
 }
-/// The document that the text was read from last. The next edit is compared with it, so its nodes have to stay, see
-/// [[doc.Pool.keep_only]].
-pub fn State.last_read(s: State) -> Option<doc.Node> { if s.reading is .Some(r) { .Some(r.document) } else { .None } }
 /// The text that is graded, if it was read since the last edit.
 pub fn State.text(s: State) -> Option<view Snapshot> {
     if !s.is_read { return .None }

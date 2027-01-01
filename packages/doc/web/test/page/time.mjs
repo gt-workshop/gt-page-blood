@@ -17,7 +17,9 @@ globalThis.clearTimeout = (id) => timers.delete(id);
 /** Lets the browser do what it has put off, such as telling that something else is selected. */
 const turn = () => new Promise((done) => wait(() => wait(done)));
 const nextUntil = (end) =>
-  [...timers].filter(([, { at }]) => at <= end).sort((a, b) => a[1].at - b[1].at || a[0] - b[0])[0];
+  [...timers]
+    .filter(([, { at }]) => at <= end)
+    .sort((a, b) => a[1].at - b[1].at || a[0] - b[0])[0];
 
 /** Lets time pass, with all that happens in it. */
 export async function pass(ms) {

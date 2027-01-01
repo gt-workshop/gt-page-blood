@@ -106,7 +106,7 @@ test('a draft makes the same edit', () => {
     // V8 doesn't see a letter like 𝒜 at the end of a text, so the original
     // lets a quote begin or end inside of such a word. Ours doesn't.
     const left = source.slice(0, source.indexOf(original ?? text));
-    if (/𝒜$/.test(left) || /𝒜$/.test(original ?? '')) continue;
+    if (left.endsWith('𝒜') || original?.endsWith('𝒜')) continue;
     const replacement = below(5) ? some(4) : '';
     const expected = fixEdit({ before, text, after }, replacement, original);
     const wanted = original !== '' && expected;

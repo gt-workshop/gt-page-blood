@@ -1,9 +1,9 @@
 // Build gt-grader first. Run each case in a separate Node process to isolate
 // the heap and peak RSS. Elapsed times are in ms, including async completion.
-import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { Grader } from "../npm/grader/dist/index.js";
-import { passages } from "../npm/grader/dist/plugins.js";
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { Grader } from '../npm/grader/dist/index.js';
+import { passages } from '../npm/grader/dist/plugins.js';
 
 const opens = 5;
 const edits = 25;
@@ -16,25 +16,25 @@ function fixture(words) {
     Array.from({ length: 10 }, (_, i) => {
       const id = 100000 + block * 10 + i;
       return `The team recorded sample ${id} before the next morning meeting.`;
-    }).join(" "),
-  ).join("\n");
+    }).join(' ')
+  ).join('\n');
 }
 
 function mockPlugin(calls, index, asyncMode, scope) {
-  const name = "sample-" + index;
+  const name = 'sample-' + index;
   function check({ text }) {
     calls[index]++;
-    const match = text.indexOf("sample 9");
+    const match = text.indexOf('sample 9');
     // Keep the number of returned findings constant as plugins are added.
     if (match === -1 || index !== 0) return [];
-    const start = match + "sample ".length;
-    return [{ type: "edited", range: { start, end: start + 6 } }];
+    const start = match + 'sample '.length;
+    return [{ type: 'edited', range: { start, end: start + 6 } }];
   }
-  if (!asyncMode) return { name, scope, mode: "sync", run: check };
+  if (!asyncMode) return { name, scope, mode: 'sync', run: check };
   return {
     name,
     scope,
-    mode: "async",
+    mode: 'async',
     async run(context) {
       // Exercise scheduling and completion without network or timer noise.
       await Promise.resolve();
@@ -46,7 +46,8 @@ function mockPlugin(calls, index, asyncMode, scope) {
 
 function timings(values) {
   values.sort((a, b) => a - b);
-  const percentile = (p) => Number(values[Math.ceil(values.length * p) - 1].toFixed(4));
+  const percentile = (p) =>
+    Number(values[Math.ceil(values.length * p) - 1].toFixed(4));
   return { median: percentile(0.5), p95: percentile(0.95) };
 }
 
@@ -64,13 +65,15 @@ async function measure(words, count, kind) {
   assert.equal(baseline.counts.words, words);
   assert.equal(baseline.counts.sentences, words / 10);
   const calls = Array(count).fill(0);
-  const passageMode = kind === "passage";
-  const asyncMode = kind === "async" || passageMode;
+  const passageMode = kind === 'passage';
+  const asyncMode = kind === 'async' || passageMode;
   // Share the scope across all plugins. Each 100-word paragraph forms one passage.
-  const scope = passageMode ? passages({ minWords: 50, targetWords: 150 }) : "sentence";
+  const scope = passageMode
+    ? passages({ minWords: 50, targetWords: 150 })
+    : 'sentence';
   const initialCalls = words / (passageMode ? 100 : 10);
   const plugins = calls.map((_, i) => mockPlugin(calls, i, asyncMode, scope));
-  const grader = kind === "default" ? new Grader() : new Grader({ plugins });
+  const grader = kind === 'default' ? new Grader() : new Grader({ plugins });
   const open = [];
   const retained = [];
   const samples = { apply: [], update: [] };
@@ -82,9 +85,12 @@ async function measure(words, count, kind) {
     assert.equal(result.score, baseline.score);
     assert.deepEqual(
       result.issues,
-      count && changes ? [{ type: "sample-0.edited", range: { start: from, end: from + 6 } }] : [],
+      count && changes
+        ? [{ type: 'sample-0.edited', range: { start: from, end: from + 6 } }]
+        : []
     );
-    for (const total of calls) assert.equal(total, initialCalls + changes, "unexpected plugin calls");
+    for (const total of calls)
+      assert.equal(total, initialCalls + changes, 'unexpected plugin calls');
   }
 
   // Warm up once, then start each measured trial with an empty session.
@@ -107,12 +113,13 @@ async function measure(words, count, kind) {
     if (trial === opens) {
       let changes = 0;
       for (let i = -5; i < edits; i++) {
-        for (const method of ["apply", "update"]) {
+        for (const method of ['apply', 'update']) {
           const insert = String(900000 + ++changes);
           const edit = { from, to: from + 6, insert };
           const next = text.slice(0, from) + insert + text.slice(edit.to);
           const begin = performance.now();
-          state = method === "apply" ? session.apply(edit) : session.update(next);
+          state =
+            method === 'apply' ? session.apply(edit) : session.update(next);
           if (asyncMode) state = await session.flush();
           const ms = performance.now() - begin;
           verify(state, changes);
@@ -135,9 +142,11 @@ async function measure(words, count, kind) {
   };
 }
 
-if (process.argv[2] === "--measure") {
+if (process.argv[2] === '--measure') {
   const [, , , words, count, kind] = process.argv;
-  console.log(JSON.stringify(await measure(Number(words), Number(count), kind)));
+  console.log(
+    JSON.stringify(await measure(Number(words), Number(count), kind))
+  );
 } else {
   const results = [];
   for (const words of [1000, 10000, 100000]) {
@@ -149,9 +158,9 @@ if (process.argv[2] === "--measure") {
     })) {
       for (const count of counts) {
         const row = execFileSync(process.execPath, [
-          "--expose-gc",
+          '--expose-gc',
           import.meta.filename,
-          "--measure",
+          '--measure',
           String(words),
           String(count),
           kind,
@@ -168,13 +177,13 @@ if (process.argv[2] === "--measure") {
         editsPerMethod: edits,
         options,
         workload:
-          "Unique 10-word sentences, 100-word paragraphs, one changed sentence. The default row uses built-in checks. Explicit plugin lists replace defaults. Async and passage mocks await one microtask. Passage mocks share a scope with a 50-word minimum and 150-word target.",
+          'Unique 10-word sentences, 100-word paragraphs, one changed sentence. The default row uses built-in checks. Explicit plugin lists replace defaults. Async and passage mocks await one microtask. Passage mocks share a scope with a 50-word minimum and 150-word target.',
         memory:
-          "Median post-GC heap and ArrayBuffer delta over the input and grader. Peak RSS includes the entire process.",
+          'Median post-GC heap and ArrayBuffer delta over the input and grader. Peak RSS includes the entire process.',
         results,
       },
       null,
-      2,
-    ),
+      2
+    )
   );
 }

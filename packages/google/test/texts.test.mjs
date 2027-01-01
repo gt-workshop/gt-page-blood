@@ -7,13 +7,27 @@ import * as library from '../../../apps/page/src/library/messages.en-US.ts';
 import * as workspace from '../../../apps/page/src/workspace/messages.en-US.ts';
 
 /** Every text in an object, however deep. */
-const textsIn = (value) => (typeof value === 'string' ? [value] : value && typeof value === 'object' ? Object.values(value).flatMap(textsIn) : []);
+const textsIn = (value) =>
+  typeof value === 'string'
+    ? [value]
+    : value && typeof value === 'object'
+      ? Object.values(value).flatMap(textsIn)
+      : [];
 const theirs = new Set(textsIn([editor, library, workspace]));
 
 test('every text is one of the original’s', () => {
-  const source = readFileSync(new URL('../texts.blood', import.meta.url), 'utf8');
-  const ours = source.split('\n').filter((line) => !line.trim().startsWith('//')).flatMap((line) => line.match(/"(?:[^"\\]|\\.)*"/g) ?? []);
+  const source = readFileSync(
+    new URL('../texts.blood', import.meta.url),
+    'utf8'
+  );
+  const ours = source
+    .split('\n')
+    .filter((line) => !line.trim().startsWith('//'))
+    .flatMap((line) => line.match(/"(?:[^"\\]|\\.)*"/g) ?? []);
   const asTheirs = (text) => JSON.parse(text).replace(/\$(\w+)/g, '{$1}');
-  assert.deepEqual(ours.map(asTheirs).filter((text) => !theirs.has(text)), []);
+  assert.deepEqual(
+    ours.map(asTheirs).filter((text) => !theirs.has(text)),
+    []
+  );
   assert.ok(ours.length > 150);
 });
