@@ -1,0 +1,145 @@
+/// Finds the elements that the mouse points at, as Chrome does, and what is around them.
+namespace doc.native.paper
+
+/// An element of the document. Each block has a tree of its own, with a node for the element.
+@derive(Copy, Eq, Show)
+pub struct Element {
+    /// The number of the block, and where that starts in the document.
+    pub block: u32
+    pub pos: u64
+    pub node: u32
+}
+
+/// The elements at a pixel of the window: of each block around it the innermost one, from the outermost block on. There are
+/// none where only the document itself is. `left` and `top` are the corner of the paper in the window.
+pub fn Paper.elements_at(s: Paper, left: f64, top: f64, at: lines.Pixel) -> Vec<Element> {
+    let path: Vec<Element> = []
+    let corner = s.root.at.moved(left, top)
+    // What is in the lines of all blocks is in front of the boxes of all of them.
+    if !s.find_in_lines(s.root, corner, 0, at, mut path) { let _ = s.find_in_boxes(s.root, corner, 0, at, mut path) }
+    path.reverse()
+    path
+}
+
+/// No letter is further from its block than this.
+priv const STICKS_OUT: f64 = 24.0
+
+priv fn Paper.find_in_lines(s: Paper, b: Block, around: paint.Rect, start: u64, p: lines.Pixel, mut path: Vec<Element>) -> bool {
+    let y = p.y() - around.y
+    let first = first_below(b.inside, y - STICKS_OUT)
+    for i in s.last_first(b, first, y + STICKS_OUT) {
+        let c: view Block = b.inside[i]
+        let .Some(body) = s.bench.bodies.get(c.id) else { continue }
+        let (at, pos) = (c.at.moved(around.x, around.y), start + c.from)
+        let found: Option<u32> = match body.holds {
+            .Words(w) => w.element_at(body.corner(at), p)
+            .Blocks => if s.find_in_lines(c, at, pos + 1, p, mut path) { .Some(body.elements.inside) } else { .None }
+            _ => .None
+        }
+        if found is .Some(node) {
+            path.push(Element { block: c.id, pos, node })
+            return true
+        }
+    }
+    false
+}
+priv fn Words.element_at(w: Words, corner: (f64, f64), p: lines.Pixel) -> Option<u32> {
+    match w.lines.target_at(corner.0, corner.1, p)? {
+        .Span(n) => .Some(w.spans[n.to_u64()].node)
+        .Box(n) => .Some(w.insets[n.to_u64()].node)
+    }
+}
+
+priv fn Paper.find_in_boxes(s: Paper, b: Block, around: paint.Rect, start: u64, p: lines.Pixel, mut path: Vec<Element>) -> bool {
+    let y = p.y() - around.y
+    for i in s.last_first(b, first_below(b.inside, y), y + 1.0) {
+        let c: view Block = b.inside[i]
+        let .Some(body) = s.bench.bodies.get(c.id) else { continue }
+        let (at, pos) = (c.at.moved(around.x, around.y), start + c.from)
+        let found: Option<u32> = if s.find_in_boxes(c, at, pos + 1, p, mut path) { .Some(body.elements.inside) } else { body.box_at(at, p) }
+        if found is .Some(node) {
+            path.push(Element { block: c.id, pos, node })
+            return true
+        }
+    }
+    false
+}
+/// The innermost element of a block whose box has a pixel in it, without the blocks inside.
+priv fn Body.box_at(d: Body, at: paint.Rect, p: lines.Pixel) -> Option<u32> {
+    if d.nest is .Some(n) {
+        let walls = n.walls()
+        walls.reverse()
+        for w in walls { if p.is_in(at.x + w.at.x, at.y + w.at.y, w.at.w, w.at.h) { return .Some(w.node) } }
+    }
+    if p.is_in(at.x, at.y, at.w, at.h) { .Some(d.elements.own) } else { .None }
+}
+
+/// The blocks in a block that are shown, by their numbers, from the last one that starts above a height to one of them.
+priv fn Paper.last_first(s: Paper, b: Block, first: u64, to: f64) -> Vec<u64> {
+    if s.hides_inside(b) { return [] }
+    let out: Vec<u64> = []
+    for i in first..b.inside.len() {
+        if b.inside[i].at.y > to { break }
+        if !b.inside[i].is_gone { out.push(i) }
+    }
+    out.reverse()
+    out
+}
+
+/// What is around both of two places: the elements that two such paths share, in the same order. In the last block of them, it
+/// is the innermost element with both in it.
+pub fn Paper.shared(s: Paper, a: Vec<Element>, b: Vec<Element>) -> Vec<Element> {
+    let path: Vec<Element> = []
+    for i in 0..std.num.min(a.len(), b.len()) {
+        if a[i].block != b[i].block { break }
+        let .Some(body) = s.bench.bodies.get(a[i].block) else { break }
+        path.push(Element { node: node_around(body.elements.tree, a[i].node, b[i].node), ..a[i] })
+        if a[i].node != b[i].node { break }
+    }
+    path
+}
+/// The innermost node of a block with two others in it, or that is one of them.
+priv fn node_around(t: view.Tree, a: u32, b: u32) -> u32 {
+    let at = a
+    while at > b || t.nodes[at.to_u64()].end <= b { at = t.nodes[at.to_u64()].parent }
+    at
+}
+
+/// The innermost of these elements, or of those around them, for which something is true.
+pub fn Paper.closest(s: Paper, path: Vec<Element>, is_it: |view.Tree, u32| -> bool) -> Option<Element> {
+    for i in 0..path.len() {
+        let e = path[path.len() - 1 - i]
+        let .Some(body) = s.bench.bodies.get(e.block) else { continue }
+        let at = e.node
+        while at != view.NOWHERE {
+            if is_it(body.elements.tree, at) { return .Some(Element { node: at, ..e }) }
+            at = body.elements.tree.nodes[at.to_u64()].parent
+        }
+    }
+    .None
+}
+/// What an element was given under a name.
+pub fn Paper.attr(s: Paper, e: Element, name: view.Attr) -> Option<str> {
+    let body = s.bench.bodies.get(e.block)?
+    let found = body.elements.tree.attr(e.node, name)?
+    .Some(found.clone())
+}
+
+/// The position in the document where what is in an element starts. For something without anything inside, such as a picture,
+/// it is that of itself.
+pub fn Paper.start_of(s: Paper, e: Element) -> u64 {
+    let .Some(body) = s.bench.bodies.get(e.block) else { return e.pos }
+    if body.holds is .Thing { return e.pos }
+    let tree: view view.Tree = body.elements.tree
+    let end = tree.nodes[e.node.to_u64()].end
+    let before: u64 = 0
+    for r in body.elements.runs {
+        if r.node >= end { break }
+        // The controls of a component are in its element. What is in there starts after them.
+        let own = if r.sort is .Start { tree.nodes[r.node.to_u64()].parent } else { r.node }
+        if own > e.node || own == e.node && !(r.sort is .Start) { return e.pos + 1 + r.from }
+        if r.sort is .Start && r.node >= e.node { return e.pos + 1 + r.to }
+        before = r.to
+    }
+    e.pos + 1 + before
+}

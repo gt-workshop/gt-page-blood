@@ -1,0 +1,127 @@
+/// Names that something can't have because of a binding that it is put into. The text of a binding makes names of its own,
+/// such as `stop` in `new Promise((stop) => #0.then(stop))`. A variable called `stop` in place of the `#0` would mean that
+/// one.
+namespace blood.js
+
+/// Adds these names for each variable, by its number, for each definition, by its name, and for each import, by its
+/// [[import_base]].
+priv fn find_unfit(n: Js, mut out: Map<str, Vec<str>>) {
+    if n.op is .Raw {
+        let seen = own_names(n.text, n.kids.len())
+        for i in 0..n.kids.len() {
+            let made: Vec<u32> = []
+            if !seen[i].is_empty() { keep_from(n.kids[i], seen[i], mut made, mut out) }
+        }
+    }
+    for k in n.kids { find_unfit(k, mut out) }
+}
+/// Nothing that an operand mentions can have these names, unless it is a variable that the operand makes itself.
+priv fn keep_from(n: Js, names: Vec<str>, mut made: Vec<u32>, mut out: Map<str, Vec<str>>) {
+    made.append_move(declared_by(n))
+    let key = match n.op {
+        .Var | .Set if !made.contains(n.id) => "${n.id}"
+        .Def => n.text.clone()
+        .Import => import_base(n.text)
+        _ => ""
+    }
+    if !key.is_empty() { for name in names { out.push_entry(key.clone(), name.clone()) } }
+    for k in n.kids { keep_from(k, names, mut made, mut out) }
+}
+/// The module of an import and the name that it has there, without the fields after it.
+priv fn import_base(text: str) -> str {
+    let line = (std.text.find(text, "\n") ?? text.len()) + 1
+    for i in line..text.len() { if text.byte(i) == '.' { return text[0..i].clone() } }
+    text.clone()
+}
+
+/// A part of a binding's text in which some names count: what is between two brackets, or what an arrow gives.
+priv struct Sight {
+    /// The bracket it began with, `>` for an arrow, or 0 for all of the text.
+    sign: u8 = 0
+    from: u64 = 0
+    names: Vec<str> = []
+    /// The numbers of the operands in there.
+    operands: Vec<u64> = []
+}
+
+/// The names of the text's own that each operand can see.
+priv fn own_names(code: str, operands: u64) -> Vec<Vec<str>> {
+    let out: Vec<Vec<str>> = [[] for _ in 0..operands]
+    let open: Vec<Sight> = [Sight {}]
+    // Where the last word or the last brackets began. An arrow takes what is there.
+    let before: u64 = 0
+    let i: u64 = 0
+    while i < code.len() {
+        let b = code.byte(i)
+        let next: u8 = if i + 1 < code.len() { code.byte(i + 1) } else { 0 }
+        let top = open.len() - 1
+        if b == '"' || b == '\'' || b == '`' {
+            i = past_quote(code, i)
+            continue
+        }
+        if begins_word(b) {
+            let end = word_end(code, i)
+            let stop = declares(code[i..end])
+            // What the head of a `for` declares counts after it too.
+            let at = if open[top].sign == '(' { top - 1 } else { top }
+            if stop != 0 { open[at].names.append_move(words_in(code[end..find_byte(code, end, stop)])) }
+            before = i
+            i = end
+            continue
+        }
+        if b == '#' && next >= '0' && next <= '9' { open[top].operands.push((next - '0').to_u64()) }
+        if b == '(' || b == '[' || b == '{' { open.push(Sight { sign: b, from: i }) }
+        if b == ')' || b == ']' || b == '}' {
+            end_arrows(mut open, mut out)
+            before = open[open.len() - 1].from
+            end_last(mut open, mut out)
+        }
+        if b == ',' || b == ';' { end_arrows(mut open, mut out) }
+        if b == '=' && next == '>' { open.push(Sight { sign: '>', names: words_in(code[before..i]) }) }
+        i += 1
+    }
+    while open.len() > 0 { end_last(mut open, mut out) }
+    out
+}
+priv fn end_arrows(mut open: Vec<Sight>, mut out: Vec<Vec<str>>) {
+    while open[open.len() - 1].sign == '>' { end_last(mut open, mut out) }
+}
+priv fn end_last(mut open: Vec<Sight>, mut out: Vec<Vec<str>>) {
+    let .Some(s) = open.try_pop() else { return }
+    for i in s.operands { if i < out.len() { for name in s.names { out[i].push(name.clone()) } } }
+    if open.len() > 0 { open[open.len() - 1].operands.append_move(s.operands) }
+}
+
+/// Where the names end that this word declares, or 0 when it declares none.
+priv fn declares(word: str) -> u8 {
+    match word {
+        "const" | "let" | "var" => ';'
+        "function" | "class" | "catch" => '{'
+        _ => 0
+    }
+}
+/// The words of a text that don't name a field, such as `url` in `url.href`.
+priv fn words_in(code: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < code.len() {
+        let b = code.byte(i)
+        if b == '"' || b == '\'' || b == '`' { i = past_quote(code, i) } else if begins_word(b) {
+            let end = word_end(code, i)
+            if i == 0 || code.byte(i - 1) != '.' || i > 1 && code.byte(i - 2) == '.' { out.push(code[i..end].clone()) }
+            i = end
+        } else { i += 1 }
+    }
+    out
+}
+priv fn begins_word(b: u8) -> bool { b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b == '_' || b == '$' }
+priv fn word_end(code: str, from: u64) -> u64 {
+    let i = from
+    while i < code.len() && (begins_word(code.byte(i)) || code.byte(i) >= '0' && code.byte(i) <= '9') { i += 1 }
+    i
+}
+/// Where this character is next, or the end.
+priv fn find_byte(code: str, from: u64, wanted: u8) -> u64 {
+    for i in from..code.len() { if code.byte(i) == wanted { return i } }
+    code.len()
+}

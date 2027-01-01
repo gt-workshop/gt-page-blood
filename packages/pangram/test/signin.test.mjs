@@ -59,7 +59,6 @@ async function computer(settings = {}, account) {
     },
     secrets: {
       get: (name) => secrets.get(name),
-      getQuietly: (name) => secrets.get(name),
       set: (name, text) => void secrets.set(name, text),
       remove: (name) => void secrets.delete(name),
     },

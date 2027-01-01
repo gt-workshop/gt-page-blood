@@ -1,3 +1,9 @@
+import { setDefaultAutoSelectFamilyAttemptTimeout } from 'node:net';
+
+// Node tries each of the two addresses of `localhost` for half a second, and then gives up. While this program compares
+// pictures, or the machine is busy, it can miss for so long that the first one has answered.
+setDefaultAutoSelectFamilyAttemptTimeout(10_000);
+
 /**
  * Asks a server of one of the two versions, and once more if that fails. A connection that was open from an earlier
  * answer may be closed in the moment in which it's used again, and then nobody has asked yet.

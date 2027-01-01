@@ -14,6 +14,8 @@ pub struct Happened {
     pub types: str = ""
     /// Whether somebody keeps the window from doing what it usually does then.
     pub is_prevented: bool = false
+    /// Whether the program hears nothing of it, such as of the click that ends a drag.
+    is_stopped: bool = false
     /// What a click on a switch has changed already.
     turned: Option<Turned> = .None
 }
@@ -31,6 +33,8 @@ priv enum Coming {
 /// Lets the program hear of something right before the window is painted the next time. A browser tells like this what can
 /// happen many times until then, such as that something scrolls.
 fn Screen.tell_soon(mut s: Screen, move h: Happened) {
+    // What something says that opens and closes counts from the last time.
+    if h.kind is .Toggle { s.soon.retain({ one => one.at != h.at || !(one.kind is .Toggle) }) }
     if !s.soon.any({ one => one.at == h.at && one.kind == h.kind }) { s.soon.push(move h) }
 }
 /// The time for that has come.
@@ -58,12 +62,13 @@ priv fn goes_up(k: view.Event.Kind) -> bool {
 }
 
 /// Those who hear of something, in their order: the element, all around it, then the page and the window. For
-/// `KeyDownFirst` and `FocusIn` it is the other way round.
+/// `KeyDownFirst` and `FocusIn` it is the other way round. Nobody hears of something that is gone.
 fn Screen.listeners(s: Screen, h: Happened) -> Vec<u32> {
     let out: Vec<u32> = []
+    if h.at != view.NOWHERE && s.elements.node(h.at) == view.NOWHERE { return out }
     let at = h.at
     while at != view.NOWHERE {
-        if at == h.guest || s.listens(at, h.kind) { out.push(at) }
+        if at == h.guest || s.listens(at, h.kind) || s.watches(at, h.kind) { out.push(at) }
         at = if goes_up(h.kind) { s.around(at) } else { view.NOWHERE }
     }
     if h.at == view.NOWHERE || goes_up(h.kind) {
@@ -79,15 +84,28 @@ fn Screen.listeners(s: Screen, h: Happened) -> Vec<u32> {
     out
 }
 
-/// The element around another one.
+/// The element around another one. Around what the program draws in a guest, that is the guest.
 pub fn Screen.around(s: Screen, element: u32) -> u32 {
     let node = s.elements.node(element)
-    if node == view.NOWHERE { node } else { s.elements.of(s.tree.nodes[node.to_u64()].parent) }
+    if node == view.NOWHERE { return node }
+    let guest = s.layout.guest_of(node)
+    s.elements.of(if guest == view.NOWHERE { s.tree.nodes[node.to_u64()].parent } else { guest })
 }
 /// Whether an element is another one or inside of it.
 pub fn Screen.is_within(s: Screen, element: u32, outer: u32) -> bool {
-    let (at, around) = (s.elements.node(element), s.elements.node(outer))
-    at != view.NOWHERE && around != view.NOWHERE && at >= around && at < s.tree.nodes[around.to_u64()].end
+    let around = s.elements.node(outer)
+    if around == view.NOWHERE { return false }
+    let at = s.elements.node(element)
+    while at != view.NOWHERE {
+        if at >= around && at < s.tree.nodes[around.to_u64()].end { return true }
+        at = s.guest_holding(at)
+    }
+    false
+}
+/// The node of the guest in which a node is drawn, or [[view.NOWHERE]].
+fn Screen.guest_holding(s: Screen, node: u32) -> u32 {
+    for part in s.layout.insides() { if node >= part && node < s.tree.nodes[part.to_u64()].end { return s.layout.guest_of(part) } }
+    view.NOWHERE
 }
 
 fn Screen.listens(s: Screen, element: u32, kind: view.Event.Kind) -> bool { s.listener(element, kind) != view.NOWHERE }

@@ -6,9 +6,16 @@ namespace doc.native.paper
 pub struct Reach { pub from: f64, pub to: f64 }
 
 /// What is over the blocks in a block: the decorations there, where in it something starts that is selected as a whole, what
-/// the program writes on components, and the only block that is shown if the others aren't.
+/// the program writes on components, the only block that is shown if the others aren't, and how wide the columns are if they
+/// stand in some.
 @derive(Copy)
-struct Above { sets: view Vec<doc.decorations.DecorationSet>, chosen: Option<u64>, dresses: view Map<u32, Dress>, open: Option<u64> = .None }
+struct Above {
+    sets: view Vec<doc.decorations.DecorationSet>
+    chosen: Option<u64>
+    dresses: view Map<u32, Dress>
+    open: Option<u64> = .None
+    columns: Option<view Vec<f64>> = .None
+}
 
 /// Lays out the blocks in a block that can be seen, and what can be seen in them. `outer` holds them, and is this wide.
 fn Block.fit_inside(
@@ -16,9 +23,8 @@ fn Block.fit_inside(
 ) needs { lines.Measure } {
     let marks = doc.decorations.decorations_of(above.sets, a.pool, b.node)
     let count = b.inside.len()
-    for i in first_below(b.inside, seen.from)..count {
-        let top = b.inside[i].at.y
-        if top > seen.to { break }
+    let (first, end) = b.between(seen)
+    for i in first..end {
         let (from, to) = (b.inside[i].from, b.inside[i].from + b.inside[i].size)
         let own = [d.at(0, 0) for d in marks if d.is_on_node() && d.from <= from && d.to >= to]
         let dress = if b.inside[i].kind is .MdxComponent { above.dresses.get_cloned(b.inside[i].id) ?? .{} } else { Dress {} }
@@ -27,8 +33,9 @@ fn Block.fit_inside(
             is_hidden: above.open is .Some(open) && open != i
         }
         let beside = Beside { before: if i > 0 { .Some(b.inside[i - 1].node) } else { .None }, has_after: i + 1 < count }
-        let inner = Reach { from: seen.from - top, to: seen.to - top }
-        b.inside[i].fit(mut t, mut looks, a, outer, above, move over, beside, room, inner)
+        let wide = if above.columns is .Some(all) { all[i % all.len()] } else { b.room_for(i, room, a.window.scale) }
+        let inner = b.reach_into(i, wide, seen)
+        b.inside[i].fit(mut t, mut looks, a, outer, above, move over, beside, wide, inner)
     }
 }
 /// A place in a block, counted from the start of what is in the one from `from` to `to` in there, if it is in that.
@@ -65,11 +72,11 @@ priv fn Block.fit(
     move over: Over, beside: Beside, room: f64, seen: Reach
 ) needs { lines.Measure } {
     let before: Option<doc.Type> = if beside.before is .Some(n) { .Some(a.pool.type_of(n)) } else { .None }
-    let old = t.bodies.take(b.id)
+    let old = t.body_in(mut looks, a, outer, b.id)
+    let made = t.made
     let body = match move old {
         .Some(d) if d.made_for.node == b.node && d.made_for.room == room && d.made_for.before == before
-            && d.made_for.has_after == beside.has_after && d.made_for.over.is_like(over) && doc.decorations.is_same_inside(above.sets, a.pool, b.node, b.from, d.made_for.over.sets)
-            && looks.stands(d.scene, outer.scene, outer.node) => d
+            && d.made_for.has_after == beside.has_after && d.made_for.over.is_like(over) && doc.decorations.is_same_inside(above.sets, a.pool, b.node, b.from, d.made_for.over.sets) => d
         _ => {
             over.sets = doc.decorations.inside_child(above.sets, a.pool, b.node, b.from)
             let m = MadeFor { node: b.node, room, over, before, has_after: beside.has_after }
@@ -77,10 +84,13 @@ priv fn Block.fit(
         }
     }
     body.round = t.round
+    // So far the blocks in it stand where somebody has guessed that they are.
+    if t.made != made && !b.is_whole() { b.size_up(mut body, looks, mut t.known, a.window.scale) }
     if body.holds is .Blocks && body.room_inside() is .Some(wide) {
         let inner = Outer { scene: body.scene, tree: body.elements.tree, node: body.elements.inside }
         let o: view Over = body.made_for.over
-        b.fit_inside(mut t, mut looks, a, inner, Above { sets: o.sets, chosen: o.chosen, dresses: above.dresses, open: o.dress.open }, wide, seen)
+        let next = Above { sets: o.sets, chosen: o.chosen, dresses: above.dresses, open: o.dress.open, columns: body.columns() }
+        b.fit_inside(mut t, mut looks, a, inner, next, wide, seen)
     }
     b.size_up(mut body, looks, mut t.known, a.window.scale)
     b.is_exact = b.inside.all { c => c.is_exact }

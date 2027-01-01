@@ -24,6 +24,11 @@ export type Site = {
    * in a stylesheet has them. Without it, they load whole fonts.
    */
   letters?: string;
+  /**
+   * Whether its styles ask for letters that are lighter than the regular ones.
+   * They are a fifth of a first part, so others get them from the whole font.
+   */
+  light?: boolean;
   /** What the code can use by name, because only the build knows it. */
   constants?: (made: Files) => Promise<Record<string, unknown>>;
   /** The pages, once the scripts and files have their names. */
@@ -79,8 +84,12 @@ export type Page = {
   has?: Has[];
   /** Its stylesheets, in order. */
   styles: string[];
+  /** Rules that come after those, because only the build can write them. */
+  more?: string;
   /** The markup that it can ever show, to leave out the rules for anything else. */
   markup?: string[];
+  /** The markup that it shows until its script runs, which can show more. A browser gets the rules for that first. */
+  first?: string[];
   /** The whole page, given the tag with its styles. */
   html: (styles: string) => string;
 };

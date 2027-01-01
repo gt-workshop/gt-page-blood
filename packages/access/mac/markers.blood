@@ -35,39 +35,63 @@ fn Window.selected(w: Window) -> Option<access.texts.Range> {
     .Some(access.texts.Range { from: if s.anchor == s.head { to } else { access.texts.Spot { thing: s.thing, at: s.anchor } }, to })
 }
 
-/// Where a range is, all lines of it together.
-fn Window.place_of(w: Window, r: access.texts.Range) -> Option<paint.Rect> {
-    let out: Option<paint.Rect> = .None
-    for p in w.texts().parts_of(r) {
-        let one = w.register.rect_of(p.thing, p.from, p.to) ?? w.register.whole(p.thing)
-        out = .Some(if out is .Some(others) { others.joined(one) } else { one })
+/// Where a range is: the letters of its texts, and all of whatever else is or begins between its ends. Chrome goes through them
+/// in this way, so a range that begins in a paragraph and ends in the next one has all of the next one.
+fn Window.place_of(w: Window, r: access.texts.Range) -> paint.Rect {
+    let t = w.texts()
+    let (from, to) = if t.comes_after(r.from.thing, r.to.thing) { (r.to, r.from) } else { (r.from, r.to) }
+    let out = nowhere()
+    let at = from.thing
+    loop {
+        let (start, end) = (if at == from.thing { from.at } else { 0 }, if at == to.thing { to.at } else { t.size(at) })
+        out = access.live.united(out, w.part_of_range(at, std.num.min(start, end), std.num.max(start, end), from.thing == to.thing))
+        if at == to.thing { break }
+        at = t.following(at) ?? break
     }
-    .Some(w.in_points(out?))
+    w.in_points(out)
 }
+priv fn Window.part_of_range(w: Window, at: u32, from: u64, to: u64, is_all: bool) -> paint.Rect {
+    if at == view.NOWHERE { return w.register.window }
+    if w.is_text(at) { return w.register.rect_of(at, from, to) ?? w.register.whole(at) }
+    if !is_all || !w.is_field(at) { return w.register.seen(at) }
+    // There is nothing at the end of what somebody has written, and nothing in an empty field.
+    if from < w.texts().size(at) { w.register.rect_of(at, from, to) ?? nowhere() } else { nowhere() }
+}
+/// The place of something that is nowhere.
+fn nowhere() -> paint.Rect { paint.rect(0.0, 0.0, 0.0, 0.0) }
 
-/// A text with how its letters look.
-pub struct Styled {
-    pub text: str
-    pub letters: Option<access.live.Letters>
-    pub is_highlighted: bool
+/// A text with how its letters look. Nothing is known about some.
+pub struct Styled { pub text: str, pub looks: Option<Looks> = .None }
+@derive(Copy)
+pub struct Looks {
+    pub letters: access.live.Letters
+    pub is_highlighted: bool = false
     /// Whether somebody suggests to take it out, or to put it in.
-    pub is_deleted: bool
-    pub is_inserted: bool
+    pub is_deleted: bool = false
+    pub is_inserted: bool = false
 }
 
+/// What can be read in a range with its looks. Behind the first thing without a text Chrome loses count and tells only the words,
+/// until a `select` takes its place, which has the same letter.
 fn Window.styled(w: Window, r: access.texts.Range) -> Vec<Styled> {
     let out: Vec<Styled> = []
-    for p in w.texts().parts_of(r) {
-        let text = w.texts().words_in(p)
-        if text.is_empty() { continue }
-        out.push(Styled {
-            text: move text
-            letters: w.register.entry(p.thing).letters
-            is_highlighted: w.is_in_a(p.thing, .Mark)
-            is_deleted: w.is_in_a(p.thing, .Deletion)
-            is_inserted: w.is_in_a(p.thing, .Insertion)
-        })
+    let t = w.texts()
+    let (text, at) = (t.text(r), 0u64)
+    for p in t.parts_of(r) {
+        let one = t.words_in(p)
+        if one.is_empty() || !text[at..].starts_with(one) { continue }
+        at += one.len()
+        let looks: Option<Looks> = if w.register.entry(p.thing).letters is .Some(letters) {
+            .Some(Looks {
+                letters
+                is_highlighted: w.is_in_a(p.thing, .Mark)
+                is_deleted: w.is_in_a(p.thing, .Deletion)
+                is_inserted: w.is_in_a(p.thing, .Insertion)
+            })
+        } else { .None }
+        out.push(Styled { text: move one, looks })
     }
+    if at < text.len() { out.push(Styled { text: text[at..].clone() }) }
     out
 }
 priv fn Window.is_in_a(w: Window, at: u32, role: access.Role) -> bool {

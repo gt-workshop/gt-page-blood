@@ -13,6 +13,8 @@ pub struct Paper {
     anchor: Option<Anchor> = .None
     /// What was seen last.
     seen: Reach = Reach { from: 0.0, to: 0.0 }
+    /// How high all blocks were together when they got their places.
+    stacked: f64 = 0.0
     /// What the program writes on components, by their numbers.
     dresses: Map<u32, Dress>
 }
@@ -28,9 +30,9 @@ pub struct What {
     pub has_focus: bool = false
 }
 
-/// A block that stays where it is while others change.
+/// A block that stays where it is while others change, and where it starts in the document.
 @derive(Copy)
-priv struct Anchor { id: u32, top: f64 }
+priv struct Anchor { id: u32, top: f64, pos: u64 }
 
 /// How far beyond what is seen everything is laid out too.
 const MARGIN: f64 = 300.0
@@ -46,8 +48,13 @@ pub fn Paper.new(p: doc.Pool, move what: What, move frames: Vec<Frame> = []) -> 
 
 /// Shows something else, such as the document after an edit.
 pub fn Paper.show(mut s: Paper, p: doc.Pool, move what: What) {
-    if s.anchor is .None { s.anchor = s.root.anchor_at(s.seen.from) }
+    if s.anchor is .None { s.anchor = s.root.anchor_at(s.seen.from, 0) }
+    let changed = p.find_diff_start(p.content(s.root.node), p.content(what.doc))
     s.root.follow(mut s.ids, p, what.doc)
+    // What comes in front of the first block in sight takes its place there, and doesn't go out of sight above it.
+    if s.anchor is .Some(one) && changed is .Some(at) && at >= one.pos && s.block_at(one.pos) is .Some(f) {
+        s.anchor = .Some(Anchor { id: f.id, ..one })
+    }
     if what.has_focus != s.what.has_focus || what.class != s.what.class { s.body = .None }
     s.what = move what
 }
@@ -59,14 +66,20 @@ pub fn Paper.set_focus(mut s: Paper, has_focus: bool) {
     s.body = .None
 }
 
-/// The innermost block at a height.
-priv fn Block.anchor_at(b: Block, y: f64) -> Option<Anchor> {
+/// The innermost block at a height. `start` is where the blocks start in the document.
+priv fn Block.anchor_at(b: Block, y: f64, start: u64) -> Option<Anchor> {
     let i = first_below(b.inside, y)
     if i >= b.inside.len() { return .None }
-    let c = b.inside[i]
-    let inner = c.anchor_at(y - c.at.y) ?? return .Some(Anchor { id: c.id, top: c.at.y })
-    .Some(Anchor { id: inner.id, top: inner.top + c.at.y })
+    let c: view Block = b.inside[i]
+    let inner = c.anchor_at(y - c.at.y, start + c.from + 1) ?? return .Some(Anchor { id: c.id, top: c.at.y, pos: start + c.from })
+    .Some(Anchor { top: inner.top + c.at.y, ..inner })
 }
+/// Keeps the block with this number where it is the next time that something is laid out.
+pub fn Paper.hold(mut s: Paper, id: u32) {
+    if s.place_of(id) is .Some(at) { s.anchor = .Some(Anchor { id, top: at.y - s.root.at.y, pos: 0 }) }
+}
+/// Where a block is, counted from the corner of the paper.
+pub fn Paper.place_of(s: Paper, id: u32) -> Option<paint.Rect> { s.root.find(id) }
 
 /// Lays out what is seen of a paper in a room that is this wide, and the blocks with the numbers in `also`, wherever they
 /// are. `outer` is the element that it stands in. Blocks above what is seen can turn out to be higher or lower than it
@@ -83,13 +96,13 @@ pub fn Paper.fit(
     let f = body.frame
     let style = looks.look_at(body.looks[0]).style
     let room = width - f.margin.left - f.margin.right - f.left() - f.right()
-    let anchor: Option<Anchor> = if s.anchor is .Some(one) { .Some(one) } else { s.root.anchor_at(seen.from) }
+    let anchor: Option<Anchor> = if s.anchor is .Some(one) { .Some(one) } else { s.root.anchor_at(seen.from, 0) }
     s.anchor = .None
     s.root.at = paint.rect(f.margin.left, f.margin.top, width - f.margin.left - f.margin.right, s.root.at.h)
-    for i in 0..s.root.inside.len() { s.root.inside[i].guess(a.pool, room, style.letters.size) }
+    for i in 0..s.root.inside.len() { s.root.inside[i].guess(a.pool, room, style.letters.size, a.window.scale) }
     let inner = Outer { scene: body.scene, tree: body.elements.tree, node: body.elements.inside }
     let least = if style.frame.min_height is .Is(l) { cut(l.within(0.0), a.window.scale) } else { 0.0 }
-    s.settle(f, least)
+    let _ = s.settle(f, least)
     let moved: f64 = 0.0
     for _ in 0..MOST_ROUNDS {
         if anchor is .Some(one) && s.root.find(one.id) is .Some(now) { moved = now.y - s.root.at.y - one.top }
@@ -98,8 +111,8 @@ pub fn Paper.fit(
         for id in also { if s.root.find(id) is .Some(one) { reaches.push(Reach { from: one.y - s.root.at.y, to: one.y - s.root.at.y }) } }
         let above = Above { sets: s.what.sets, chosen: s.what.chosen, dresses: s.dresses }
         for reach in reaches { s.root.fit_inside(mut s.bench, mut looks, a, inner, above, room, reach) }
-        if s.bench.made == 0 { break }
-        s.settle(f, least)
+        // Controls that were measured make a component higher without making it anew.
+        if !s.settle(f, least) && s.bench.made == 0 { break }
     }
     s.body = .Some(move body)
     s.seen = Reach { from: seen.from + moved, to: seen.to + moved }
@@ -109,10 +122,15 @@ pub fn Paper.fit(
 /// More often than that nothing new comes into view while blocks above it get their height.
 priv const MOST_ROUNDS: u32 = 12
 
-/// Puts the blocks one below the other. The element around them lets no margins out.
-priv fn Paper.settle(mut s: Paper, f: Framing, least: f64) {
-    let done = s.root.stack(f.left(), f.top(), CLOSED)
-    s.root.at.h = std.num.max(done.height + f.top() + f.bottom(), least)
+/// Puts the blocks one below the other. The margins of the first and the last one are outside of the element around them,
+/// and count for the paper. Below a document that is shorter than that element has to be, Chrome leaves no margin. Says
+/// whether the blocks are higher or lower together than before.
+priv fn Paper.settle(mut s: Paper, f: Framing, least: f64) -> bool {
+    let done = s.root.stack(f.left(), f.top(), Open { above: false, below: true })
+    let over = if s.root.inside.find({ b => !b.is_gone }) is .Some(first) { first.over.size() } else { 0.0 }
+    let height = done.height - over + f.top() + f.bottom()
+    s.root.at.h = if height >= least { over + height + done.under.size() } else { over + least }
+    std.mem.replace(mut s.stacked, done.height) != done.height
 }
 
 priv fn Paper.make_root(mut s: Paper, mut looks: styles.Page, a: Around, outer: Outer, width: f64) -> Body needs { lines.Measure } {
