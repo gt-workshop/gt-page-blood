@@ -7,7 +7,7 @@ pub fn Job.is_first(job: Job) -> bool { job is .LoadActive | .Load | .Read { .. 
 pub fn perform_first(move job: Job) -> page.Msg needs { library.Store, host.Settings, std.sys.Clock, std.sys.Random } {
     match move job {
         .LoadActive => load_active()
-        .Load => try { .Files(.Loaded(load_all()?)) } catch { n => .Files(.Unloaded(n.problem().text())) }
+        .Load => .Files(load_library(false))
         .Read { id, again } => try { read_whole(id, move again)? } catch { n => .Warn(n.problem().text()) }
         .Make { title, content, format, access, path } => {
             let document = if content is .Some(own) { library.new_document(title, own.clone()) } else { library.blank_document() }
@@ -19,6 +19,11 @@ pub fn perform_first(move job: Job) -> page.Msg needs { library.Store, host.Sett
         }
         _ => .Nothing
     }
+}
+/// Reads all that was saved. Who `has_page` sees a blank page already, and it stays one: if another tab has made the documents
+/// since and somebody has written there, another blank one opens.
+pub fn load_library(has_page: bool) -> Msg needs { library.Store, host.Settings, std.sys.Clock, std.sys.Random } {
+    try { .Loaded(load_all(has_page)?) } catch { n => .Unloaded(n.problem().text()) }
 }
 /// The same for any piece of work.
 pub fn perform(move job: Job) -> page.Msg needs { library.Store, library.files.Pictures, view.Files, host.Clipboard, host.Settings, host.Window, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
@@ -40,8 +45,8 @@ priv fn load_active() -> page.Msg needs { library.Store, host.Settings } {
 }
 priv fn last_active() -> str needs { host.Settings } { if page.recall(page.ACTIVE) is .Some(saved) && saved.as_str() is .Some(id) { id.clone() } else { "" } }
 
-/// Reads all that was saved. The first time, there are some documents to begin with.
-priv fn load_all() -> Loaded needs { library.Store, host.Settings, std.sys.Clock, std.sys.Random } fails { library.NotKept } {
+/// The first time, there are some documents to begin with.
+priv fn load_all(has_page: bool) -> Loaded needs { library.Store, host.Settings, std.sys.Clock, std.sys.Random } fails { library.NotKept } {
     let entries = library.Store.list()?
     if entries.is_empty() {
         let starters = library.starter_documents()
@@ -56,8 +61,15 @@ priv fn load_all() -> Loaded needs { library.Store, host.Settings, std.sys.Clock
     let folders = if page.recall(page.FOLDERS) is .Some(saved) { library.read_folders(saved, ids) } else { [] }
     let last = last_active()
     let at = ids.find_index { id => id == last } ?? 0
-    if entries[at].body is .None && library.Store.read(ids[at])? is .Some(document) { entries[at] = library.Entry.of(move document) }
-    Loaded { entries, folders, is_ordered: order is .Some(_), active: ids[at].clone() }
+    if has_page && !entries[at].is_blank {
+        let document = library.blank_document()
+        library.Store.save(document)?
+        entries.insert(0, library.Entry.of(move document)) ?? ()
+        at = 0
+    }
+    let id = entries[at].document.id.clone()
+    if entries[at].body is .None && library.Store.read(id)? is .Some(document) { entries[at] = library.Entry.of(move document) }
+    Loaded { entries, folders, is_ordered: order is .Some(_), active: id }
 }
 
 priv fn read_whole(id: str, move again: std.Box<page.Msg>) -> page.Msg needs { library.Store } fails { library.NotKept } {
