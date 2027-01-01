@@ -1,0 +1,246 @@
+/// What the small Google Docs answers, written as Google does, with the same indexes.
+namespace page
+
+/// An object with these fields, whose values are JSON already.
+fn object(fields: Vec<(str, str)>) -> str { "{${std.text.join(["\"$name\":$value" for (name, value) in fields], ",")}}" }
+fn list(items: Vec<str>) -> str { "[${std.text.join(items, ",")}]" }
+fn quoted(text: str) -> str { json.text(text).write() }
+
+// A document.
+
+fn Book.write(b: Book) -> str {
+    object([
+        ("documentId", quoted(b.id)), ("title", quoted(b.title)), ("revisionId", quoted(b.revision_id()))
+        ("suggestionsViewMode", "\"SUGGESTIONS_INLINE\""), ("commentsViewMode", "\"COMMENTS_VIEW_MODE_INCLUDED\"")
+        ("comments", list([object([("anchorId", quoted("k${t.id}")), ("commentId", quoted(t.id)), ("status", if t.is_resolved { "\"RESOLVED\"" } else { "\"OPEN\"" })]) for t in b.threads]))
+        ("tabs", list([b.write_tab(t) for t in b.tabs]))
+    ])
+}
+fn Book.revision_id(b: Book) -> str { "r${b.revision}" }
+fn Book.write_tab(b: Book, t: BookTab) -> str {
+    let lists = [(id.clone(), object([("listProperties", object([("nestingLevels", list([level(has_numbers) for _ in 0..3]))]))])) for (id, has_numbers) in b.lists]
+    let (content, _) = blocks_from(t.units, 0)
+    let tab = object([
+        ("body", object([("content", content)])), ("lists", object(lists)), ("commentAnchors", object(b.anchors_in(t))), ("inlineObjects", SNOW)
+        ("headers", object([("h1", object([("content", sentence("Only for us"))]))])), ("footnotes", object([("f1", object([("content", sentence("It was noted."))]))]))
+    ])
+    object([("tabProperties", object([("tabId", quoted(t.id)), ("title", quoted("Tab ${t.id}"))])), ("documentTab", tab)])
+}
+priv fn level(has_numbers: bool) -> str { if has_numbers { "{\"glyphType\":\"DECIMAL\"}" } else { "{\"glyphSymbol\":\"●\"}" } }
+priv fn sentence(text: str) -> str { "[{\"paragraph\":{\"elements\":[{\"textRun\":{\"content\":${quoted("$text\n")}}}]}}]" }
+priv const SNOW: str = r#"{"i1":{"inlineObjectProperties":{"embeddedObject":{"title":"Snow","size":{"width":{"magnitude":120,"unit":"PT"},"height":{"magnitude":90,"unit":"PT"}},"imageProperties":{"contentUri":"https://lh3.googleusercontent.com/snow"}}}}}"#
+
+/// Where the comments of a tab are. One that an edit has split has more than one range.
+fn Book.anchors_in(b: Book, t: BookTab) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for thread in b.threads {
+        let ranges: Vec<str> = []
+        let i: u64 = 0
+        while i < t.units.len() {
+            let from = i
+            while i < t.units.len() && t.units[i].thread == thread.id { i += 1 }
+            if i > from { ranges.push("{\"startIndex\":$from,\"endIndex\":$i}") } else { i += 1 }
+        }
+        if !ranges.is_empty() { out.push(("k${thread.id}", object([("anchorId", quoted("k${thread.id}")), ("ranges", list(ranges))]))) }
+    }
+    out
+}
+
+/// The blocks from an index up to the end of the cell or the tab, and where that is.
+fn blocks_from(units: Vec<Unit>, from: u64) -> (str, u64) {
+    let blocks: Vec<str> = []
+    let (at, start) = (from, from)
+    while at < units.len() {
+        match units[at].what {
+            .Row | .Cell | .TableEnd => break
+            .Section => {
+                at += 1
+                blocks.push("{\"endIndex\":$at,\"sectionBreak\":{}}")
+                start = at
+            }
+            .Table => {
+                let (rows, end) = rows_from(units, at + 1)
+                at = end
+                blocks.push("{\"startIndex\":$start,\"endIndex\":$at,\"table\":{\"tableRows\":$rows}}")
+                start = at
+            }
+            .End { .. } => {
+                at += 1
+                blocks.push("{\"startIndex\":$start,\"endIndex\":$at,\"paragraph\":${paragraph(units, start, at)}}")
+                start = at
+            }
+            .Text(_) | .Object(_) => at += 1
+        }
+    }
+    (list(blocks), at)
+}
+fn rows_from(units: Vec<Unit>, from: u64) -> (str, u64) {
+    let (rows, cells): (Vec<str>, Vec<str>) = ([], [])
+    let at = from
+    loop {
+        match units[at].what {
+            .Row => {
+                if !cells.is_empty() { rows.push(object([("tableCells", list(std.mem.take(mut cells)))])) }
+                at += 1
+            }
+            .Cell => {
+                let (content, end) = blocks_from(units, at + 1)
+                cells.push(object([("content", content), ("tableCellStyle", "{}")]))
+                at = end
+            }
+            _ => break
+        }
+    }
+    rows.push(object([("tableCells", list(cells))]))
+    (list(rows), at + 1)
+}
+/// A paragraph up to its end. Text that looks the same is in one piece.
+fn paragraph(units: Vec<Unit>, from: u64, to: u64) -> str {
+    let elements: Vec<str> = []
+    let i = from
+    while i < to {
+        let (start, own) = (i, units[i].clone())
+        if own.what is .Object(field) {
+            i += 1
+            elements.push("{\"startIndex\":$start,\"endIndex\":$i,$field}")
+            continue
+        }
+        let text = ""
+        while i < to && !(units[i].what is .Object(_)) && units[i].look == own.look && units[i].is_suggested == own.is_suggested {
+            text.push(if units[i].what is .Text(c) { c } else { "\n" })
+            i += 1
+        }
+        let suggested = if own.is_suggested { ",\"suggestedInsertionIds\":[\"s1\"]" } else { "" }
+        elements.push("{\"startIndex\":$start,\"endIndex\":$i,\"textRun\":{\"content\":${quoted(text)},\"textStyle\":${own.look.write()}$suggested}}")
+    }
+    let fields: Vec<(str, str)> = [("elements", list(elements))]
+    if units[to - 1].what is .End { style, list, level } {
+        fields.push(("paragraphStyle", object([("namedStyleType", quoted(style))])))
+        if !list.is_empty() { fields.push(("bullet", object([("listId", quoted(list)), ("nestingLevel", "$level")]))) }
+    }
+    object(fields)
+}
+fn Look.write(own: Look) -> str {
+    let fields: Vec<(str, str)> = []
+    for (name, is_on) in [("bold", own.bold), ("italic", own.italic), ("underline", own.underline), ("strikethrough", own.strikethrough)] {
+        if is_on { fields.push((name.clone(), "true")) }
+    }
+    if own.size > 0.0 { fields.push(("fontSize", "{\"magnitude\":${own.size},\"unit\":\"PT\"}")) }
+    if !own.link.is_empty() { fields.push(("link", object([("url", quoted(own.link))]))) }
+    if own.is_red { fields.push(("foregroundColor", r#"{"color":{"rgbColor":{"red":1}}}"#)) }
+    object(fields)
+}
+
+// Google Drive.
+
+/// What the person may do with a document.
+fn Book.write_access(b: Book) -> str {
+    let can = [(name.clone(), if b.denied.contains(name) { "false" } else { "true" }) for name in RIGHTS]
+    object([("mimeType", quoted(google.MIME)), ("version", quoted("${b.version}")), ("capabilities", object(can))])
+}
+const RIGHTS: Vec<str> = ["canEdit", "canModifyContent", "canCopy", "canDownload", "canComment", "canRename"]
+
+fn BookThread.write(t: BookThread) -> str {
+    let fields = t.posts[0].write_fields()
+    fields.push(("resolved", "${t.is_resolved}"))
+    if !t.quote.is_empty() { fields.push(("quotedFileContent", object([("value", quoted(t.quote))]))) }
+    fields.push(("replies", list([object(t.posts[i].write_fields()) for i in 1..t.posts.len()])))
+    object(fields)
+}
+fn BookPost.write_fields(p: BookPost) -> Vec<(str, str)> {
+    let author = object([("displayName", if p.is_mine { "\"Sam\"" } else { "\"Ada\"" }), ("me", "${p.is_mine}")])
+    [("id", quoted(p.id)), ("author", author), ("content", quoted(p.text)), ("createdTime", "\"2026-07-02T10:00:00.000Z\"")]
+}
+
+// What is asked.
+
+/// Answers a request about a document or a file, such as `https://docs.googleapis.com/v1/documents/ID:batchUpdate` or
+/// `https://www.googleapis.com/drive/v3/files/ID/comments`.
+fn Web.answer_as_google(mut w: Web, r: host.Request) -> host.Response {
+    let path = r.url.split("?")[0].split("/")
+    let is_doc = path[2] == "docs.googleapis.com"
+    let names = [path[i].clone() for i in if is_doc { 5u64 } else { 6 }..path.len()]
+    let body = json.parse(r.body) ?? json.null()
+    if names.is_empty() {
+        if r.method != .Post { return well(object([("files", list([b.write_file() for b in w.books]))])) }
+        let id = "new${w.books.len()}"
+        w.books.push(empty_book(id, google.text_at(body, "title")))
+        return well(object([("documentId", quoted(id))]))
+    }
+    let at = w.books.find_index { b => b.id == names[0].split(":")[0] } ?? return refused(404, "File not found")
+    if !is_doc { return if names.len() == 1 { w.answer_about(at, r, body) } else { w.answer_comments(at, names, r.method, body) } }
+    if r.method == .Post { return w.update(at, body) }
+    if r.url.ends_with("?fields=revisionId") { return well(object([("revisionId", quoted(w.books[at].revision_id()))])) }
+    well(w.books[at].write())
+}
+fn Book.write_file(b: Book) -> str { object([("id", quoted(b.id)), ("name", quoted(b.title)), ("modifiedTime", "\"2026-07-02T10:00:00.000Z\"")]) }
+fn well(body: str) -> host.Response { host.Response { status: 200, body: body.clone() } }
+fn refused(status: u32, why: str) -> host.Response { host.Response { status, body: object([("error", object([("message", quoted(why))]))]) } }
+
+/// Says what the person may do with a file, or gives it another name.
+fn Web.answer_about(mut w: Web, at: u64, r: host.Request, body: json.Value) -> host.Response {
+    if r.method != .Patch { return well(w.books[at].write_access()) }
+    if w.books[at].denied.contains("canRename") { return refused(403, "The user may not do this") }
+    w.books[at].title = google.text_at(body, "name")
+    w.books[at].version += 1
+    well(object([("id", quoted(w.books[at].id))]))
+}
+/// Makes changes, unless they are for another revision. Google can take some of those too, and then they go where they say.
+fn Web.update(mut w: Web, at: u64, body: json.Value) -> host.Response {
+    let control = google.inside(body, "writeControl")
+    let now = w.books[at].revision_id()
+    let is_current = google.text_at(control, "requiredRevisionId") == now || google.text_at(control, "targetRevisionId") == now
+    if !is_current && (control.has("requiredRevisionId") || w.r.below(3) == 0) { return refused(400, "The required revision ID doesn't match") }
+    if w.books[at].denied.contains("canEdit") || w.books[at].denied.contains("canModifyContent") { return refused(403, "The user may not do this") }
+    let changes: Vec<google.Change> = []
+    for asked in google.inside(body, "requests").items() { changes.push(google.Change.from_json(asked) ?? return refused(400, "Unknown name")) }
+    if !w.books[at].change(changes, mut w.r) { return refused(400, "Invalid requests") }
+    let b: view Book = w.books[at]
+    let threads = b.threads.len()
+    let made = if threads == 0 { "" } else { b.threads[threads - 1].id.clone() }
+    let replies = [if c is .InsertComment(_) { object([("insertComment", object([("commentThread", object([("commentId", quoted(made))]))]))]) } else { "{}" } for c in changes]
+    well(object([
+        ("documentId", quoted(b.id)), ("replies", list(replies)), ("commentUpdateState", "\"ALL_SAVED\"")
+        ("writeControl", object([("requiredRevisionId", quoted(b.revision_id()))]))
+    ]))
+}
+/// Answers for `ID/comments`, `ID/comments/THREAD`, `ID/comments/THREAD/replies` and `ID/comments/THREAD/replies/REPLY`.
+fn Web.answer_comments(mut w: Web, at: u64, names: Vec<str>, method: host.Method, body: json.Value) -> host.Response {
+    if method != .Get && w.books[at].denied.contains("canComment") { return refused(403, "The user may not do this") }
+    let text = google.text_at(body, "content")
+    if names.len() == 2 {
+        if method == .Get { return well(object([("comments", list([t.write() for t in w.books[at].threads]))])) }
+        let _ = w.books[at].add_thread(text, google.text_at(google.inside(body, "quotedFileContent"), "value"), true)
+        return well(w.books[at].threads[w.books[at].threads.len() - 1].write())
+    }
+    let t = w.books[at].threads.find_index { own => own.id == names[2] } ?? return refused(404, "Comment not found")
+    let id = w.books[at].next_id()
+    w.books[at].version += 1
+    if names.len() == 4 {
+        match google.text_at(body, "action") {
+            "resolve" => w.books[at].threads[t].is_resolved = true
+            "reopen" => w.books[at].threads[t].is_resolved = false
+            _ => w.books[at].threads[t].posts.push(BookPost { id: id.clone(), text, is_mine: true })
+        }
+        return well(object([("id", quoted(id))]))
+    }
+    let i = if names.len() == 3 { 0u64 } else { w.books[at].threads[t].posts.find_index { own => own.id == names[4] } ?? return refused(404, "Reply not found") }
+    if method == .Patch { w.books[at].threads[t].posts[i].text = text } else if i > 0 { let _ = w.books[at].threads[t].posts.try_remove(i) } else { let _ = w.books[at].threads.try_remove(t) }
+    well("{\"id\":\"$id\"}")
+}
+
+// Signing in.
+
+/// What the person does in Google's window, which they can also close.
+fn Web.grant(mut w: Web, task: google.Task, now: f64) -> google.Grant {
+    match w.r.below(14) {
+        0 => return .{}
+        1 => return google.Grant { trouble: .Some([google.Trouble.Browser, .Auth, .Load, .Popup][w.r.below(4)]) }
+        _ => ()
+    }
+    let until = now + [120000.0f64, 3600000.0, 86400000.0][w.r.below(3)]
+    let token = if task.token is .Some(own) { own.clone() } else { google.Token.new("google-${w.r.below(1000000)}", until) }
+    let any = w.books[w.r.below(w.books.len())].id.clone()
+    let file: Option<str> = if !task.pick || w.r.below(12) == 0 { .None } else if w.r.below(8) == 0 { .Some(any) } else { .Some(if task.only is .Some(own) { own.clone() } else { "plan" }) }
+    google.Grant { token: .Some(token), file }
+}
