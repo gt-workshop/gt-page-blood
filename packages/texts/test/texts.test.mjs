@@ -207,6 +207,27 @@ test('dates read as the browser writes them', () => {
   assert.ok(Math.abs(fast.now() - Date.now()) < 1000);
 });
 
+test('the browser says what stands before a time', () => {
+  // Safari has a word there if the month has a name.
+  const inSafari = (text) => text.replace(/^([A-Z].*), (?=\d+:)/, '$1 at ');
+  const moment = Date.UTC(2026, 11, 31, 15, 4, 5);
+  const expected = fast.times(moment).map(inSafari);
+  assert.match(expected[2], /^Dec 31, 2026 at \d+:04:05/);
+  const Own = Intl.DateTimeFormat;
+  Intl.DateTimeFormat = class extends Own {
+    // What is noted about the real one.
+    static between;
+    format(ms) {
+      return inSafari(super.format(ms));
+    }
+  };
+  try {
+    assert.deepEqual(fast.times(moment), expected);
+  } finally {
+    Intl.DateTimeFormat = Own;
+  }
+});
+
 test('numbers have commas', () => {
   const { format } = new Intl.NumberFormat('en-US');
   const numbers = Array.from(
