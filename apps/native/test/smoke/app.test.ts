@@ -56,3 +56,15 @@ test('an app that was killed doesn’t stand in the way of the next', async (t) 
   assert.equal(await next.tell('window'), 'true');
   assert.equal(await next.quit(), 0);
 });
+
+test(
+  'a computer without a driver for its graphics card draws with the processor',
+  { skip: process.platform !== 'linux' },
+  async (t) => {
+    const folder = homeFor(t);
+    const nothing = { VK_DRIVER_FILES: '/none', VK_ICD_FILENAMES: '/none' };
+    const app = start(t, folder, undefined, nothing);
+    assert.equal(await app.tell('window'), 'true');
+    assert.equal(await app.quit(), 0);
+  }
+);

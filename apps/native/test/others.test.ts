@@ -16,8 +16,10 @@ import { test, type TestContext } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import type { Configuration } from 'electron-builder';
 import { LINUX_PROGRAM } from '../build/about.ts';
+import { fetchAll } from '../build/downloads.ts';
+import { licensesIn } from '../build/driver.ts';
 import { app as native } from '../build/folders.ts';
-import { fetchAll, packagesIn } from '../build/linux.ts';
+import { packagesIn } from '../build/linux.ts';
 import { buildOtherInstallers } from '../build/other-installers.ts';
 import type { Computer } from '../build/program.ts';
 
@@ -103,6 +105,30 @@ test('the packages of Debian are found by their names', () => {
   assert.match(one!.url, /\/pool\/x\/libxcb1-dev_1\.deb$/);
   assert.deepEqual([one!.sha256, other!.sha256], ['22', '11']);
   assert.throws(() => packagesIn(list, ['libxcb']), /no package libxcb$/);
+});
+
+test('what comes along for Linux has its licenses', () => {
+  const page = (names: string[]) =>
+    names
+      .map(
+        (name) =>
+          `<span class="title">${name}</span>\n<pre>\n${name[0]} &quot;&lt;&#x27;&amp;lt;</pre>`
+      )
+      .join('\n');
+  const names = [
+    'SPIRV-Headers',
+    'Other',
+    'SPIRV-Tools',
+    'SwiftShader',
+    'Vulkan API headers',
+    'Vulkan Loader Components',
+  ];
+  // Two with the same words share them.
+  assert.equal(
+    licensesIn(page(names)).split('\n\n\n')[0],
+    `SwiftShader, SPIRV-Headers, SPIRV-Tools\n\nS "<'&lt;`
+  );
+  assert.throws(() => licensesIn(page(names.slice(1))), /SPIRV-Headers$/);
 });
 
 test('a download that has changed is refused', (t) => {

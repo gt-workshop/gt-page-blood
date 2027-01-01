@@ -88,6 +88,9 @@ void gt_app_begin(const uint8_t *id, size_t size, bool is_hidden) {
 }
 // Squirrel waits until the Electron app has ended, and starts this one.
 void gt_app_follow(void) {}
+// Every Mac can draw the window.
+bool gt_app_bring_driver(const uint8_t *folder, size_t size) { return (void)folder, (void)size, false; }
+void gt_app_forget_driver(void) {}
 // A Mac lets every app come to the front.
 void gt_app_let_front(void) {}
 

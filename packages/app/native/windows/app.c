@@ -37,6 +37,9 @@ void gt_app_begin(const uint8_t *id, size_t size, bool is_hidden) {
 }
 // The installer waits until the Electron app has ended, and starts this one.
 void gt_app_follow(void) {}
+// Windows draws with the processor by itself where it has to.
+bool gt_app_bring_driver(const uint8_t *folder, size_t size) { return (void)folder, (void)size, false; }
+void gt_app_forget_driver(void) {}
 // Only the program that somebody has just started may say who comes to the front.
 void gt_app_let_front(void) { AllowSetForegroundWindow(ASFW_ANY); }
 
