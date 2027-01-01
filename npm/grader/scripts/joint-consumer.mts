@@ -12,7 +12,7 @@ assert.deepEqual(new Grader({ languages: [en] }).grade(text), report);
 for (const result of [report, standard.grade(text)]) {
   assert.deepEqual(
     result.issues.map((issue) => issueLabels[issue.type]),
-    ['Passive voice', 'Adverb']
+    ['Passive voice']
   );
 }
 const known: string[] = report.issues.map(({ type }) => issueLabels[type]);
@@ -25,6 +25,7 @@ export const custom = defineLanguage({
   ...enUS,
   rules: {
     ...enUS.rules,
+    ...enUS.optionalRules,
     opening: (_text, { words }) => words.slice(0, 1),
   },
 });

@@ -77,7 +77,7 @@ fn edit(mut r: std.rand.Rng, mut p: doc.Pool, d: Desk, what: str) -> Option<doc.
         "split an item" => return s.split_list_item(mut p)
         "resize" => {
             let change = [doc.SizeChange.Increase, .Decrease, .Points(9.5)][r.below(3)]
-            return s.change_font_size(mut p, change) { _ => .Some(11.0) }
+            return s.change_font_size(mut p, change) { _, _ => .Some(11.0) }
         }
         "enter" => .Enter
         "exit code" => .ExitCode

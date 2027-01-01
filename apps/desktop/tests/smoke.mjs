@@ -86,7 +86,7 @@ try {
     'https://raw.githubusercontent.com/example/project/main/README.md',
     'Public draft'
   );
-  await page.waitForSelector('.ProseMirror [class~="gt-english.adverb"]');
+  await page.waitForSelector('.ProseMirror [class~="gt-english.passive"]');
   await page.locator('.file-menu > button').click();
   await page.getByText('View on GitHub', { exact: true }).click();
   assert.equal(await app.evaluate(() => globalThis.launch), github);

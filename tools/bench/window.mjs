@@ -69,16 +69,16 @@ async function write(folder) {
   return { initialGrade, regrade, typing };
 }
 
-/** Waits for the grade of a text, whose last adverb has a note beside it then. */
+/** Waits for the grade of a text, whose last passive has a note beside it then. */
 function graded(folder, text) {
   const words = text.split(' ').length.toLocaleString('en-US');
-  const adverb = text.match(/\b\w+ly\b/g).at(-1);
+  const passive = text.match(/\bwas (?:later )?\w+ed\b/g).at(-1);
   return until(
     folder,
     (things) =>
       find(things, 'Text', `${words} words`) &&
       things.some(({ name }) => name.includes('· Grade ')) &&
-      things.some(({ name }) => name.startsWith(`Adverbs “${adverb}”`))
+      things.some(({ name }) => name.startsWith(`Passive voice “${passive}”`))
   );
 }
 

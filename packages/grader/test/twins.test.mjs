@@ -2,8 +2,9 @@
 // after any edits.
 import { test } from 'node:test';
 import { twins } from '../../../tools/bloodjs/test/twins.mjs';
+import { Chance } from '../../../tools/bloodjs/test/chance.mts';
 import { seedOr } from '../../../tools/bloodjs/test/seeds.mts';
-import { corpus, MARKS, WORDS } from './texts.mjs';
+import { corpus, MARKS, nearMisses, WORDS } from './texts.mjs';
 
 const seed = seedOr(1);
 
@@ -123,6 +124,10 @@ priv fn random_settings(mut r: std.rand.Rng) -> grader.Settings {
 );
 
 test('an app and the website give the same grades', async () => {
-  const given = JSON.stringify([corpus(), WORDS, MARKS]);
+  const real = corpus();
+  const [chance, nearMiss] = [new Chance(seed), nearMisses(real)];
+  const roll = (sides) => chance.below(sides);
+  const near = Array.from({ length: 1000 }, () => nearMiss(roll));
+  const given = JSON.stringify([[...real, ...near], WORDS, MARKS]);
   await play({ seed, steps: 3000, given });
 });

@@ -27,6 +27,8 @@ const definitions = {
 };
 
 export type RuleType = keyof typeof definitions;
+/** Checks that run only when selected. Most adverbs are not a problem. */
+type OptionalRule = 'adverb';
 
 // Public matchers return qualified codes. The language compiler keeps the
 // detectors private and shares one scan across the selected rules.
@@ -57,8 +59,13 @@ export function createRules(wording?: DialectWording) {
     return Object.hasOwn(rules, name) && rules[name as RuleType] === rule;
   }
 
+  const { adverb: adverbMatcher, ...defaults } = rules;
   return {
-    rules,
+    rules: Object.freeze(defaults) as Omit<Matchers, OptionalRule>,
+    optionalRules: Object.freeze({ adverb: adverbMatcher }) as Pick<
+      Matchers,
+      OptionalRule
+    >,
     // Extensions can mix original and custom rules even without compileRules.
     ruleNamespace(name: string, rule: unknown): 'english' | 'language' {
       return isEnglishRule(name, rule) ? 'english' : 'language';

@@ -20,22 +20,31 @@ export const customized = defineLanguage({
 for (const result of [
   report,
   new Grader().grade(text),
-  new Grader({ plugins: [passive(), adverb()] }).grade(text),
+  new Grader({ plugins: [passive()] }).grade(text),
   new CoreGrader({ languages: [enUS] }).grade(text),
   new CoreGrader({ languages: [customized] }).grade(text),
 ]) {
-  const [first, second] = result.issues;
+  const [first] = result.issues;
   if (
     result.counts.words !== 4 ||
-    result.issues.length !== 2 ||
+    result.issues.length !== 1 ||
     first?.type !== 'english.passive' ||
     issueLabels[first.type] !== 'Passive voice' ||
-    text.slice(first.range.start, first.range.end) !== 'was quickly reviewed' ||
-    second?.type !== 'english.adverb' ||
-    text.slice(second.range.start, second.range.end) !== 'quickly'
+    text.slice(first.range.start, first.range.end) !== 'was quickly reviewed'
   ) {
     throw new Error(JSON.stringify(result));
   }
+}
+
+// The adverb check is off by default in both builds.
+for (const { issues } of [
+  new Grader({ plugins: [adverb()] }).grade(text),
+  new CoreGrader({
+    languages: [{ ...enUS, rules: enUS.optionalRules }],
+  }).grade(text),
+]) {
+  if (issues.length !== 1 || issues[0]?.type !== 'english.adverb')
+    throw new Error(JSON.stringify(issues));
 }
 
 let unconfigured = false;
