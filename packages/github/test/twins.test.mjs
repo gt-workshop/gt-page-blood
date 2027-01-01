@@ -20,7 +20,7 @@ pub fn play(mut r: std.rand.Rng, steps: u64, _given: str) needs { twins.Out, Aro
         twins.Out.step("")
         l.step()
         twins.Out.say("life", "$l")
-        twins.Out.say("menu", "\${l.world.state.menu(l.world.page(), true)}")
+        twins.Out.say("menu", "\${l.world.state.menu(l.world.page())}")
         twins.Out.say("screen", "\${l.world.status()} \${l.world.title()} \${l.world.error()} \${l.world.state.panel()} \${l.world.state.tree_rows()}")
     }
     twins.Out.say("site", "\${Hub.site()}")
@@ -28,7 +28,7 @@ pub fn play(mut r: std.rand.Rng, steps: u64, _given: str) needs { twins.Out, Aro
 }`,
   [],
   {
-    layers: `std.sys.Clock.Test, Dice(seed), Board, host.Secrets.Guarded, Tabs, Moody(seed), Session.Of(APP), library.Store.Brief([])`,
+    layers: `std.sys.Clock.Test, Picture, Dice(seed), Board, host.Secrets.Guarded, Tabs, Moody(seed), Session.Brief, library.Store.Brief([])`,
     tests: ['github'],
     shown: {},
   }
