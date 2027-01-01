@@ -36,3 +36,23 @@ test('only what is needed to see a difference remains', async () => {
   for (const { captures } of found.both) assert.equal(captures.length, 3);
   assert.ok(plays < 10);
 });
+
+test('what differs only at one exact time doesn’t count', async () => {
+  const scene = randomScene(7).with({ blocks: [], steps: [{ name: 'one' }] });
+  const captures = [{ name: 'at first' }, { name: 'one' }];
+  const pauses = [];
+  /** The two differ in their second moment, unless it comes a little later. */
+  const playBoth = (isAlways) => async (one) => {
+    const waited = [];
+    await one.with({ steps: [{ act: () => {} }] }).play({
+      capture: async () => {},
+      wait: async (ms) => waited.push(ms),
+    });
+    pauses.push(waited[0]);
+    const isOdd = isAlways || waited[0] === pauses[0];
+    return { both: [{ captures }, { captures }], at: isOdd ? 1 : undefined };
+  };
+  assert.ok(!(await explore(scene, playBoth(false))).isOdd);
+  assert.equal(new Set(pauses).size, 2);
+  assert.ok((await explore(scene, playBoth(true))).isOdd);
+});
