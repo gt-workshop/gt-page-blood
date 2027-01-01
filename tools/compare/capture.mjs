@@ -88,6 +88,8 @@ export async function capture({
     name,
     picture: Buffer.from(data, 'base64'),
     parts: withoutChance(parts, origin),
+    // Two fingers have made the page larger.
+    isLarger: await page.evaluate(() => visualViewport.scale !== 1),
   };
 }
 

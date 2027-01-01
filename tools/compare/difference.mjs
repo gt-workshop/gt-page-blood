@@ -125,7 +125,9 @@ export function compare(original, other) {
   const parts = [];
   const said = [];
   const full = [];
-  const differing = differ(original.picture, other.picture);
+  // While a page is larger, the browser doesn't draw it the same way each time.
+  const differing =
+    !original.isLarger && differ(original.picture, other.picture);
   const picture = differing && isSeen(differing) ? differing : undefined;
   if (picture) {
     parts.push('picture');

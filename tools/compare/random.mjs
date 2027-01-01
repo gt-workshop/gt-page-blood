@@ -245,7 +245,7 @@ export const TYPED = [
   '家👍 ',
 ];
 /** What an input method shows one after the other, and what it writes at the end. */
-const COMPOSED = [
+export const COMPOSED = [
   ['か', 'かわ', '川'],
   ['n', 'ni', '你'],
   ['´', 'é'],
@@ -255,7 +255,7 @@ const SIZES = [
   [1000, 600],
   [640, 800],
 ];
-const PASTED = [
+export const PASTED = [
   'plain words',
   'two\nlines\n\nand a third',
   '## Boats\n\n- One is **red**.\n- Two\n\n> Quoted',
@@ -275,7 +275,7 @@ const PASTED = [
 ];
 
 /** What somebody can click. Links beside the document lead away from the page. */
-const CONTROLS = [
+export const CONTROLS = [
   'button',
   'select',
   'input:not([type=file])',
@@ -286,18 +286,19 @@ const CONTROLS = [
   .map((one) => `${one}:visible`)
   .join(', ');
 /** What can be open in front of the page. */
-const IN_FRONT = 'dialog[open], :popover-open, .menu:not([inert]):visible';
+export const IN_FRONT =
+  'dialog[open], :popover-open, .menu:not([inert]):visible';
 
-const shown = (text) => JSON.stringify(text).slice(0, 40);
+export const shown = (text) => JSON.stringify(text).slice(0, 40);
 const percent = (part) => `${Math.round(part * 100)} %`;
-const where = ([part, along]) =>
+export const where = ([part, along]) =>
   `${percent(part)} of the blocks, ${percent(along)} of its text`;
 
 /** Pages in which somebody has clicked into the text. */
 const clicked = new WeakSet();
 
 /** Clicks the element at this part of a list, also if it's disabled. Says what it was called. */
-async function clickOne({ clickAt, page }, found, part, options) {
+export async function clickOne({ clickAt, page }, found, part, options) {
   const all = await found.all();
   const one = all[Math.floor(part * all.length)];
   if (!one) return 'there is none';
@@ -520,14 +521,16 @@ function step(dice) {
  * one frame later, so there is a `pause` after each step.
  */
 const build = (number, look, blocks, steps, pause = 100) => ({
-  group: 'random',
+  group: look.device ? `random on a ${look.device}` : 'random',
   name: String(number),
   isRandom: true,
   blocks,
   steps,
   look: [
     look.isMdx ? 'an MDX document' : 'a document',
-    `a window of ${look.scene.size.join(' × ')}`,
+    look.device
+      ? `a ${look.device}`
+      : `a window of ${look.scene.size.join(' × ')}`,
     look.scene.theme,
   ]
     .filter(Boolean)
@@ -565,11 +568,13 @@ const build = (number, look, blocks, steps, pause = 100) => ({
     ),
 });
 
-export function randomScene(number) {
+/** The scene with this number. On a device, its `name`, what it is and the `step` of somebody with a finger are given. */
+export function randomScene(number, on) {
   const dice = new Dice(number);
   const isMdx = dice.isLucky(0.3);
+  const size = dice.isLucky(0.8) ? SIZES[0] : dice.one(SIZES);
   const scene = {
-    size: dice.isLucky(0.8) ? SIZES[0] : dice.one(SIZES),
+    ...(on ? { device: on.device } : { size }),
     theme: dice.isLucky(0.1) ? 'dark' : undefined,
     google: false,
   };
@@ -577,14 +582,14 @@ export function randomScene(number) {
     ...(!isMdx && dice.isLucky(0.7) ? [title('Notes')] : []),
     ...dice.list(dice.upTo(5), () => block(dice, isMdx)),
   ];
-  const steps = dice.list(4 + dice.upTo(10), step);
-  return build(number, { isMdx, scene }, blocks, steps);
+  const steps = dice.list(4 + dice.upTo(10), on?.step ?? step);
+  return build(number, { isMdx, scene, device: on?.name }, blocks, steps);
 }
 
-/** As many scenes as somebody wants, which are others each time. */
-export function randomScenes(count) {
+/** As many scenes as somebody wants, which are others each time. `make` gives the one with a number. */
+export function randomScenes(count, make = (number) => randomScene(number)) {
   const first = Math.floor(Math.random() * 1_000_000);
-  return Array.from({ length: count }, (_, i) => randomScene(first + i));
+  return Array.from({ length: count }, (_, i) => make(first + i));
 }
 
 /** Another pause, after which nothing happens at the same time as with the usual one. */

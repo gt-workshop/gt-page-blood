@@ -20,6 +20,7 @@ import { get } from './get.mjs';
 import { openKept } from './kept.mjs';
 import { original } from './original.mjs';
 import { play } from './play.mjs';
+import { touchScene } from './random-finger.mjs';
 import { explore, randomScene, randomScenes, recipe } from './random.mjs';
 import { loadScenes } from './scenes.mjs';
 
@@ -68,12 +69,21 @@ let scenes = (await loadScenes()).filter(({ name, group }) =>
     ? words.some((word) => plain(`${group} ${name}`).includes(plain(word)))
     : !options.random
 );
-for (const word of words) {
-  const number = /^random (\d+)$/.exec(plain(word))?.[1];
-  if (number) scenes.push(randomScene(Number(number)));
-}
-if (options.random) scenes.push(...randomScenes(Number(options.random)));
 if (options.on) scenes = options.on.flatMap((name) => on(name, scenes));
+for (const word of words) {
+  const [, name, number] =
+    /^random (?:on a ([a-z ]+) )?(\d+)$/.exec(plain(word)) ?? [];
+  if (name) scenes.push(touchScene(Number(number), name));
+  else if (number) scenes.push(randomScene(Number(number)));
+}
+if (options.random)
+  for (const name of options.on ?? [undefined])
+    scenes.push(
+      ...randomScenes(
+        Number(options.random),
+        name && ((number) => touchScene(number, name))
+      )
+    );
 if (!scenes.length) {
   console.error(
     `No scene is called “${words.join('” or “')}”. --list shows all.`
