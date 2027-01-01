@@ -1,0 +1,170 @@
+/// Documents for tests. Google's are JSON, written with `'` for `"`. Ours are written as
+/// `p(one strong(two){br}) ol:3(li(p(three)))`, where what follows a colon is the attribute of a node or a mark. A `|` only
+/// stands between a word and a name: `gray|em(ish)`.
+namespace google
+
+/// A paragraph with one line of text that starts at an index.
+priv fn line(start: u64, text: str) -> str { line_with(start, text, "") }
+/// The same with more fields.
+priv fn line_with(start: u64, text: str, more: str) -> str {
+    let end = start + chars.units(text) + 1
+    "{'startIndex':$start,'endIndex':$end,'paragraph':{'elements':[{'startIndex':$start,'endIndex':$end,'textRun':{'content':${json.text("$text\n").write()}}}]$more}}"
+}
+/// The tab of a document whose body has these blocks.
+priv fn tab_source(id: str, blocks: str, more: str) -> str {
+    "{'tabProperties':{'tabId':'$id','title':'${id.ascii_upper_str()}'},'documentTab':{'body':{'content':[$blocks]}$more}}"
+}
+priv fn book(fields: str) -> json.Value { json.parse(quoted("{'documentId':'book',$fields}")) ?? json.null() }
+/// A tab as it is read.
+priv fn read_one(mut p: doc.Pool, blocks: str, more: str) -> Tab fails { Trouble } {
+    read_document(mut p, book("'tabs':[${tab_source("main", blocks, more)}]"))?.tabs[0].clone()
+}
+/// A tab with these lines, one after another.
+priv fn plain_tab(mut p: doc.Pool, lines: Vec<str>) -> Tab fails { Trouble } {
+    let start: u64 = 1
+    let blocks: Vec<str> = []
+    for text in lines {
+        blocks.push(line(start, text))
+        start += chars.units(text) + 1
+    }
+    read_one(mut p, std.text.join(blocks, ","), "")?
+}
+
+/// A document of ours as it is written in tests.
+priv fn told(p: doc.Pool, n: doc.Node) -> str {
+    let out = ""
+    for i in 0..p.count(n) {
+        let child = p.child(n, i)
+        let ends_in_word = chars.is_letter(chars.before(out, out.len()))
+        if i > 0 && !p.type_of(child).is_inline() { out.push(" ") } else if ends_in_word && p.marks(child).count() > 0 { out.push("|") }
+        out.push(told_node(p, child))
+    }
+    out
+}
+priv fn told_node(p: doc.Pool, n: doc.Node) -> str {
+    let inner = told(p, n)
+    let out = match p.kind(n) {
+        .Text => p.text(n).to_owned()
+        .Paragraph => "p($inner)"
+        .Title => "title($inner)"
+        .Heading(level) => "h:$level($inner)"
+        .BulletList => "ul($inner)"
+        .OrderedList(order) => "ol:${short(order)}($inner)"
+        .ListItem => "li($inner)"
+        .GoogleTable => "table($inner)"
+        .GoogleRow => "row($inner)"
+        .GoogleCell { colspan, rowspan } => "cell:${short(colspan)},${short(rowspan)}($inner)"
+        .GoogleImage { src, .. } => "{image:$src}"
+        .GoogleObject { label, .. } => "{object:$label}"
+        .HardBreak => "{br}"
+        _ => p.show(n)
+    }
+    let marks = p.marks(n)
+    for back in 1..=marks.count() { out = "${told_mark(p.mark_at(marks, marks.count() - back))}($out)" }
+    out
+}
+priv fn short(x: f64) -> str { json.number(x).write() }
+priv fn told_mark(mark: doc.Mark) -> str {
+    match mark {
+        .Link { href, .. } => "link:$href"
+        .FontSize(pt) => "size:${short(pt)}"
+        .GoogleInsert(id) => "insert:$id"
+        .GoogleDelete(id) => "delete:$id"
+        .GoogleComment(id) => "comment:$id"
+        _ => mark.r#type().name()
+    }
+}
+
+/// A document that is written so.
+priv fn page(mut p: doc.Pool, text: str) -> doc.Node {
+    let r = SampleReader { text: text.clone() }
+    let nodes = read_sample(mut p, mut r, true, p.no_marks())
+    p.node(.Doc(.Page), nodes)
+}
+priv struct SampleReader { text: str, at: u64 = 0 }
+priv fn read_sample(mut p: doc.Pool, mut r: SampleReader, in_block: bool, marks: doc.Marks) -> Vec<doc.Node> {
+    let out: Vec<doc.Node> = []
+    let text = ""
+    loop {
+        let c = chars.at(r.text, r.at)
+        let name = name_at(r)
+        if !text.is_empty() && (c == ')' || c == '{' || c == chars.END || !name.is_empty()) {
+            out.push(p.text_node(text, marks))
+            text = ""
+        }
+        if c == ')' || c == chars.END { return out }
+        if c == '{' {
+            let end = chars.skip(r.text, r.at, { c => c != '}' })
+            let leaf = r.text[r.at + 1..end].clone()
+            r.at = end + 1
+            let (kind, attribute) = halves(leaf)
+            out.push(p.with_marks(p.node(sample_kind(kind, attribute), []), marks))
+        } else if !name.is_empty() {
+            r.at += name.len() + 1
+            let (kind, attribute) = halves(name)
+            if sample_mark(kind, attribute) is .Some(mark) {
+                for n in read_sample(mut p, mut r, false, p.add_mark(marks, mark)) { out.push(n) }
+            } else {
+                let made = sample_kind(kind, attribute)
+                let children = read_sample(mut p, mut r, !made.r#type().is_textblock(), p.no_marks())
+                out.push(p.node(made, children))
+            }
+            r.at += 1
+        } else {
+            let end = r.at + chars.width(c)
+            if c != '|' && (!in_block || c != ' ') { text.push(r.text[r.at..end]) }
+            r.at = end
+        }
+    }
+}
+/// The name of a node or a mark that starts here, with its attribute, or nothing when it's text.
+priv fn name_at(r: SampleReader) -> str {
+    let end = chars.skip(r.text, r.at, chars.is_letter)
+    if end > r.at && chars.at(r.text, end) == ':' { end = chars.skip(r.text, end, { c => c != '(' && c != ' ' && c != ')' }) }
+    if end > r.at && chars.at(r.text, end) == '(' { r.text[r.at..end].clone() } else { "" }
+}
+priv fn halves(name: str) -> (str, str) {
+    let colon = name.find(":") ?? return (name.clone(), "")
+    (name[0..colon].clone(), name[colon + 1..].clone())
+}
+priv fn sample_mark(name: str, attribute: str) -> Option<doc.Mark> {
+    .Some(match name {
+        "strong" => .Strong
+        "em" => .Em
+        "underline" => .Underline
+        "strike" => .Strike
+        "code" => .Code
+        "link" => .Link { href: attribute.clone(), title: .None }
+        "size" => .FontSize(std.num.parse_f64(attribute) ?? 0.0)
+        "insert" => .GoogleInsert(attribute.clone())
+        "delete" => .GoogleDelete(attribute.clone())
+        "comment" => .GoogleComment(attribute.clone())
+        _ => return .None
+    })
+}
+priv fn sample_kind(name: str, attribute: str) -> doc.Kind {
+    match name {
+        "title" => .Title
+        "h" => .Heading((std.num.parse_u64(attribute) ?? 1).to_u8())
+        "ul" => .BulletList
+        "ol" => .OrderedList(std.num.parse_f64(attribute) ?? 1.0)
+        "li" => .ListItem
+        "quote" => .Blockquote
+        "table" => .GoogleTable
+        "row" => .GoogleRow
+        "cell" => .GoogleCell { colspan: 1.0, rowspan: 1.0 }
+        "image" => .GoogleImage { src: attribute.clone(), alt: "", id: "g", width: .None, height: .None }
+        "object" => .GoogleObject { id: "o", label: attribute.clone() }
+        "br" => .HardBreak
+        "hr" => .HorizontalRule
+        _ => .Paragraph
+    }
+}
+
+test "documents in tests are read as they are written" {
+    let p = doc.Pool.new()
+    for text in ["p(one strong(two){br}) ol:3(li(p(three)))", "title(A) h:2(B) p() table(row(cell:1,1(p(size:13.5(x)link:https://a.b(y)))))", "p({image:g}insert:i(a b)) p(gray|em(ish))"] {
+        let n = page(mut p, text)
+        assert told(p, n) == text
+    }
+}

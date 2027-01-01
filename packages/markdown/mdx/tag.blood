@@ -1,0 +1,139 @@
+/// The tags of MDX, such as `<Tab value="a" {...props}>`.
+namespace markdown
+
+/// A tag. Its places are those in the source.
+struct Tag {
+    /// It is empty for a fragment.
+    name: str = ""
+    attributes: Vec<Attribute> = []
+    from: u64
+    to: u64 = 0
+    /// Where the slash of `</a>` is, and where the one of `<a/>` is.
+    closes_at: u64 = UNKNOWN
+    ends_at: u64 = UNKNOWN
+}
+
+/// Reads the tag whose `<` is at `from`, and tells where in the text it ends. With a space after the `<` it is none.
+fn read_tag(s: Stretch, source: str, from: u64, to: u64) -> Option<(Tag, u64)> fails { Stop } {
+    if is_blank(unit(s.text, from + 1, to)) { return .None }
+    let t = Tag { from: s.source(from) }
+    let i = after_white(s.text, from + 1)
+    if unit(s.text, i, to) == '/' {
+        t.closes_at = s.source(i)
+        i = after_white(s.text, i + 1)
+    }
+    if unit(s.text, i, to) != '>' {
+        i = t.read_name(s, i, to)?
+        i = t.read_attributes(s, source, i, to)?
+    }
+    t.to = s.source(i) + 1
+    .Some((t, i + 1))
+}
+
+/// A mistake at `i`. If the text is over there, more of it may be right.
+priv fn stop_at(s: Stretch, i: u64, to: u64) -> Stop { if i < to { Stop { at: s.source(i), is_over: false } } else { over() } }
+
+priv fn over() -> Stop { Stop { at: UNKNOWN, is_over: true } }
+
+/// Steps over everything that JavaScript takes for a space.
+priv fn after_white(text: str, i: u64) -> u64 { chars.skip(text, i, chars.is_space) }
+
+/// Where the part of a name ends that starts at `from`. The original looks at UTF-16 units, so a character of two of them
+/// can't be in one.
+priv fn name_end(s: Stretch, from: u64, to: u64) -> u64 fails { Stop } {
+    let i = from
+    while i < to {
+        let c = chars.at(s.text, i)
+        let fits = if i == from { script.syntax.starts_name(c) } else { c == '-' || script.syntax.continues_name(c) }
+        if !fits || c > 0xffff { break }
+        i += chars.width(c)
+    }
+    if i == from { fail stop_at(s, i, to) }
+    i
+}
+
+/// Reads the name, and tells where the next thing starts. It can have parts: `a.b.c` or `a:b`.
+priv fn Tag.read_name(mut t: Tag, s: Stretch, from: u64, to: u64) -> u64 fails { Stop } {
+    let i = from
+    loop {
+        let end = name_end(s, i, to)?
+        t.name.push(s.text[i..end])
+        i = after_white(s.text, end)
+        let c = unit(s.text, i, to)
+        if t.name.contains(":") || c != '.' && (c != ':' || t.name.contains(".")) { return i }
+        t.name.push(if c == '.' { "." } else { ":" })
+        i = after_white(s.text, i + 1)
+    }
+}
+
+/// Reads what is between the name and the `>`, and tells where that is.
+priv fn Tag.read_attributes(mut t: Tag, s: Stretch, source: str, from: u64, to: u64) -> u64 fails { Stop } {
+    let i = from
+    loop {
+        let c = unit(s.text, i, to)
+        if c == '>' { return i }
+        if c == '/' {
+            t.ends_at = s.source(i)
+            i = after_white(s.text, i + 1)
+            if unit(s.text, i, to) != '>' { fail stop_at(s, i, to) }
+            return i
+        }
+        i = after_white(s.text, if c == '{' { t.read_spread(s, source, i, to)? } else { t.read_attribute(s, source, i, to)? })
+    }
+}
+
+priv fn Tag.read_spread(mut t: Tag, s: Stretch, source: str, from: u64, to: u64) -> u64 fails { Stop } {
+    let code = read_code(s, source, from, to, .Spread)?
+    t.attributes.push(Attribute { name: .None, value: .Code { code: code.text, literal: .None }, from: s.source(from), to: s.source(code.to) })
+    code.to
+}
+
+priv fn Tag.read_attribute(mut t: Tag, s: Stretch, source: str, from: u64, to: u64) -> u64 fails { Stop } {
+    let end = name_end(s, from, to)?
+    let name = s.text[from..end].clone()
+    let i = after_white(s.text, end)
+    if unit(s.text, i, to) == ':' {
+        let start = after_white(s.text, i + 1)
+        end = name_end(s, start, to)?
+        name = "$name:${s.text[start..end]}"
+        i = after_white(s.text, end)
+    }
+    let value: Value = .None
+    if unit(s.text, i, to) == '=' {
+        i = after_white(s.text, i + 1)
+        match unit(s.text, i, to) {
+            '"' | '\'' => {
+                let (text, after) = quoted_text(s.text, i, to)?
+                value = .Text(attribute_text(text))
+                end = after
+            }
+            '{' => {
+                let code = read_code(s, source, i, to, .Value)?
+                value = .Code { code: code.text, literal: code.literal }
+                end = code.to
+            }
+            _ => fail stop_at(s, i, to)
+        }
+    }
+    t.attributes.push(Attribute { name: .Some(name), value, from: s.source(from), to: s.source(end) })
+    end
+}
+
+/// What is in the quotes that start at `from`, and where they end. The spaces at the start of a line don't count.
+priv fn quoted_text(text: str, from: u64, to: u64) -> (str, u64) fails { Stop } {
+    let quote = text.byte(from)
+    let out = ""
+    let (i, start) = (from + 1, from + 1)
+    while i < to {
+        let c = text.byte(i)
+        if c == quote {
+            out.push(text[start..i])
+            return (out, i + 1)
+        }
+        if !is_ending(c.to_u32()) { i += 1; continue }
+        out.push(text[start..after_ending(text, i)])
+        start = chars.skip(text, after_ending(text, i), { c => chars.is_space(c) && !is_ending(c) })
+        i = start
+    }
+    fail over()
+}

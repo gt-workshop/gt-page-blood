@@ -1,0 +1,155 @@
+namespace chatgpt
+
+priv fn tokens() -> Credentials { Credentials { email: .Some("a@example.com"), ..account() } }
+/// A profile in which somebody is signed in.
+priv fn connected() -> Profile needs { std.sys.Random } fails { Trouble } { Profile { enabled: true, ..Profile.new()?.signed_in(tokens()) } }
+
+test "a profile comes back as it was saved" {
+    provide { host.Secrets.Brief, host.Settings.Brief, Dice } {
+        let fresh = open_profile(false)?
+        assert fresh.host_id.starts_with("urn:uuid:") && fresh.active is .None && !fresh.enabled && Hint.read() == .Nobody
+        // Nothing is written before somebody signs in.
+        assert host.Secrets.get(SECRET)? is .None
+        let p = connected()?
+        p.save()?
+        let back = open_profile(true)?
+        assert back.write() == p.write() && back.enabled && back.active is .Some(c) && c.access_token == "access"
+        assert Hint.read() == .Active
+        Profile { enabled: false, ..p.clone() }.save()?
+        assert Hint.read() == .Paused
+        let left = p.signed_out(true)
+        left.save()?
+        assert Hint.read() == .Nobody && open_profile(false)?.account is .Some(a) && a.email == .Some("a@example.com")
+        assert !left.write().contains("access") && left.reconsent && !left.enabled
+    }
+}
+
+test "a model stays with its client, and signing in never turns fixes on" {
+    provide { Dice } {
+        let p = Profile { model: "gpt-6-sol", registering: .Some("oaiapp_next"), reconsent: true, ..connected()? }
+        let again = p.signed_in(tokens())
+        assert again.model == "gpt-6-sol" && !again.enabled && !again.reconsent && again.registering is .None && again.host_id == p.host_id
+        assert p.signed_in(Credentials { client_id: "oaiapp_other", ..tokens() }).model == ""
+    }
+}
+
+test "tokens that can't be right sign nobody in, and other damage is reported" {
+    provide { host.Secrets.Brief, host.Settings.Brief, Dice } {
+        let p = connected()?
+        let wrong = [
+            p.write().replace("\"access\"", "\"a b\""), p.write().replace("\"accessToken\"", "\"other\""), p.write().replace("resource.invoke", "openid")
+            Profile { account: .Some(Account { client_id: CLIENT, subject: "someone-else", email: .None }), ..p.clone() }.write()
+        ]
+        for text in wrong {
+            host.Secrets.set(SECRET, text)?
+            let found = open_profile(false)?
+            assert found.active is .None && found.reconsent && !found.enabled && found.account is .Some
+        }
+        for text in ["", "[]", "{}", p.write().replace("urn:uuid:", "x"), p.write().replace("\"enabled\":true", "\"enabled\":1")] {
+            host.Secrets.set(SECRET, text)?
+            assert (try open_profile(false)) is .Err(.Storage) && Hint.read() == .Nobody
+        }
+    }
+}
+
+/// Secrets of a computer whose owner says no.
+priv layer Refused: host.Secrets {
+    fn get(name: str) -> Option<str> fails { host.Locked } { fail host.Locked { detail: "No" } }
+    fn set(name: str, secret: str) fails { host.Locked } { fail host.Locked { detail: "No" } }
+    fn remove(name: str) fails { host.Locked } { fail host.Locked { detail: "No" } }
+}
+
+test "a refusal is remembered, but not one that nobody saw" {
+    provide { Refused, host.Settings.Brief, Dice } {
+        Hint.save(.Active)
+        assert (try open_profile(true)) is .Err(.Storage) && Hint.read() == .Active
+        assert (try open_profile(false)) is .Err(.Storage) && Hint.read() == .Nobody
+        assert (try connected()?.save()) is .Err(.Storage) && Hint.read() == .Nobody
+    }
+}
+
+priv fn name(n: u64) -> str {
+    let digits = "$n"
+    "${"0".repeat(64 - digits.len())}$digits"
+}
+priv fn has(move c: Cache, key: str) -> bool needs { std.sys.Clock } { c.get(key) is .Some }
+priv fn fix() -> Draft { Draft { replacement: "private fix", original: .Some("private draft") } }
+
+test "only encrypted fixes, deletions and clear refusals are kept" {
+    provide { host.Files.Brief, crypto.Unaudited, Dice, std.sys.Clock.Test } {
+        let p = connected()?
+        let deletion = Draft { replacement: "", original: .None }
+        let c = Cache {}
+        c.put(name(1), .Some(fix()))
+        c.put(name(2), .Some(deletion.clone()))
+        c.put(name(3), .None)
+        p.save_fixes(c)
+        let data = host.Files.read(FIXES_FILE)? ?? []
+        assert data.len() > 100 && std.bytes.rfind(data.view_of(), std.bytes.of_str("private").view_of()) is .None
+        let back = p.fixes()
+        assert back.get(name(1)) == .Some(.Approved { draft: fix() }) && back.get(name(2)) == .Some(.Approved { draft: deletion })
+        assert back.get(name(3)) == .Some(.Nothing { is_decided: true }) && back.get(name(4)) is .None
+        // Another account, model or key can't read it.
+        for other in [Profile { model: "other", ..p.clone() }, p.signed_in(Credentials { subject: "b", ..tokens() }), Profile { cache_key: secret(32)?, ..p.clone() }, p.signed_out(false)] {
+            assert !has(other.fixes(), name(1))
+        }
+        forget_fixes()
+        assert !has(p.fixes(), name(1))
+    }
+}
+
+test "a use doesn't make a fix last longer than 30 days" {
+    provide { std.sys.Clock.Test } {
+        std.sys.Clock.Test.advance(std.time.seconds(5))
+        let c = Cache {}
+        c.put(name(1), .Some(fix()))
+        std.sys.Clock.Test.advance(std.time.seconds(30 * 24 * 3600 - 1))
+        assert c.get(name(1)) is .Some && has(Cache.read(c.write()), name(1))
+        std.sys.Clock.Test.advance(std.time.seconds(1))
+        let text = c.write()
+        assert c.get(name(1)) is .None && !has(Cache.read(text), name(1))
+    }
+}
+
+test "the fixes that weren't used for the longest time go first" {
+    provide { std.sys.Clock.Test } {
+        let c = Cache {}
+        for i in 0..2048u64 { c.put(name(i), .Some(fix())) }
+        assert c.get(name(0)) is .Some
+        c.put(name(2048), .Some(fix()))
+        let back = Cache.read(c.write())
+        assert back.get(name(0)) is .Some && back.get(name(1)) is .None && back.get(name(2)) is .Some && back.get(name(2048)) is .Some
+    }
+}
+
+test "the file stays below two MiB" {
+    provide { host.Files.Brief, crypto.Unaudited, Dice, std.sys.Clock.Test } {
+        let p = connected()?
+        let long = Draft { replacement: "é".repeat(3800), original: .None }
+        let c = Cache {}
+        for i in 0..300u64 { c.put(name(i), .Some(long.clone())) }
+        p.save_fixes(c)
+        let size = (host.Files.read(FIXES_FILE)? ?? []).len()
+        assert size <= 2097152 && size > 2080000
+        let back = p.fixes()
+        assert back.get(name(0)) is .None && back.get(name(299)) == .Some(.Approved { draft: long })
+        for data in [Vec.filled(2097153, 0u8), Vec.filled(40, 0u8), Vec.filled(3, 0u8)] {
+            host.Files.write(FIXES_FILE, data)?
+            assert !has(p.fixes(), name(299))
+        }
+    }
+}
+
+test "records that can't be right are left out" {
+    provide { std.sys.Clock.Test } {
+        std.sys.Clock.Test.advance(std.time.seconds(5))
+        let records = [
+            "null", "{\"key\":\"${name(1)}\",\"replacement\":\"fine\",\"savedAt\":5000}", "{\"key\":\"${name(2)}\",\"replacement\":\"line\\nbreak\",\"savedAt\":5000}"
+            "{\"key\":\"${name(3)}\",\"replacement\":42,\"savedAt\":5000}", "{\"key\":\"${name(4)}\",\"replacement\":\"fine\",\"original\":23,\"savedAt\":5000}"
+            "{\"key\":\"${name(5)}\",\"replacement\":\"${"x".repeat(4001)}\",\"savedAt\":5000}", "{\"key\":\"${name(6)}\",\"replacement\":\"fine\",\"savedAt\":5001}"
+            "{\"key\":\"bad key\",\"replacement\":\"fine\",\"savedAt\":5000}", "{\"key\":\"${name(7)}\",\"replacement\":\"\",\"original\":\"a\",\"savedAt\":5000}"
+        ]
+        let c = Cache.read("[${std.text.join(records.to_vec(), ",")}]")
+        assert c.saved.len() == 1 && c.get(name(1)) is .Some && Cache.read("x").saved.is_empty() && Cache.read("{}").saved.is_empty()
+    }
+}

@@ -1,0 +1,84 @@
+/// Where a comment goes: what a person selected in the editor, and the same place in Google's document.
+namespace google
+
+/// A selection in what the editor shows, which a person wants to comment on.
+@derive(Eq, Show)
+pub struct Selected {
+    /// The text of it. The end of a line or a paragraph is one line break.
+    pub quote: str
+    pub from: u64
+    pub to: u64
+}
+
+/// What is selected between two positions, or nothing when it can't have a comment: when it has no words, or an image or
+/// a chip in it.
+pub fn selected(p: doc.Pool, n: doc.Node, from: u64, to: u64) -> Option<Selected> {
+    if from == to { return .None }
+    let quote = p.text_with(n, from, to, "\n") { leaf => leaf_text(p, leaf) }
+    if trimmed(quote).is_empty() || quote.contains(NO_TEXT) { .None } else { .Some(Selected { quote, from, to }) }
+}
+/// Stands for what isn't text, so that words on both sides of an image never look like one.
+priv const NO_TEXT: str = "\u{FFFC}"
+priv fn leaf_text(p: doc.Pool, leaf: doc.Node) -> str { if p.type_of(leaf) is .HardBreak { "\n" } else { NO_TEXT } }
+
+/// Exactly what is selected as a range of Google's document, or nothing when that isn't certain. Lists and cells take
+/// other room there, so each paragraph has a start of its own.
+pub fn range_of(p: doc.Pool, tab: Tab, at: Selected) -> Option<Range> {
+    if tab.id.is_empty() || !is_there(p, tab.content, at) || cuts_cell(p, tab.content, at) { return .None }
+    let blocks = text_blocks(p, tab.content)
+    if blocks.len() != tab.paragraphs.len() { return .None }
+    let (start_index, end_index) = (0u64, 0u64)
+    for i in 0..blocks.len() {
+        let (n, start) = blocks[i]
+        let end = start + p.content(n).size()
+        if end < at.from || start > at.to { continue }
+        let place = tab.paragraphs[i]
+        if !is_exact(p, n, place) { return .None }
+        if at.from >= start { start_index = place.start + p.to_units(n, at.from - start) }
+        if at.to <= end { end_index = place.start + p.to_units(n, at.to - start) }
+    }
+    // Anything that the editor doesn't show would make the range longer than the quote.
+    if start_index == 0 || end_index != start_index + chars.units(at.quote) { return .None }
+    .Some(Range { tab_id: .Some(tab.id.clone()), start_index, end_index })
+}
+
+/// Whether the quote is still what stands there. Others can have changed the document since it was selected.
+priv fn is_there(p: doc.Pool, n: doc.Node, at: Selected) -> bool {
+    if at.from < 1 || at.to <= at.from || at.to >= p.content(n).size() { return false }
+    if trimmed(at.quote).is_empty() || at.quote.contains(NO_TEXT) || has_half(at.quote) { return false }
+    if !is_between_characters(p, n, at.from) || !is_between_characters(p, n, at.to) { return false }
+    p.text_between(n, at.from, at.to, doc.Gaps { blocks: "\n", leaves: "\n" }) == at.quote
+}
+priv fn is_between_characters(p: doc.Pool, n: doc.Node, pos: u64) -> bool {
+    let at = p.resolve(n, pos)
+    at.text_offset() == 0 || chars.is_edge(p.text(p.child(at.parent(), at.index(at.depth))), at.text_offset())
+}
+/// Whether a text has half of a character, which only happens in JavaScript.
+/// js: /[\uD800-\uDFFF]/u.test(#0)
+priv fn has_half(_: str) -> bool { false }
+
+/// Whether only a part of the selection is in some cell. Google takes no comment that goes from one cell into another.
+priv fn cuts_cell(p: doc.Pool, n: doc.Node, at: Selected) -> bool {
+    let found = false
+    p.nodes_between(n, at.from, at.to) { cell, pos, _, _ =>
+        if p.type_of(cell) is .GoogleCell && (at.from <= pos || at.to >= pos + p.size(cell)) { found = true }
+        !found
+    }
+    found
+}
+
+/// All blocks of text, and where the text of each starts.
+priv fn text_blocks(p: doc.Pool, n: doc.Node) -> Vec<(doc.Node, u64)> {
+    let out: Vec<(doc.Node, u64)> = []
+    p.descendants(n) { inner, pos, _, _ =>
+        let is_text = p.type_of(inner).is_textblock()
+        if is_text { out.push((inner, pos + 1)) }
+        !is_text
+    }
+    out
+}
+/// Whether each character of a block is certain to be where its place says.
+priv fn is_exact(p: doc.Pool, n: doc.Node, place: Paragraph) -> bool {
+    if place.is_uncertain || place.start < 1 || place.end != place.start + p.units_of(n) - 1 { return false }
+    for i in 0..p.count(n) { if !(p.type_of(p.child(n, i)) is .Text | .HardBreak) { break false } } else { true }
+}

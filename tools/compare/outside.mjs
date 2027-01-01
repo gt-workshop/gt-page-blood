@@ -1,6 +1,8 @@
 // The world outside of this machine, made up. A scene says what its websites and servers answer. Nothing leaves the
 // machine: an address that no scene knows is refused, and the capture says so.
 const ANYONE = { 'access-control-allow-origin': '*' };
+/** Without this header Playwright would allow everyone. */
+const NOBODY = { 'access-control-allow-origin': 'https://elsewhere.invalid' };
 
 /** Whether a page asks for something itself. A window that it opens may not even have a frame yet. */
 export function isFrom(page, request) {
@@ -11,9 +13,23 @@ export function isFrom(page, request) {
   }
 }
 
+/** What the editor's own server makes of a file that other pages may not read: library/markdownDownload.server.ts. */
+function readFor({ status = 200, type = 'text/plain', text = '' }) {
+  if (Buffer.byteLength(text) > 2 * 1024 * 1024) return { status: 413 };
+  const isMarkdown =
+    status === 200 &&
+    /\/(?:x-)?(?:markdown|mdx|plain|octet-stream)\b/i.test(type) &&
+    /\S/.test(text) &&
+    !/^\s*<(?:!doctype\s+html|html|head|body)\b/i.test(text);
+  return isMarkdown
+    ? { contentType: 'text/plain; charset=utf-8', body: text }
+    : { status: 502 };
+}
+
 /**
- * `sites` maps an address to its answer: a text, `{ status, type, text, headers, private }`, or a function of the
- * request that gives one of them. `private` sites don't let other pages read them. `hold()` keeps an answer back.
+ * `sites` maps an address to its answer: a text, `{ status, type, text, headers, private, down, waits }`, or a
+ * function of the request that gives one of them. `private` sites don't let other pages read them, and those that are
+ * `down` don't answer at all. One that `waits`, and any after `hold(address)`, answers only after `release(address)`.
  */
 export class Outside {
   /** What was asked for, in order, for the next capture. */
@@ -25,6 +41,8 @@ export class Outside {
     this.sites = { ...sites };
     this.origin = origin;
     this.traffic = traffic;
+    for (const [address, { waits }] of Object.entries(sites))
+      if (waits) this.hold(address);
   }
 
   async open(context) {
@@ -109,17 +127,12 @@ export class Outside {
       if (!answer || answer.down) {
         if (!answer) this.asked.push(`refused ${address}`);
         await route.abort(isReader ? 'failed' : 'connectionrefused');
-      } else if (isReader)
-        await route.fulfill(
-          (answer.status ?? 200) === 200
-            ? { contentType: 'text/plain; charset=utf-8', body: answer.text }
-            : { status: 502, body: '' }
-        );
+      } else if (isReader) await route.fulfill(readFor(answer));
       else
         await route.fulfill({
           status: answer.status ?? 200,
           contentType: answer.type ?? 'text/plain; charset=utf-8',
-          headers: { ...(answer.private ? {} : ANYONE), ...answer.headers },
+          headers: { ...(answer.private ? NOBODY : ANYONE), ...answer.headers },
           body: answer.text ?? '',
         });
     } catch {

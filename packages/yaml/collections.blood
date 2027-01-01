@@ -1,0 +1,236 @@
+/// Makes the nodes of maps and lists, by indent and in brackets.
+///
+/// The three functions that go through the items call themselves for what is in them, so everything they check is in
+/// functions of its own: in JavaScript each level takes as much of the stack as they have variables.
+namespace yaml
+
+fn Composer.map(mut c: Composer, source: str, parts: [Part], part: Part) -> Node {
+    let pairs: Vec<Pair> = []
+    let at = part.from
+    // Where the comments and empty lines after the last pair end.
+    let gap: Option<u64> = .None
+    for item in part.items {
+        let before = c.before_key(source, parts, part, item, at)
+        if before.is_gap() && !item.has_sep {
+            gap = .Some(before.to)
+            continue
+        }
+        let key = c.node(source, parts, item.key, item.start, before)
+        let after = c.before_value(source, parts, part, item, key, before)
+        at = after.to
+        if after.sign is .Some(_) {
+            let value = c.node(source, parts, item.value, item.sep, after)
+            at = value.end
+            pairs.push(Pair { key, value: .Some(value) })
+        } else {
+            pairs.push(Pair { key })
+        }
+    }
+    if gap is .Some(end) && end < at { c.error_at(source, .Impossible, end) }
+    Node { content: .Map { pairs }, from: part.from, to: at, end: gap ?? at }
+}
+priv fn Composer.before_key(mut c: Composer, source: str, parts: [Part], part: Part, item: Item, at: u64) -> Props {
+    let next = next_of(parts, item.key, item.sep)
+    let p = c.props(source, item.start, Place { sign: .Question, next, from: at, indent: part.indent })
+    if p.sign is .Some(sign) {
+        if sign.indent != part.indent { c.error_at(source, .BadIndent, at) }
+        return p
+    }
+    if item.key is .Some(key) {
+        match parts[key].form {
+            .List => c.error_at(source, .BlockAsImplicitKey, at)
+            .Error => {}
+            _ => if parts[key].indent != part.indent { c.error_at(source, .BadIndent, at) }
+        }
+    }
+    if p.is_gap() && !item.has_sep { return p }
+    if p.newline_after is .Some(_) || has_newline(source, parts, item.key) {
+        if item.key is .Some(key) { c.error_part(source, .MultilineImplicitKey, parts[key]) }
+        else { c.error_token(source, .MultilineImplicitKey, item.start[item.start.len() - 1]) }
+    }
+    p
+}
+priv fn Composer.before_value(
+    mut c: Composer, source: str, parts: [Part], part: Part, item: Item, key: Node, before: Props
+) -> Props {
+    let next = next_of(parts, item.value, [])
+    let at_line_start = if item.key is .Some(id) { parts[id].form is .Block } else { true }
+    let p = c.props(source, item.sep, Place { sign: .Colon, next, from: key.end, indent: part.indent, at_line_start })
+    if before.sign is .Some(_) { return p }
+    let .Some(sign) = p.sign else {
+        c.error_node(.MissingChar, key)
+        return p
+    }
+    if next is .Some(Next { form: .Some(.Map), .. }) && !p.has_newline { c.error_at(source, .BlockAsImplicitKey, p.to) }
+    if chars.has_units(source, before.from, sign.from, 1025) { c.error_node(.KeyOver1024Chars, key) }
+    p
+}
+
+fn Composer.list(mut c: Composer, source: str, parts: [Part], part: Part) -> Node {
+    let items: Vec<Node> = []
+    let at = part.from
+    let gap: Option<u64> = .None
+    for item in part.items {
+        let before = c.before_item(source, parts, part, item, at)
+        if before.is_gap() && item.value is .None {
+            gap = .Some(before.to)
+            continue
+        }
+        let value = c.node(source, parts, item.value, item.start, before)
+        at = value.end
+        items.push(value)
+    }
+    Node { content: .List { items }, from: part.from, to: at, end: gap ?? at }
+}
+priv fn Composer.before_item(mut c: Composer, source: str, parts: [Part], part: Part, item: Item, at: u64) -> Props {
+    let next = next_of(parts, item.value, [])
+    let p = c.props(source, item.start, Place { sign: .Dash, next, from: at, indent: part.indent })
+    if p.sign is .None {
+        if next is .Some(Next { form: .Some(.List), .. }) { c.error_at(source, .BadIndent, p.to) }
+        else if !p.is_gap() || item.value is .Some(_) { c.error_at(source, .MissingChar, at) }
+    }
+    p
+}
+
+/// A collection in brackets.
+fn Composer.flow(mut c: Composer, source: str, parts: [Part], part: Part) -> Node {
+    let pairs: Vec<Pair> = []
+    let items: Vec<Node> = []
+    let is_map = part.start[0].kind is .OpenMap
+    let at = part.start[0].to
+    for i in 0..part.items.len() {
+        let item = part.items[i]
+        let before = c.before_flow_item(source, parts, part, i, at)
+        if before.is_gap() && !item.has_sep && item.value is .None {
+            at = before.to
+        } else if !is_map && !item.has_sep && before.sign is .None {
+            let value = c.node(source, parts, item.value, [], before)
+            at = value.end
+            if is_block(parts, item.value) { c.error_node(.BlockInFlow, value) }
+            items.push(value)
+        } else {
+            let key = c.node(source, parts, item.key, item.start, before)
+            let after = c.before_flow_value(source, parts, part, item, key, before)
+            at = after.to
+            let value: Option<Node> = .None
+            if item.value is .Some(_) || after.sign is .Some(_) {
+                let node = c.node(source, parts, item.value, item.sep, after)
+                at = node.end
+                if is_block(parts, item.value) { c.error_node(.BlockInFlow, node) }
+                value = .Some(node)
+            }
+            if is_map { pairs.push(Pair { key, value }) } else { items.push(map_of(key, value)) }
+        }
+    }
+    let (to, end) = c.flow_end(source, part, at)
+    Node { content: if is_map { .Map { pairs } } else { .List { items } }, from: part.from, to, end }
+}
+/// A pair in a list is a map.
+priv fn map_of(move key: Node, move value: Option<Node>) -> Node {
+    let from = key.from
+    let (to, end) = if value is .Some(node) { (node.to, node.end) } else { (key.to, key.end) }
+    Node { content: .Map { pairs: [Pair { key, value }] }, from, to, end }
+}
+priv fn is_block(parts: [Part], id: Option<u64>) -> bool { if id is .Some(i) { parts[i].form is .Map | .List } else { false } }
+
+priv fn Composer.before_flow_item(mut c: Composer, source: str, parts: [Part], part: Part, i: u64, at: u64) -> Props {
+    let item = part.items[i]
+    let next = next_of(parts, item.key, item.sep)
+    let place = Place { sign: .Question, next, from: at, indent: part.indent, at_line_start: false, in_flow: true }
+    let p = c.props(source, item.start, place)
+    if p.is_gap() && !item.has_sep && item.value is .None {
+        if i == 0 && p.comma is .Some(comma) { c.error_token(source, .UnexpectedToken, comma) }
+        else if i + 1 < part.items.len() { c.error_at(source, .UnexpectedToken, p.from) }
+        return p
+    }
+    if p.sign is .None && part.start[0].kind is .OpenList && item.key is .Some(key) && has_newline(source, parts, item.key) {
+        c.error_part(source, .MultilineImplicitKey, parts[key])
+    }
+    if i == 0 {
+        if p.comma is .Some(comma) { c.error_token(source, .UnexpectedToken, comma) }
+        return p
+    }
+    if p.comma is .None { c.error_at(source, .MissingChar, p.from) }
+    // The first comment belongs to the item before.
+    if has_first_comment(item.start) { p.comments -= 1 }
+    p
+}
+/// Whether the first token after the comma is a comment that says something.
+priv fn has_first_comment(tokens: [Token]) -> bool {
+    for token in tokens {
+        match token.kind {
+            .Comma | .Space => {}
+            .Comment => return token.to > token.from + 1
+            _ => return false
+        }
+    }
+    false
+}
+
+priv fn Composer.before_flow_value(
+    mut c: Composer, source: str, parts: [Part], part: Part, item: Item, key: Node, before: Props
+) -> Props {
+    if is_block(parts, item.key) { c.error_node(.BlockInFlow, key) }
+    let next = next_of(parts, item.value, [])
+    let place = Place { sign: .Colon, next, from: key.end, indent: part.indent, at_line_start: false, in_flow: true }
+    let p = c.props(source, item.sep, place)
+    if p.sign is .Some(sign) {
+        if part.start[0].kind is .OpenMap || before.sign is .Some(_) { return p }
+        for token in item.sep {
+            if token.from == sign.from { break }
+            if token.kind is .Newline {
+                c.error_token(source, .MultilineImplicitKey, token)
+                break
+            }
+        }
+        if chars.has_units(source, before.from, sign.from, 1025) { c.error_token(source, .KeyOver1024Chars, sign) }
+    } else if item.value is .Some(value) {
+        if starts_with_colon(source, parts[value]) { c.error_part(source, .MissingChar, parts[value]) }
+        else { c.error_at(source, .MissingChar, p.from) }
+    }
+    p
+}
+priv fn starts_with_colon(source: str, part: Part) -> bool {
+    match part.form {
+        .Map | .List | .Flow => false
+        .Block => {
+            let from = part.start[part.start.len() - 1].to
+            from < part.to && chars.at(source, from) == ':'
+        }
+        _ => part.from < part.to && chars.at(source, part.from) == ':'
+    }
+}
+
+/// Checks the last bracket, and says where the collection and where what follows it ends.
+priv fn Composer.flow_end(mut c: Composer, source: str, part: Part, at: u64) -> (u64, u64) {
+    let expected: Kind = if part.start[0].kind is .OpenMap { .CloseMap } else { .CloseList }
+    if part.end.is_empty() || part.end[0].kind != expected {
+        c.error_at(source, if c.depth == 1 { .MissingChar } else { .BadIndent }, at)
+        // Anything longer than another bracket follows it.
+        let skipped: u64 = if part.end.len() > 0 && part.end[0].to == part.end[0].from + 1 { 1 } else { 0 }
+        return (at, c.end(source, part.end[skipped..part.end.len()], at, true))
+    }
+    let to = part.end[0].to
+    (to, c.end(source, part.end[1..part.end.len()], to, true))
+}
+
+/// Whether a key has more than one line. Collections by indent and blocks always do.
+priv fn has_newline(source: str, parts: [Part], key: Option<u64>) -> bool {
+    let .Some(first) = key else { return false }
+    let left: Vec<u64> = [first]
+    while left.try_pop() is .Some(id) {
+        let part = parts[id]
+        match part.form {
+            .Alias | .Plain | .Single | .Double => {
+                if has(part.end, .Newline) || source[part.from..part.to].contains("\n") { return true }
+            }
+            .Flow => for item in part.items {
+                if has(item.start, .Newline) || has(item.sep, .Newline) { return true }
+                if item.key is .Some(inner) { left.push(inner) }
+                if item.value is .Some(inner) { left.push(inner) }
+            }
+            _ => return true
+        }
+    }
+    false
+}
