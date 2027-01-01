@@ -151,7 +151,7 @@ function measure(paragraphs) {
         spans.push(span);
       } else if (part.close) open.pop();
       else if (part.box) {
-        const box = document.createElement('span');
+        const box = document.createElement('canvas');
         box.className = 'box';
         box.style.width = `${part.box.width}px`;
         box.style.height = `${part.box.height}px`;
