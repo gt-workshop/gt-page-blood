@@ -4,9 +4,10 @@ import { globSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { chromium, type Browser, type Page } from 'playwright-core';
+import { CHROME } from '../../../tools/bloodjs/test/chrome.mts';
 import { dist } from '../build/folders.ts';
 import { styles } from '../compare/styles.ts';
-import { visit } from './visit.ts';
+import { answered, DOCUMENT, visit } from './visit.ts';
 
 const assets = join(dist, 'page/static/assets');
 /** The scripts with the grader, which are all that know one of its words. */
@@ -17,7 +18,7 @@ const graders = globSync('*.js', { cwd: assets }).filter((file) =>
 const { origin } = await visit('page');
 let browser: Browser;
 before(async () => {
-  browser = await chromium.launch({ channel: 'chrome' });
+  browser = await chromium.launch({ executablePath: CHROME });
 });
 after(() => browser.close());
 
@@ -33,7 +34,7 @@ async function open(prepare?: (page: Page) => Promise<unknown>) {
   page.on('pageerror', (error) => assert.fail(error));
   await prepare?.(page);
   await page.goto(origin);
-  await page.waitForSelector('.ProseMirror p');
+  await page.waitForSelector(DOCUMENT);
   return { page, asked };
 }
 
@@ -43,28 +44,44 @@ test('the first half of the page already looks right', async () => {
   const whole = sent.replace(/<script type="module".*?<\/script>/, '');
   const half = whole.slice(0, whole.indexOf('<script type="text/css">'));
   assert.ok(half.length < whole.length * 0.6, `${half.length} bytes`);
-  const page = await browser.newPage({ reducedMotion: 'reduce' });
-  let body = '';
-  await page.route(`${origin}/`, (route) =>
-    route.fulfill({ contentType: 'text/html', body })
-  );
-  const look = async (html: string) => {
-    body = html;
+  /** What somebody sees who is here for the first time, and when they come back. */
+  const look = async (body: string, width: number, theme: string) => {
+    const page = await browser.newPage({
+      viewport: { width, height: 800 },
+      reducedMotion: 'reduce',
+    });
+    await page.addInitScript(
+      (theme) => localStorage.setItem('gt-page-theme', theme),
+      theme
+    );
+    await page.route(`${origin}/`, (route) =>
+      route.fulfill({ contentType: 'text/html', body })
+    );
     await page.goto(origin);
-    return page.evaluate(styles);
+    await page.waitForSelector('.ProseMirror');
+    await answered(page);
+    const first = await page.evaluate(styles);
+    await page.reload();
+    await answered(page);
+    const again = await page.evaluate(styles);
+    await page.close();
+    return [first, again] as const;
   };
-  for (const colorScheme of ['light', 'dark'] as const)
+  for (const theme of ['light', 'dark'])
     for (const width of [360, 700, 1000, 1440]) {
-      await page.emulateMedia({ colorScheme });
-      await page.setViewportSize({ width, height: 800 });
-      const first = await look(half);
-      const then = await look(whole);
-      assert.ok(first.length > 100, `${first.length} elements`);
-      assert.equal(first.length, then.length);
-      for (const [i, one] of first.entries())
-        assert.equal(one, then[i], `${colorScheme}, ${width} wide`);
+      const [early, late] = await Promise.all(
+        [half, whole].map((body) => look(body, width, theme))
+      );
+      const about = `${theme}, ${width} wide`;
+      for (const [visit, shown] of early!.entries()) {
+        const then = late![visit]!;
+        assert.ok(shown.length > 100, `${shown.length} elements`);
+        assert.equal(shown.length, then.length, about);
+        for (const [i, one] of shown.entries())
+          assert.equal(one, then[i], `${about}, visit ${visit + 1}`);
+      }
+      assert.ok(early![0].length > early![1].length, 'The page to write on');
     }
-  await page.close();
 });
 
 test('the rest comes in one piece once the document is there, and nobody waits for it to type', async () => {
@@ -74,14 +91,14 @@ test('the rest comes in one piece once the document is there, and nobody waits f
       await sent;
       await route.continue();
     });
-    await page.addInitScript(() => {
+    await page.addInitScript((isThere) => {
       const wait = new MutationObserver(() => {
-        if (!document.querySelector('.ProseMirror p')) return;
+        if (!document.querySelector(isThere)) return;
         performance.mark('document');
         wait.disconnect();
       });
       wait.observe(document, { childList: true, subtree: true });
-    });
+    }, DOCUMENT);
   });
   const names = () => asked.map((name) => name.replace(/-[\w-]{8}\.js$/, ''));
   await page.click('.ProseMirror p');
