@@ -14,8 +14,12 @@ pub struct Canvas {
     pub is_out_of_reach: bool = false
     /// Whether what is painted now has letters with gray edges, see [[Text.is_gray]].
     pub has_gray_letters: bool = false
-    /// The same for what is painted at these places from now on.
-    pub gray_places: Vec<Rect> = []
+    /// The pictures of their own that there are now, see [[Canvas.paint_apart]], and what is cut off around the next mark, the
+    /// last one first.
+    priv apart: Vec<Rect> = []
+    priv cuts: Vec<Rect> = []
+    /// Where the marks begin that were painted since something was cut off or changed the last time.
+    priv run: u64 = 0
     /// What happens to everything that is painted now, the last one first.
     priv changes: Vec<Begun> = []
 }
@@ -25,7 +29,9 @@ pub fn Canvas.new() -> Canvas { Canvas {} }
 pub fn Canvas.clear(mut c: Canvas) {
     c.marks.clear()
     c.words.clear()
-    c.gray_places.clear()
+    c.apart.clear()
+    c.cuts.clear()
+    c.run = 0
     c.changes.clear()
 }
 
@@ -66,18 +72,53 @@ pub fn Canvas.add(mut c: Canvas, move mark: Mark) {
         if c.changes[i].change.seen <= 0.0 && !(mark is .Clip(_) | .Spot(_)) { return }
         mark = c.changes[i].take(move mark)
     }
-    if !c.gray_places.is_empty() { mark = c.grayed(move mark) }
     if mark.shows() { c.marks.push(move mark) }
 }
-/// The same mark. If it is a text at a place for gray edges, it has them.
-priv fn Canvas.grayed(c: Canvas, move mark: Mark) -> Mark {
-    let .Text(t) = mark else { return mark }
-    if c.is_gray_at(letters(t)) { .Text(Text { is_gray: true, ..t.clone() }) } else { mark }
+
+/// Paints something into a picture of its own, as Chrome does with a bar, which has room for what is at `at`. All that meets it
+/// later comes into another picture above, and there letters have gray edges: see [[Canvas.end_run]].
+pub fn Canvas.paint_apart(mut c: Canvas, at: Rect, inside: |mut Canvas| -> ()) {
+    c.end_run()
+    inside(mut c)
+    c.apart.push(at)
+    c.run = c.marks.len()
 }
-/// Whether letters that are painted at a place now have gray edges because of it.
-pub fn Canvas.is_gray_at(c: Canvas, at: Rect) -> bool {
-    for place in c.gray_places { if place.meets(at) { return true } }
+/// Goes on in the one picture that everything is in.
+pub fn Canvas.join_pictures(mut c: Canvas) {
+    c.end_run()
+    c.apart.clear()
+}
+/// Whether what is painted at a place now comes into another picture than the first one.
+pub fn Canvas.is_apart(c: Canvas, at: Rect) -> bool {
+    for place in c.apart { if place.meets(at) { return true } }
     false
+}
+/// Ends what is painted in one go: nothing in it is cut off or changed by itself, or stands in a layer of its own. Chrome only
+/// looks at the box around all of that (`PaintArtifactCompositor::Layerizer`). If this meets another picture, all of it comes into
+/// one above, whose ground isn't known to be solid, so its letters have gray edges.
+pub fn Canvas.end_run(mut c: Canvas) {
+    let from = c.run
+    c.run = c.marks.len()
+    if c.apart.is_empty() { return }
+    let around: Option<Rect> = .None
+    for i in from..c.marks.len() {
+        let at = match c.marks[i] {
+            .Fill(f) => f.at
+            .Shadow(s) => s.at
+            .Text(t) => letters(t)
+            .Picture(p) => p.at
+            .Clip(_) | .End | .Spot(_) => continue
+        }
+        around = .Some(if around is .Some(before) { before.joined(at) } else { at })
+    }
+    let at = around ?? return
+    if !c.cuts.is_empty() { at = at.shared(c.cuts[c.cuts.len() - 1]) }
+    if !c.is_apart(at) { return }
+    c.apart.push(at)
+    for i in from..c.marks.len() {
+        let gray = if c.marks[i] is .Text(t) { Text { is_gray: true, ..t.clone() } } else { continue }
+        c.marks[i] = .Text(move gray)
+    }
 }
 
 /// Paints a mark that is on another canvas, with the words, the font and the picture that it has there.
@@ -104,8 +145,17 @@ pub fn Canvas.clip(mut c: Canvas, at: Rect, corners: Corners, inside: |mut Canva
     c.end_clip()
 }
 /// The same in two steps. Each start needs its end.
-pub fn Canvas.begin_clip(mut c: Canvas, at: Rect, corners: Corners) { c.add(.Clip(Clip { at, corners })) }
-pub fn Canvas.end_clip(mut c: Canvas) { c.marks.push(.End) }
+pub fn Canvas.begin_clip(mut c: Canvas, at: Rect, corners: Corners) {
+    c.end_run()
+    c.add(.Clip(Clip { at, corners }))
+    let seen = if c.marks[c.marks.len() - 1] is .Clip(own) { own.at } else { at }
+    c.cuts.push(if c.cuts.is_empty() { seen } else { seen.shared(c.cuts[c.cuts.len() - 1]) })
+}
+pub fn Canvas.end_clip(mut c: Canvas) {
+    c.end_run()
+    c.marks.push(.End)
+    let _ = c.cuts.try_pop()
+}
 
 /// Paints something that is moved, scaled or half seen as a whole.
 pub fn Canvas.change(mut c: Canvas, move change: Change, inside: |mut Canvas| -> ()) {
@@ -114,5 +164,11 @@ pub fn Canvas.change(mut c: Canvas, move change: Change, inside: |mut Canvas| ->
     c.end_change()
 }
 /// The same in two steps. Each start needs its end.
-pub fn Canvas.begin_change(mut c: Canvas, move change: Change) { c.changes.push(Begun { change: move change }) }
-pub fn Canvas.end_change(mut c: Canvas) { c.changes.truncate(c.changes.len() - 1) }
+pub fn Canvas.begin_change(mut c: Canvas, move change: Change) {
+    c.end_run()
+    c.changes.push(Begun { change: move change })
+}
+pub fn Canvas.end_change(mut c: Canvas) {
+    c.end_run()
+    c.changes.truncate(c.changes.len() - 1)
+}
