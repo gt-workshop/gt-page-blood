@@ -185,3 +185,16 @@ test('only what has to move does', () => {
   // The first row goes back in front, and the last one before it.
   assert.equal(Node.moves, 3);
 });
+
+test('of two that change places, the one in front moves behind the other', () => {
+  const { page, show } = open([button('a'), button('b'), LOG]);
+  const around = page.find('a').parent;
+  const moved = [];
+  around.insertBefore = (node, next) => {
+    moved.push(node.attributes.get('id'));
+    Node.prototype.insertBefore.call(around, node, next);
+  };
+  show([button('b'), button('a'), LOG]);
+  show([button('a'), button('b'), LOG]);
+  assert.deepEqual(moved, ['a', 'b']);
+});
