@@ -3,7 +3,11 @@
  * `page/site.ts`, and everything else here works for both.
  */
 export type Site = {
-  /** The Blood packages it needs, which land in `dist/blood`. */
+  /**
+   * The Blood packages it needs, which land in `dist/blood`. Whatever the
+   * TypeScript here imports has to be one of them: the files of others that
+   * they bring along have short names, and their types say nothing.
+   */
   blood: string[];
   /** What runs in a browser: a name, and the file in this folder that starts it. */
   scripts: Record<string, string>;

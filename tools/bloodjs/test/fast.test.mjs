@@ -29,6 +29,97 @@ pub fn f(a: u64, xs: [u64], s: str) -> u64 { a * 2 + xs[a] + s.len() + s[1..2].l
   assert.equal(checked.f(1, [5, 6], 'abc'), 12);
 });
 
+test('64-bit numbers take one step of JavaScript where that sees all that counts', async () => {
+  const { checked, fast, text } = await build(`
+pub fn slot(hash: u64, size: u64) -> u64 { hash & (size - 1) }
+pub fn low(x: u64) -> u64 { x & 0xff }
+pub fn low_signed(x: i64) -> i64 { x & 0xff }
+pub fn raised(x: i32) -> i64 { x.to_i64() << 21 }
+pub fn far(x: i32) -> i64 { (x.to_i64() << 22) + 1 - 1 }`);
+  assert.match(text, /return \$\.and\(hash, size - 1\);/);
+  assert.match(text, /return \$\.low\(x\) & 255;/);
+  assert.match(text, /return x \* 2097152;/);
+  const some = [0, 1, 255, 256, 2 ** 31 - 1];
+  for (const x of [...some, 2 ** 31, 2 ** 32 + 5, 2 ** 53 - 1]) {
+    for (const size of [1, 8, 2 ** 31, 2 ** 40])
+      assert.equal(fast.slot(x, size), checked.slot(x, size), `${x}, ${size}`);
+    assert.equal(fast.low(x), x % 256);
+  }
+  for (const x of [
+    ...some,
+    -1,
+    -300,
+    -(2 ** 40) - 3,
+    2n ** 60n + 9n,
+    -(2n ** 60n) + 7n,
+  ])
+    assert.equal(fast.lowSigned(x), checked.lowSigned(x), `${x}`);
+  for (const x of [...some, -1, -300, -(2 ** 31)]) {
+    assert.equal(fast.raised(x), x * 2 ** 21);
+    // Past 2^53 it is a BigInt.
+    assert.equal(fast.far(x), checked.far(x), `${x}`);
+  }
+});
+
+test('a part of a list is copied once, by JavaScript', async () => {
+  const { checked, fast, text } = await build(`
+pub struct Item { n: u32, all: Vec<u32> }
+pub fn some(xs: Vec<u32>, from: u64) -> Vec<u32> { xs.slice(from, 3) }
+pub fn rest(xs: Vec<str>, from: u64) -> Vec<str> { xs[from..xs.len()].to_vec() }
+pub fn all(xs: Vec<u32>) -> Vec<u32> { xs.slice(0, xs.len()) }
+pub fn more(xs: Vec<u32>) -> (Vec<u32>, u64) { let own = all(xs); own.push(9); (own, xs.len()) }
+// Bytes may come as a \`Uint8Array\`, which can't grow.
+pub fn bytes(xs: Vec<u8>) -> Vec<u8> { let own = xs.slice(0, 2); own.push(33); own[1..own.len()].to_vec() }
+pub fn changed(mut xs: Vec<Item>) -> Vec<Item> {
+    let own = xs.slice(0, 2)
+    own[0].n = 7
+    own[0].all.push(7)
+    xs[1].n = 8
+    xs[1].all.push(8)
+    own
+}`);
+  assert.match(text, /return xs\.slice\(from, 3\);/);
+  assert.match(text, /return xs\.slice\(from\);/);
+  assert.match(text, /return xs\.slice\(0\);/);
+  for (const program of [checked, fast]) {
+    const list = [1, 2, 3, 4];
+    assert.deepEqual(program.some(list, 1), [2, 3]);
+    assert.deepEqual(program.rest(['a', 'b', 'c'], 1), ['b', 'c']);
+    assert.deepEqual(program.more(list), [[1, 2, 3, 4, 9], 4]);
+    assert.deepEqual(program.bytes(Uint8Array.of(7, 8, 9)), [8, 33]);
+    const items = [1, 2, 3].map((n) => ({ n, all: [n] }));
+    assert.deepEqual(program.changed(items), [
+      { n: 7, all: [1, 7] },
+      { n: 2, all: [2] },
+    ]);
+    assert.deepEqual(items.slice(0, 2), [
+      { n: 1, all: [1] },
+      { n: 8, all: [2, 8] },
+    ]);
+  }
+});
+
+test('a failure is an error, which takes no time for its stack', async () => {
+  const { checked, fast } = await build(`
+pub struct Odd { n: u32 }
+pub fn half(n: u32) -> u32 fails { Odd } { if n % 2 == 1 { fail Odd { n } }; n / 2 }`);
+  for (const program of [checked, fast]) {
+    assert.equal(program.half(8), 4);
+    assert.throws(
+      () => program.half(3),
+      (error) =>
+        error instanceof Error &&
+        error.type === 'demo.Odd' &&
+        error.value.n === 3 &&
+        String(error) === 'BloodError: demo.Odd'
+    );
+  }
+  assert.throws(
+    () => fast.half(3),
+    (error) => error.stack === undefined
+  );
+});
+
 test('a range is a counted loop, and what is read after a loop stays in scope', async () => {
   const { checked, fast, text } = await build(`
 pub fn inside(n: u64) -> u64 { let sum: u64 = 0; for i in 0..n { sum += i }; sum }
@@ -53,6 +144,91 @@ pub fn twice(a: f64, b: f64) -> f64 { long(a, b) * 2.0 }`);
   assert.equal(fast.twice(3, 4), 10);
   // A checked build runs the Blood body.
   assert.equal(checked.long(3, 4), 7);
+});
+
+test('an argument stays one operand wherever the code of a function puts it', async () => {
+  // Each of these is a choice, which binds looser than all operators, and stands in place of an argument.
+  const loose = [
+    'if c { a } else { b }',
+    'm ?? b',
+    'if c { m ?? a } else { b }',
+  ];
+  const codes = {
+    'a == b': [
+      '#0 === #1',
+      '#1 == #0',
+      '(#0 === #1)',
+      '(!(#0 !== #1))',
+      '#0 - #1 === 0',
+    ],
+    'a != b': ['#0 !== #1', '#1 != #0', '[#0].at(0) !== #1'],
+    'a >= b': [
+      '#0 >= #1',
+      '#1 <= #0',
+      '(!(#0 < #1))',
+      '#1 > #0 ? false : true',
+    ],
+    'a < b': [
+      '#0 < #1',
+      '#1 > #0',
+      '((x, y) => x < y)(#0, #1)',
+      '[#0, 1][0] < #1',
+    ],
+  };
+  const made = Object.entries(codes).flatMap(([body, all]) =>
+    all.map((code) => ({ body, code }))
+  );
+  const calls = made.flatMap((_, i) =>
+    loose.flatMap((x) =>
+      loose
+        .map((y) => `f${i}(${x}, ${y})`)
+        .concat(`f${i}(b, ${x})`, `f${i}(${x}, a)`)
+    )
+  );
+  const { checked, fast, text } = await build(`
+${made.map(({ body, code }, i) => `/// js: ${code}\npriv fn f${i}(a: u32, b: u32) -> bool { ${body} }`).join('\n')}
+/// js: (#0.last = #1)
+priv fn keep(mut all: Vec<bool>, x: bool) { all[0] = x }
+pub fn answers(a: u32, b: u32, c: bool, m: Option<u32>) -> Vec<bool> {
+    let all = [false]
+    keep(mut all, a > b || c && b > 1)
+    ${calls.map((call) => `all.push(${call})`).join('\n    ')}
+    all
+}`);
+  assert.match(text, /\.last = a > b \|\| /);
+  for (let i = 0; i < 54; i++) {
+    const given = [
+      i % 3,
+      Math.floor(i / 3) % 3,
+      i % 2 === 0,
+      [undefined, 0, 2][Math.floor(i / 9) % 3],
+    ];
+    assert.deepEqual(
+      fast.answers(...given).slice(1),
+      checked.answers(...given).slice(1),
+      `${given}`
+    );
+  }
+});
+
+test('an argument that the code of a function names twice runs once', async () => {
+  const { checked, fast, text } = await build(`
+pub struct Count { n: u32 }
+fn next(mut c: Count) -> u32 { c.n += 1; c.n }
+/// js: (#0 + #0)
+fn doubled(n: u32) -> u32 { n + n }
+/// js: (#1 === "#0" ? 0 : #0 > #1.length ? #0 : #1.length)
+fn longest(n: u32, w: str) -> u32 { if n > w.len().to_u32() { n } else { w.len().to_u32() } }
+pub fn once() -> u32 { let c = Count { n: 0 }; let d = doubled(next(mut c)); d * 100 + c.n }
+pub fn inside(w: str) -> u32 { let c = Count { n: 3 }; let d = doubled(longest(next(mut c), w)); d * 100 + c.n }
+pub fn known() -> u32 { doubled(21) }`);
+  // A name or a constant can stand there as often as it is named.
+  assert.match(text, /return 21 \+ 21;/);
+  for (const program of [checked, fast]) {
+    assert.equal(program.once(), 201);
+    assert.equal(program.inside('abcdefg'), 1404);
+    assert.equal(program.inside(''), 804);
+  }
 });
 
 test('a field left at its default of `.None` is left out', async () => {

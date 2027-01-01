@@ -31,10 +31,11 @@ const name = args[args.indexOf('--named') + 1];
 appendFileSync(${JSON.stringify(log)}, \`start \${name}\\n\`);
 await new Promise((done) => setTimeout(done, 300));
 appendFileSync(${JSON.stringify(log)}, \`end \${name}\\n\`);
-if (name === 'refused') { console.log('no such thing'); process.exit(3); }
+if (name === 'refused') { console.log('no such thing'); console.error('as this'); process.exit(3); }
 const out = args[args.indexOf('-o') + 1];
 mkdirSync(out, { recursive: true });
-writeFileSync(out + '/made.js', name);
+const { BLOOD_CACHE_DIR, BLOOD_PKG_CACHE } = process.env;
+writeFileSync(out + '/made.js', name === 'places' ? BLOOD_CACHE_DIR + ' ' + BLOOD_PKG_CACHE : name);
 console.log('ok: built ' + name + ' -> ' + out);
 `
 );
@@ -49,13 +50,13 @@ writeFileSync(
 );
 
 let count = 0;
-async function build(name) {
+async function build(name, env = process.env) {
   const out = join(dir, `out-${++count}`);
   const args = ['build', 'demo', '--named', name, '-o', out];
   const { stdout } = await promisify(execFile)(
     process.execPath,
     [kept, compiler, ...args],
-    { cwd: workspace, env: { ...process.env, GT_PAGE_CACHE: join(dir, 'c') } }
+    { cwd: workspace, env: { ...env, GT_PAGE_CACHE: join(dir, 'c') } }
   );
   assert.equal(stdout, `ok: built ${name} -> ${out}\n`);
   return readFileSync(join(out, 'made.js'), 'utf8');
@@ -64,7 +65,7 @@ const steps = () => readFileSync(log, 'utf8').trim().split('\n');
 
 test('builds that are equal run once, and only a few run at the same time', async () => {
   const names = ['a', 'b', 'c', 'd', 'e', 'f', 'a', 'a', 'b'];
-  assert.deepEqual(await Promise.all(names.map(build)), names);
+  assert.deepEqual(await Promise.all(names.map((name) => build(name))), names);
   const all = steps();
   assert.deepEqual(
     all.filter((step) => step.startsWith('start')).sort(),
@@ -85,9 +86,21 @@ test('a build that fails is over for those who wait for it too, and a lock whose
   for (const { reason } of both) {
     assert.equal(reason.code, 3);
     assert.equal(reason.stdout, 'no such thing\n');
+    assert.equal(reason.stderr, 'as this\n');
   }
   assert.equal(steps().length, before + 4, 'each says what is wrong itself');
   for (let i = 0; i < 4; i++)
     writeFileSync(join(dir, 'c/built', `turn-${i}.lock`), '2147483646');
   assert.equal(await build('g'), 'g');
+});
+
+test('what was checked is kept apart from native builds, unless somebody has chosen a place', async () => {
+  const { BLOOD_CACHE_DIR, BLOOD_PKG_CACHE, XDG_CACHE_HOME, ...env } =
+    process.env;
+  const home = join(dir, 'home');
+  const own = `${home}/.cache/gt-page/checked ${home}/.cache/blood/v1/pkgs`;
+  const chosen = { ...env, HOME: home, BLOOD_CACHE_DIR: '/chosen' };
+  assert.equal(await build('places', { ...env, HOME: home }), own);
+  rmSync(join(dir, 'c/built'), { recursive: true });
+  assert.equal(await build('places', chosen), '/chosen undefined');
 });

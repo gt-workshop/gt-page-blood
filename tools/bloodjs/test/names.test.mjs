@@ -45,6 +45,29 @@ test('what is put into a binding keeps its meaning', async () => {
   }
 });
 
+test('what is there in every module stays what a binding means by it', async (t) => {
+  Object.assign(globalThis, { place: { href: 'there' }, mood: 'good' });
+  t.after(() => ['place', 'mood'].forEach((name) => delete globalThis[name]));
+  const { checked, fast, text } = await build(`
+priv fn href() -> str { js.expr("place.href") }
+pub fn both(place: str) -> str { "$place \${href()}" }
+priv fn feeling() -> str { js.expr("\`very $\${mood}\`") }
+pub fn mood() -> str { feeling() }
+priv fn path_of(text: str) -> str { js.expr("new URL(#0).pathname") }
+pub const URL: str = "https://gt.page/docs"
+pub fn path(text: str) -> str { path_of(text) }
+priv fn same(text: str) -> str { js.expr("({ kind: #0 }).kind") }
+pub fn sort(kind: str) -> str { same(kind) }`);
+  for (const code of [checked, fast]) {
+    assert.equal(code.both('here'), 'here there');
+    assert.equal(code.mood(), 'very good');
+    assert.equal(code.path(code.URL), '/docs');
+    assert.equal(code.sort('a'), 'a');
+  }
+  // The name of a field is no such name.
+  assert.match(text, /function sort\(kind\)/);
+});
+
 test('a name that no such name can meet stays as it is', () => {
   assert.match(text, /function size\(text, i\)/);
   assert.equal(fast.size('four', 3), 7);

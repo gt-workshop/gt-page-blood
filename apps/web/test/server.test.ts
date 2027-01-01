@@ -13,7 +13,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { pathToFileURL } from 'node:url';
-import { find } from '#blood/site/installers.js';
+import { find } from '#blood/installers/installers.js';
 import { downloadAddress } from '#blood/site/site.js';
 import { bundleServer } from '../build/scripts.ts';
 
