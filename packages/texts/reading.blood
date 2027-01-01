@@ -1,0 +1,115 @@
+/// Reads the elements of a name in the order in which they count.
+namespace texts
+
+priv struct Reader {
+    /// Where the next character starts.
+    i: u64
+    /// The elements of a character that has several, and how many of them were read.
+    parts: Vec<Element> = []
+    done: u64 = 0
+}
+
+/// Reads the next element. After the last one come empty ones. A number has the letter `NUMBER` and stays unread.
+priv fn read(text: str, mut r: Reader) -> Element {
+    loop {
+        if r.done < r.parts.len() {
+            r.done += 1
+            return r.parts[r.done - 1]
+        }
+        let c = chars.at(text, r.i)
+        if c == chars.END { return Element { letter: 0, mark: 0, form: 0 } }
+        let end = r.i + chars.width(c)
+        let place = place_of(c)
+        // Nothing in ASCII changes what is before it.
+        if end < text.len() && text.byte(end) >= 0x80 {
+            let other = chars.at(text, end)
+            if is_joined(place, place_of(other)) {
+                read_joined(text, mut r)
+                continue
+            }
+            if is_before(c, other) {
+                r.parts.clear()
+                r.done = 0
+                add_elements(mut r.parts, other, place_of(other))
+                add_elements(mut r.parts, c, place)
+                r.i = end + chars.width(other)
+                continue
+            }
+        }
+        let element = match place.kind {
+            .Letter => Element { letter: place.value, mark: 0, form: place.form }
+            .Like => Element { letter: place_of(place.value).value, mark: 0, form: place.form }
+            .Mark => Element { letter: 0, mark: place.value, form: place.form }
+            _ => {
+                r.parts.clear()
+                r.done = 0
+                add_elements(mut r.parts, c, place)
+                r.i = end
+                continue
+            }
+        }
+        if element.letter > NUMBER && element.letter <= NUMBER + 10 && chars.is_digit(c) {
+            return Element { letter: NUMBER, mark: 0, form: 0 }
+        }
+        r.i = end
+        if element.form != 0 { return element }
+    }
+}
+
+/// Whether two neighbors can count as another letter, or in another order, maybe with what follows.
+priv fn is_joined(a: Place, b: Place) -> bool {
+    b.traits & (OTHER | MOVES) != 0
+        && (a.traits & FIRST != 0 || b.traits & MOVES != 0 && (a.traits & MOVES != 0 || a.kind is .Made))
+}
+
+/// Reads a letter together with all marks after it.
+priv fn read_joined(text: str, mut r: Reader) -> () {
+    let end = r.i + chars.width(chars.at(text, r.i))
+    while place_of(chars.at(text, end)).traits & (OTHER | MOVES) != 0 { end += chars.width(chars.at(text, end)) }
+    let cluster = text[r.i..end].clone()
+    let parts = chars.decomposed(cluster)
+    let list: Vec<Option<std.text.Char>> = [.Some(c) for c in parts.chars()]
+    // The long vowel of Tibetan joins the one after it before both join the letter in front.
+    for i in 0..list.len() { join(mut list, i, { a, b => if a == 0xf71 { joined(a, b) } else { .None } }) }
+    for i in 0..list.len() { join(mut list, i, { a, b => joined(a, b) }) }
+    r.parts.clear()
+    r.done = 0
+    r.i = end
+    for one in list { if one is .Some(c) { add_elements(mut r.parts, c, place_of(c)) } }
+}
+
+/// Joins a character with others after it, also across marks that can change places with them. What was joined is gone
+/// from the list. A letter has 30 marks at most, as Unicode's annex 15 says for its safe form.
+priv fn join(mut list: Vec<Option<std.text.Char>>, i: u64, both: |std.text.Char, std.text.Char| -> Option<std.text.Char>) -> () {
+    let .Some(start) = list[i] else { return }
+    let last: u8 = 0
+    for k in i + 1..std.num.min(i + 32, list.len()) {
+        let .Some(c) = list[k] else { continue }
+        let class = std.text.combining_class(c)
+        if class > last || last == 0 {
+            if both(start, c) is .Some(letter) {
+                start = letter
+                list[i] = .Some(letter)
+                list[k] = .None
+                continue
+            }
+        }
+        if class == 0 { return }
+        last = class
+    }
+}
+/// The letter that two characters are together, if it has a place of its own.
+priv fn joined(a: std.text.Char, b: std.text.Char) -> Option<std.text.Char> {
+    for pair in PAIRS { if pair[0] == a && pair[1] == b { return std.text.Char.check(pair[2]) } }
+    let .Some(c) = std.text.compose(a, b) else { return .None }
+    if place_of(c).kind is .Made { .None } else { .Some(c) }
+}
+
+/// Whether a vowel is written before its consonant and counts after it, as in Thai, Lao, Tai Viet and New Tai Lue.
+priv fn is_before(vowel: u32, c: u32) -> bool {
+    if vowel < 0xe40 || vowel > 0xaabc { return false }
+    if vowel <= 0xe44 { return c >= 0xe01 && c <= 0xe2e }
+    if vowel >= 0xec0 && vowel <= 0xec4 { return c >= 0xe81 && c <= 0xeae || c >= 0xedc && c <= 0xedf }
+    if vowel >= 0x19b5 && vowel <= 0x19b7 || vowel == 0x19ba { return c >= 0x1980 && c <= 0x19ab }
+    (vowel is 0xaab5 | 0xaab6 | 0xaab9 | 0xaabb | 0xaabc) && c >= 0xaa80 && c <= 0xaaaf
+}

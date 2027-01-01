@@ -1,65 +1,71 @@
 /// The order in which a person expects names.
 namespace texts
 
-/// The marks on a keyboard in the order of Unicode's collation, which puts them before digits and letters.
-priv const MARKS: str = " _-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$"
-
 /// Compares two names or paths: `page 2` comes before `page 10`, and accents and capitals only matter between names
 /// that are otherwise the same.
+/// js: ["Less", "Equal", "Greater"][Math.sign((Intl.Collator.numeric ??= new Intl.Collator("en-US", { numeric: true })).compare(#0, #1)) + 1]
 pub fn compare(a: str, b: str) -> std.Ordering {
-    let x = apart(a)
-    let y = apart(b)
-    let i: u64 = 0
-    let j: u64 = 0
-    let by_accent: std.Ordering = .Equal
-    let by_capital: std.Ordering = .Equal
-    while i < x.len() && j < y.len() {
-        let c = chars.at(x, i)
-        let d = chars.at(y, j)
-        if is_number(c) && is_number(d) {
-            let by_value = compare_numbers(x, mut i, y, mut j)
-            if by_value != .Equal { return by_value }
-            continue
+    let start = difference(a, b)
+    let x = Reader { i: start }
+    let y = Reader { i: start }
+    // The letters count first, then the marks, then the forms.
+    let by_mark: std.Ordering = .Equal
+    let by_form: std.Ordering = .Equal
+    loop {
+        let e = read(a, mut x)
+        let f = read(b, mut y)
+        while e.mark != 0 || f.mark != 0 {
+            if by_mark == .Equal { by_mark = e.mark.cmp(f.mark) }
+            if by_form == .Equal { by_form = e.form.cmp(f.form) }
+            let (has_mark, is_marked) = (e.mark != 0, f.mark != 0)
+            if has_mark { e = read(a, mut x) }
+            if is_marked { f = read(b, mut y) }
         }
-        let by_letter = rank(c).cmp(rank(d))
-        if by_letter != .Equal { return by_letter }
-        if by_capital == .Equal && c != d { by_capital = if chars.is_upper(c) { .Greater } else { .Less } }
-        i += chars.width(c)
-        j += chars.width(d)
-        let accents = x[i..chars.skip(x, i, { m => chars.is_mark(m) })].clone()
-        let others = y[j..chars.skip(y, j, { m => chars.is_mark(m) })].clone()
-        if by_accent == .Equal { by_accent = accents.cmp(others) }
-        i += accents.len()
-        j += others.len()
+        if e.letter != f.letter { return e.letter.cmp(f.letter) }
+        if e.letter == 0 { return if by_mark != .Equal { by_mark } else { by_form } }
+        if e.letter == NUMBER {
+            let by_value = compare_numbers(a, mut x.i, b, mut y.i)
+            if by_value != .Equal { return by_value }
+        } else if by_form == .Equal { by_form = e.form.cmp(f.form) }
     }
-    if i < x.len() { return .Greater }
-    if j < y.len() { return .Less }
-    if by_accent != .Equal { by_accent } else { by_capital }
 }
 
-/// The text with its accents as characters of their own.
-priv fn apart(text: str) -> str { if text.is_ascii() { text.clone() } else { chars.decomposed(text) } }
-
-priv fn is_number(c: u32) -> bool { c >= '0' && c <= '9' }
+/// Where two names begin to differ, or the last place before that where reading can start in both.
+priv fn difference(a: str, b: str) -> u64 {
+    let end = std.num.min(a.len(), b.len())
+    let i: u64 = 0
+    while i < end && a.byte(i) == b.byte(i) { i += 1 }
+    while i > 0 && !(can_start(a, i) && can_start(b, i)) { i -= 1 }
+    i
+}
+/// Whether what is at `i` counts the same whatever is before it, as all of ASCII does but the digits.
+priv fn can_start(text: str, i: u64) -> bool {
+    if i == text.len() { return true }
+    let c = text.byte(i).to_u32()
+    c < 128 && !chars.is_digit(c)
+}
 
 /// Compares two whole numbers by their value, and steps past them.
-priv fn compare_numbers(x: str, mut i: u64, y: str, mut j: u64) -> std.Ordering {
-    let from = chars.skip(x, i, { c => c == '0' })
-    let other = chars.skip(y, j, { c => c == '0' })
-    i = chars.skip(x, from, { c => is_number(c) })
-    j = chars.skip(y, other, { c => is_number(c) })
-    let by_length = (i - from).cmp(j - other)
-    if by_length != .Equal { by_length } else { x[from..i].cmp(y[other..j]) }
+priv fn compare_numbers(a: str, mut i: u64, b: str, mut j: u64) -> std.Ordering {
+    while digit_at(a, i) is .Some(0) { i += chars.width(chars.at(a, i)) }
+    while digit_at(b, j) is .Some(0) { j += chars.width(chars.at(b, j)) }
+    let by_digit: std.Ordering = .Equal
+    loop {
+        match (digit_at(a, i), digit_at(b, j)) {
+            (.None, .None) => return by_digit
+            (.None, .Some) => return .Less
+            (.Some, .None) => return .Greater
+            (.Some(m), .Some(n)) => if by_digit == .Equal { by_digit = m.cmp(n) }
+        }
+        i += chars.width(chars.at(a, i))
+        j += chars.width(chars.at(b, j))
+    }
 }
-
-/// Where a character comes among others.
-priv fn rank(c: u32) -> u32 {
-    if c < 128 && !is_number(c) && !chars.is_letter(c) { return mark_rank(c) }
-    if is_number(c) { return 200 + c }
-    let small = if chars.is_upper(c) { chars.at(chars.lower(std.text.from_scalar(c)), 0) } else { c }
-    400 + small
-}
-priv fn mark_rank(c: u32) -> u32 {
-    for i in 0..MARKS.len() { if MARKS.byte(i).to_u32() == c { return 100 + i.to_u32() } }
-    c
+/// The value of a digit of any script.
+priv fn digit_at(text: str, i: u64) -> Option<u32> {
+    let c = chars.at(text, i)
+    if !chars.is_digit(c) { return .None }
+    if c < 128 { return .Some(c - '0') }
+    let place = place_of(c)
+    .Some((if place.kind is .Like { place_of(place.value).value } else { place.value }) - NUMBER - 1)
 }
