@@ -9,6 +9,8 @@ const UP = 5;
 const SCROLL = 6;
 const PRESS = 7;
 const TEXT = 8;
+const LEAVE = 12;
+const RETURN = 13;
 
 const HELD = { Meta: 1, Shift: 2, Alt: 4, Control: 8 };
 const BUTTONS = { left: 0, right: 1, middle: 2 };
@@ -58,13 +60,16 @@ const fits = (name, asked) =>
 
 export class NotPlayed extends Error {}
 
-/** `open` opens the window again, with what is stored by then. `keep` gets what a capture shows. */
-export function person({ open, keep }) {
+/** `open` opens the window again, with what is stored by then. `keep` gets what a capture shows. `world` is around it. */
+export function person({ open, keep, world }) {
   let window = open();
   let mouse = { x: -1, y: -1 };
   let held = 0;
 
-  const pass = (ms) => window.ask({ pass: ms });
+  const pass = (ms) => {
+    world.time.now += ms;
+    return window.ask({ pass: ms });
+  };
   const after = (options) => pass(options?.time ?? PACE);
 
   async function find(role, name, { in: place, nth = 0 } = {}) {
@@ -256,11 +261,31 @@ export function person({ open, keep }) {
     async see(role, name, options = {}) {
       await find(role, name, options);
     },
+    find: (...wanted) => ({
+      async focus() {
+        const { node } = await find(...wanted);
+        await window.ask({ focus: node });
+      },
+    }),
+    async comeBack(options) {
+      await window.post(LEAVE);
+      await window.post(RETURN);
+      await after(options);
+    },
     async restart(options) {
-      window.close();
+      await window.close();
+      world.computer.start();
       window = open();
       await after(options);
     },
+    hold: (address) => world.outside.hold(address),
+    async release(address, options) {
+      world.outside.release(address, options);
+      await after(options);
+    },
+    answer: (address, answer) => world.outside.change(address, answer),
+    host: world.computer,
+    ...world.accounts,
     async capture(name) {
       await keep(name, window);
     },

@@ -1,12 +1,10 @@
 // Plays one scene in one version of the app and brings back what there was to see.
 import { readFileSync } from 'node:fs';
-import { GitHub } from './app/github.mjs';
+import { openAccounts } from './app/accounts.mjs';
 import { COMPANION, isForHost } from './app/computer.mjs';
-import { OpenAI } from './app/openai.mjs';
-import { Pangram } from './app/pangram.mjs';
 import { capture } from './capture.mjs';
 import { get } from './get.mjs';
-import { configure, Google, unset } from './google.mjs';
+import { configure, unset } from './google.mjs';
 import { addInstallers } from './installers.mjs';
 import { isFrom, Outside } from './outside.mjs';
 import { bridge } from './page/app.mjs';
@@ -162,34 +160,17 @@ export async function play(
   try {
     // The scene before this one may have left something.
     await clipboard.write({ text: '(nothing was copied)' });
-    const google = scene.google && new Google(scene.google);
-    const github = scene.github && new GitHub(scene.github);
-    const chatgpt = scene.chatgpt && new OpenAI(scene.chatgpt);
-    const pangram = scene.pangram && new Pangram(scene.pangram);
+    const { accounts, sites, surround } = openAccounts(scene);
     app = await make({
-      sites: {
-        ...google?.sites,
-        ...github?.sites,
-        ...chatgpt?.sites,
-        ...pangram?.sites,
-        ...scene.sites,
-      },
+      sites,
       origin,
       configure: changeFor(scene),
     });
     const { context, page, devtools, outside, time } = app;
     const host =
       scene.app &&
-      side.computer({
-        time,
-        outside,
-        log,
-        ...scene.app,
-        files: { ...chatgpt?.files, ...pangram?.files, ...scene.app.files },
-      });
+      surround((given) => side.computer({ time, outside, log, ...given }));
     time.host = host;
-    for (const account of [google, chatgpt, pangram])
-      if (account) account.host = host;
     for (const address of scene.holds ?? []) outside.hold(address);
     if (scene.isCutOff)
       outside.first = await get(origin).then((page) => page.text());
@@ -245,10 +226,7 @@ export async function play(
       await scene.play({
         ...one,
         visit,
-        google,
-        github,
-        chatgpt,
-        pangram,
+        ...accounts,
         host,
       });
     else await one.capture();

@@ -1,0 +1,72 @@
+/// What is outside of the window: other machines, the keychain and the person's browser. Whoever plays with the window makes
+/// all of it up, in a server on this machine that gets every question, such as `tools/compare/native/world.mjs`:
+///
+/// | Question | What it wants |
+/// |---|---|
+/// | `/7/https://example.com/a` | What this address answers to such a request |
+/// | `/8`, with `["secret", "github"]` in it | What the computer does then: `{"value": ..}`, or `{"problem": "why"}` |
+/// | `/` | The numbers of the questions that take longer, for example because a person has to do something: `[7, 8]` |
+namespace page.native.trial
+
+pub shareable service World {
+    /// Lets the computer do something, and waits as long as that takes.
+    fn ask(what: str, given: Vec<json.Value>) -> json.Value fails { Refused }
+    /// How many questions are open that take longer.
+    fn count_waiting() -> u64
+}
+@derive(Eq, Show)
+pub struct Refused { pub problem: str }
+
+/// `server` is where all questions go. Without one, nobody is out there.
+pub layer Outside(server: str): host.Net, World needs { host.Net } {
+    let talk: std.sync.Mutex<Talk> = std.sync.Mutex.new(Talk {})
+    fn send(move request: host.Request) -> host.Response fails { host.NoAnswer } {
+        let number = talk.with { mut t => t.begin() }
+        let answer = try host.Net.send(moved(server, number, move request))
+        talk.with { mut t => t.end(number) }
+        answer?
+    }
+    fn send_until(move request: host.Request, last: |str| -> bool) -> host.Response fails { host.NoAnswer } {
+        let number = talk.with { mut t => t.begin() }
+        let answer = try host.Net.send_until(moved(server, number, move request), last)
+        talk.with { mut t => t.end(number) }
+        answer?
+    }
+    fn ask(what: str, given: Vec<json.Value>) -> json.Value fails { Refused } {
+        let number = talk.with { mut t => t.begin() }
+        let answer = try host.Net.send(question(server, number, what, given))
+        talk.with { mut t => t.end(number) }
+        value_in(answer)?
+    }
+    fn count_waiting() -> u64 {
+        let open = talk.with { mut t => t.open.clone() }
+        if open.is_empty() { return 0 }
+        let answer = host.Net.send(host.Request.get("$server/")) ?? return 0
+        let those = json.parse(answer.body) ?? return 0
+        [n for n in numbers(.Some(those)) if open.contains(n.to_u32())].len()
+    }
+}
+/// The questions that have no answer yet.
+priv struct Talk { last: u32 = 0, open: Vec<u32> = [] }
+priv fn Talk.begin(mut t: Talk) -> u32 {
+    t.last += 1
+    t.open.push(t.last)
+    t.last
+}
+priv fn Talk.end(mut t: Talk, number: u32) { t.open.retain({ one => one != number }) }
+
+/// The same request to the server that stands for all others.
+priv fn moved(server: str, number: u32, move r: host.Request) -> host.Request {
+    host.Request { url: "$server/$number/${r.url}", public_only: false, ..r }
+}
+priv fn question(server: str, number: u32, what: str, given: Vec<json.Value>) -> host.Request {
+    let all: Vec<json.Value> = [json.text(what)]
+    for one in given { all.push(one.clone()) }
+    host.Request { wait_ms: 0, ..host.Request.post("$server/$number", json.list(move all).write()) }
+}
+priv fn value_in(answer: Result<host.Response, host.NoAnswer>) -> json.Value fails { Refused } {
+    let .Ok(own) = answer else { fail Refused { problem: "Nobody answers" } }
+    let said = json.parse(own.body) ?? fail Refused { problem: "The answer makes no sense" }
+    if said.get("problem") is .Some(why) { fail Refused { problem: why.as_str() ?? "" } }
+    said.get("value") ?? json.null()
+}
