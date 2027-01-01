@@ -11,6 +11,9 @@ pub struct State {
 pub enum Job {
     /// Looks for Markdown at an address. The answer repeats `turn`.
     Read { page: library.WebPage, turn: u32 }
+    /// Opens a file on GitHub that everybody can read. In the app, where someone may have an account, [[page.github]] has a
+    /// job for that.
+    ReadGithub { route: github.Route, turn: u32 }
     /// Lets the address bar say where the open document came from, or nothing.
     Address(str)
 }
@@ -18,11 +21,14 @@ pub enum Job {
 // The ways to open a link, in the order in which they are asked.
 
 /// The link in a text, if it can be one to a document. `own` is the origin of this page.
-priv fn read_link(text: str, own: str) -> Option<library.Link> { library.markdown_link(library.link_text(text, own)?) }
+priv fn read_link(text: str, own: str) -> Option<library.Link> {
+    let address = library.link_text(text, own)?
+    .Some(github.document_link(address) ?? library.markdown_link(address)?)
+}
 /// Where a link in a document leads to.
-priv fn follow_link(d: library.Document, href: str) -> Option<library.Link> { library.follow_markdown(d, href) }
+priv fn follow_link(d: library.Document, href: str) -> Option<library.Link> { .Some(github.follow_link(d, href) ?? library.follow_markdown(d, href)?) }
 /// The address that a document came from, or nothing.
-pub fn source_of(d: library.Document) -> str { library.markdown_source(d) ?? "" }
+pub fn source_of(d: library.Document) -> str { if github.source_of(d) is .Some(file) { file.url.clone() } else { library.markdown_source(d) ?? "" } }
 
 // What people do with links.
 
@@ -67,7 +73,7 @@ pub fn follow(mut s: page.State, mut c: view.Commands<page.Msg, page.Job>) {
 priv fn now_open(s: page.State) -> library.Open {
     if !s.files.is_ready { return .{ id: "" } }
     let .Some(e) = s.files.entry(s.files.active) else { return .{ id: "" } }
-    library.Open { id: e.document.id.clone(), changes: e.changes, source: source_of(e.document), is_busy: s.files.is_asking() }
+    library.Open { id: e.document.id.clone(), changes: e.changes, source: source_of(e.document), is_busy: s.files.is_asking() || page.github.is_open(s) }
 }
 
 priv fn carry_out(mut s: page.State, move act: library.LinkAct, mut c: view.Commands<page.Msg, page.Job>) {
@@ -93,11 +99,22 @@ priv const WORK: str = "link"
 
 /// Opens a link. A document that came from there before is still in the library.
 priv fn open(s: page.State, link: library.Link, turn: u32, mut c: view.Commands<page.Msg, page.Job>) {
-    let found = library.web_page(link.url)
-    let .Some(page) = found else { return c.next(.Link(.Failed { turn, problem: library.LINK_UNSUPPORTED.text(), needs_account: false })) }
-    if library.opened_before(s.files.entries, page) is .Some(id) {
-        c.next(.Link(.Opened { turn, what: .Known(id) }))
-    } else { c.run_as(WORK, .Link(.Read { page, turn })) }
+    if opened_before(s, link) is .Some(id) { return c.next(.Link(.Opened { turn, what: .Known(id) })) }
+    match job_for(s, link, turn) {
+        .Some(job) => c.run_as(WORK, job)
+        .None => c.next(.Link(.Failed { turn, problem: library.LINK_UNSUPPORTED.text(), needs_account: false }))
+    }
+}
+priv fn opened_before(s: page.State, link: library.Link) -> Option<str> {
+    // Where a link in a document leads isn't known yet.
+    if link.href is .Some(_) { return .None }
+    if link.provider == .Github { github.opened_before(s.files.entries, link.url) } else { library.opened_before(s.files.entries, library.web_page(link.url)?) }
+}
+priv fn job_for(s: page.State, link: library.Link, turn: u32) -> Option<page.Job> {
+    if link.provider != .Github { return .Some(.Link(.Read { page: library.web_page(link.url)?, turn })) }
+    if page.is_app() { return page.github.job_for(s, link, turn) }
+    let e = s.files.entry(s.files.active)?
+    .Some(.Link(.ReadGithub { route: github.Route.of(link, e.document, s.files.entries, false)?, turn }))
 }
 /// Goes to the heading that the end of a link names, if it names one.
 priv fn show_heading(s: page.State, hash: str, mut c: view.Commands<page.Msg, page.Job>) {
@@ -105,12 +122,16 @@ priv fn show_heading(s: page.State, hash: str, mut c: view.Commands<page.Msg, pa
 }
 
 /// Does a piece of work and says what came of it.
-pub fn perform(move job: Job) -> page.Msg needs { library.Downloads, host.Window, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+pub fn perform(move job: Job) -> page.Msg
+    needs { github.Trees, library.Downloads, host.Net, host.Window, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     match move job {
-        .Read { page, turn } => .Link(try { js.try_later { => read_page(page, turn) }? } catch { js.Error { .. } => .Failed { turn, problem: library.LINK_FAILED.text(), needs_account: false } })
+        .Read { page, turn } => .Link(try { js.try_later { => read_page(page, turn) }? } catch { js.Error { .. } => not_loaded(turn) })
+        .ReadGithub { route, turn } => .Link(try { js.try_later { => route.open_public(turn) }? } catch { js.Error { .. } => not_loaded(turn) })
         .Address(source) => show_address(source)
     }
 }
+/// The answer when the code that reads documents can't be loaded.
+priv fn not_loaded(turn: u32) -> library.LinkMsg { .Failed { turn, problem: library.LINK_FAILED.text(), needs_account: false } }
 priv fn read_page(page: library.WebPage, turn: u32) -> library.LinkMsg needs { library.Downloads, std.sys.Clock, std.sys.Random } {
     match try library.open_page(page, { name, text => library.files.read_markdown(name, text) }) {
         .Ok(document) => .Opened { turn, what: .New(document) }

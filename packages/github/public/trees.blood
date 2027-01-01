@@ -19,15 +19,22 @@ pub enum Target {
 }
 
 /// The files of the public repositories that were listed lately. Once a repository is listed, following links in it needs
-/// no request.
-pub service Trees {
-    fn find(from: Link, href: str, now: f64) -> Target
+/// no request. Only the lists are in here: a website has this from the start, and loads later what looks for a file.
+pub shareable service Trees {
+    /// What `find` says about the list with `from` in it.
+    fn look(from: Link, now: f64, find: |Tree| -> Target) -> Target
     fn keep(move tree: Tree)
 }
 /// Trees that stay as long as the app runs, but each only for some minutes.
 pub layer Trees.Brief: Trees {
     let trees: std.sync.Mutex<Vec<Tree>> = no_trees()
-    fn find(from: Link, href: str, now: f64) -> Target { std.sync.Mutex.with(trees, |mut all: Vec<Tree>| -> Target { find_in(mut all, from, href, now) }) }
+    fn look(from: Link, now: f64, find: |Tree| -> Target) -> Target {
+        std.sync.Mutex.with(trees, |mut all: Vec<Tree>| -> Target {
+            all.retain({ t => t.expires > now })
+            for t in all { if from.raw.starts_with(t.root) { return find(t) } }
+            .Unlisted
+        })
+    }
     fn keep(move tree: Tree) { std.sync.Mutex.with(trees, |mut all: Vec<Tree>| -> () { all.push(Tree { root: tree.root.clone(), paths: tree.paths.clone(), expires: tree.expires }) }) }
 }
 priv fn no_trees() -> std.sync.Mutex<Vec<Tree>> { std.sync.Mutex.new([]) }
@@ -37,10 +44,10 @@ priv const TREE_MS: f64 = 300000.0
 
 /// The public file that `href` in another one leads to.
 pub fn follow_public(from: Link, href: str) -> Link needs { host.Net, std.sys.Clock, Trees } fails { Failure } {
-    let known = Trees.find(from, href, texts.now())
+    let known = Trees.look(from, texts.now()) { t => t.find(from, href) }
     let target = if known != .Unlisted { known } else {
         Trees.keep(list_public(from)?)
-        Trees.find(from, href, texts.now())
+        Trees.look(from, texts.now()) { t => t.find(from, href) }
     }
     match target {
         .To { link } => link
@@ -48,11 +55,6 @@ pub fn follow_public(from: Link, href: str) -> Link needs { host.Net, std.sys.Cl
     }
 }
 
-priv fn find_in(mut trees: Vec<Tree>, from: Link, href: str, now: f64) -> Target {
-    trees.retain({ t => t.expires > now })
-    for t in trees { if from.raw.starts_with(t.root) { return t.find(from, href) } }
-    .Unlisted
-}
 fn Tree.find(t: Tree, from: Link, href: str) -> Target {
     let source = urls.decode(from.raw[t.root.len()..from.raw.len()]) ?? return .Nowhere
     let path = find_page(t.paths, source, href) ?? return .Nowhere
