@@ -17,10 +17,10 @@ import { walk } from './walks.mjs';
 const only = process.env.WINDOW_ONLY ?? '';
 
 /** Plays what somebody does on both sides, and fails where the effects differ. */
-function play(what, those) {
+function play(what, those, options) {
   test(what, { timeout: 600_000 }, async (t) => {
     const sessions = those().filter(({ name }) => name.includes(only));
-    const found = await compare(sessions);
+    const found = await compare(sessions, options);
     t.diagnostic(`${found.steps} steps of ${found.sessions} sessions`);
     const different = found.differences.map(report);
     assert.equal(different.length, 0, `\n${different.join('\n\n')}`);

@@ -173,7 +173,22 @@ pub fn once(xs: Vec<u32>) -> Vec<u32> {
     [take(seen, x) for x in xs if seen.get() < x]
 }
 priv fn take(seen: std.cell.Cell<u32>, x: u32) -> u32 { seen.set(x + 1); x }
-pub fn replaced() -> Pair { let p = Pair { a: told("old", 1), b: told("b", 2) }; p.a = told("new", 3); p }`,
+pub fn replaced() -> Pair { let p = Pair { a: told("old", 1), b: told("b", 2) }; p.a = told("new", 3); p }
+
+/// js: (#0 === #1 ? 0 : #0 < #1 ? -1 : 1)
+priv fn order_of(a: u32, b: u32) -> i32 { if a == b { 0 } else if a < b { -1 } else { 1 } }
+pub fn named_twice() -> i32 { order_of(told("a", 1), told("b", 2)) }
+/// js: (#1 - #0)
+priv fn distance(from: u32, to: u32) -> u32 { to - from }
+pub fn named_late() -> u32 { distance(told("a", 1), told("b", 3)) }
+/// js: 5
+priv fn five(_x: u32) -> u32 { 5 }
+pub fn not_named() -> u32 { five(told("a", 1)) }
+pub struct Count { n: u32 }
+priv fn next(mut c: Count) -> u32 { c.n += 1; c.n }
+/// js: (#0 + #1 + #0)
+priv fn around(a: u32, b: u32) -> u32 { a + b + a }
+pub fn read_before() -> u32 { let c = Count { n: 1 }; around(c.n, next(mut c)) }`,
   ].join('\n'),
   [],
   {
@@ -255,4 +270,17 @@ test('calls run in the order of the source', async () => {
     );
     assert.throws(() => m.inFields('1', 'abc'), { type: 'std.NotFound' }, kind);
   }
+});
+
+test('an argument runs once and in its turn, however the code of a function names it', async () => {
+  for (const [kind, m] of builds)
+    for (const [name, wanted] of Object.entries({
+      namedTwice: [-1, 'a b'],
+      namedLate: [2, 'a b'],
+      notNamed: [5, 'a'],
+      readBefore: [4, ''],
+    })) {
+      const { gave, told } = await hear(m[name]);
+      assert.deepEqual([gave, told], wanted, `${kind}: ${name}`);
+    }
 });
