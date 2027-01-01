@@ -9,6 +9,7 @@ export function read({ noise, without, within }) {
   const last = noise.last.join(',');
   const frames = noise.frames.join(',');
   const dropped = new Set(noise.attributes);
+  const unseen = noise.unseen.elements.join(',');
   const references = new Set(noise.references);
   const generated = noise.generatedIds.map((pattern) => new RegExp(pattern));
   const hashes = new RegExp(noise.hashes, 'g');
@@ -49,6 +50,8 @@ export function read({ noise, without, within }) {
       list.push(value === '' ? name : `${name}=${quote(value)}`);
     for (const { name, value } of element.attributes) {
       if (dropped.has(name) || name === 'class' || name === 'style') continue;
+      if (noise.unseen.attributes.includes(name) && element.matches(unseen))
+        continue;
       if (/^src(?:doc)?$/.test(name) && element.matches(frames)) continue;
       // ../names.mjs compares these with the other version.
       if (name === 'id') say('id', isGenerated(value) ? '(made up)' : value);
@@ -85,7 +88,11 @@ export function read({ noise, without, within }) {
   function title(element) {
     const name = element.localName;
     const classes = [...element.classList]
-      .filter((one) => !noise.classes.includes(one))
+      .filter(
+        (one) =>
+          !noise.classes.includes(one) &&
+          !(noise.unseen.classes.includes(one) && element.matches(unseen))
+      )
       .map((one) => noise.names[one] ?? one)
       .sort();
     return [name, ...classes].join('.');

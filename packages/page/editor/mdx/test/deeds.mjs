@@ -72,6 +72,8 @@ const after = (c, [name, act]) => {
   ];
 };
 const painted = (page) => page.evaluate(() => globalThis.tests.painted());
+const rest = (page) =>
+  page.evaluate(() => new Promise((done) => setTimeout(done, 40)));
 const key = (name) => [name, (page) => page.keyboard.press(name)];
 const type = (text, ...keys) => [
   `typing ${JSON.stringify(text)} ${keys.join(' ')}`.trim(),
@@ -84,11 +86,15 @@ const type = (text, ...keys) => [
     for (const one of keys) await page.keyboard.press(one);
   },
 ];
-/** Clicks once or more, as fast as a person can. What follows a focus comes after 20 milliseconds. */
+/**
+ * Clicks once or more, as fast as a person can. What follows a focus comes after 20 milliseconds, and a click at just
+ * that time ends by chance in one way or another, in both versions. So the page counts the pause itself: its timers come
+ * in their order, however slow the machine is.
+ */
 async function clickAt(page, x, y, times) {
   await page.mouse.move(x, y);
   for (let clickCount = 1; clickCount <= times; clickCount++) {
-    if (clickCount > 1) await new Promise((done) => setTimeout(done, 60));
+    if (clickCount > 1) await rest(page);
     await page.mouse.down({ clickCount });
     await page.mouse.up({ clickCount });
   }

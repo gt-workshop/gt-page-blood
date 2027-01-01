@@ -17,7 +17,8 @@ const first = Math.floor(Math.random() * 2 ** 32);
 console.log(given ? `SEEDS=${given}` : `SEED=${first}`);
 
 const OWN_STYLE = `
-  .jsx-block { border: 1px solid; margin: 8px 0 } .jsx-block > .jsx-body { padding: 13px 16px } .jsx-body:empty { display: none }
+  .jsx-block { border: 1px solid; margin: 8px 0 } .jsx-block > .jsx-body { padding: 13px 16px }
+  .jsx-body:empty, [data-closed] > .jsx-body { display: none }
   .jsx-inline { padding: 2px 4px } .jsx-inline > .jsx-controls { font-size: 12px }
   .ProseMirror img.google-image { display: inline-block; width: 30px; height: 20px }
 `;
