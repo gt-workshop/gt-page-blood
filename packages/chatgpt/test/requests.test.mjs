@@ -238,8 +238,8 @@ function fixes(questions) {
   return odd(60, { fixes: list }, [null, {}, { fixes: {} }, list]);
 }
 
-/** An answer that comes as events. */
-function stream(text) {
+/** An answer that comes as events. Most of them come to an end as they should, and a `whole` one always does. */
+function stream(text, { whole = false } = {}) {
   const end = () => pick(['\n', '\r\n']);
   const event = (item, lines = [JSON.stringify(item)]) =>
     lines
@@ -265,6 +265,7 @@ function stream(text) {
     if (!below(4)) out += noise();
   }
   const done = event({ type: 'response.completed' });
+  if (whole) return out + done;
   return (
     out +
     odd(8, done, [
@@ -294,13 +295,76 @@ function pieces(text) {
   return out;
 }
 
-/** A result of the original in the shape of ours. */
-function reply({ approved, declined, original, replacement }, isReview) {
+/** A result of the original in the shape of ours. Like the original, it only keeps a review that clearly declines. */
+function reply({ approved, declined, original, replacement }, { review }) {
   const edit = { replacement, ...(original !== undefined && { original }) };
   if (approved) return { $: 'Approved', draft: edit };
   if (replacement !== null) return { $: 'Change', draft: edit };
-  return { $: 'Nothing', isDecided: !isReview || !!declined };
+  return { $: 'Nothing', isDecided: !review || !!declined };
 }
+
+/** What both versions make of these questions. */
+const suggestions = (token, model, questions) => [
+  async () => {
+    const issues = questions.map((question, id) => ({ id, ...question }));
+    const results = await suggestFixes(token, model, issues, signal);
+    return { replies: results.map((one, id) => reply(one, questions[id])) };
+  },
+  (version, net) =>
+    version.suggest(
+      account(token),
+      model,
+      questions.map(({ type, before, text, after, review }) => ({
+        passage: { check: type, before, text, after },
+        review: review && {
+          draft: {
+            replacement: review.replacement,
+            original: review.original,
+          },
+          problems: review.problems,
+        },
+      })),
+      net
+    ),
+];
+
+test('only a clear decision ends a question for good', async (t) => {
+  const compare = comparison(t);
+  const passage = {
+    type: 'english.weakVerbUse',
+    before: 'We ',
+    text: 'made',
+    after: ' a decision.',
+  };
+  const review = {
+    original: 'made a decision',
+    replacement: 'decided',
+    problems: [],
+  };
+  const none = { original: null, replacement: null };
+  const draft = { original: review.original, replacement: review.replacement };
+  const cases = [
+    [passage, none, { isDecided: true }],
+    [passage, { ...none, replacement: 'made' }, { isDecided: true }],
+    [{ review }, { decision: 'decline', ...none }, { isDecided: true }],
+    [{ review }, { decision: 'decline', ...draft }, { isDecided: false }],
+    [{ review }, { decision: 'approve', ...draft }, { isDecided: false }],
+    [{ review }, { decision: 'revise', ...draft }, { isDecided: false }],
+    [{ review }, { decision: 'revise', ...none }, { isDecided: false }],
+  ];
+  for (const [question, said, { isDecided }] of cases) {
+    const body = stream(JSON.stringify({ fixes: [{ id: 0, ...said }] }), {
+      whole: true,
+    });
+    const questions = [{ ...passage, ...question }];
+    const { replies } = await compare(
+      { status: 200, body, pieces: pieces(body) },
+      ...suggestions('access', 'gpt-6.2-sol', questions)
+    );
+    const note = `seed ${seed}: ${JSON.stringify(said)}`;
+    assert.deepEqual(replies, [{ $: 'Nothing', isDecided }], note);
+  }
+});
 
 test('the same fixes come of the same answers', async (t) => {
   const compare = comparison(t);
@@ -321,27 +385,7 @@ test('the same fixes come of the same answers', async (t) => {
     const token = odd(60, 'access', ['', 'a b']);
     const wanted = await compare(
       answer,
-      async () => {
-        const issues = questions.map((question, id) => ({ id, ...question }));
-        const results = await suggestFixes(token, model, issues, signal);
-        return { replies: results.map((one) => reply(one, isReview)) };
-      },
-      (version, net) =>
-        version.suggest(
-          account(token),
-          model,
-          questions.map(({ type, before, text, after, review }) => ({
-            passage: { check: type, before, text, after },
-            review: review && {
-              draft: {
-                replacement: review.replacement,
-                original: review.original,
-              },
-              problems: review.problems,
-            },
-          })),
-          net
-        )
+      ...suggestions(token, model, questions)
     );
     seen.sent += wanted.sent;
     seen.trouble += wanted.trouble ? 1 : 0;
