@@ -14,10 +14,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <unistd.h>
 
 // What is used of wayland-client.h, as it has been since 1.11. The first version of each interface can do all of this, apart
-// from dragging, which needs the third.
+// from dragging and what follows the pointer then, which need the third.
 struct wl_display;
 struct wl_event_queue;
 struct wl_proxy;
@@ -33,7 +34,9 @@ struct wl_interface { const char *name; int version, asks_count; const struct wl
   f(wl_proxy_add_listener, int, (struct wl_proxy *, void (**)(void), void *)) f(wl_proxy_marshal, void, (struct wl_proxy *, uint32_t, ...)) \
   f(wl_proxy_marshal_constructor, struct wl_proxy *, (struct wl_proxy *, uint32_t, const struct wl_interface *, ...)) \
   f(wl_proxy_marshal_constructor_versioned, struct wl_proxy *, (struct wl_proxy *, uint32_t, const struct wl_interface *, uint32_t, ...))
-#define EACH_INTERFACE(f) f(wl_registry_interface) f(wl_seat_interface) f(wl_data_device_manager_interface) f(wl_data_device_interface) f(wl_data_source_interface)
+#define EACH_INTERFACE(f) \
+  f(wl_registry_interface) f(wl_seat_interface) f(wl_data_device_manager_interface) f(wl_data_device_interface) f(wl_data_source_interface) \
+  f(wl_compositor_interface) f(wl_surface_interface) f(wl_shm_interface) f(wl_shm_pool_interface) f(wl_buffer_interface)
 #define DECLARE(name, result, arguments) static result (*name) arguments;
 #define DECLARE_INTERFACE(name) static const struct wl_interface *name;
 EACH_FUNCTION(DECLARE)
@@ -60,9 +63,11 @@ enum { CLIPBOARD, PRIMARY, BOARDS };
 enum { DISPLAY_GET_REGISTRY = 1, REGISTRY_BIND = 0, MANAGER_CREATE_SOURCE = 0, MANAGER_GET_DEVICE = 1, DEVICE_START_DRAG = 0 };
 enum { OFFER_ACCEPT = 0, OFFER_FINISH = 3, OFFER_SET_ACTIONS = 4, SOURCE_OFFER = 0, SOURCE_DESTROY = 1, SOURCE_SET_ACTIONS = 2 };
 static const uint32_t OFFER_RECEIVE[] = { 1, 0 }, OFFER_DESTROY[] = { 2, 1 }, DEVICE_SET_SELECTION[] = { 1, 0 };
+enum { COMPOSITOR_CREATE_SURFACE = 0, SURFACE_DESTROY = 0, SURFACE_ATTACH = 1, SURFACE_DAMAGE = 2, SURFACE_COMMIT = 6, SURFACE_SET_SCALE = 8 };
+enum { SHM_CREATE_POOL = 0, POOL_CREATE_BUFFER = 0, POOL_DESTROY = 1, BUFFER_DESTROY = 0, BLUE_FIRST = 0 };
 // What becomes of something that is dragged.
 enum { COPY = 1, MOVE = 2 };
-enum { WITH_DRAGS = 3 };
+enum { WITH_DRAGS = 3, WITH_SCALES = 3 };
 
 static bool is_loaded;
 static void load(void) {
@@ -88,6 +93,8 @@ struct link {
   // The number of the last key or click, and the keys that are held as `ui` has them.
   uint32_t serial, held;
   uint32_t version;
+  // The numbers of what makes a picture that follows the pointer. 0 where the desktop can't do that.
+  uint32_t compositor, memory;
   // What is dragged over the window, the number of the moment when that came in, and where it is.
   struct offer *over;
   uint32_t entered;
@@ -102,8 +109,9 @@ static struct link *links;
 static struct link *newest;
 // What this program has put on each board, on which connection, and whether it is still there.
 static struct { struct link *link; struct wl_proxy *proxy; struct copied *what; bool is_current; } mine[BOARDS];
-// The same for what is dragged from here, whether that goes on, and whether the desktop has shown that it knows of it.
-static struct { struct link *link; struct wl_proxy *proxy; struct copied *what; bool is_on, is_known; } dragged;
+// The same for what is dragged from here, with the picture that follows the pointer, whether it goes on, and whether the desktop
+// has shown that it knows of it.
+static struct { struct link *link; struct wl_proxy *proxy, *surface, *buffer; struct copied *what; bool is_on, is_known; } dragged;
 // Who hears of what is dragged, which is packages/drops/native/linux/wayland.c. They must not ask for anything then.
 static struct drag_listener listener;
 static void *listens;
@@ -129,10 +137,19 @@ static bool has_name(const struct offer *o, const char *name) {
   snprintf(line, sizeof line, "\n%s\n", name);
   return o && o->names.data && memmem(o->names.data, o->names.size, line, strlen(line));
 }
-// Nobody drags it any more.
+// Nobody drags it any more, and nothing follows the pointer.
 static void say_end(void) {
   if (dragged.is_on && listens) listener.end(listens);
   dragged.is_on = false;
+  if (dragged.surface) {
+    wl_proxy_marshal(dragged.surface, SURFACE_DESTROY);
+    wl_proxy_destroy(dragged.surface);
+  }
+  if (dragged.buffer) {
+    wl_proxy_marshal(dragged.buffer, BUFFER_DESTROY);
+    wl_proxy_destroy(dragged.buffer);
+  }
+  dragged.surface = dragged.buffer = NULL;
 }
 static void stop_dragging(void) {
   if (!dragged.proxy) return;
@@ -303,16 +320,19 @@ static void (*ON_DEVICE[])(void) = {
 };
 static void (*ON_PRIMARY_DEVICE[])(void) = { (void (*)(void))on_offer, (void (*)(void))on_selection };
 
+// Something that the desktop has under a number.
+static struct wl_proxy *take(struct wl_proxy *registry, uint32_t number, const struct wl_interface *kind, uint32_t version) {
+  return wl_proxy_marshal_constructor_versioned(registry, REGISTRY_BIND, kind, version, number, kind->name, version, NULL);
+}
 static void on_global(void *link, struct wl_proxy *registry, uint32_t number, const char *name, uint32_t version) {
   struct link *l = link;
-  if (strcmp(name, "wl_seat") == 0 && !l->seat)
-    l->seat = wl_proxy_marshal_constructor(registry, REGISTRY_BIND, wl_seat_interface, number, name, 1, NULL);
-  if (strcmp(name, PRIMARY_MANAGER.name) == 0 && !l->managers[PRIMARY])
-    l->managers[PRIMARY] = wl_proxy_marshal_constructor(registry, REGISTRY_BIND, &PRIMARY_MANAGER, number, name, 1, NULL);
+  if (strcmp(name, "wl_seat") == 0 && !l->seat) l->seat = take(registry, number, wl_seat_interface, 1);
+  if (strcmp(name, PRIMARY_MANAGER.name) == 0 && !l->managers[PRIMARY]) l->managers[PRIMARY] = take(registry, number, &PRIMARY_MANAGER, 1);
+  if (strcmp(name, "wl_compositor") == 0 && version >= WITH_SCALES) l->compositor = number;
+  if (strcmp(name, "wl_shm") == 0) l->memory = number;
   if (strcmp(name, "wl_data_device_manager") != 0 || l->managers[CLIPBOARD]) return;
   l->version = version < WITH_DRAGS ? version : WITH_DRAGS;
-  l->managers[CLIPBOARD] = wl_proxy_marshal_constructor_versioned(
-    registry, REGISTRY_BIND, wl_data_device_manager_interface, l->version, number, name, l->version, NULL);
+  l->managers[CLIPBOARD] = take(registry, number, wl_data_device_manager_interface, l->version);
 }
 static void on_global_gone(void *link, struct wl_proxy *registry, uint32_t number) { (void)link; (void)registry; (void)number; }
 static void (*ON_REGISTRY[])(void) = { (void (*)(void))on_global, (void (*)(void))on_global_gone };
@@ -514,8 +534,27 @@ void gt_clip_answer(bool can_drop) {
   }
   pthread_mutex_unlock(&lock);
 }
+// Gives the desktop a copy of a picture's pixels, which goes through memory that both can read.
+static struct wl_proxy *share(const struct link *l, const struct picture *p) {
+  int32_t row = p->across * 4, size = row * p->down;
+  int file = memfd_create("gt-page-drag", MFD_CLOEXEC);
+  void *to = file >= 0 && ftruncate(file, size) == 0 ? mmap(NULL, (size_t)size, PROT_READ | PROT_WRITE, MAP_SHARED, file, 0) : MAP_FAILED;
+  struct wl_proxy *out = NULL;
+  if (to != MAP_FAILED) {
+    memcpy(to, p->pixels, (size_t)size);
+    munmap(to, (size_t)size);
+    struct wl_proxy *memory = take(l->registry, l->memory, wl_shm_interface, 1);
+    struct wl_proxy *pool = wl_proxy_marshal_constructor(memory, SHM_CREATE_POOL, wl_shm_pool_interface, NULL, file, size);
+    out = wl_proxy_marshal_constructor(pool, POOL_CREATE_BUFFER, wl_buffer_interface, NULL, 0, p->across, p->down, row, BLUE_FIRST);
+    wl_proxy_marshal(pool, POOL_DESTROY);
+    wl_proxy_destroy(pool);
+    wl_proxy_destroy(memory);
+  }
+  if (file >= 0) close(file);
+  return out;
+}
 // Lets the desktop move something from now on. False when nobody holds the button any more.
-bool gt_wayland_drag(struct copied *what) {
+bool gt_wayland_drag(struct copied *what, const struct picture *picture) {
   pthread_mutex_lock(&lock);
   struct link *l = newest;
   bool is_on = l && listens && l->pressed;
@@ -528,7 +567,19 @@ bool gt_wayland_drag(struct copied *what) {
     dragged.is_on = true;
     dragged.is_known = false;
     wl_proxy_marshal(dragged.proxy, SOURCE_SET_ACTIONS, COPY | MOVE);
-    wl_proxy_marshal(l->devices[CLIPBOARD], DEVICE_START_DRAG, dragged.proxy, l->surface, NULL, l->pressed);
+    if (picture && l->compositor && l->memory && (dragged.buffer = share(l, picture))) {
+      struct wl_proxy *compositor = take(l->registry, l->compositor, wl_compositor_interface, WITH_SCALES);
+      dragged.surface = wl_proxy_marshal_constructor(compositor, COMPOSITOR_CREATE_SURFACE, wl_surface_interface, NULL);
+      wl_proxy_destroy(compositor);
+    }
+    wl_proxy_marshal(l->devices[CLIPBOARD], DEVICE_START_DRAG, dragged.proxy, l->surface, dragged.surface, l->pressed);
+    if (dragged.surface) {
+      // Only now the desktop knows what it is for, and where the pointer is there.
+      wl_proxy_marshal(dragged.surface, SURFACE_SET_SCALE, picture->scale);
+      wl_proxy_marshal(dragged.surface, SURFACE_ATTACH, dragged.buffer, -picture->x / picture->scale, -picture->y / picture->scale);
+      wl_proxy_marshal(dragged.surface, SURFACE_DAMAGE, 0, 0, picture->across, picture->down);
+      wl_proxy_marshal(dragged.surface, SURFACE_COMMIT);
+    }
     l->pressed = 0;
     wl_display_flush(l->display);
   }
