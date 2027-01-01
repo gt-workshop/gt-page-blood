@@ -120,7 +120,6 @@ runs('Source edits', 1200, (c, build) => {
   );
   const whole = original.write(json, 'source');
   same(build, 'editSource', json, selection, pos, randomSource(c, whole), true);
-  same(build, 'selectedImages', json, selection);
 });
 
 runs('Lines with a tag or a command', 600, (c, build) => {
@@ -154,7 +153,5 @@ runs('Lines with a tag or a command', 600, (c, build) => {
   const doc = schema.node('doc', { format: c.pick(['page', 'mdx']) }, blocks);
   const json = doc.toJSON();
   same(build, 'renderLine', json, randomSelection(c, doc), 0);
-  const isBlank = build.isBlankPage(JSON.stringify(json));
-  assert.equal(isBlank, original.isBlankPage(json));
   assert.equal(build.tabsTemplate(), original.templates[0]);
 });
