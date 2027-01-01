@@ -1,0 +1,187 @@
+/// What Windows asks about a window, and what the window should do because of it.
+namespace access.windows
+
+/// What is asked about an item, with the numbers that come with it. A part of a text is six of them, as [[Answer.write]] gives it,
+/// and a question about one begins with these. An end of it is 0 for its start and 1 for its end.
+@repr(u32)
+@derive(Copy, Eq, Show)
+pub enum Ask {
+    /// Whether it is still there.
+    Has
+    /// What holds for it, and whether it has an ability, by the system's number for that.
+    Property, Can
+    /// What is beside it, by the number of a [[Way]].
+    Go
+    /// Where it is.
+    Place
+    /// What has the focus, and what is at a place.
+    Focus, Hit
+    /// The cell in a row and a column, and the closest thing around it with a text in which people can find their way.
+    Cell, Container
+    /// Do something, by the number of an [[Act]]. A new value comes after that, or as words.
+    Act
+    /// What is selected anywhere in the window, which lines of the item are in sight, and everything in it.
+    Selected, InSight, All
+    /// Everything in another item, which has to be in this one, and the place in a text that is closest to one on the screen.
+    Child, Near
+    /// The unit around its start, by the number of a step.
+    Widen
+    /// Another part, so many steps on, and the same for one of its ends. The end comes first.
+    Move, MoveEnd
+    /// One of its ends goes to an end of another part. The ends come before that.
+    MoveTo
+    /// Whether another part is the same, and whether an end comes before one of another part.
+    Compare, CompareEnds
+    /// What can be read there, up to so many letters, or all of it for a negative number.
+    Read
+    /// Where its lines are.
+    Rects
+    /// How it looks, by the system's number for that, and the first place in it where something looks in a way. For that come
+    /// whether it's the last one, the kind of the answer that is wanted, and its numbers.
+    Look, FindLook
+    /// The first place where something is written. The numbers say whether it's the last one, and whether large letters are the same
+    /// as small ones.
+    Search
+    /// The thing around it, and those right inside of that.
+    Around, Inside
+    Select, Reveal
+    /// How many other things had its number before.
+    Life
+}
+
+pub struct Question {
+    pub ask: Ask
+    /// What it is about, see [[Item.number]].
+    pub item: u64 = 0
+    pub numbers: Vec<f64> = []
+    pub words: str = ""
+}
+priv fn Question.number(q: Question, i: u64) -> f64 { if i < q.numbers.len() { q.numbers[i] } else { 0.0 } }
+priv fn Question.code(q: Question, i: u64) -> i32 { q.number(i).to_i32() }
+/// A number of steps, as far as the system can count them.
+priv fn Question.steps(q: Question, i: u64) -> i64 { std.num.clamp(q.number(i), -2147483648.0, 2147483647.0).to_i64() }
+priv fn Question.step(q: Question, i: u64) -> access.texts.Step { access.texts.Step.of(std.num.min(count_of(q.number(i)), 6)) }
+
+pub struct Reply {
+    pub answer: Answer = .Nothing
+    /// What the window should do.
+    pub wish: Option<access.live.Wish> = .None
+    /// What is selected from now on for somebody who reads, see [[Heard.reading]].
+    pub reading: Option<access.texts.Range> = .None
+}
+priv fn say(move answer: Answer) -> Reply { Reply { answer: move answer } }
+
+pub fn Window.ask(w: Window, q: Question) -> Reply {
+    let item = item_of(q.item)
+    if !w.has(item) { return say(.Refused(.Gone)) }
+    match q.ask {
+        .Has => say(.Flag(true))
+        .Property => say(w.property(item, q.code(0)))
+        .Can => say(.Flag(w.can(item, q.code(0))))
+        .Go => say(if w.go(item, Way.of(std.num.min(count_of(q.number(0)), 4))) is .Some(to) { .Item(to) } else { .Nothing })
+        .Place => say(.Numbers(numbers_in(w.place(item))))
+        .Focus => say(.Item(w.focus()))
+        .Hit => say(.Item(w.hit(q.number(0), q.number(1))))
+        .Cell => say(if item is .Thing(at) { w.cell_at(at, q.number(0), q.number(1)) } else { .Refused(.Failed) })
+        .Container => say(.Item(if item is .Thing(at) { w.with_text(w.live.parent(at)) } else { .Page }))
+        .Act => match w.act(item, Act.of(std.num.min(count_of(q.number(0)), 11)), q.number(1), q.words) {
+            .Ok(wish) => Reply { wish: move wish }
+            .Err(why) => say(.Refused(why))
+        }
+        .Selected => say(.Ranges(if w.selected() is .Some(r) { [r] } else { [] }))
+        .InSight => say(.Ranges(w.lines_in_sight(item)))
+        .All => say(.Range { at: w.texts(.Name).all_of(thing_of(item)), moved: 0 })
+        .Child => {
+            let other = item_of(count_of(q.number(0)))
+            say(if w.has(other) { w.range_of(other, item) } else { .Refused(.Gone) })
+        }
+        .Life => say(.Whole(if item is .Thing(at) { w.live.life(at).to_i32() } else { 0 }))
+        .Near => say(.Range { at: w.range_at(q.number(0), q.number(1)), moved: 0 })
+        // A part of a text that is gone isn't the same as any other. People who write compare where they were with where they are.
+        _ => {
+            if w.range_in(q.numbers) is .Some(r) { return w.ask_about(r, q) }
+            say(if q.ask is .Compare { .Flag(false) } else { .Refused(.Gone) })
+        }
+    }
+}
+priv fn numbers_in(r: paint.Rect) -> Vec<f64> { [r.x, r.y, r.w, r.h] }
+
+/// A question about a part of a text. What Chrome takes something without a text for depends on the question.
+priv fn Window.ask_about(w: Window, r: access.texts.Range, q: Question) -> Reply {
+    let (by_name, by_letter) = (w.texts(.Name), w.texts(.Letter))
+    match q.ask {
+        .Widen => say(.Range { at: by_letter.widened(r, q.step(6)), moved: 0 })
+        .Move => say(moved_to(by_name.moved(r, q.step(6), q.steps(7))))
+        .MoveEnd => say(moved_to(by_name.stretched(r, q.number(6) == 0.0, q.step(7), q.steps(8))))
+        .MoveTo => {
+            let other = w.range_in(q.numbers, 8) ?? return say(.Refused(.Gone))
+            let to = if q.number(7) == 0.0 { other.from } else { other.to }
+            say(.Range { at: by_letter.ending_at(r, q.number(6) == 0.0, to), moved: 0 })
+        }
+        .Compare => {
+            let other = w.range_in(q.numbers, 6) ?? return say(.Flag(false))
+            say(.Flag(by_name.order(r.from, other.from) is .Equal && by_name.order(r.to, other.to) is .Equal))
+        }
+        .CompareEnds => {
+            let other = w.range_in(q.numbers, 8) ?? return say(.Refused(.Gone))
+            let (a, b) = (if q.number(6) == 0.0 { r.from } else { r.to }, if q.number(7) == 0.0 { other.from } else { other.to })
+            say(.Whole(match by_name.order(a, b) { .Less => -1, .Equal => 0, .Greater => 1 }))
+        }
+        .Read => say(.Words(by_name.read(r, if q.number(6) < 0.0 { .None } else { .Some(count_of(q.number(6))) })))
+        .Rects => say(.Numbers(w.rects_of(r)))
+        .Look => say(w.look(r, q.code(6)))
+        .FindLook => say(found(w.find_look(r, q.code(6), q.wanted(8), q.number(7) != 0.0)))
+        .Search => {
+            let wanted = access.texts.Wanted { words: q.words.clone(), is_back: q.number(6) != 0.0, at_any_case: q.number(7) != 0.0 }
+            say(found(w.texts(.Uncounted).search(r, wanted)))
+        }
+        .Around => say(.Item(item_at(w.around(r))))
+        .Inside => say(.Items([Item.Thing(at) for at in w.things_in(r)]))
+        .Select => w.select(r)
+        .Reveal => w.reveal(r)
+        _ => say(.Refused(.Failed))
+    }
+}
+priv fn moved_to(to: (access.texts.Range, i64)) -> Answer { .Range { at: to.0, moved: to.1 } }
+priv fn found(r: Option<access.texts.Range>) -> Answer { if r is .Some(at) { .Range { at, moved: 0 } } else { .Nothing } }
+
+/// The look that somebody wants to find, from the place `i` of the numbers on.
+priv fn Question.wanted(q: Question, i: u64) -> Answer {
+    let n = q.number(i + 1)
+    match q.code(i) {
+        FLAG => .Flag(n != 0.0)
+        WHOLE => .Whole(n.to_i32())
+        REAL => .Number(n)
+        WORDS => .Words(q.words.clone())
+        LANGUAGE => .Language(q.words.clone())
+        WHOLES => .Wholes([one.to_i32() for one in q.numbers[i + 1..]])
+        _ => .Nothing
+    }
+}
+
+/// Selects a part of a text for somebody. People write in fields, so the window does it there. Anywhere else it is only where they
+/// read. Nothing in the window says so then, so the answer is who should. What had the focus loses it if it was selected.
+priv fn Window.select(w: Window, r: access.texts.Range) -> Reply {
+    if [r.from.thing, r.to.thing].any({ at => at == view.NOWHERE || w.is_marker(at) }) { return .{} }
+    let field = w.live.field_around(r.from.thing)
+    if field is .Some(at) && w.live.field_around(r.to.thing) == field && !w.live.thing(at).state.is_disabled {
+        let (from, to) = (w.live.point_in(r.from.thing, r.from.at), w.live.point_in(r.to.thing, r.to.at))
+        return Reply { wish: .Some(.Select { from, to }), reading: .Some(r) }
+    }
+    let t = w.texts(.Letter)
+    let leaves = w.selected() is .Some(old) && w.has_focusable(t.around_both(old.from.thing, old.to.thing))
+        && !w.has_focusable(t.around_both(r.from.thing, r.to.thing))
+    Reply { answer: .Items(w.around_cursor(r.to)), wish: if leaves { .Some(.Focus(.{})) } else { .None }, reading: .Some(r) }
+}
+/// Whether a thing can have the focus. The page always can.
+priv fn Window.has_focusable(w: Window, at: u32) -> bool { at == view.NOWHERE || w.live.can_focus(at) }
+priv fn Window.is_marker(w: Window, at: u32) -> bool {
+    let up = w.live.parent(at)
+    w.live.thing(at).role is .ListMarker || up != view.NOWHERE && w.live.thing(up).role is .ListMarker
+}
+
+/// Scrolls to a part of a text if one of its ends is out of sight.
+priv fn Window.reveal(w: Window, r: access.texts.Range) -> Reply {
+    let out_of_sight = [s.thing for s in [r.from, r.to] if s.thing != view.NOWHERE && !w.live.is_in_sight(s.thing)]
+    if out_of_sight.is_empty() { .{} } else { Reply { wish: .Some(.Reveal(w.live.target(out_of_sight[0]))) } }
+}

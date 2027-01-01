@@ -6,6 +6,12 @@ static int s8(Table t, size_t at) { return at < t.size ? (int8_t)t.bytes[at] : 0
 static float fixed(Table t, size_t at) { return (float)(int32_t)u32(t, at) / 65536.0f; }
 static float part(Table t, size_t at) { return (float)s16(t, at) / 16384.0f; }
 
+// How many units of a font are as long as its size. HarfBuzz takes 1,000 when a damaged font says something that can't be.
+uint32_t units_of(CTFontRef font) {
+  uint32_t units = CTFontGetUnitsPerEm(font);
+  return units >= 16 && units <= 16384 ? units : 1000;
+}
+
 // The font's file is read once, and what is found here stays until the program ends.
 static Table kept(CTFontRef font, CTFontTableTag tag) {
   CFDataRef data = CTFontCopyTable(font, tag, kCTFontTableOptionNoOptions);
@@ -14,7 +20,7 @@ static Table kept(CTFontRef font, CTFontTableTag tag) {
 Pairs read_pairs(CTFontRef font) {
   Pairs pairs = {
     .places = kept(font, 'GPOS'), .kinds = kept(font, 'GDEF'), .axes = kept(font, 'fvar'), .map = kept(font, 'avar'),
-    .units = CTFontGetUnitsPerEm(font)
+    .units = units_of(font)
   };
   Table t = pairs.places;
   size_t features = u16(t, 6), lists = u16(t, 8);
@@ -45,7 +51,8 @@ int weight_in(const Pairs *pairs, uint32_t weight) {
     at = to + (part(map, high + 2) - to) * (at - from) / (part(map, high) - from);
     break;
   }
-  return ((int)roundf(at * 65536.0f) + 2) >> 2;
+  // Only a damaged font gets any further than its least and its greatest weight.
+  return ((int)roundf(fmaxf(-1.0f, fminf(at, 1.0f)) * 65536.0f) + 2) >> 2;
 }
 
 // Which one in a list of glyphs a glyph is, or -1.
@@ -104,18 +111,18 @@ static float change_in(Table t, uint32_t table, uint32_t row, int weight) {
 // How long the numbers of a pair are in bytes. Each bit of `kinds` stands for one of them.
 static size_t length_of(uint32_t kinds) { return 2 * (size_t)__builtin_popcount(kinds & 0xff); }
 // How much further the next glyph is by what a pair says at `at`. What changes with the weight is found from `base`.
-static int32_t step_at(const Pairs *pairs, size_t base, size_t at, uint32_t kinds, int weight, int32_t scale) {
+static int64_t step_at(const Pairs *pairs, size_t base, size_t at, uint32_t kinds, int weight, int32_t scale) {
   Table t = pairs->places;
   int64_t by = kinds & 4 ? (int64_t)s16(t, at + length_of(kinds & 3)) * ((int64_t)scale * 65536 / pairs->units) : 0;
-  int32_t step = (int32_t)((by + 32768) >> 16);
+  int64_t step = (by + 32768) >> 16;
   size_t more = kinds & 64 ? u16(t, at + length_of(kinds & 63)) : 0;
   if (!more || !weight || u16(t, base + more + 4) != 0x8000) return step;
   float change = change_in(pairs->kinds, u16(t, base + more), u16(t, base + more + 2), weight);
-  return step + (int32_t)roundf(change * ((float)scale / (float)pairs->units));
+  return step + llroundf(change * ((float)scale / (float)pairs->units));
 }
 
 // Looks for a pair in one part of a list. Gives whether nothing behind that part counts any more.
-static bool find_in(const Pairs *pairs, size_t at, int weight, int32_t scale, uint32_t first, uint32_t second, int32_t *sum) {
+static bool find_in(const Pairs *pairs, size_t at, int weight, int32_t scale, uint32_t first, uint32_t second, int64_t *sum) {
   Table t = pairs->places;
   int number = number_in(t, at + u16(t, at + 2), first);
   if (number < 0) return false;
@@ -142,7 +149,8 @@ static bool find_in(const Pairs *pairs, size_t at, int weight, int32_t scale, ui
 }
 int32_t kern_of(const Pairs *pairs, int weight, double size, CGGlyph first, CGGlyph second) {
   Table t = pairs->places;
-  int32_t scale = (int32_t)((float)size * 65536.0f), sum = 0;
+  int32_t scale = (int32_t)((float)size * 65536.0f);
+  int64_t sum = 0;
   for (int i = 0; i < pairs->count; i++) {
     size_t list = pairs->lists[i];
     for (uint32_t k = 0; k < u16(t, list + 4); k++) {
@@ -152,5 +160,5 @@ int32_t kern_of(const Pairs *pairs, int weight, double size, CGGlyph first, CGGl
       if (find_in(pairs, at, weight, scale, first, second, &sum)) break;
     }
   }
-  return sum;
+  return (int32_t)sum;
 }
