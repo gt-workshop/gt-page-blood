@@ -38,19 +38,33 @@ function feature(index, marks) {
     props: { decorations: (state) => key.getState(state) },
   });
 }
+/** What the original asks a program, which `program` in a test answers. */
+const props = (program) => ({
+  transformCopied: (slice) => program.copied(slice),
+  handlePaste(_, { clipboardData }, slice, isPlain) {
+    const formats = [...(clipboardData?.types ?? [])].map((name) => [name, clipboardData.getData(name)]);
+    return program.paste(slice, isPlain, formats);
+  },
+  handleDOMEvents: Object.fromEntries(
+    ['copy', 'cut', 'dragstart', 'beforeinput', 'mousedown', 'click', 'pointerdown'].map((name) => [
+      name,
+      (_, event) => program.event(event),
+    ])
+  ),
+});
 export const BROKEN = 'broken';
 /** How many features have decorations. */
 export const FEATURES = 3;
 
 export class Theirs {
-  constructor(root, doc, { editable = true, marks = [], props } = {}) {
+  constructor(root, doc, { editable = true, marks = [], program } = {}) {
     this.editable = editable;
     const features = Array.from({ length: FEATURES }, (_, i) => feature(i, marks));
     this.view = new EditorView(root, {
       state: EditorState.create({ doc, plugins: [keys, keymap(baseKeymap), history(), ...features] }),
       editable: () => this.editable,
       attributes: { 'aria-label': 'Document', spellcheck: 'true' },
-      ...props,
+      ...(program && props(program)),
     });
   }
   get dom() {

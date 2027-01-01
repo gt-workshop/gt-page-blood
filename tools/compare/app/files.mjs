@@ -1,11 +1,13 @@
 // Files that are only in memory, as far as the app's services use Node's own functions for them.
+import { readFile } from 'node:fs/promises';
+
 const missing = (path) =>
   Object.assign(new Error(`ENOENT: no such file, '${path}'`), {
     code: 'ENOENT',
   });
 
-/** `all` maps a path to its content. */
-export function memoryFiles(all = new Map()) {
+/** `all` maps a path to its content. The files of the folder `page` are real, and nothing writes to them. */
+export function memoryFiles(all, page) {
   const read = (path, options) => {
     const content = all.get(path);
     if (!content) throw missing(path);
@@ -34,7 +36,8 @@ export function memoryFiles(all = new Map()) {
         async close() {},
       };
     },
-    readFile: async (path, options) => read(path, options),
+    readFile: async (path, options) =>
+      path.startsWith(page) ? readFile(path, options) : read(path, options),
     rename: async (from, to) => move(from, to),
     async stat(path) {
       const { length: size } = read(path);

@@ -26,6 +26,7 @@ class Person {
     this.session.subscribe(() => this.follow());
     const visibility = { hidden: false, addEventListener() {}, removeEventListener() {} };
     this.ends = [watchGoogle(() => this.session.poll(), 350, visibility)];
+    google.time.saveLast(this.session);
     this.autosave();
   }
   autosave() {
@@ -207,6 +208,35 @@ for (const [name, build, count] of [['the fast build', fast, 60], ['the checked 
       await live(build, own).catch((error) => {
         throw new Error(`Run it again with SEED=${own}\n${error.message}`, { cause: error });
       });
+    }
+  });
+}
+// Looking for news and saving can be due at the same moment, in any order. SEED=489169104 came upon that by chance.
+for (const order of [['poll', 'save'], ['save', 'poll']]) {
+  test(`both ${order.join(' and then ')} at the same moment`, async () => {
+    const time = new Time();
+    const calm = { failures: 0, slow: 0, odd: 0 };
+    const people = [GoogleSession, ...[fast, checked].filter(Boolean).map(sessionOf)].map((Session) => new Person(Session, new Google(1, time, calm)));
+    const all = (act) => people.forEach((person) => void act(person));
+    try {
+      all(({ session }) => session.open('one'));
+      await time.pass(1000);
+      all((person) => person.end());
+      const next = randomEdits(new Chance(3), schema.nodeFromJSON(people[0].shown), { count: 1, kinds: TYPING, odd: 0 }).toJSON();
+      all((person) => person.edit(next));
+      const before = people[0].google.log.length;
+      for (const kind of order) all(({ session }) => session[kind]());
+      const asked = people[0].google.log.slice(before).map((line) => JSON.parse(line)[1]);
+      assert.deepEqual(asked, order[0] === 'save' ? ['save'] : ['revision', 'save']);
+      await time.pass(1000);
+      all(({ session }) => session.refresh(true));
+      await time.pass(1000);
+      const [wanted, ...found] = people.map((person) => JSON.parse(person.state(true)));
+      for (const own of found) assert.deepEqual(own, wanted);
+      assert.equal(wanted.draft, undefined);
+      for (const { google } of people) assert.deepEqual(google.files, people[0].google.files);
+    } finally {
+      time.end();
     }
   });
 }

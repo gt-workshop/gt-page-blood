@@ -1,0 +1,97 @@
+namespace github
+
+test "a sign-in that failed is over until someone tries again" { provide { Around, Session.Of(APP), library.Store.Brief([]) } {
+    let w = World {}
+    w.go(.Open)
+    meanwhile { mut s => s.turns.push(host.Turn.new(.Post, "${LOGIN}oauth/access_token", 200, r#"{"error":"expired_token"}"#)) }
+    w.wait(5)
+    assert w.code() == SignIn { error: Failure.text(.Expired) } && w.running().is_empty()
+    w.tell(.Due(.SignIn))
+    assert w.code().code.is_empty() && !w.code().error.is_empty()
+    w.tell(.SignIn(.Retry))
+    assert w.code().code == "ABCD-EFGH" && w.code().error.is_empty() && w.running().len() == 1
+    // Only a sign-in that failed can begin again.
+    w.tell(.SignIn(.Retry))
+    assert host.Seen.opened().len() == 2
+} }
+
+test "a sign-in goes on with what it was for" { provide { Around, Session.Of(APP), library.Store.Brief([]) } {
+    let w = World.with("example/manual", [("guide.md", "# Guide\n")])
+    w.go(.Open)
+    // Another button changes what comes next, without a second code.
+    w.go(.Lookup)
+    w.wait(5)
+    assert w.title() == LOOKUP && host.Seen.opened().len() == 1 && w.state.connection().title == "@test-writer"
+} }
+
+test "after a sign-in for a link, the link opens again and no dialog does" { provide { Around, Session.Of(APP), library.Store.Brief([]) } {
+    let w = World.with("example/manual", [("guide.md", "# Guide\n")])
+    assert w.state.account_step() == ("Connect GitHub", .Link)
+    w.sign_in_to(.Link)
+    assert w.asked == ["link"] && w.state.dialog is .None && w.state.action is .None
+    assert w.state.account_step() == ("Open from GitHub", .Open)
+} }
+
+test "a sign-in leaves another dialog alone" { provide { Around, Session.Of(APP), library.Store.Brief([]) } {
+    let w = World { has_dialog: true, ..World.with("example/manual", [("guide.md", "# Guide\n")]) }
+    w.sign_in_to(.Open)
+    assert w.state.connection().title == "@test-writer" && w.state.dialog is .None && w.state.action is .None
+} }
+
+test "whoever opens a document or cancels doesn't sign in" { provide { Around, Session.Of(APP), library.Store.Brief([]) } {
+    let w = World.with("example/manual", [("guide.md", "# Guide\n")])
+    w.go(.Open)
+    w.tell(.Close)
+    w.wait(20)
+    assert w.state.sign_in() is .None && w.state.login is .None && w.running().is_empty()
+    // GitHub's answer can be on its way when someone changes their mind.
+    for is_cancelled in [false, true] {
+        w.held = ["Poll"]
+        w.go(.Open)
+        w.wait(5)
+        let late = w.answer("Poll")
+        w.tell(if is_cancelled { .SignIn(.Cancel) } else { .Close })
+        w.tell(late)
+        assert w.state.login is .None && w.state.sign_in() is .None && w.state.dialog is .None && w.running().is_empty()
+        w.let_go("Poll")
+    }
+} }
+
+test "a code that comes late isn't shown" { provide { Around, Session.Of(APP), library.Store.Brief([]) } {
+    let w = World { held: ["Invite"] }
+    w.go(.Open)
+    assert w.state.sign_in() is .Some(own) && own.code.is_empty() && own.error.is_empty()
+    let late = w.answer("Invite")
+    w.tell(.Close)
+    w.tell(late)
+    assert w.state.sign_in() is .None && w.running().is_empty()
+} }
+
+test "an account comes back to where its edits went" { provide { Around, Session.Of(APP), library.Store.Brief([]) } {
+    let w = at_work()
+    w.tell(.Disconnect)
+    assert w.state.workspace is .None && w.running().is_empty() && w.state.drafts.is_empty()
+    w.sign_in_to(.Open)
+    assert w.title() == "example/manual" && w.running() == [("github push", 300)] && w.state.drafts.len() == 1
+    // An imported repository shows itself, so that there is nothing to open.
+    w.go(.Import)
+    w.pick("example/manual")
+    w.tell(.Disconnect)
+    assert w.state.panel() is .None
+    w.sign_in_to(.Open)
+    assert w.state.panel() is .Some && w.state.dialog is .None && w.state.action is .None && w.running().is_empty()
+} }
+
+test "signing out is done at once, and says when the system keeps the token" { provide { Around, Session.Of(APP), library.Store.Brief([]) } {
+    let w = at_work()
+    w.go(.Settings)
+    w.held = ["Disconnect"]
+    w.tell(.Disconnect)
+    assert w.state.dialog is .None && w.state.connection() == Connection { label: "Connect GitHub", opens: .Open } && w.asked.is_empty()
+    host.Guard.lock(false, true)
+    w.let_go("Disconnect")
+    assert w.asked == ["warn ${NOT_DISCONNECTED.text()}"]
+    // Nobody hears of it when the app starts or a sign-in is cancelled.
+    w.tell(.Start)
+    assert w.asked.len() == 1
+} }

@@ -1,8 +1,8 @@
 /// The elements of a tree as selectors see them.
 namespace styles
 
-/// An element, or a place in the tree that holds something else, such as text. They are counted as in the tree, after the
-/// two that are around all of it.
+/// An element, or a place in the tree that holds something else, such as text. They are counted as in the tree, after
+/// those that are around all of it.
 @derive(Copy, Eq, Show)
 struct Element {
     tag: view.Tag
@@ -27,22 +27,40 @@ struct Element {
 // The elements that no tree has, because they are the same for all of them.
 priv const ROOT_ELEMENT: u32 = 0
 priv const BODY: u32 = 1
-/// The element of the first node in a tree.
-priv const TOP: u32 = 2
 
 priv fn is_element(tag: view.Tag) -> bool { !(tag is .Text | .Window | .Document | .Inside) }
 
-/// A tree with what is going on in it.
-struct Scene {
-    elements: Vec<Element> = []
-    now: Now = .{}
+/// A tree that is shown, with what is going on in it. Its looks are in a [[Page]], which several scenes can share.
+pub struct Scene {
+    priv elements: Vec<Element> = []
+    /// What is known about the first elements when the tree stands inside of another one. See [[Page.show_inside]].
+    priv outside: Vec<Outside> = []
+    /// The first node that is shown, and its element. Those before it are around all nodes.
+    priv first: u32 = 0
+    priv top: u32 = 2
+    priv now: Now = .{}
     /// The node that says what the whole document is given.
-    document: u32 = view.NOWHERE
+    priv document: u32 = view.NOWHERE
     /// The elements in which something is going on, from the top: the pointer, the focus or an open popup is in them.
-    live: Vec<u32> = []
+    priv live: Vec<u32> = []
     /// For each tie, the elements that it could look for, from the top.
-    wanted: Vec<Vec<u32>> = []
+    priv wanted: Vec<Vec<u32>> = []
+    priv anchors: Vec<Anchor> = []
+    /// The elements that have to be looked at again when boxes move: containers, anchors and what is put beside them.
+    priv placed: Vec<u32> = []
+    /// Counts the calls of [[Page.show]] and [[Page.follow]].
+    priv turn: u32 = 0
+    /// The [[Page.age]] in which the numbers of its looks are right.
+    priv age: u32 = 0
+    /// What [[Page.follow]] found to look different.
+    pub changed: Vec<Change> = []
 }
+
+pub fn Scene.new() -> Scene { Scene {} }
+
+/// An element that looks different now, and the number of the look that it had.
+@derive(Copy, Eq, Show)
+pub struct Change { pub node: u32, pub before: u32 }
 
 /// Adds the next element in the order of the tree.
 fn Scene.add(mut s: Scene, e: Element) {
@@ -58,23 +76,31 @@ fn Scene.at(s: Scene, at: u32) -> Element { s.elements[at.to_u64()] }
 fn Scene.turn_to(mut s: Scene, move now: Now) {
     s.live.clear()
     for node in [now.hover, now.press, now.focus] {
-        let at = if node == view.NOWHERE { view.NOWHERE } else { node + TOP }
-        while at != view.NOWHERE {
+        let at = s.element(node)
+        // What goes on around the tree is known already.
+        while at != view.NOWHERE && at.to_u64() >= s.outside.len() {
             s.live.push(at)
             at = s.at(at).parent
         }
     }
-    for node in now.open { s.live.push(node + TOP) }
+    for node in now.open { if s.element(node) != view.NOWHERE { s.live.push(s.element(node)) } }
     s.live.sort()
     s.live.dedup()
     s.now = move now
 }
 
+/// The element of a node, or [[view.NOWHERE]] when that isn't shown here.
+fn Scene.element(s: Scene, node: u32) -> u32 {
+    if node < s.first || (node - s.first).to_u64() >= s.elements.len() - s.top.to_u64() { view.NOWHERE } else { node - s.first + s.top }
+}
 /// The node that says what an element is given, or [[view.NOWHERE]].
-fn Scene.node(s: Scene, at: u32) -> u32 { if at >= TOP { at - TOP } else if at == ROOT_ELEMENT { s.document } else { view.NOWHERE } }
+fn Scene.node(s: Scene, at: u32) -> u32 {
+    if at >= s.top { at - s.top + s.first } else if at == ROOT_ELEMENT && s.outside.is_empty() { s.document } else { view.NOWHERE }
+}
 
 /// What an element is given under a name.
 fn Scene.given(s: Scene, t: view.Tree, at: u32, name: view.Attr) -> Option<view str> {
+    if s.known(at) is .Some(out) { return out.attr(name) }
     let node = s.node(at)
     if node == view.NOWHERE { return .None }
     let n = t.nodes[node.to_u64()]
@@ -82,13 +108,17 @@ fn Scene.given(s: Scene, t: view.Tree, at: u32, name: view.Attr) -> Option<view 
     .None
 }
 
-/// Whether one element is the other, or is somewhere around it.
-priv fn Scene.holds(s: Scene, at: u32, inner: u32) -> bool { inner != view.NOWHERE && at <= inner + TOP && inner + TOP < s.at(at).end }
+/// Whether the element of a node is this one, or is somewhere inside of it.
+priv fn Scene.holds(s: Scene, at: u32, node: u32) -> bool {
+    let inner = s.element(node)
+    inner != view.NOWHERE && at <= inner && inner < s.at(at).end
+}
 
 // States.
 
 /// Which of these states an element is in.
 fn Scene.states(s: Scene, t: view.Tree, at: u32, among: u32) -> u32 {
+    if s.known(at) is .Some(out) { return out.states & among }
     let out: u32 = 0
     let left = among
     while left != 0 {
@@ -103,13 +133,13 @@ priv fn Scene.is_in(s: Scene, t: view.Tree, at: u32, state: u32) -> bool {
     match state {
         HOVER => s.holds(at, s.now.hover)
         ACTIVE => s.holds(at, s.now.press)
-        FOCUS => s.now.focus != view.NOWHERE && s.now.focus + TOP == at
-        FOCUS_VISIBLE => s.now.shows_focus && s.now.focus != view.NOWHERE && s.now.focus + TOP == at
+        FOCUS => s.element(s.now.focus) == at
+        FOCUS_VISIBLE => s.now.shows_focus && s.element(s.now.focus) == at
         FOCUS_WITHIN => s.holds(at, s.now.focus)
         CHECKED => s.is_checked(t, at)
         DISABLED => s.is_disabled(t, at)
         ENABLED => is_control(s.at(at).tag) && !s.is_disabled(t, at)
-        OPEN => at >= TOP && s.now.open.contains(at - TOP)
+        OPEN => at >= s.top && s.now.open.contains(s.node(at))
         FIRST => s.at(at).before == view.NOWHERE
         LAST => s.is_last(at)
         FIRST_OF_TYPE => s.is_first_of_type(at)
@@ -166,8 +196,8 @@ priv fn Scene.is_first_of_type(s: Scene, at: u32) -> bool {
 }
 
 priv fn Scene.is_empty(s: Scene, t: view.Tree, at: u32) -> bool {
+    if at < s.top { return false }
     let node = s.node(at)
-    if at < TOP { return false }
     let n = t.nodes[node.to_u64()]
     if n.raw { return n.text.is_empty() }
     for i in node + 1..n.end { if !(t.nodes[i.to_u64()].tag is .Text) || !t.nodes[i.to_u64()].text.is_empty() { return false } }

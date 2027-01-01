@@ -9,44 +9,12 @@ import { Chance } from '../../doc/test/random.mjs';
 import { Docs } from './docs.mjs';
 import { randomEdits, TYPING } from './edits.mjs';
 
-/** Time for everything that uses `setTimeout` and `Date.now`, until `end` brings back the real one. */
-export class Time {
-  #real = { setTimeout, clearTimeout, now: Date.now };
-  #timers = [];
-  #count = 0;
-  constructor(now = 1e9) {
-    this.now = now;
-    globalThis.setTimeout = (run, ms = 0) => {
-      const timer = { at: this.now + Math.max(0, Math.round(ms)), id: ++this.#count, run };
-      this.#timers.push(timer);
-      return timer;
-    };
-    globalThis.clearTimeout = (timer) => {
-      this.#timers = this.#timers.filter((other) => other !== timer);
-    };
-    Date.now = () => this.now;
-  }
-  end() {
-    Object.assign(globalThis, { setTimeout: this.#real.setTimeout, clearTimeout: this.#real.clearTimeout });
-    Date.now = this.#real.now;
-  }
-  /** Lets everything happen that doesn't wait for a timer. */
-  settle = () => new Promise((resolve) => setImmediate(resolve));
-  /** Lets this much time pass, and calls `check` whenever something has happened in both worlds. */
-  async pass(ms, check = () => {}) {
-    const end = this.now + Math.round(ms);
-    const next = () => this.#timers.reduce((first, timer) => (timer.at < first.at ? timer : first), { at: end + 1 });
-    for (let timer = next(); timer.at <= end; timer = next()) {
-      this.now = Math.max(this.now, timer.at);
-      clearTimeout(timer);
-      timer.run();
-      await this.settle();
-      if (next().at > this.now) check();
-    }
-    this.now = end;
-  }
-}
+export { Time } from '../../host/test/time.mjs';
 
+/** A number for a text, the same every time. */
+const numberOf = (text) => [...text].reduce((sum, c) => (Math.imul(sum, 31) + c.codePointAt(0)) | 0, 7);
+
+export const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const CODES = ['unavailable', 'unavailable', 'limit', 'denied', 'missing', 'expired', 'invalid', 'conflict'];
 
 /** Whether no character of a text is cut in half. A Blood `str` can't hold half of one. */
@@ -56,8 +24,9 @@ export const isWhole = (text) => text.isWellFormed();
 export class Google {
   /** What was asked, with the time and everything that came along. */
   log = [];
+  #asked = new Map();
   constructor(seed, time, { failures = 0.06, slow = 0.1, odd = 0.01 } = {}) {
-    Object.assign(this, { seed, time, failures, slow });
+    Object.assign(this, { seed, time, failures, slow, odd });
     this.c = new Chance(seed ^ 0x5bd1e995);
     this.files = Object.fromEntries(['one', 'two'].map((id) => [id, this.file(id, odd)]));
   }
@@ -131,42 +100,42 @@ export class Google {
   /** What our code talks to. */
   client = {
     metadata: (id) =>
-      this.#answer('metadata', [id], ({ docs, seen, canEdit, canCopy, canComment, canRename }, c) => ({
+      this.answer('metadata', [id], ({ docs, seen, canEdit, canCopy, canComment, canRename }, c) => ({
         version: String(c.is(0.9) ? docs.version : seen),
         canEdit,
         canCopy,
         canComment,
         ...(canRename && { canRename }),
       })),
-    revision: (id) => this.#answer('revision', [id], ({ docs }) => docs.revision),
+    revision: (id) => this.answer('revision', [id], ({ docs }) => docs.revision),
     // Sometimes the document from before the last change comes.
-    get: (id) => this.#answer('get', [id], (file, c) => (file.before && c.is(0.05) ? file.before : this.read(file))),
-    rename: (id, title) => this.#answer('rename', [id, title], (file) => void (file.title = title)),
+    get: (id) => this.answer('get', [id], (file, c) => (file.before && c.is(0.05) ? file.before : this.read(file))),
+    rename: (id, title) => this.answer('rename', [id, title], (file) => void (file.title = title)),
     save: (id, revision, requests, collaborative) =>
-      this.#answer('save', [id, revision, requests, collaborative], (file, c) => {
+      this.answer('save', [id, revision, requests, collaborative], (file, c) => {
         if (revision !== file.docs.revision && (!collaborative || c.is(0.2))) throw new GoogleError('conflict');
         this.change(file, requests);
         return c.is(0.9) ? file.docs.revision : undefined;
       }),
-    comments: (id) => this.#answer('comments', [id], ({ threads }) => threads),
-    createComment: (id, text, quote) => this.#answer('createComment', [id, text, quote ?? ''], (file) => this.#comment(file, text, quote)),
+    comments: (id) => this.answer('comments', [id], ({ threads }) => threads),
+    createComment: (id, text, quote) => this.answer('createComment', [id, text, quote ?? ''], (file) => this.#comment(file, text, quote)),
     insertComment: (id, revision, range, text) =>
-      this.#answer('insertComment', [id, revision, range, text], (file) => {
+      this.answer('insertComment', [id, revision, range, text], (file) => {
         if (revision !== file.docs.revision) throw new GoogleError('conflict');
         return this.#comment(file, text, 'somewhere').id;
       }),
-    reply: (id, thread, text) => this.#answer('reply', [id, thread, text], (file) => void this.thread(file, thread).replies.push(this.post(text, true))),
+    reply: (id, thread, text) => this.answer('reply', [id, thread, text], (file) => void this.thread(file, thread).replies.push(this.post(text, true))),
     setResolved: (id, thread, isResolved) =>
-      this.#answer('setResolved', [id, thread, isResolved], (file) => void (this.thread(file, thread).resolved = isResolved)),
+      this.answer('setResolved', [id, thread, isResolved], (file) => void (this.thread(file, thread).resolved = isResolved)),
     editComment: (id, thread, text, reply) =>
-      this.#answer('editComment', [id, thread, text, reply], (file) => {
+      this.answer('editComment', [id, thread, text, reply], (file) => {
         const found = this.thread(file, thread);
         const post = reply ? found.replies.find((one) => one.id === reply) : found;
         if (!post) throw new GoogleError('missing');
         post.text = text;
       }),
     deleteComment: (id, thread, reply) =>
-      this.#answer('deleteComment', [id, thread, reply], (file) => {
+      this.answer('deleteComment', [id, thread, reply], (file) => {
         const found = this.thread(file, thread);
         if (reply) found.replies = found.replies.filter((one) => one.id !== reply);
         else file.threads = file.threads.filter((one) => one !== found);
@@ -177,11 +146,17 @@ export class Google {
     file.threads.push(thread);
     return thread;
   }
-  async #answer(kind, asked, act) {
-    const c = new Chance(this.seed + 7 * this.log.length);
-    this.log.push(JSON.stringify([this.time.now, kind, ...asked]));
+  /** Notes what was asked, and gives the chance for the answer. It doesn't depend on what else is asked at that time. */
+  note(kind, asked) {
+    const line = JSON.stringify([this.time.now, kind, ...asked]);
+    const times = (this.#asked.get(line) ?? 0) + 1;
+    this.#asked.set(line, times);
+    this.log.push(line);
+    return new Chance(this.seed ^ numberOf(line + times));
+  }
+  async answer(kind, asked, act) {
+    const c = this.note(kind, asked);
     const fails = c.is(this.failures) && c.pick(CODES);
-    const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     const length = c.next() * (c.is(this.slow) ? 7000 : 250);
     const share = c.next();
     await wait(length * share);

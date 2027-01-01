@@ -1,0 +1,137 @@
+/// Opening a link to a Google Doc. The library says when, and shows what it takes: an account, and the person's choice of
+/// the document in Google's own window, because a link doesn't give GT Page access to it.
+namespace google
+
+/// The link that a text is, for the library.
+pub fn library_link(text: str) -> Option<library.Link> {
+    let own = read_link(text)?
+    .Some(library.Link { provider: .GoogleDocs, url: own.url, loading: OPENING_LINK })
+}
+
+/// A link that is being opened.
+struct LinkTask {
+    link: Link
+    /// The number that the library knows it by.
+    turn: u32
+    step: LinkStep = .Ask
+    /// What the person was asked last. They can agree to it again when something goes wrong.
+    question: Option<Question> = .None
+    tag: u32 = 0
+}
+@derive(Copy)
+priv enum LinkStep {
+    /// The person is asked something.
+    Ask
+    SignIn
+    Choose
+    Open
+}
+@derive(Copy)
+priv enum Question {
+    /// Whether to sign in, and then to choose the document or to open it.
+    SignIn { then_chooses: bool }
+    Choose
+}
+
+/// The job that asks the person for something in Google's window. It is another one than [[SIGN_IN]], so that stopping
+/// the link doesn't stop what took its place.
+priv const LINK: str = "google link"
+
+fn State.on_link(mut s: State, move msg: LinkMsg, mut todo: Todo) {
+    match move msg {
+        .Open { link, turn } => {
+            s.stop_link(mut todo)
+            s.open_link(LinkTask { link, turn }, false, mut todo)
+        }
+        .Proceed(turn) => s.proceed(turn, mut todo)
+        .Stop => s.stop_link(mut todo)
+        .Show => s.opened(mut todo)
+    }
+}
+
+/// Opens the document, or asks for what it still takes. `chooses` says that the person has to choose it first.
+priv fn State.open_link(mut s: State, move l: LinkTask, chooses: bool, mut todo: Todo) {
+    if !s.can_sign_in { return s.fail_link(move l, .Setup, mut todo) }
+    if !s.is_connected() { return s.ask(move l, .SignIn { then_chooses: chooses }, "", mut todo) }
+    if chooses {
+        let task = Task { pick: true, only: .Some(l.link.id.clone()), token: s.account.token.clone() }
+        return s.ask_google(move l, .Choose, move task, mut todo)
+    }
+    let tag = s.next_tag()
+    s.session.open(l.link.id, l.link.tab, tag, mut todo.session)
+    s.link = .Some(LinkTask { step: .Open, tag, ..l })
+}
+priv fn State.ask_google(mut s: State, move l: LinkTask, step: LinkStep, move task: Task, mut todo: Todo) {
+    let tag = s.next_tag()
+    todo.asks.push(.DoAs { name: LINK, job: s.job(.Ask { tag, task: move task }) })
+    s.link = .Some(LinkTask { step, tag, ..l })
+}
+
+/// Asks the person something, and says why it didn't work before.
+fn State.ask(mut s: State, move l: LinkTask, question: Question, move problem: str, mut todo: Todo) {
+    let prompt = match question {
+        .SignIn { then_chooses } => library.Prompt {
+            title: CONNECT_TO_OPEN, message: CONNECT_HELP, label: CONNECT
+            pending: CONNECTING, view: VIEW, problem, is_covered: then_chooses
+        }
+        .Choose => library.Prompt {
+            title: ALLOW, message: CHOOSE_HELP, label: CHOOSE
+            pending: CONNECTING, view: VIEW, problem, is_covered: true
+        }
+    }
+    todo.asks.push(.Link(.Opened { turn: l.turn, what: .Ask(prompt) }))
+    s.link = .Some(LinkTask { step: .Ask, question: .Some(question), ..l })
+}
+priv fn State.proceed(mut s: State, turn: u32, mut todo: Todo) {
+    let .Some(l) = s.link.clone() else { return }
+    if l.turn != turn || !(l.step is .Ask) { return }
+    match l.question {
+        .Some(.SignIn { then_chooses }) => if s.is_connected() {
+            s.open_link(move l, then_chooses, mut todo)
+        } else { s.ask_google(move l, .SignIn, Task {}, mut todo) }
+        .Some(.Choose) => s.open_link(move l, true, mut todo)
+        .None => ()
+    }
+}
+
+/// The person has answered in Google's window.
+fn State.granted_link(mut s: State, grant: Grant, mut todo: Todo) {
+    let .Some(l) = s.link.clone() else { return }
+    if grant.trouble is .Some(why) { return s.fail_link(move l, why, mut todo) }
+    if l.step is .SignIn {
+        let chooses = l.question is .Some(.SignIn { then_chooses: true })
+        return s.open_link(move l, chooses, mut todo)
+    }
+    if grant.file == .Some(l.link.id.clone()) { return s.open_link(move l, false, mut todo) }
+    s.ask(move l, .Choose, if grant.file is .Some(_) { WRONG_FILE.text() } else { "" }, mut todo)
+}
+fn State.opened_link(mut s: State, result: Result<bool, Trouble>, mut todo: Todo) {
+    let .Some(l) = s.link.clone() else { return }
+    // Whether the person has chosen it already.
+    let has_chosen = l.question is .Some(.Choose) | .Some(.SignIn { then_chooses: true })
+    match result {
+        .Ok(true) => {
+            s.link = .None
+            todo.asks.push(.Link(.Opened { turn: l.turn, what: .Live }))
+        }
+        .Ok(false) => s.fail_link(move l, .Conflict, mut todo)
+        .Err(.Expired) => s.ask(move l, .SignIn { then_chooses: has_chosen }, "", mut todo)
+        .Err(why) => if why is .Denied | .Missing {
+            s.ask(move l, .Choose, if has_chosen { why.text() } else { "" }, mut todo)
+        } else { s.fail_link(move l, why, mut todo) }
+    }
+}
+
+/// It didn't work. The person can agree to the last question again. Without one this is the end.
+priv fn State.fail_link(mut s: State, move l: LinkTask, why: Trouble, mut todo: Todo) {
+    todo.asks.push(.Link(.Failed { turn: l.turn, problem: why.text(), needs_account: false }))
+    s.link = if l.question is .Some(_) { .Some(LinkTask { step: .Ask, ..l }) } else { .None }
+}
+priv fn State.stop_link(mut s: State, mut todo: Todo) {
+    let .Some(l) = std.mem.replace(mut s.link, .None) else { return }
+    match l.step {
+        .Ask => ()
+        .SignIn | .Choose => todo.asks.push(.Stop(LINK))
+        .Open => s.session.cancel_opening(l.tag)
+    }
+}

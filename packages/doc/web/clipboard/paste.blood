@@ -1,0 +1,90 @@
+/// Pasting: from the clipboard, and what the program wants to put in the same way.
+namespace doc.web
+
+pub fn View.on_paste(v: View, event: js.Event) {
+    // Browsers get confused when a page pastes something while somebody writes with an input method, so they paste it
+    // themselves then. On Android that is nearly always so.
+    if v.is_composing() && !browser().android { return }
+    let is_plain = v.wants_plain()
+    let clipboard = event.clipboard()
+    if clipboard is .Some(c) && v.take_in(text_of(c), c.text("text/html"), is_plain, formats_of(c)) { event.prevent() } else {
+        v.paste_by_hand(is_plain)
+    }
+}
+/// Whether somebody holds Shift to paste only the text. With Insert, Shift is a part of the usual keys.
+priv fn View.wants_plain(v: View) -> bool { v.use { mut e => e.input.is_shift_down && e.input.last_key != INSERT } }
+
+/// Pastes HTML as if it came from the clipboard, and says whether anything was in it.
+pub fn View.paste_html(v: View, html: str) -> bool { v.take_in("", html, false, []) }
+/// Pastes a text with the marks of the text around it.
+pub fn View.paste_text(v: View, text: str) -> bool { v.take_in(text, "", true, []) }
+
+/// The text there. Without one, that is the addresses there, which come in lines of their own.
+priv fn text_of(from: js.Transfer) -> str {
+    for name in ["text/plain", "Text"] {
+        let text = from.text(name)
+        if !text.is_empty() { return text }
+    }
+    std.text.replace(std.text.replace(from.text("text/uri-list"), "\r\n", "\n"), "\n", " ")
+}
+priv fn formats_of(from: js.Transfer) -> Vec<Format> {
+    [Format { name: name.clone(), text: from.text(name) } for name in from.formats()]
+}
+
+/// Puts something in the place of the selection, unless the program does. Says whether anything is done about it.
+priv fn View.take_in(v: View, text: str, html: str, is_plain: bool, move formats: Vec<Format>) -> bool {
+    let p = pool()
+    let what = doc.html.Pasted { html: html.clone(), text: text.clone(), is_plain, engine: engine() }
+    let made = doc.html.paste(mut p, what, p.resolve(v.doc(), v.selection().from()), parse_html)
+    let slice = made ?? doc.Slice.closed(p.empty())
+    let ask = v.use { mut e => e.asks.paste }
+    if ask.call1(js.Ref.of(Pasted { slice, formats: move formats, is_plain })) { return true }
+    if made is .None { return false }
+    let tr = v.tr()
+    let marks = tr.stored_marks
+    let done = if only_node(slice) is .Some(n) { try tr.replace_selection_with(mut p, n, is_plain) }
+        else { try tr.replace_selection(mut p, slice) }
+    if done is .Err(_) { return true }
+    // Pasting nothing isn't deleting, which would leave the marks of what was there for the next text.
+    if slice.content.is_empty() { tr.set_stored_marks(if tr.steps.is_empty() { marks } else { .None }) }
+    tr.scroll_into_view = true
+    tr.ui_event = .Some(.Paste)
+    v.make(move tr)
+    true
+}
+/// The node that a slice has if there is only one, and all of it.
+priv fn only_node(s: doc.Slice) -> Option<doc.Node> {
+    if s.open_start == 0 && s.open_end == 0 && s.content.count() == 1 { .Some(pool().at(s.content, 0)) } else { .None }
+}
+
+/// Lets the browser paste into an element that nobody sees, and takes what it puts there. So pictures get in.
+priv fn View.paste_by_hand(v: View, is_plain: bool) {
+    let .Some(around) = v.dom().parent() else { return }
+    let p = pool()
+    let in_code = p.type_of(p.resolve(v.doc(), v.selection().from()).parent()).is_code()
+    let is_text = in_code || v.use { mut e => e.input.is_shift_down }
+    let target = js.Node.new(if is_text { "textarea" } else { "div" })
+    around.insert(target, .None)
+    if !is_text { target.set_editable(true) }
+    target.set_css("position: fixed; left: -10000px; top: 10px")
+    target.focus()
+    let _ = js.after(50) { =>
+        if v.is_gone() { return target.remove() }
+        v.focus()
+        target.remove()
+        let _ = if is_text { v.take_in(target.value(), "", is_plain, []) }
+            else { v.take_in(target.text(), target.html(), is_plain, []) }
+    }
+}
+
+/// The engine of this browser, which puts spaces of its own on the clipboard.
+priv fn engine() -> doc.html.Engine { if !browser().webkit { .Other } else if browser().chrome { .Chrome } else { .Safari } }
+/// Reads HTML as the content of a `body`. The browser knows best what to do about mistakes in it. Nothing in it runs or
+/// is loaded, because the document around it is never shown.
+priv fn parse_html(html: str) -> doc.html.Tree {
+    let body = new_body()
+    body.set_html(html)
+    let PageCopy { tree, .. } = copy_nodes(body, 0, body.node_count(), false)
+    tree
+}
+priv fn new_body() -> js.Node { js.expr("document.implementation.createHTMLDocument('').body") }

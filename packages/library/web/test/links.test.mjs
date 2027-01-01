@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import { both } from '../../test/both.mjs';
 import { root } from '../../test/program.mjs';
 import { chance, pick, seed } from '../../test/random.mjs';
-import { chrome } from './chrome.mjs';
+import { chrome } from '../../test/chrome.mjs';
 
 const hook = join(root, 'packages/library/web/test/hook.mjs');
 const { open } = await chrome(`export * from ${JSON.stringify(hook)};`);
