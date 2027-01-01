@@ -8,6 +8,7 @@
 //   goes on from the end of that word in Chrome, and from behind the field in ours.
 // - Three clicks in an empty line at the end of a text take the line before it in Chrome.
 // - What can only be taken as a whole is in Chrome only so after each second move of a mouse that goes back over it.
+// - After two clicks on the last word, a press below it changes nothing, and Chrome still goes on by words from the next one.
 // - Behind a picture right inside of something with `display: contents` is no place for Chrome, and nothing is in a button
 //   without any text or icon.
 import { randomFrom } from '../../../lines/native/test/paragraphs.mjs';
@@ -457,6 +458,77 @@ export const sessions = () => [
     twice('whole', 40, 10),
     click('first', 30, 10, { shift: true }),
     click('whole', 40, 10)
+  ),
+  play(
+    'quick moves from a press in and beside what is selected',
+    [
+      block(0, 'div', 'first', 'The first line'),
+      block(0, 'div', 'last', 'The last line'),
+    ],
+    ...[
+      // What is nearest below everything is the last letter. Once that is so again, the mouse selects from there.
+      [
+        ['last', 30, 100],
+        ['last', 60, 90],
+        ['first', 60, 10],
+        ['last', 40, 10],
+      ],
+      [
+        ['last', 30, 100],
+        ['first', 60, 10],
+        ['last', 40, 10],
+        ['last', 60, 90],
+        ['first', 30, 10],
+      ],
+      [
+        ['first', 200, 10],
+        ['first', 190, 10],
+        ['last', 40, 10],
+      ],
+      // Somebody's hand begins with a pixel, which is mostly the same place.
+      [
+        ['last', 32, 10],
+        ['last', 33, 10],
+        ['first', 60, 10],
+        ['last', 60, 10],
+      ],
+      [
+        ['last', 30, 10],
+        ['first', 60, 10],
+        ['last', 30, 10],
+        ['first', 40, 10],
+      ],
+    ].flatMap((points) => [
+      ...drag([
+        ['first', 0, 10],
+        ['last', 200, 10],
+      ]),
+      ...drag(points),
+    ]),
+    // By whole words or paragraphs, if several clicks have selected it.
+    twice('last', 45, 10),
+    drag([
+      ['last', 45, 10],
+      ['last', 46, 10],
+      ['last', 10, 10],
+      ['first', 45, 10],
+      ['last', 80, 10],
+    ]),
+    three('first', 45, 10),
+    drag([
+      ['first', 45, 10],
+      ['first', 46, 10],
+      ['last', 45, 10],
+      ['first', 20, 10],
+      ['last', 45, 10],
+    ]),
+    twice('last', 200, 10),
+    drag([
+      ['last', 30, 100],
+      ['last', 60, 90],
+      ['first', 45, 10],
+      ['last', 60, 90],
+    ])
   ),
   known(
     'words with Shift, and a turn from there',
