@@ -1,0 +1,498 @@
+/// Cuts a source into tokens, in the steps of the npm package's lexer. What a character means depends on the indent and on
+/// the brackets around it, so the lexer keeps track of both.
+namespace yaml
+
+@derive(Copy, Eq)
+priv enum Kind {
+    Space, Newline, Comment
+    /// The mark that some editors put before a text.
+    ByteOrder
+    /// A line before a document that starts with `%`.
+    Directive
+    /// A document without `---` starts.
+    Begin
+    /// `---` and `...`.
+    Start, Stop
+    /// `-`, `?` and `:` before a part of a collection, and `,` between two.
+    Dash, Question, Colon, Comma
+    OpenMap, CloseMap, OpenList, CloseList
+    /// A bracket isn't closed before the indent ends it.
+    Break
+    Anchor, Tag, Alias
+    /// Text without quotes, which can be empty. After a `Header` it is the lines of the block.
+    Plain
+    Single, Double
+    /// `|` or `>` and the signs after it.
+    Header
+    /// What can't stand where it does.
+    Unknown
+}
+
+/// Together the tokens are all of the source, in order.
+@derive(Copy)
+priv struct Token {
+    kind: Kind
+    from: u64
+    to: u64
+    /// How far its line is indented, with the signs before it. The parser fills this in.
+    indent: u64 = 0
+}
+
+priv fn is_empty(c: u32) -> bool { c is ' ' | '\n' | '\r' | '\t' || c == chars.END }
+priv fn is_bracket(c: u32) -> bool { c is ',' | '[' | ']' | '{' | '}' }
+priv fn ends_name(c: u32) -> bool { is_empty(c) || is_bracket(c) }
+
+/// Whether `---` or `...` is at `i` and nothing after it.
+priv fn is_marker(text: str, i: u64) -> bool {
+    (chars.has_at(text, i, "---") || chars.has_at(text, i, "...")) && is_empty(chars.at(text, i + 3))
+}
+
+/// Where the first line break from `i` on is, or the end of the text.
+/// js: (#0.indexOf("\n", #1) + 1 || #0.length + 1) - 1
+priv fn line_break(text: str, i: u64) -> u64 { text.find_byte_from(i, { c => c == '\n' }) ?? text.len() }
+
+/// What the rest of a line is that stands after the header of a block, where only a comment may be.
+priv fn kind_of(text: str, from: u64, to: u64) -> Kind {
+    let c = chars.at(text, from)
+    if is_marker(text, from) && to == from + 3 { return if c == '-' { .Start } else { .Stop } }
+    if to == from + chars.width(c) {
+        match c {
+            '-' => return .Dash
+            '?' => return .Question
+            ':' => return .Colon
+            ',' => return .Comma
+            '{' => return .OpenMap
+            '}' => return .CloseMap
+            '[' => return .OpenList
+            ']' => return .CloseList
+            '\u{feff}' => return .ByteOrder
+            _ => {}
+        }
+    }
+    match c {
+        ' ' | '\t' => .Space
+        '#' => .Comment
+        '%' => .Directive
+        '*' => .Alias
+        '&' => .Anchor
+        '!' => .Tag
+        '\'' => .Single
+        '"' => .Double
+        '|' | '>' => .Header
+        _ => .Unknown
+    }
+}
+
+/// What the lexer looks for next.
+@derive(Copy, Eq)
+priv enum State { Stream, Block, Line, Flow }
+
+priv struct Lexer {
+    at: u64 = 0
+    /// Where the line of `at` ends, or the one before in the middle of something longer.
+    line_to: u64
+    /// How many brackets are open.
+    brackets: u64 = 0
+    /// Whether a `:` right here follows a key, because that ended with a quote or a bracket.
+    after_key: bool = false
+    /// How far the line is indented, and how far the next ones have to be to go on with a scalar.
+    indent: u64 = 0
+    inner: u64 = 0
+    tokens: Vec<Token>
+}
+
+priv fn tokens(text: str) -> Vec<Token> {
+    let l = Lexer { line_to: line_break(text, 0), tokens: [] }
+    let state: State = .Stream
+    while l.at < text.len() {
+        state = match state {
+            .Stream => l.stream(text)
+            .Block => l.block(text)
+            .Line => l.line(text)
+            .Flow => l.flow(text)
+        }
+    }
+    l.tokens
+}
+
+priv fn Lexer.push(mut l: Lexer, kind: Kind, to: u64) {
+    l.tokens.push(Token { kind, from: l.at, to })
+    l.at = to
+}
+
+/// Takes what is left before `to`, if anything.
+priv fn Lexer.push_rest(mut l: Lexer, kind: Kind, to: u64) { if to > l.at { l.push(kind, to) } }
+
+/// Takes spaces, and says how many.
+priv fn Lexer.spaces(mut l: Lexer, text: str, with_tabs: bool) -> u64 {
+    let to = l.at
+    loop {
+        let c = chars.at(text, to)
+        if c != ' ' && !(with_tabs && c == '\t') { break }
+        to += 1
+    }
+    let count = to - l.at
+    l.push_rest(.Space, to)
+    count
+}
+
+/// Takes a line break, if there is one.
+priv fn Lexer.newline(mut l: Lexer, text: str) -> bool {
+    let to = match chars.at(text, l.at) {
+        '\n' => l.at + 1
+        '\r' if chars.at(text, l.at + 1) == '\n' => l.at + 2
+        _ => return false
+    }
+    l.push(.Newline, to)
+    true
+}
+
+/// Takes `&name` or `*name`.
+priv fn Lexer.name(mut l: Lexer, kind: Kind, text: str) { l.push(kind, chars.skip(text, l.at, { c => !ends_name(c) })) }
+
+/// Where the line of `at` ends, without its line break.
+priv fn Lexer.line_end(mut l: Lexer, text: str) -> u64 {
+    if l.line_to < l.at { l.line_to = line_break(text, l.at) }
+    let to = l.line_to
+    if to > l.at && to < text.len() && chars.before(text, to) == '\r' { to - 1 } else { to }
+}
+
+/// The character at `at`, or [[chars.END]] where the line ends.
+priv fn Lexer.peek(l: Lexer, text: str, to: u64) -> u32 { if l.at < to { chars.at(text, l.at) } else { chars.END } }
+
+/// Outside documents: directives, comments and empty lines.
+priv fn Lexer.stream(mut l: Lexer, text: str) -> State {
+    if chars.at(text, l.at) == '\u{feff}' { l.push(.ByteOrder, l.at + chars.width('\u{feff}')) }
+    let to = l.line_end(text)
+    if l.peek(text, to) == '%' {
+        l.push(.Directive, directive_end(text, l.at, to))
+        let _ = l.spaces(text, true)
+        l.push_rest(.Comment, to)
+        return .Stream
+    }
+    let i = chars.skip(text, l.at, { c => c == ' ' || c == '\t' })
+    let c = chars.at(text, i)
+    if c == chars.END || c == '#' || c == '\n' || c == '\r' && chars.at(text, i + 1) == '\n' {
+        let _ = l.spaces(text, true)
+        l.push_rest(.Comment, to)
+        let _ = l.newline(text)
+        return .Stream
+    }
+    l.push(.Begin, l.at)
+    l.line_start(text)
+}
+
+/// Where a directive ends: before a comment and the spaces there.
+priv fn directive_end(text: str, from: u64, to: u64) -> u64 {
+    let end = to
+    for i in from + 1..to {
+        if chars.has_at(text, i, "#") && chars.before(text, i) is ' ' | '\t' {
+            end = i
+            break
+        }
+    }
+    chars.skip_back(text, end, { c => c == ' ' || c == '\t' })
+}
+
+priv fn Lexer.line_start(mut l: Lexer, text: str) -> State {
+    if is_marker(text, l.at) {
+        let is_start = chars.at(text, l.at) == '-'
+        l.push(if is_start { .Start } else { .Stop }, l.at + 3)
+        l.indent = 0
+        l.inner = 0
+        return if is_start { .Line } else { .Stream }
+    }
+    l.indent = l.spaces(text, false)
+    if l.inner > l.indent {
+        let c = chars.at(text, l.at)
+        // A character that is two units in JavaScript has its own second half after it there.
+        if c != chars.END && (c > 0xffff || !is_empty(chars.at(text, l.at + chars.width(c)))) { l.inner = l.indent }
+    }
+    l.block(text)
+}
+
+/// The signs that parts of block collections start with.
+priv fn Lexer.block(mut l: Lexer, text: str) -> State {
+    let kind: Kind = match chars.at(text, l.at) {
+        '-' => .Dash
+        '?' => .Question
+        ':' => .Colon
+        _ => return .Line
+    }
+    if !is_empty(chars.at(text, l.at + 1)) { return .Line }
+    l.push(kind, l.at + 1)
+    let spaces = l.spaces(text, true)
+    l.inner = l.indent + 1
+    l.indent += 1 + spaces
+    .Block
+}
+
+/// The rest of a line that isn't in brackets.
+priv fn Lexer.line(mut l: Lexer, text: str) -> State {
+    let _ = l.spaces(text, true)
+    let to = l.line_end(text)
+    l.signs(text)
+    match l.peek(text, to) {
+        chars.END => l.next_line(text)
+        '#' => {
+            l.push(.Comment, to)
+            l.next_line(text)
+        }
+        '{' | '[' => {
+            l.open(text)
+            .Flow
+        }
+        '}' => {
+            l.push(.CloseMap, l.at + 1)
+            .Line
+        }
+        ']' => {
+            l.push(.CloseList, l.at + 1)
+            .Line
+        }
+        '*' => {
+            l.name(.Alias, text)
+            .Line
+        }
+        '"' | '\'' => l.quoted(text)
+        '|' | '>' => l.block_scalar(text, to)
+        _ => l.plain(text)
+    }
+}
+priv fn Lexer.next_line(mut l: Lexer, text: str) -> State {
+    let _ = l.newline(text)
+    l.line_start(text)
+}
+priv fn Lexer.open(mut l: Lexer, text: str) {
+    l.push(if chars.at(text, l.at) == '{' { .OpenMap } else { .OpenList }, l.at + 1)
+    l.after_key = false
+    l.brackets += 1
+}
+
+/// In brackets.
+priv fn Lexer.flow(mut l: Lexer, text: str) -> State {
+    let has_indent = false
+    loop {
+        let before = l.at
+        if l.newline(text) {
+            l.indent = l.spaces(text, false)
+            has_indent = true
+        }
+        let _ = l.spaces(text, true)
+        if l.at == before { break }
+    }
+    let to = l.line_end(text)
+    let c = l.peek(text, to)
+    if has_indent && (l.indent < l.inner && c != '#' || l.indent == 0 && is_marker(text, l.at)) {
+        // The last bracket may be as far out as the first one.
+        if !(l.indent + 1 == l.inner && l.brackets == 1 && c is ']' | '}') {
+            l.brackets = 0
+            l.push(.Break, l.at)
+            return l.line_start(text)
+        }
+    }
+    while l.peek(text, to) == ',' {
+        l.push(.Comma, l.at + 1)
+        let _ = l.spaces(text, true)
+        l.after_key = false
+    }
+    l.signs(text)
+    c = l.peek(text, to)
+    match c {
+        chars.END => {}
+        '#' => l.push(.Comment, to)
+        '{' | '[' => l.open(text)
+        '}' | ']' => {
+            l.push(if c == '}' { .CloseMap } else { .CloseList }, l.at + 1)
+            l.after_key = true
+            l.brackets -= 1
+            if l.brackets == 0 { return .Line }
+        }
+        '*' => l.name(.Alias, text)
+        '"' | '\'' => {
+            l.after_key = true
+            return l.quoted(text)
+        }
+        ':' if l.after_key || is_empty(chars.at(text, l.at + 1)) || chars.at(text, l.at + 1) == ',' => {
+            l.after_key = false
+            l.push(.Colon, l.at + 1)
+            let _ = l.spaces(text, true)
+        }
+        _ => {
+            l.after_key = false
+            return l.plain(text)
+        }
+    }
+    .Flow
+}
+
+/// Anchors, tags, and the signs of a collection that starts in the middle of a line.
+priv fn Lexer.signs(mut l: Lexer, text: str) {
+    loop {
+        match chars.at(text, l.at) {
+            '!' => l.push(.Tag, tag_end(text, l.at + 1))
+            '&' => l.name(.Anchor, text)
+            '-' | '?' | ':' => {
+                let next = chars.at(text, l.at + 1)
+                if !(is_empty(next) || l.brackets > 0 && is_bracket(next)) { return }
+                if l.brackets == 0 { l.inner = l.indent + 1 } else { l.after_key = false }
+                l.push(kind_of(text, l.at, l.at + 1), l.at + 1)
+            }
+            _ => return
+        }
+        let _ = l.spaces(text, true)
+    }
+}
+
+priv fn tag_end(text: str, from: u64) -> u64 {
+    if chars.at(text, from) == '<' {
+        let to = chars.skip(text, from + 1, { c => !is_empty(c) && c != '>' })
+        return if chars.at(text, to) == '>' { to + 1 } else { to }
+    }
+    let i = from
+    loop {
+        let c = chars.at(text, i)
+        if c == '%' && is_hex(chars.at(text, i + 1)) && is_hex(chars.at(text, i + 2)) { i += 3 }
+        else if c < 128 && (chars.is_letter(c) || chars.is_digit(c)) || is_tag_sign(c) { i += 1 }
+        else { return i }
+    }
+}
+priv fn is_tag_sign(c: u32) -> bool {
+    c is '-' | '#' | ';' | '/' | '?' | ':' | '@' | '&' | '=' | '+' | '$' | '_' | '.' | '!' | '~' | '*' | '\'' | '(' | ')'
+}
+priv fn is_hex(c: u32) -> bool { c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F' }
+
+/// Where a scalar goes on in the line that starts at `i`, or nothing when that line isn't part of it.
+priv fn Lexer.scalar_at(l: Lexer, text: str, i: u64) -> Option<u64> {
+    if l.inner == 0 { return if is_marker(text, i) { .None } else { .Some(i) } }
+    let to = chars.skip(text, i, { c => c == ' ' })
+    match chars.at(text, to) {
+        '\n' => .Some(to)
+        '\r' if chars.at(text, to + 1) == '\n' => .Some(to + 1)
+        _ => if to - i >= l.inner { .Some(to) } else { .None }
+    }
+}
+
+priv fn Lexer.after_scalar(l: Lexer) -> State { if l.brackets > 0 { .Flow } else { .Line } }
+
+priv fn Lexer.quoted(mut l: Lexer, text: str) -> State {
+    let quote = chars.at(text, l.at)
+    let to = quote_end(text, l.at + 1, quote)
+    // It also ends where a line isn't indented enough, unless it has no end anyway.
+    if to is .Some(end) {
+        let i = l.line_to
+        while i < end {
+            let .Some(next) = l.scalar_at(text, i + 1) else {
+                to = .Some(if chars.before(text, i) == '\r' { i - 1 } else { i })
+                break
+            }
+            i = line_break(text, next)
+        }
+    }
+    l.push(if quote == '"' { .Double } else { .Single }, to ?? text.len())
+    l.after_scalar()
+}
+/// The offset after the quote that closes the text from `from` on.
+priv fn quote_end(text: str, from: u64, quote: u32) -> Option<u64> {
+    let i = from
+    while i < text.len() {
+        let c = chars.at(text, i)
+        i += chars.width(c)
+        if c == quote {
+            if c == '"' || chars.at(text, i) != quote { return .Some(i) }
+            i += 1
+        } else if c == '\\' && quote == '"' {
+            i += chars.width(chars.at(text, i))
+        }
+    }
+    .None
+}
+
+/// The header of a block and the lines after it.
+priv fn Lexer.block_scalar(mut l: Lexer, text: str, line_to: u64) -> State {
+    let more: u64 = 0
+    let keeps = false
+    for i in l.at + 1..line_to {
+        let c = chars.at(text, i)
+        if c == '+' { keeps = true } else if c >= '1' && c <= '9' { more = (c - '0').to_u64() } else if c != '-' { break }
+    }
+    l.push(.Header, chars.skip(text, l.at, { c => !is_empty(c) && c != '#' }))
+    let _ = l.spaces(text, true)
+    l.push_rest(kind_of(text, l.at, line_to), line_to)
+    let _ = l.newline(text)
+
+    // Empty lines at the start count for the indent, and `line` is where the line after the last one that belongs to it
+    // starts.
+    let line = l.at
+    let i = l.at
+    loop {
+        match chars.at(text, i) {
+            ' ' => {}
+            '\n' => line = i + 1
+            '\r' if chars.at(text, i + 1) == '\n' => {}
+            _ => break
+        }
+        i += 1
+    }
+    let indent = chars.skip(text, line, { c => c == ' ' }) - line
+    if indent >= l.inner {
+        l.inner = if more == 0 { indent } else { more - 1 + std.num.max(l.inner, 1) }
+        while line <= text.len() && l.scalar_at(text, line) is .Some(next) { line = line_break(text, next) + 1 }
+    }
+    l.push(.Plain, block_end(text, l.at, line, indent, keeps))
+    l.line_start(text)
+}
+/// Where the text of a block that starts at `from` really ends, when its lines do before `line`.
+priv fn block_end(text: str, from: u64, line: u64, indent: u64, keeps: bool) -> u64 {
+    // A tab in the indent after it isn't valid, which shows when it is part of the text.
+    let next = chars.skip(text, line, { c => c == ' ' })
+    if chars.at(text, next) == '\t' { return chars.skip(text, next, { c => c is ' ' | '\t' | '\r' | '\n' }) }
+    let end = line
+    // Empty lines at the end are left out, apart from the last line break.
+    while !keeps && end > 0 {
+        let last = end - 1
+        if chars.before(text, last) == '\r' { last -= 1 }
+        let i = chars.skip_back(text, last, { c => c == ' ' })
+        if chars.before(text, i) != '\n' || i <= from || last > i + indent { break }
+        end = i
+    }
+    std.num.min(end, text.len())
+}
+
+/// A scalar without quotes. It ends before a `: `, a ` #`, a line that isn't indented enough and, in brackets, before one.
+priv fn Lexer.plain(mut l: Lexer, text: str) -> State {
+    let in_brackets = l.brackets > 0
+    let i = l.at
+    let to = i
+    while i < text.len() {
+        let c = chars.at(text, i)
+        if !is_empty(c) && c != ':' {
+            if in_brackets && is_bracket(c) { break }
+            i += chars.width(c)
+            to = i
+            continue
+        }
+        i += 1
+        let next = chars.at(text, i)
+        if c == ':' {
+            if is_empty(next) || in_brackets && is_bracket(next) { break }
+            to = i
+            continue
+        }
+        if c == '\r' {
+            if next == '\n' {
+                c = next
+                i += 1
+                next = chars.at(text, i)
+            } else { to = i }
+        }
+        if next == '#' || in_brackets && is_bracket(next) { break }
+        if c == '\n' {
+            let .Some(start) = l.scalar_at(text, i) else { break }
+            // The space before it still tells a comment from a `#` in a word.
+            if start > i { i = start - 1 }
+        }
+    }
+    l.push(.Plain, to)
+    l.after_scalar()
+}
