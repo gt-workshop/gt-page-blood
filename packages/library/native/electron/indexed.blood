@@ -1,0 +1,122 @@
+/// What a page keeps with IndexedDB, as Chromium writes it.
+namespace library.native.electron
+
+/// A database that a page made. The app can't open it until this is closed.
+pub struct Database { level: Level, id: u64, blobs: str }
+
+/// A value in a store, and what it is found by.
+pub struct Row { pub key: Key, store: u64, at: u64 }
+@derive(Eq, Show)
+pub enum Key { Text(str), Number(f64), List(Vec<Key>) }
+
+/// Opens a database of the app's page, or gives nothing when there is none.
+pub fn Database.open(app: App, name: str) -> Option<Database> needs { std.sys.Fs } fails { NotRead } {
+    let all = "${app.folder}/IndexedDB/${app.site()}.indexeddb"
+    let level = open_level("$all.leveldb")? ?? return .None
+    errdefer level.close()
+    level.take_back()?
+    if level.number_of(b"\0\0\0\0\xc9", name)? is .Some(id) { return .Some(Database { level, id, blobs: "$all.blob" }) }
+    level.close()
+    .None
+}
+pub fn Database.close(move d: Database) needs { std.sys.Fs } { d.level.close() }
+
+/// What is in a store.
+pub fn Database.rows(d: Database, store: str) -> Vec<Row> needs { std.sys.Fs } fails { NotRead } {
+    let names = prefix(d.id, 0, 0)
+    names.push(0xc8)
+    let number = d.level.number_of(names, store)? ?? return []
+    let start = prefix(d.id, number, VALUES)
+    let out: Vec<Row> = []
+    for at in d.level.beginning(start) {
+        let r = std.bytes.Reader.new(d.level.items[at].key[start.len()..])
+        out.push(Row { key: read_key(mut r, true) ?? continue, store: number, at })
+    }
+    out
+}
+/// The value of a row as JSON, or nothing when it is damaged.
+pub fn Database.value(d: Database, row: Row) -> Option<str> needs { std.sys.Fs } fails { NotRead } {
+    try { .Some(json_of(d.data(row)?)?) } catch { Broken {} => .None, _ => ? }
+}
+
+// Keys.
+
+/// What a key is about: a value, or the files that are a part of it.
+priv const VALUES: u64 = 1
+priv const FILES: u64 = 3
+
+/// What the keys of a store begin with.
+priv fn prefix(database: u64, store: u64, about: u64) -> Vec<u8> {
+    let parts = [bytes_of(database), bytes_of(store), bytes_of(about)]
+    let sizes = (parts[0].len() - 1) << 5 | (parts[1].len() - 1) << 2 | parts[2].len() - 1
+    let out: Vec<u8> = [sizes.to_u8()]
+    for part in parts { out.push_bytes(part) }
+    out
+}
+/// The number that belongs to a name, which is the last text in the key.
+priv fn Level.number_of(l: Level, start: [u8], name: str) -> Option<u64> needs { std.sys.Fs } fails { NotRead } {
+    for at in l.beginning(start) {
+        if last_text(l.items[at].key[start.len()..]) != name { continue }
+        return try { .Some(number(l.value(at)?)?) } catch { Broken {} => .None, _ => ? }
+    }
+    .None
+}
+priv fn last_text(key: [u8]) -> str {
+    let r = std.bytes.Reader.new(key)
+    let text = ""
+    while !r.is_empty() { text = counted_text(mut r) ?? return "" }
+    text
+}
+/// Reads what a value is found by. GT Page has no dates there, and no lists in lists.
+priv fn read_key(mut r: std.bytes.Reader, has_lists: bool) -> Key fails { Broken } {
+    let kind = r.u8() ?? fail Broken {}
+    match kind {
+        1 => .Text(counted_text(mut r)?)
+        3 => .Number(std.f64.from_bits(r.u64_le() ?? fail Broken {}))
+        4 => {
+            let size = varint(mut r)?
+            if !has_lists || size > r.remaining() { fail Broken {} }
+            .List([read_key(mut r, false)? for _ in 0..size])
+        }
+        _ => fail Broken {}
+    }
+}
+
+// Values.
+
+/// How a value begins that is in a file, and one that is compressed.
+priv const IN_FILE: [u8; 3] = [0xff, 0x11, 1]
+priv const COMPRESSED: [u8; 3] = [0xff, 0x11, 2]
+
+/// What V8 wrote for a value. A large one is compressed, and one that is still large is in a file.
+priv fn Database.data(d: Database, row: Row) -> Vec<u8> needs { std.sys.Fs } fails { NotRead, Broken } {
+    let value = d.level.value(row.at)?
+    let r = std.bytes.Reader.new(value)
+    let _version = varint(mut r)?
+    let from = r.pos()
+    let own = value[from..]
+    if !std.bytes.starts_with(own, IN_FILE) { return uncompressed(own)? }
+    let r = std.bytes.Reader.new(own[3..])
+    let (_size, index) = (varint(mut r)?, varint(mut r)?)
+    uncompressed(d.file(row, index)?)?
+}
+priv fn uncompressed(data: [u8]) -> Vec<u8> fails { Broken } {
+    if std.bytes.starts_with(data, COMPRESSED) { snappy.decompress(data[3..], MOST) ?? fail Broken {} } else { data.to_vec() }
+}
+/// What is in a file that is a part of a value. `index` says which of them, if there are more.
+priv fn Database.file(d: Database, row: Row, index: u64) -> Vec<u8> needs { std.sys.Fs } fails { NotRead, Broken } {
+    let key = prefix(d.id, row.store, FILES)
+    key.push_bytes(d.level.items[row.at].key[prefix(d.id, row.store, VALUES).len()..])
+    let files = d.level.value(d.level.find(key)?)?
+    let r = std.bytes.Reader.new(files)
+    let number: u64 = 0
+    for _ in 0..=index {
+        // A file that someone chose has more here, and is never a value.
+        if r.u8() != .Some(0) { fail Broken {} }
+        number = varint(mut r)?
+        let (_kind, _size) = (counted_text(mut r)?, varint(mut r)?)
+    }
+    let path = "${d.blobs}/${hex(d.id, 1)}/${hex(number >> 8 & 0xff, 2)}/${hex(number, 1)}"
+    try { std.sys.Fs.read(path)? } catch { e => if e.kind is .NotFound { fail Broken {} } else { fail not_read(e) } }
+}
+priv fn hex(number: u64, width: u64) -> str { std.text.fmt_hex_u64(number, width) }

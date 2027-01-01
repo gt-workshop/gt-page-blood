@@ -1,0 +1,82 @@
+namespace library.native.electron
+
+test "a number has as many bytes as it needs" {
+    for n in [0u64, 1, 127, 128, 300, 65535, 1 << 32, (1 << 63) + 5, std.u64.MAX] {
+        let bytes: Vec<u8> = []
+        put_varint(mut bytes, n)
+        let r = std.bytes.Reader.new(bytes)
+        assert varint(mut r)? == n && r.is_empty() && number(bytes_of(n))? == n
+    }
+    let broken: Vec<Vec<u8>> = [[], [0x80], Vec.filled(11, 0xff)]
+    for bytes in broken {
+        let r = std.bytes.Reader.new(bytes)
+        assert (try varint(mut r)) is .Err(_)
+    }
+    assert (try number([])) is .Err(_) && (try number([1u8; 9])) is .Err(_)
+}
+test "a text has one byte for each character, or two" {
+    std.test.assert_eq("narrow", narrow_text([0x68, 0xe9, 0xff]), "héÿ")
+    std.test.assert_eq("low", wide_text([0x3d, 0xd8, 0x4b, 0xdc, 0x21, 0], .Low), "👋!")
+    std.test.assert_eq("high", wide_text([0xd8, 0x3d, 0xdc, 0x4b, 0, 0x21], .High), "👋!")
+    // Half of a character.
+    std.test.assert_eq("half", wide_text([0x3d, 0xd8, 0x21, 0], .Low), "\u{fffd}!")
+}
+
+/// Records of these sizes, which all look different.
+priv fn some(sizes: [u64]) -> Vec<Vec<u8>> { [Vec.filled(sizes[i], (i + 1).to_u8()) for i in 0..sizes.len()] }
+priv fn log_of(all: Vec<Vec<u8>>) -> Vec<u8> {
+    let l = Log {}
+    for record in all { l.add(record) }
+    l.data.clone()
+}
+test "a record goes on in the next piece of a log when it has to" {
+    // The last ones leave no room in a piece, room for a head alone, and less than that.
+    let lists: Vec<Vec<u64>> = [[], [0], [1, 2, 3], [PIECE - HEAD, 1], [PIECE], [100000, 5, 100000], [PIECE - 2 * HEAD, 9], [PIECE - HEAD - 3, 9]]
+    for sizes in lists {
+        let all = some(sizes)
+        assert records(log_of(all)) == all
+    }
+}
+test "a record that broke off doesn't count" {
+    let all = some([5, 0, 40, 7])
+    let data = log_of(all)
+    for size in 0..data.len() {
+        let found = records(data[0..size])
+        assert found.len() < all.len() && found == all[0..found.len()].to_vec()
+        // Chromium goes on in a new log, but there can be anything after it.
+        let more = data[0..size].to_vec()
+        for _ in 0..30 { more.push(0) }
+        assert records(more) == found
+    }
+}
+test "a mistake costs no more than its piece of the log" {
+    let all = some([20000, 20000, 20000, 20000, 20000, 20000])
+    let data = log_of(all)
+    for at in [3u64, 5, 6, 700, 20010, 32770, 65536 + 9, data.len() - 1] {
+        let broken = data.clone()
+        broken[at] ^= 0x10
+        let found = records(broken)
+        assert found.len() >= 3 && found.len() < all.len() && found.all({ one => all.contains(one) })
+    }
+}
+
+test "each record has some changes, and only the last one of a key counts" {
+    let record = b"\x07\0\0\0\0\0\0\0\x03\0\0\0\x01\x01a\x02hi\x00\x01b\x01\x01a\x01!"
+    let items = changes(record)?
+    assert items.len() == 3 && items[0].order == 7 && items[2].order == 9 && items[1].place is .Gone
+    settle(mut items)
+    assert items.len() == 2 && items[0].place is .Here(value) && value == [33]
+    for size in 0..record.len() { assert (try changes(record[0..size])) is .Err(_) }
+}
+
+test "the manifest says which files count" {
+    let l = Log {}
+    // How keys are compared, a log, the next number, the last change, and two tables with their size and keys.
+    l.add(b"\x01\x04idb1\x02\x03\x03\x05\x04\x63\x07\x00\x0a\x10\x01a\x01b\x07\x01\x80\x01\x10\x01c\x01d")
+    // Another log, with one from before, where files were put together, and a table that is gone.
+    l.add(b"\x02\x0c\x09\x0b\x05\x01\x01z\x06\x00\x0a")
+    let f = read_files(l.data)?
+    assert f.tables == [128] && f.log == 12 && f.other_log == 11
+    l.add([8])
+    assert (try read_files(l.data)) is .Err(_)
+}
