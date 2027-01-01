@@ -229,8 +229,9 @@ void gt_app_frame(uint64_t number, double width, double height, double least_wid
     NSScreen *screen = window.screen ? window.screen : NSScreen.mainScreen;
     NSRect all = screen.frame, room = screen.visibleFrame;
     // On a small screen it only takes the room that there is. The system sees to that too, but goes back to the whole size after
-    // full screen.
-    double w = MIN(width, NSWidth(room)), h = MIN(height, NSHeight(room));
+    // full screen. What nobody sees doesn't need any room.
+    bool is_unseen = NSApp.activationPolicy == NSApplicationActivationPolicyAccessory;
+    double w = is_unseen ? width : MIN(width, NSWidth(room)), h = is_unseen ? height : MIN(height, NSHeight(room));
     double x = MAX(NSMinX(room), MIN(NSMidX(all) - w / 2, NSMaxX(room) - w));
     double y = h < height ? NSMinY(room) : NSMidY(all) - h / 2;
     [window setFrame:NSMakeRect(x, y, w, h) display:NO];
