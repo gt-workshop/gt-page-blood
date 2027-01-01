@@ -37,12 +37,14 @@ function draft(source) {
   return schema.node('doc', { format: 'mdx' }, blocks).toJSON();
 }
 
+/** Playwright's name for the key that commands have on this computer. */
+const MOD = 'ControlOrMeta';
 /** Keys that do something in the document or on a control. */
 export const KEYS = [
   ...['ArrowLeft', 'ArrowRight', 'ArrowLeft', 'ArrowRight', 'Home', 'End'],
   ...['ArrowUp', 'ArrowDown', 'F2', 'F2', 'Enter', 'Enter', 'Enter', ' '],
   ...['Escape', 'Escape', 'Tab', 'Shift+Tab', 'Delete', 'Backspace'],
-  ...['Meta+z', 'Meta+z', 'Meta+Shift+z', 'Meta+a', 'Shift+ArrowDown'],
+  ...[`${MOD}+z`, `${MOD}+z`, `${MOD}+Shift+z`, `${MOD}+a`, 'Shift+ArrowDown'],
 ];
 /** Lines that become components, or don't. */
 export const LINES = [
@@ -124,11 +126,12 @@ function write(c) {
   const source = c.is(0.6)
     ? randomComponent(c)
     : c.pick(['', '<A>', 'a\n\nb', '{', '<Tabs>\n</Tabs>', '<Card />']);
-  const end = c.pick(['Meta+Enter', 'Meta+Enter', 'Escape', 'Tab', 'Tab']);
+  const save = `${MOD}+Enter`;
+  const end = c.pick([save, save, 'Escape', 'Tab', 'Tab']);
   return [
     `writing ${JSON.stringify(source)} and ${end}`,
     async (page) => {
-      await page.keyboard.press('Meta+a');
+      await page.keyboard.press(`${MOD}+a`);
       if (source) await page.keyboard.insertText(source.toWellFormed());
       else await page.keyboard.press('Backspace');
       await page.keyboard.press(end);

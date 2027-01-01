@@ -6,11 +6,61 @@ namespace page.native.trial
 priv struct Piece { node: u32, from: u64 }
 
 /// Scrolls until a text can be seen, and says where its first and its last letters are: `[[x, y, w, h], [x, y, w, h]]`, or
-/// nothing if the text isn't there. `nth` texts like it are left out.
+/// nothing if the text isn't there. `nth` texts like it are left out. It is looked for in the document first.
 fn Player.word(mut p: Player, text: str, nth: u64) -> json.Value
     needs { page.native.Errands, access.native.System, host.Clipboard, host.Window, lines.Measure, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
+    let found = p.word_in_document(text, nth) ?? p.word_around(text, nth)
+    found.retain { r => r.w > 0.0 }
+    if found.is_empty() { json.null() } else { json.list([rect(found[0]), rect(found[found.len() - 1])]) }
+}
+
+/// Where a text of the document is, or nothing if the document doesn't have it.
+priv fn Player.word_in_document(mut p: Player, text: str, nth: u64) -> Option<Vec<paint.Rect>>
+    needs { page.native.Errands, access.native.System, host.Clipboard, host.Window, lines.Measure, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
+    let (pieces, all) = p.window.look(read_document)
+    let at = place_in(all, text, nth)?
+    let end = at + text.len()
+    let first = pieces[(pieces.find_index({ piece => piece.from > at }) ?? pieces.len()) - 1]
+    let last = pieces[(pieces.find_index({ piece => piece.from >= end }) ?? pieces.len()) - 1]
+    let (from, to) = (first.pos + at - first.from, last.pos + end - last.from)
+    // The element around the text goes to the middle if it isn't in the window from top to bottom. What is above it can turn
+    // out to be higher on the way.
+    for _ in 0..4 {
+        let around: Option<paint.Rect> = if first.is_marked { joined(p.window.text_rects(first.pos, first.pos + first.size)) } else { p.window.block_at(from) }
+        if around is .Some(at) && at.y >= 0.0 && at.bottom() <= p.window.screen().size().height { break }
+        p.window.center(around ?? p.window.block_at(from)?)
+        p.settle()
+    }
+    .Some(p.window.text_rects(from, to))
+}
+priv fn joined(rects: Vec<paint.Rect>) -> Option<paint.Rect> {
+    let out: Option<paint.Rect> = .None
+    for r in rects { out = if out is .Some(all) { .Some(all.joined(r)) } else { .Some(r) } }
+    out
+}
+/// A text in the document, where it begins in all that can be read there, and its position.
+@derive(Copy)
+priv struct Passage { from: u64, pos: u64, size: u64, is_marked: bool }
+priv fn read_document(s: page.State) -> (Vec<Passage>, str) {
+    let pieces: Vec<Passage> = []
+    let all = ""
+    let .Some(o) = s.editor.open else { return (pieces, all) }
+    o.pool.descendants(o.now.doc) { n, pos, _, _ =>
+        if o.pool.type_of(n).is_text() {
+            let is_marked = !o.pool.list_marks(o.pool.marks(n)).is_empty()
+            pieces.push(Passage { from: all.len(), pos, size: o.pool.size(n), is_marked })
+            all.push(o.pool.text(n))
+        }
+        true
+    }
+    (pieces, all)
+}
+
+/// The same for a text of everything around the document, which is there.
+priv fn Player.word_around(mut p: Player, text: str, nth: u64) -> Vec<paint.Rect>
+    needs { page.native.Errands, access.native.System, host.Clipboard, host.Window, lines.Measure, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
     let (pieces, all) = p.read()
-    let at = place_in(all, text, nth) ?? return json.null()
+    let at = place_in(all, text, nth) ?? return []
     let first = pieces[(pieces.find_index({ piece => piece.from > at }) ?? pieces.len()) - 1]
     p.center(p.window.screen().tree.nodes[first.node.to_u64()].parent)
     let end = at + text.len()
@@ -21,8 +71,7 @@ fn Player.word(mut p: Player, text: str, nth: u64) -> json.Value
         if from >= end || to <= at { continue }
         rects.append_move(p.rects_in(pieces[i].node, std.num.max(at, from) - from, std.num.min(end, to) - from))
     }
-    rects.retain { r => r.w > 0.0 }
-    if rects.is_empty() { json.null() } else { json.list([rect(rects[0]), rect(rects[rects.len() - 1])]) }
+    rects
 }
 priv fn place_in(all: str, text: str, nth: u64) -> Option<u64> {
     let at = std.text.find_from(all, text, 0) ?? return .None

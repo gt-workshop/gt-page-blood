@@ -91,6 +91,27 @@ The menu above the window, updates and the offer to add a shortcut come from the
 
 The new version's app has a window of its own, which isn't a browser. So each run builds [apps/web/app](../../apps/web/app/site.ts) from your checkout: the same screens and accounts in a page that asks this tool for whatever a computer does, such as its keychain, its files and its browser. [app/ours.mjs](app/ours.mjs) answers, and [app/kept.mjs](app/kept.mjs) turns what the original's app kept into what the new version keeps. [app/computer.mjs](app/computer.mjs) is what both versions have in common. An account gets there with its services in `packages/page/web/app/app.blood`.
 
+## The native window
+
+```sh
+pnpm compare:native            # all scenes that a native window can play
+pnpm compare:native sidebar    # those whose name, or whose group's name, has that word
+pnpm compare:native --list     # which scenes there are, and why some can't be played
+```
+
+GT Page in a native window has no browser in it: our own code finds the place of every element and draws it. This plays a scene in the original's app in Chrome and in such a window, which nobody sees, with the same steps and the same clock. For each moment that differs it says which elements and texts are at another place or have another size, and where the pixels differ. Letters and smoothed edges are never the same to the last bit, so only what somebody could see counts: [native/pictures.mjs](native/pictures.mjs) has the limits. Beside the three pictures, each such moment has the places of everything on both sides as text.
+
+It only works on a Mac so far. The first run builds [the program](../../packages/page/native/trial) and plays everything in Chrome, which takes some minutes. What Chrome showed is kept, as above. Scenes about accounts, Google Docs, a phone or a saved editor are left out.
+
+| Option                                   | What it does                                                            |
+| ---------------------------------------- | ----------------------------------------------------------------------- |
+| `--full`, `--keep`, `--pages`, `--fresh` | The same as above                                                       |
+| `--results DIR`                          | Where everything goes, otherwise into `~/.cache/gt-page/compare-native` |
+| `--without scroll-page,notes`            | Leaves elements with these classes out, with all that is in them        |
+| `--program PATH --resources DIR`         | Plays with a program that is there already, and the files that it reads |
+
+[native/window.mjs](native/window.mjs) talks to the window. Anybody else can do that too: each order is a line of JSON, and [player.blood](../../packages/page/native/trial/player.blood) lists them.
+
 ## Measuring
 
 ```sh

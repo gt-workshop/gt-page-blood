@@ -8,6 +8,8 @@ import { root } from './folders.ts';
 /** What the systems and people call it. All versions have to keep these, so that one can take the place of another. */
 export const ID = 'com.generaltranslation.page';
 export const { productName: NAME, version: VERSION } = manifest;
+/** What the program is called on Linux. Its window goes by the same name there. */
+export const LINUX_PROGRAM = 'gt-page';
 
 /**
  * Who a build is for. Only a `release` keeps its secrets under the app's own

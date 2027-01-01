@@ -3,13 +3,13 @@ import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { folderFor, start, until } from './door.ts';
+import { homeFor, start, until } from './door.ts';
 import { pageOf } from './page.ts';
 
 const WELCOME = 'Welcome to GT Page · GT Page document';
 
 test('somebody makes a document, imports another and finds both again', async (t) => {
-  const folder = folderFor(t);
+  const folder = homeFor(t);
   const app = start(t, folder);
   const page = pageOf(folder);
   await page.find('Button', WELCOME);
@@ -35,7 +35,7 @@ test('somebody makes a document, imports another and finds both again', async (t
 });
 
 test('the settings open with the mouse and close with a key', async (t) => {
-  const folder = folderFor(t);
+  const folder = homeFor(t);
   const app = start(t, folder);
   const page = pageOf(folder);
   await page.click('Button', 'Settings');
@@ -47,7 +47,7 @@ test('the settings open with the mouse and close with a key', async (t) => {
 });
 
 test('safe mode has no accounts', async (t) => {
-  const folder = folderFor(t);
+  const folder = homeFor(t);
   const app = start(t, folder);
   const page = pageOf(folder);
   await page.find('Button', 'Connect ChatGPT');
@@ -63,7 +63,7 @@ test('safe mode has no accounts', async (t) => {
 });
 
 test('a link to the website opens in the browser', async (t) => {
-  const folder = folderFor(t);
+  const folder = homeFor(t);
   const app = start(t, folder);
   await pageOf(folder).click('Link', 'Terms of Service');
   const opened = await until('a page was open', async () => {
