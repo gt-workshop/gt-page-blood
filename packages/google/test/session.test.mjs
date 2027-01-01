@@ -10,7 +10,6 @@ import {
 import { watchGoogle } from '../../../apps/page/src/library/googlePoll.ts';
 import { schema } from '../../doc/test/original.mjs';
 import { Chance, seed } from '../../doc/test/random.mjs';
-import { isBehind } from './behind.mjs';
 import { randomEdits, TYPING } from './edits.mjs';
 import { checked, fast, sessionOf } from './session.mjs';
 import { Google, Time } from './world.mjs';
@@ -214,7 +213,6 @@ const EVENTS = {
     3,
     (c, both) => {
       const tab = c.pick(['t.0', 't.1', 'gone']);
-      if (isBehind(both[0].session)) return;
       for (const { log, session } of both)
         log.push(['select', session.select(tab)]);
     },

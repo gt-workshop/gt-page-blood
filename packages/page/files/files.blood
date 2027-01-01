@@ -9,8 +9,8 @@ pub struct State {
     pub active: str = ""
     /// Whether they are here. Until then the window only shows what stays the same.
     pub is_ready: bool = false
-    /// Whether only the one that is open is here yet. The others are on their way, and until then [[page.leave]] lets
-    /// everything wait that could be about them.
+    /// Whether only the one that is open is here yet, and those that somebody has made since then. The others are on their way,
+    /// and until then everything waits that could be about them.
     pub awaits_others: bool = false
     /// Whether someone has put them in an order. Otherwise those that were saved last come first.
     pub is_ordered: bool = false
@@ -108,7 +108,10 @@ pub enum Job {
     Exchange(ExchangeJob)
 }
 
+/// What a browser has from the start: whatever opens another document or moves the focus. Somebody may go on typing at once,
+/// and that has to get to where they want it.
 pub fn on(mut s: page.State, move msg: Msg, mut c: view.Commands<page.Msg, page.Job>) {
+    if s.files.awaits_others && msg.is_about_others() { return page.leave(mut s, .Files(move msg), mut c) }
     match move msg {
         .Active(document) => show_early(mut s, move document)
         // Drawing a long list takes a while, and the open document can already be read then.
@@ -126,14 +129,32 @@ pub fn on(mut s: page.State, move msg: Msg, mut c: view.Commands<page.Msg, page.
             if is_short { s.files.shelf.put(library.Entry.of(move document)) }
             c.next(again.into_inner())
         }
-        .Open(id) => if s.files.awaits_others { page.leave(mut s, .Files(.Open(id)), mut c) }
-            else if page.google.leave(mut s, mut c) { open(mut s, id, mut c) }
-            else { page.google.later(mut s, .Files(.Open(id))) }
+        .Open(id) => if page.google.leave(mut s, mut c) { open(mut s, id, mut c) } else { page.google.later(mut s, .Files(.Open(id))) }
+        .New(path) => c.run(.Files(.Make { title: "", content: .None, format: .None, access: .None, path }))
+        .Duplicate(id) => if has_content(s, id, .Files(.Duplicate(id.clone())), mut c) { duplicate(s, id, mut c) }
+        .Add { document, path } => add(mut s, move document, path, mut c)
+        .Toggle(path) => toggle(mut s.files, path)
+        .Walk { row, key } => walk(mut s, row, key, mut c)
+        .NewFolder(path) => s.files.dialog = .Some(.Folder(FolderDialog.new(path)))
+        .RenameFolder(path) => s.files.dialog = .Some(.Folder(FolderDialog.rename(path)))
+        .DeleteFolder(path) => {
+            s.files.shelf.remove_folder(path)
+            show_folders(mut s, library.parent_folder(path), "", mut c)
+        }
+        .Dialog(own) => if !answer_about_folder(mut s, own, mut c) { page.leave(mut s, .Files(.Dialog(move own)), mut c) }
         .Saving(own) => on_saving(mut s, move own, mut c)
         other => page.leave(mut s, .Files(move other), mut c)
     }
     reveal_active(mut s.files)
     follow_saving(mut s, mut c)
+}
+/// Whether this could be about other documents than the open one, or about the folders.
+priv fn Msg.is_about_others(msg: Msg) -> bool {
+    match msg {
+        .Active(_) | .Loaded(_) | .Unloaded(_) | .Read { .. } | .Saving(_) => false
+        .New(path) | .Add { path, .. } => !path.is_empty()
+        _ => true
+    }
 }
 /// The same for what a browser loads later, see [[page.Rest]].
 pub fn on_rest(mut s: page.State, move msg: Msg, mut c: view.Commands<page.Msg, page.Job>) {
@@ -144,28 +165,18 @@ pub fn on_rest(mut s: page.State, move msg: Msg, mut c: view.Commands<page.Msg, 
             if s.frame.is_narrow() { s.frame.library.show(false) }
         }
         .Find { id, hash } => if has_content(s, id, .Files(.Find { id: id.clone(), hash: hash.clone() }), mut c) { find(s, id, hash, mut c) }
-        .New(path) => c.run(.Files(.Make { title: "", content: .None, format: .None, access: .None, path }))
-        .Add { document, path } => add(mut s, move document, path, mut c)
-        .Toggle(path) => toggle(mut s.files, path)
         .Nudge { id, is_down } => nudge(mut s, id, is_down, mut c)
-        .Walk { row, key } => walk(mut s, row, key, mut c)
         .Drag { id, drag: moved } => drag(mut s, id, moved, mut c)
-        .DeleteFolder(path) => {
-            s.files.shelf.remove_folder(path)
-            show_folders(mut s, library.parent_folder(path), "", mut c)
-        }
         .Rename(id) => ask_name(mut s, id)
         .Delete(id) => ask_delete(mut s, id, mut c)
         .History(id) => if has_content(s, id, .Files(.History(id.clone())), mut c) { show_versions(mut s, id, mut c) }
-        .Duplicate(id) => if has_content(s, id, .Files(.Duplicate(id.clone())), mut c) { duplicate(s, id, mut c) }
-        .NewFolder(path) => s.files.dialog = .Some(.Folder(FolderDialog.new(path)))
-        .RenameFolder(path) => s.files.dialog = .Some(.Folder(FolderDialog.rename(path)))
         .MoveFolder(path) => s.files.dialog = .Some(.Folder(FolderDialog.move_folder(path)))
         .MoveFile { id, in_bar } => if s.files.entry(id) is .Some(e) { s.files.dialog = .Some(.Folder(FolderDialog.move_file(s.files.folder_of(id), id, e.name, in_bar))) }
         .Dialog(own) => on_dialog(mut s, move own, mut c)
         .Exchange(own) => on_exchange(mut s, move own, mut c)
         // For [[on]].
-        .Active(_) | .Loaded(_) | .Unloaded(_) | .Read { .. } | .Open(_) | .Saving(_) => ()
+        .Active(_) | .Loaded(_) | .Unloaded(_) | .Read { .. } | .Saving(_) => ()
+        .Open(_) | .New(_) | .Duplicate(_) | .Add { .. } | .Walk { .. } | .Toggle(_) | .NewFolder(_) | .RenameFolder(_) | .DeleteFolder(_) => ()
     }
 }
 /// Comes after everything that happens, whether it was about documents or not.
@@ -189,10 +200,13 @@ priv fn show_early(mut s: page.State, move document: library.Document) {
 }
 priv fn load(mut s: page.State, move saved: Loaded, mut c: view.Commands<page.Msg, page.Job>) {
     if !s.files.awaits_others { s.files.active = move saved.active }
+    let count = saved.entries.len()
     s.files.shelf.fill(move saved.entries, move saved.folders)
     s.files.is_ordered = saved.is_ordered
     s.files.is_ready = true
     s.files.awaits_others = false
+    // Somebody has made others since then.
+    if s.files.shelf.entries.len() > count { keep_order(s, mut c) }
     page.go_on(mut s, mut c)
 }
 

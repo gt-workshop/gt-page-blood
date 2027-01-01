@@ -37,6 +37,15 @@ enum Upshot {
     Created { tag: u32, id: Result<str, Trouble> }
     Copied { tag: u32, document: Result<library.Document, library.NotKept> }
 }
+/// Why Google didn't do it.
+priv fn Upshot.trouble(u: Upshot) -> Option<Trouble> {
+    match u {
+        .Session(answer) => answer.trouble()
+        .Threads(answer) => answer.trouble()
+        .Listed { files: .Err(why), .. } | .Created { id: .Err(why), .. } => .Some(why)
+        _ => .None
+    }
+}
 
 /// Does a job, and gives what to tell [[State.on]] about it.
 pub fn perform(move job: Job) -> Msg
@@ -60,7 +69,7 @@ priv fn do_chore(token: Option<Token>, move work: Chore) -> Upshot
             SignIn.turn_away()
             .Nothing
         }
-        .Revoke(tag) => .Revoked { tag, trouble: if (try SignIn.revoke(own)) is .Err(why) { .Some(why) } else { .None } }
+        .Revoke(tag) => .Revoked { tag, trouble: (try SignIn.revoke(own)).err() }
         .Recent(tag) => .Listed { tag, files: try recent(own) }
         .Create { tag, title } => .Created { tag, id: try create(own, title) }
         .Copy { tag, title, content } => .Copied { tag, document: try keep_copy(title, move content) }
@@ -79,28 +88,34 @@ fn State.job(s: State, move work: Chore) -> Job {
 }
 
 fn State.finish(mut s: State, mut p: doc.Pool, move done: Done, mut todo: Todo) {
-    let account = done.account
-    match move done.what {
+    let Done { account, what } = move done
+    let has_ended = account == s.account.number && what.trouble() is .Some(.Refused)
+    if has_ended { s.set_token(.None) }
+    let is_said = s.says_end(what)
+    // What Google says to an account that isn't there any more comes too late.
+    let is_late = account != s.account.number
+    match move what {
         .Nothing => ()
-        .Session(answer) => {
-            let own = if s.is_late(account, answer.trouble()) { answer.too_late() } else { answer }
-            s.session.on(mut p, move own, s.now, mut todo.session)
-        }
-        .Threads(answer) => {
-            let own = if s.is_late(account, answer.trouble()) { answer.too_late() } else { answer }
-            s.threads.on(move own, s.now, mut todo.threads)
-        }
+        .Session(answer) => s.session.on(mut p, if is_late { answer.too_late() } else { answer }, s.now, mut todo.session)
+        .Threads(answer) => s.threads.on(if is_late { answer.too_late() } else { answer }, s.now, mut todo.threads)
         .Granted { tag, grant } => s.granted(tag, move grant, mut todo)
         .Revoked { tag, trouble } => s.revoked(tag, trouble)
-        .Listed { tag, files } => {
-            let is_late = s.is_late(account, trouble_of(files))
-            s.listed(tag, if is_late { .Err(.Expired) } else { files })
-        }
-        .Created { tag, id } => {
-            let is_late = s.is_late(account, trouble_of(id))
-            s.created(tag, if is_late { .Err(.Expired) } else { id }, mut todo)
-        }
+        .Listed { tag, files } => s.listed(tag, if is_late { .Err(.Expired) } else { files })
+        .Created { tag, id } => s.created(tag, if is_late { .Err(.Expired) } else { id }, mut todo)
         .Copied { tag, document } => s.copied(tag, move document, mut todo)
     }
+    if has_ended && !is_said { s.session.expire(s.now) }
 }
-priv fn trouble_of<T>(r: Result<T, Trouble>) -> Option<Trouble> { if r is .Err(why) { .Some(why) } else { .None } }
+/// Whether the page says that the access has ended once this is heard. An answer that nobody waits for says nothing, and what
+/// a dialog says for itself isn't above the document.
+priv fn State.says_end(s: State, what: Upshot) -> bool {
+    match what {
+        .Session(SessionAnswer { ticket: t, .. }) => {
+            let is_for_dialog = t.purpose is .Opening && s.dialog is .Some(d) && d.tag == t.tag
+            t.round == s.session.round && !is_for_dialog
+        }
+        .Threads(answer) => answer.ticket.round == s.threads.round
+        .Created { .. } => false
+        _ => true
+    }
+}

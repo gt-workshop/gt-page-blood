@@ -74,7 +74,7 @@ Every pixel, the elements with their classes and attributes, the accessibility t
 
 ### What differs on purpose
 
-- **Parts that load later.** The original has most commands from the start, and loads each dialog when somebody asks for it. The new version shows its first screen sooner, and loads nearly everything else in one piece right after it. So a dialog opens even if the connection is gone by then, where the original says that it didn't load. Only who loses the connection in the moment in between reads something like that in the new version: the same words in the place of a dialog, and for other commands a line at the bottom. Once the connection is back, “Try again” opens the dialog, and the line goes away by itself. [missing-parts.mjs](scenes/missing-parts.mjs) plays all of this.
+- **Parts that load later.** The original has most commands from the start, and loads each dialog when somebody asks for it. The new version shows its first screen sooner, and loads in one piece right after it whatever isn't needed to go on typing. So a dialog opens even if the connection is gone by then, where the original says that it didn't load. Only who loses the connection in the moment in between reads something like that in the new version: the same words in the place of a dialog, and for other commands, such as copying as MDX, a line at the bottom. Once the connection is back, “Try again” opens the dialog, and the line goes away by itself. [missing-parts.mjs](scenes/missing-parts.mjs) plays all of this.
 - **Single scenes** say why with `differs`, and each run ends with a list of them.
 
 ## Writing a scene
@@ -115,7 +115,7 @@ Each account has a server of its own that remembers what the page does. `play` g
 
 `visit(address, async (tab) => { … })` opens an address in a browser tab beside the app. `tab` has the same steps and `capture`, and closes at the end. `visit(chatgpt.back())` shows the page at the end of a sign-in, `back({ error: 'access_denied' })` the one after saying no, and `visit(host.opened.at(-1), …)` what the app opened last, such as Google's window with files.
 
-The menu above the window, updates and the offer to add a shortcut come from the app as well. `app: { updates: { current: '1.4.0', phase: 'ready', version: '1.5.0' } }` says how far an update is at the start, and `shortcut: '/home/ada/GT-Page.AppImage'` where the app is, if it offers to add itself to the computer's list of apps. With `tell` of [page/app.mjs](page/app.mjs) the app says more later: `await tell(person, 'menu', { type: 'new' })`. What the page asks the app for is in the messages of a capture.
+The menu above the window, updates and the offer to add a shortcut come from the app as well. `app: { updates: { current: '1.4.0', phase: 'ready', version: '1.5.0' } }` says how far an update is at the start, and `shortcut: '/home/ada/GT-Page.AppImage'` where the app is, if it offers to add itself to the computer's list of apps. With the step `tell` the app says more later: `await tell('menu', { type: 'new' })`. What the page asks the app for is in the messages of a capture.
 
 The new version's app has a window of its own, which isn't a browser. So each run builds [apps/web/app](../../apps/web/app/site.ts) from your checkout: the same screens and accounts in a page that asks this tool for whatever a computer does, such as its keychain, its files and its browser. [app/ours.mjs](app/ours.mjs) answers, and [app/kept.mjs](app/kept.mjs) turns what the original's app kept into what the new version keeps. [app/computer.mjs](app/computer.mjs) is what both versions have in common. An account gets there with its services in `packages/page/web/app/app.blood`.
 
@@ -127,9 +127,26 @@ pnpm compare:native sidebar    # those whose name, or whose group's name, has th
 pnpm compare:native --list     # which scenes there are, and why some can't be played
 ```
 
-GT Page in a native window has no browser in it: our own code finds the place of every element and draws it. This plays a scene in the original's app in Chrome and in such a window, which nobody sees, with the same steps and the same clock. For each moment that differs it says which elements and texts are at another place or have another size, and where the pixels differ. Letters and smoothed edges are never the same to the last bit, so only what somebody could see counts: [native/pictures.mjs](native/pictures.mjs) has the limits. Beside the three pictures, each such moment has the places of everything on both sides as text.
+GT Page in a native window has no browser in it: our own code finds the place of every element and draws it. This plays a scene in the original's app in Chrome and in such a window, which nobody sees, with the same steps and the same clock. For each moment that differs it says what is at another place or has another size, and where the pixels differ. Beside the three pictures, each such moment has the places of everything on both sides as text. At the end comes a table with the numbers of each group.
 
-It only works on a Mac so far. The first run builds [the program](../../packages/page/native/trial) and plays everything in Chrome, which takes some minutes. What Chrome showed is kept, as above. Scenes about accounts, Google Docs, a phone or a saved editor are left out.
+- **Places.** Only what somebody can see counts: texts, controls, pictures, and boxes with a background, a border or a shadow. If everything in a box has moved by the same amount, it's one line that names the box.
+- **Pixels.** Letters and smoothed edges are never the same to the last bit, so only what somebody could see counts. [native/pictures.mjs](native/pictures.mjs) has the limits.
+- **On purpose.** `native: { differs: 'why' }` in a scene is for one that is meant to look different in the window, and `native: { without: '.class' }` leaves elements with that class out. What [noise.mjs](noise.mjs) has for a large library counts here too.
+- **Another way there.** `native` can also have anything else of a scene that has to be different in the app, such as `native: { system: undefined }` or a `play` of its own. With `byLink(scene)` of [google.mjs](google.mjs), a scene that begins with the address of a Google document begins with its pasted link there.
+- **Only in a browser.** Scenes about a phone, a saved editor, an address, forced colors or Google's own windows are left out, and so are those that say why with `native: { needs: 'why' }`. `--list` has all the reasons.
+
+It only works on a Mac so far. The first run builds [the program](../../packages/page/native/trial) and plays everything in Chrome, which takes some minutes. What Chrome showed is kept, as above.
+
+Four of GitHub's Macs play all of it at once, for a branch that you have pushed, and every night for `main`:
+
+```sh
+gh workflow run compare-native.yml --ref BRANCH                            # all that a window can play
+gh workflow run compare-native.yml --ref BRANCH -f scenes="sidebar looks"  # those that have one of these words
+```
+
+The page of the run has the table, what differs most often, and a link to the pictures. As long as much still differs, that alone doesn't make a run fail: it does when scenes weren't played, or when the program ended by itself.
+
+The world outside is the same as in scenes of the app: the same servers with the same accounts, and the same made-up keychain, browser, menu and updates. [native/world.mjs](native/world.mjs) is a small server on this computer that stands for all of it. The window sends its real requests there, and asks it for what a computer does, so nothing ever leaves the machine. [world.blood](../../packages/page/native/trial/world.blood) has the questions, and [app.blood](../../packages/page/native/trial/app.blood) connects the accounts and the app around the page with it. An answer that a scene holds back keeps the window from being calm, so the server also says which questions it lets wait.
 
 | Option                                   | What it does                                                            |
 | ---------------------------------------- | ----------------------------------------------------------------------- |
@@ -137,8 +154,10 @@ It only works on a Mac so far. The first run builds [the program](../../packages
 | `--results DIR`                          | Where everything goes, otherwise into `~/.cache/gt-page/compare-native` |
 | `--without scroll-page,notes`            | Leaves elements with these classes out, with all that is in them        |
 | `--program PATH --resources DIR`         | Plays with a program that is there already, and the files that it reads |
+| `--build`, `--built`                     | Only builds what a run needs, or takes what is there already            |
+| `--part 2/4`                             | Plays only the second quarter of the scenes                             |
 
-[native/window.mjs](native/window.mjs) talks to the window. Anybody else can do that too: each order is a line of JSON, and [player.blood](../../packages/page/native/trial/player.blood) lists them.
+Each run keeps what it found in `results.json`, and [native/together.mjs](native/together.mjs) makes one report of several. [native/window.mjs](native/window.mjs) talks to the window. Anybody else can do that too: each order is a line of JSON, and [player.blood](../../packages/page/native/trial/player.blood) lists them.
 
 ## Measuring
 

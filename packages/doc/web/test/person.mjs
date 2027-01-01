@@ -24,8 +24,8 @@ export class Both {
   constructor(pages) {
     this.pages = pages;
     this.story = [];
-    /** What doesn't count in the HTML. */
-    this.ignored = '';
+    /** What is left of something to compare without what doesn't count in it. */
+    this.plain = (text) => text;
     this.errors = [[], []];
     pages.forEach((page, i) =>
       page.on('pageerror', (error) => this.errors[i].push(error))
@@ -68,11 +68,12 @@ export class Both {
     const seen = await this.inBoth(after, (page) =>
       page.evaluate((ms) => window.tests.look(ms), ms)
     );
-    const [ours, theirs] = seen.map(({ box, ...one }, i) => ({
-      ...one,
-      html: this.ignored ? one.html.replaceAll(this.ignored, '') : one.html,
-      answer: JSON.stringify(answers[i] ?? null),
-    }));
+    const [ours, theirs] = seen.map(({ box, ...one }, i) => {
+      const all = { ...one, answer: JSON.stringify(answers[i] ?? null) };
+      return Object.fromEntries(
+        Object.entries(all).map(([what, text]) => [what, this.plain(text)])
+      );
+    });
     this.box = seen[1].box;
     for (const what in theirs)
       if (ours[what] !== theirs[what])

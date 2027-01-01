@@ -289,6 +289,14 @@ export function person({
       await after(options);
     },
 
+    /** Keeps a key down, also during other steps, until `keyUp`. Doing it again is how a key that is held repeats itself. */
+    async keyDown(key) {
+      await keyboard.down(keys(key));
+    },
+    async keyUp(key) {
+      await keyboard.up(keys(key));
+    },
+
     /** Types a text, key by key. */
     async type(text, options = {}) {
       for (const character of text) {
@@ -449,6 +457,12 @@ export function person({
       await after(options);
     },
 
+    /** Comes back to the window from another program, such as the browser in which something had to be done. */
+    async comeBack(options) {
+      await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+      await after(options);
+    },
+
     /** Changes what the system prefers, such as { media: 'print' } or { forcedColors: 'active' }. */
     async prefer(settings, options) {
       await page.emulateMedia(settings);
@@ -491,6 +505,18 @@ export function person({
         }
         await send('touchEnd');
       });
+      await after(options);
+    },
+
+    /**
+     * Lets the app around the page tell it something: a command of its `menu`, the state of an `update`, to look for one
+     * because somebody has asked for that in the menu (`settings`), or whether the shortcut was `added`. See ./page/app.mjs.
+     */
+    async tell(kind, value, options) {
+      await page.evaluate(
+        ([kind, value]) => window.__app.tell(kind, value),
+        [kind, value]
+      );
       await after(options);
     },
 

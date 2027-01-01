@@ -1,0 +1,160 @@
+/// Elements that don't look yet as they are going to, because that takes some time.
+namespace styles
+
+/// How such an element looks right now.
+struct Moment {
+    /// Its node, or [[view.NOWHERE]] when nobody needs this any more.
+    node: u32
+    look: Look
+    runs: Vec<Run> = []
+    /// When its animation has begun, while that runs.
+    playing: Option<f64> = .None
+    /// The time for which this is right.
+    time: f64 = 0.0
+    /// When it was needed last, as counted by [[Scene.turn]].
+    turn: u32 = 0
+}
+/// The number of the first one among those of looks.
+priv const FIRST_MOMENT: u32 = 2147483648
+
+/// What an element was going to look like when somebody looked at it last.
+@derive(Copy, Eq, Show)
+enum Before {
+    /// Nobody could see it, or it is new.
+    Hidden
+    Look(u32)
+    Unknown
+}
+
+/// The look with a number.
+pub fn Page.look_at(p: Page, number: u32) -> view Look {
+    if number < FIRST_MOMENT { p.looks[number.to_u64()] } else { p.moments[(number - FIRST_MOMENT).to_u64()].look }
+}
+/// Whether something changes slowly right now, and whether any of that ends by itself.
+pub fn Page.moves(p: Page) -> bool { p.moments.any({ m => m.node != view.NOWHERE }) }
+/// The nodes of everything that does.
+pub fn Page.moving(p: Page) -> Vec<u32> { [m.node for m in p.moments if m.node != view.NOWHERE] }
+pub fn Page.is_in_motion(p: Page) -> bool { p.moments.any({ m => m.node != view.NOWHERE && m.ends() }) }
+priv fn Moment.ends(m: Moment) -> bool { !m.runs.is_empty() || m.playing is .Some(_) && !(m.look.style.paint.animation is .Some(a) && a.is_endless) }
+
+/// The color of an element's text and icons right now. While that of something around it changes slowly, what has its
+/// color only from there goes with it.
+pub fn Page.color_of(p: Page, s: Scene, node: u32) -> Color {
+    let goal = p.looks[s.at(s.element(node)).look.to_u64()].style.ink.color
+    if !p.moves() { return goal }
+    let at = s.element(node)
+    while at != view.NOWHERE && s.at(at).look != view.NOWHERE {
+        let e = s.at(at)
+        if p.looks[e.look.to_u64()].style.ink.color != goal { break }
+        let now = p.look_at(e.number()).style.ink.color
+        if now != goal { return now }
+        at = e.parent
+    }
+    goal
+}
+
+/// Takes in that the time of a scene is another one. [[Scene.changed]] gets the elements that look different for that.
+pub fn Page.move_on(mut p: Page, mut s: Scene) {
+    for i in 0..p.moments.len() {
+        let node = p.moments[i].node
+        if node == view.NOWHERE || p.moments[i].time == s.time { continue }
+        let at = s.element(node)
+        // Something around it can have gone with it.
+        if at == view.NOWHERE || s.at(at).look == view.NOWHERE { p.moments[i].node = view.NOWHERE; continue }
+        p.show_moment(mut s, i, at)
+        s.changed.push(Change { node, before: number_of_moment(i) })
+    }
+}
+
+/// Somebody has looked at an element again, which was going to have the look with the number `before` until now. What can
+/// change slowly starts to, from how it looks at this moment.
+fn Page.take_time(mut p: Page, mut s: Scene, at: u32, before: u32) {
+    let (node, goal) = (s.node(at), s.at(at).look)
+    let known = p.moments.find_index({ m => m.node == node })
+    if known is .None && !p.looks[goal.to_u64()].moves { return }
+    let was: Before = if before != view.NOWHERE { .Look(before) } else { s.look_before(node) }
+    if known is .None && was == .Look(goal) { return }
+    let i = known ?? p.add_moment(node, s.turn, was, goal)
+    let m = std.mem.replace(mut p.moments[i], Moment { node, look: Look { style: .{} } })
+    m.turn_to(p.looks[goal.to_u64()], s.time)
+    p.moments[i] = move m
+    p.show_moment(mut s, i, at)
+}
+/// A place for one more, with how the element looked before.
+priv fn Page.add_moment(mut p: Page, node: u32, turn: u32, was: Before, goal: u32) -> u64 {
+    let look = match was {
+        .Hidden => Look { style: Style { frame: Frame { display: .None } } }
+        .Look(number) => p.looks[number.to_u64()].clone()
+        .Unknown => p.looks[goal.to_u64()].clone()
+    }
+    let m = Moment { node, look: move look }
+    // Somebody can still want to know how something looked that has just ended.
+    if p.moments.find_index({ one => one.node == view.NOWHERE && one.turn != turn }) is .Some(i) { p.moments[i] = move m; return i }
+    p.moments.push(move m)
+    p.moments.len() - 1
+}
+priv fn number_of_moment(i: u64) -> u32 { FIRST_MOMENT + i.to_u32() }
+
+/// Gives an element how it looks now, or the look that it was going to have once nothing is on its way any more.
+priv fn Page.show_moment(mut p: Page, mut s: Scene, i: u64, at: u32) {
+    let goal = s.at(at).look.to_u64()
+    p.moments[i].look = p.looks[goal].clone()
+    p.moments[i].turn = s.turn
+    p.moments[i].pose(s.time, s.skips_endless)
+    let is_over = p.moments[i].runs.is_empty() && p.moments[i].playing is .None
+    if is_over { p.moments[i].node = view.NOWHERE }
+    s.elements[at.to_u64()].shown = if is_over { view.NOWHERE } else { number_of_moment(i) }
+}
+
+/// Something else is the goal now.
+priv fn Moment.turn_to(mut m: Moment, goal: Look, time: f64) {
+    m.runs = runs_to(m.look, m.runs, goal, time)
+    m.playing = match goal.style.paint.animation {
+        .None => .None
+        // One that runs already goes on, and one that has run stays as it is.
+        .Some(a) if m.look.style.paint.animation is .Some(own) && own.name == a.name && is_shown(m.look.style) => {
+            if a.is_endless { .Some(m.playing ?? time) } else { m.playing }
+        }
+        .Some(_) => if is_shown(goal.style) { .Some(time) } else { .None }
+    }
+    // What the animation changes doesn't look like the goal meanwhile, but nothing has to be done about that.
+    if m.playing is .Some(_) { m.runs.retain({ r => !(r.part is .Whole) || !goal.stages.any({ one => one.level(r.what) is .Some(_) }) }) }
+}
+/// Makes the look of the goal right for a moment.
+priv fn Moment.pose(mut m: Moment, time: f64, skips_endless: bool) {
+    m.time = time
+    m.runs.retain({ r => !r.is_over(time) })
+    if m.playing is .Some(begin) && m.look.style.paint.animation is .Some(a) {
+        let (ms, ease, is_endless) = (a.ms, a.ease, a.is_endless)
+        let done = (time - begin) / ms
+        if is_endless && skips_endless || !is_endless && done >= 1.0 { m.playing = .None } else { m.look.play(ease, done - done.floor()) }
+    }
+    for r in m.runs { m.look.give(r.part, r.what, r.level(time)) }
+}
+priv fn Look.give(mut l: Look, part: Part, what: Moving, level: Level) {
+    if part is .Whole { return l.style.give(what, level) }
+    for i in 0..l.parts.len() { if l.parts[i].part == part { l.parts[i].style.give(what, level) } }
+}
+
+// How things looked before the tree was shown again.
+
+/// Writes down how everything looks.
+fn Scene.remember(mut s: Scene, p: Page) {
+    s.before.clear()
+    s.was_at = std.mem.replace(mut s.comes_from, .None)
+    s.remembers = s.elements.is_empty() || s.age == p.age
+    if s.takes_time && s.remembers { for i in 0..s.count { s.before.push(s.elements[(s.top + i).to_u64()].look) } }
+}
+priv fn Scene.look_before(s: Scene, node: u32) -> Before {
+    if !s.remembers { return .Unknown }
+    let was = if s.was_at is .Some(all) { all[node.to_u64()] } else { node }
+    if was == view.NOWHERE || was.to_u64() >= s.before.len() || s.before[was.to_u64()] == view.NOWHERE { return .Hidden }
+    .Look(s.before[was.to_u64()])
+}
+/// The tree is another one. `was_at` says which node each of its nodes was, and `now_at` which node each one is now.
+fn Page.rename_moments(mut p: Page, mut s: Scene, move was_at: Vec<u32>, now_at: |u32| -> u32) {
+    for i in 0..p.moments.len() { p.moments[i].node = now_at(p.moments[i].node) }
+    // Nobody has looked at the last one.
+    if s.comes_from is .Some(all) { was_at = [if was == view.NOWHERE { was } else { all[was.to_u64()] } for was in was_at] }
+    s.comes_from = .Some(move was_at)
+}

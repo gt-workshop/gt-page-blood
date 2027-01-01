@@ -1,0 +1,120 @@
+name: Compare the native window with the original
+
+# Plays the scenes of tools/compare in the app's own window too, on four Macs, and puts what somebody would see into one
+# report. By hand for any branch, and every night for main. tools/compare/README.md says more.
+on:
+  workflow_dispatch:
+    inputs:
+      scenes:
+        description: Words that the names of the scenes have, such as "toolbar sidebar". Nothing plays all that a window can.
+  schedule:
+    - cron: '53 9 * * *'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: ./.github/actions/blood
+      - name: Build the program with the window, and the original's app for a browser
+        run: pnpm compare:native --build
+      - name: Put all of it into one file
+        run: tar -cf - -C "$HOME" .cache/gt-page/compare-app .cache/gt-page/compare-native | zstd -T0 > built.tar.zst
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: built
+          path: built.tar.zst
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  play:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
+    name: play (${{ matrix.part }} of 4)
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter gt-page-web exec playwright-core install chromium-headless-shell
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: built
+      - run: tar -xf built.tar.zst -C "$HOME"
+      # What differs is for the report. Only a run that didn't get to its end has failed.
+      - name: Play a quarter of the scenes
+        env:
+          PART: ${{ matrix.part }}
+          SCENES: ${{ inputs.scenes }}
+        run: |
+          read -ra words <<< "$SCENES"
+          pnpm compare:native --built --part "$PART/4" --results "results/part-$PART" "${words[@]}" ||
+            test -s "results/part-$PART/results.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: results-${{ matrix.part }}
+          path: results
+          compression-level: 1
+          retention-days: 14
+
+  report:
+    needs: play
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: results-*
+          path: results
+          merge-multiple: true
+      - name: Put the results together
+        id: report
+        run: node tools/compare/native/together.mjs results report.html > report.md || echo "fails=true" >> "$GITHUB_OUTPUT"
+      # A browser shows it right away, because it isn't packed.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: page
+        with:
+          path: report.html
+          archive: false
+          if-no-files-found: error
+          retention-days: 14
+      - name: Show them
+        env:
+          PAGE: ${{ steps.page.outputs.artifact-url }}
+        run: |
+          { echo "[What differs, with pictures]($PAGE)"; echo; cat report.md; } | tee -a "$GITHUB_STEP_SUMMARY"
+      # Much still differs in the window, so that alone is no failure yet.
+      - name: Fail if scenes are missing, or if the program ended by itself
+        if: steps.report.outputs.fails || needs.play.result != 'success'
+        run: exit 1

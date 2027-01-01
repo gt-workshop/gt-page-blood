@@ -1,0 +1,204 @@
+/// What somebody drags to drop it elsewhere: a piece of what a guest shows, or something from another program. Browsers call
+/// this drag and drop.
+///
+/// The system moves it wherever it can, because only then it gets into other windows. Whoever runs the program sees to that:
+///
+/// ```blood
+/// if screen.take_load() is .Some(load) { .. }      // hand it to the system
+/// screen.follow_system(.Over(pointer))             // what the system says of it
+/// ```
+///
+/// In a window that nobody sees, and where the system can't do it, the mouse of the window moves it.
+namespace view.native
+
+/// What a guest gives somebody to drag.
+pub struct Load {
+    /// What other programs get of it.
+    pub clip: host.Clip
+    /// What follows the pointer, painted where it is in the window, and the part of the window that has it.
+    pub picture: paint.Canvas = paint.Canvas.new()
+    pub at: paint.Rect = paint.rect(0.0, 0.0, 0.0, 0.0)
+}
+
+/// What the system says of something that is dragged over the window.
+pub enum Drag {
+    Over(Pointer)
+    /// It has left the window.
+    Away
+    /// Somebody lets go of it. `clip` is what another program gives, and nothing for what comes from this window.
+    Drop { at: Pointer, clip: Option<host.Clip> }
+    /// What comes from this window isn't dragged any more, wherever it was dropped.
+    End
+}
+
+/// What is dragged right now.
+pub struct Carried {
+    priv is_on: bool = false
+    /// The guest that it comes from, or [[view.NOWHERE]] for something from another program.
+    priv from: u32 = view.NOWHERE
+    /// What the system could still take over, and whether it has done that.
+    priv load: Option<Load> = .None
+    priv is_systems: bool = false
+    priv at: Pointer = Pointer { x: 0.0, y: 0.0 }
+    priv is_here: bool = true
+    /// Where in the window it can be dropped now.
+    priv area: Option<paint.Rect> = .None
+    /// What scrolls because the pointer is near its edge, or [[view.NOWHERE]], and when it does so the next time. It scrolls
+    /// until this point can be seen.
+    priv scrolls: u32 = view.NOWHERE
+    priv next: f64 = 0.0
+    priv to_x: f64 = 0.0
+    priv to_y: f64 = 0.0
+}
+
+// What a guest does.
+
+/// Lets somebody drag something out of the guest, who has pressed on it and moves on. The guest hears no more of the button.
+/// What comes instead is [[Input.DragOver]], [[Input.Drop]] and, in any case, [[Input.DragEnd]].
+pub fn Screen.drag(mut s: Screen, move load: Load) {
+    let at = Pointer { x: s.mouse.x, y: s.mouse.y, held: s.mouse.held }
+    s.carried = Carried { is_on: true, from: s.guest_around(s.mouse.pressed), load: .Some(move load), at }
+}
+/// The mouse has moved. An element in a guest that says `draggable="true"` comes along once that was far enough, and the guest
+/// says what it is.
+fn Screen.drag_element(mut s: Screen) {
+    if s.carried.is_on || s.mouse.button != .Some(0) || s.mouse.is_drag_refused { return }
+    let (x, y) = (std.f64.abs(s.mouse.x - s.mouse.clicked_x), std.f64.abs(s.mouse.y - s.mouse.clicked_y))
+    let guest = s.guest_around(s.mouse.pressed)
+    if guest == view.NOWHERE || x < DRAGS && y < DRAGS { return }
+    // Chrome asks only once.
+    s.mouse.is_drag_refused = true
+    let at = s.mouse.pressed
+    while at != guest && at != view.NOWHERE {
+        if s.attr(at, .Draggable) == .Some("true") { return s.ask(guest, .DragStart(Pointer { x: s.mouse.x, y: s.mouse.y, held: s.mouse.held })) }
+        at = s.around(at)
+    }
+}
+/// How many points the mouse moves before it drags something, as in Chrome.
+priv const DRAGS: f64 = 3.0
+
+// What the system does.
+
+/// What somebody has begun to drag, for the system to take over. From then on only [[Screen.follow_system]] says what becomes
+/// of it.
+pub fn Screen.take_load(mut s: Screen) -> Option<Load> {
+    let load = std.mem.take(mut s.carried.load)
+    if load is .Some(_) { s.carried.is_systems = true }
+    move load
+}
+/// Takes in what the system says. The guests hear of it in the next step.
+pub fn Screen.follow_system(mut s: Screen, move d: Drag) {
+    match move d {
+        .Over(at) => {
+            if !s.carried.is_on { s.carried = Carried { is_on: true, is_systems: true } }
+            s.carry_to(move at)
+        }
+        .Away => s.carry_away()
+        .Drop { at, clip } => {
+            s.let_fall(move at, move clip)
+            if s.carried.from == view.NOWHERE { s.carried = .{} }
+        }
+        .End => s.stop_carrying()
+    }
+}
+/// The part of the window in which it can be dropped now, as far as the guest has said, for the answer to the system.
+pub fn Screen.drop_area(s: Screen) -> Option<paint.Rect> { s.carried.area }
+
+/// Takes in an event while something from the window is dragged. False for one that has nothing to do with that.
+fn Screen.take_while_carrying(mut s: Screen, e: ui.engine.HostEvent, held: view.Held) -> bool {
+    if s.carried.from == view.NOWHERE { return false }
+    let at = Pointer { x: points(e.a), y: points(e.b), held }
+    match e.kind {
+        // The system knows better where it is.
+        ui.engine.EV_MOVE | ui.engine.EV_UP if s.carried.is_systems => ()
+        ui.engine.EV_MOVE => if e.a == GONE && e.b == GONE { s.carry_away() } else { s.carry_to(move at) }
+        ui.engine.EV_UP => {
+            s.let_fall(move at, .None)
+            s.stop_carrying()
+        }
+        ui.engine.EV_KEY if name_of(e.a) == "Escape" => s.stop_carrying()
+        // The button has come up where nobody could hear it.
+        ui.engine.EV_DOWN => {
+            s.stop_carrying()
+            return false
+        }
+        _ => return false
+    }
+    true
+}
+
+// What becomes of it.
+
+priv fn Screen.carry_to(mut s: Screen, move at: Pointer) {
+    let below = s.below(at.x, at.y)
+    s.carried.at = at.clone()
+    s.carried.is_here = true
+    s.carried.area = .None
+    s.look_for_edge(below)
+    let guest = s.guest_around(below)
+    if guest != view.NOWHERE { s.ask(guest, .DragOver(move at)) }
+}
+/// A guest has said whether somebody can drop it there.
+fn Screen.note_drop_area(mut s: Screen, guest: u32, can_drop: bool) {
+    if !can_drop || !s.carried.is_on { return }
+    if s.guest_place(s.elements.node(guest)) is .Some(place) { s.carried.area = .Some(place.seen) }
+}
+priv fn Screen.carry_away(mut s: Screen) {
+    if s.carried.from == view.NOWHERE { return s.carried = .{} }
+    s.carried.is_here = false
+    s.carried.area = .None
+    s.carried.scrolls = view.NOWHERE
+}
+/// Somebody lets go of it. Whether something comes of that is up to the guest.
+priv fn Screen.let_fall(mut s: Screen, move at: Pointer, move clip: Option<host.Clip>) {
+    s.carried.at = at.clone()
+    let guest = s.guest_around(s.below(at.x, at.y))
+    if guest != view.NOWHERE { s.ask(guest, .Drop { at: move at, clip: move clip }) }
+}
+/// It isn't dragged any more. Everything looks pressed until then, as in Chrome.
+priv fn Screen.stop_carrying(mut s: Screen) {
+    let c = std.mem.replace(mut s.carried, .{})
+    if c.from == view.NOWHERE { return }
+    s.mouse.x = c.at.x
+    s.mouse.y = c.at.y
+    s.mouse.is_here = c.is_here
+    s.mouse.button = .None
+    s.mouse.pressed = view.NOWHERE
+    s.mouse.catcher = view.NOWHERE
+    s.spoil(.Looks)
+    s.ask(c.from, .DragEnd)
+}
+
+// Scrolling, as Chrome does it: what scrolls around the pointer has a belt inside of its edge. Whoever holds something there
+// for a moment scrolls it in every frame, by more the nearer the edge is.
+
+priv const BELT: f64 = 20.0
+/// How long that moment is, in milliseconds.
+priv const WAITS: f64 = 200.0
+
+priv fn Screen.look_for_edge(mut s: Screen, below: u32) {
+    let element = below
+    while element != view.NOWHERE && !s.has_more(element) { element = s.around(element) }
+    let (x, y) = (s.carried.at.x, s.carried.at.y)
+    let (by_x, by_y) = if s.place(element) is .Some(r) { (beyond(x, r.x, r.right()), beyond(y, r.y, r.bottom())) } else { (0.0f64, 0.0f64) }
+    if by_x == 0.0 && by_y == 0.0 { element = view.NOWHERE }
+    if s.carried.scrolls != element { s.carried.next = s.now + WAITS }
+    s.carried.scrolls = element
+    s.carried.to_x = std.f64.round(x) + by_x
+    s.carried.to_y = std.f64.round(y) + by_y
+}
+priv fn beyond(at: f64, start: f64, end: f64) -> f64 { if at < start + BELT { -BELT } else if at > end - BELT { BELT } else { 0.0 } }
+/// Whether somebody can scroll an element, and there is more in it than can be seen.
+priv fn Screen.has_more(s: Screen, element: u32) -> bool {
+    let i = s.layout.plan().box_of(s.elements.node(element))
+    if i == view.NOWHERE { return false }
+    let f = s.layout.plan().style(s.looks, i).frame
+    let most = s.layout.plan().most_scroll(s.looks, i)
+    f.overflow_x is .Auto && most.x > 0.0 || f.overflow_y is .Auto && most.y > 0.0
+}
+/// When it scrolls on, if it does.
+fn Screen.next_edge(s: Screen) -> Option<f64> { if s.carried.scrolls == view.NOWHERE { .None } else { .Some(s.carried.next) } }
+fn Screen.scroll_at_edge(mut s: Screen) {
+    s.carried.next = s.now + FRAME
+    s.show_rect(s.carried.scrolls, paint.rect(s.carried.to_x, s.carried.to_y, 1.0, 1.0), .To(.Nearest), 0.0)
+}

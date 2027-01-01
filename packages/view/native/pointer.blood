@@ -22,6 +22,8 @@ pub struct Mouse {
     clicked_at: f64 = 0.0
     clicked_x: f64 = 0.0
     clicked_y: f64 = 0.0
+    /// Whether the element below the button can't be dragged any more until the button goes down again.
+    is_drag_refused: bool = false
 }
 
 /// Two clicks belong together when there is less time between them, in milliseconds, and less room, in points.
@@ -55,6 +57,7 @@ fn Screen.press_mouse(mut s: Screen, button: u8) {
     s.mouse.clicked_y = m.y
     s.mouse.button = .Some(button)
     s.mouse.pressed = m.over
+    s.mouse.is_drag_refused = false
     s.spoil(.Looks)
     s.tell_mouse(.PointerDown, button)
 }
@@ -80,8 +83,8 @@ fn Screen.release_mouse(mut s: Screen, button: u8) {
     let target = s.shared(pressed, released)
     // There is no click where something was pressed that is gone.
     if s.is_off(target) || pressed != view.NOWHERE && s.elements.node(pressed) == view.NOWHERE { return }
-    s.tell(Happened { at: target, kind: .Click, event: .Pointer(s.pointer(button)) })
-    if s.mouse.clicks % 2 == 0 { s.tell(Happened { at: target, kind: .DoubleClick, event: .Pointer(s.pointer(button)) }) }
+    s.tell(Happened { at: target, kind: .Click, event: .Pointer(s.pointer(.Click, button)) })
+    if s.mouse.clicks % 2 == 0 { s.tell(Happened { at: target, kind: .DoubleClick, event: .Pointer(s.pointer(.DoubleClick, button)) }) }
 }
 
 /// Lets an element hear all that the mouse does until its button is released.
@@ -109,7 +112,7 @@ fn Screen.look_below(mut s: Screen) -> bool {
         entered.push(at)
         at = s.around(at)
     }
-    while entered.try_pop() is .Some(one) { s.tell(Happened { at: one, kind: .PointerEnter, event: .Pointer(s.pointer(0)) }) }
+    while entered.try_pop() is .Some(one) { s.tell(Happened { at: one, kind: .PointerEnter, event: .Pointer(s.pointer(.PointerEnter, 0)) }) }
     let guest = s.guest_around(before)
     if guest != view.NOWHERE && s.mouse.button is .None && s.guest_around(found) != guest { s.ask(guest, .Leave) }
     true
@@ -141,13 +144,12 @@ priv fn Screen.shared(s: Screen, a: u32, b: u32) -> u32 {
 /// it goes.
 fn Screen.tell_mouse(mut s: Screen, kind: view.Event.Kind, button: u8) {
     let at = s.mouse.over
-    let own = s.pointer(button)
-    let event: view.Event = .Pointer(own)
+    let event: view.Event = .Pointer(s.pointer(kind, button))
     if kind is .MouseDown | .MouseMove && s.is_off(at) { return }
     let guest = if s.mouse.button is .Some(_) { s.guest_around(s.mouse.pressed) } else { s.guest_around(at) }
     let is_pressed = s.mouse.button is .Some(_)
     let within = s.part_around(if is_pressed { s.mouse.pressed } else { at })
-    let told = Pointer { x: own.x, y: own.y, button, held: own.held, clicks: s.mouse.clicks, is_pressed, within }
+    let told = Pointer { x: s.mouse.x, y: s.mouse.y, button, held: s.mouse.held, clicks: s.mouse.clicks, is_pressed, within }
     let input: Option<Input> = match kind {
         .MouseDown => .Some(.Down(told))
         .PointerMove => .Some(.Move(told))
@@ -157,8 +159,12 @@ fn Screen.tell_mouse(mut s: Screen, kind: view.Event.Kind, button: u8) {
     let hears = if input is .Some(_) { guest } else { view.NOWHERE }
     s.tell(Happened { at, kind, event: move event, guest: hears, input: move input })
 }
-priv fn Screen.pointer(s: Screen, button: u8) -> view.Pointer {
-    view.Pointer { x: s.mouse.x, y: s.mouse.y, button, held: s.mouse.held, id: MOUSE }
+/// The mouse as an event tells of it. Only the newer ones of browsers know parts of points.
+priv fn Screen.pointer(s: Screen, kind: view.Event.Kind, button: u8) -> view.Pointer {
+    let m = s.mouse
+    let is_whole = kind is .Click | .DoubleClick | .ContextMenu | .MouseDown | .MouseMove
+    let (x, y) = if is_whole { (m.x.floor(), m.y.floor()) } else { (m.x, m.y) }
+    view.Pointer { x, y, button, held: m.held, id: MOUSE }
 }
 
 /// The guest that an element is in, or that it is.
@@ -180,10 +186,12 @@ fn Screen.go_on_with_mouse(mut s: Screen, h: Happened) needs { lines.Measure } {
     if h.kind is .PointerDown {
         // A button that can't be used says nothing of it, but what had the focus loses it all the same.
         if !h.is_prevented { if s.is_off(h.at) { s.focus_from(h.at) } else { s.tell_mouse(.MouseDown, p.button) } }
-        if s.opens_menu(p.button) { s.tell(Happened { at: h.at, kind: .ContextMenu, event: .Pointer(p) }) }
+        if s.opens_menu(p.button) { s.tell(Happened { at: h.at, kind: .ContextMenu, event: .Pointer(s.pointer(.ContextMenu, p.button)) }) }
     }
     if h.kind is .MouseDown && !h.is_prevented {
+        if s.press_select(h.at, p) { return }
         s.focus_from(h.at)
+        if p.button == 0 { s.leave_selection(h.at) }
         if !s.is_field(h.at) { return }
         if s.opens_menu(p.button) { s.coming.push(.Do(.PickWord(h.at))) } else if p.button == 0 { s.coming.push(.Do(.Press(h.at))) }
     }
