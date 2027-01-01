@@ -27,6 +27,7 @@ export async function open() {
       'original/schema': join(app, 'src/editor/schema.ts'),
     },
     nodePaths: [join(app, 'node_modules')],
+    define: { 'process.env': '{}' },
     bundle: true,
     format: 'iife',
     globalName: 'checks',

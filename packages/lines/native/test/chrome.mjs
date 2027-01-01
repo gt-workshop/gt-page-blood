@@ -255,7 +255,10 @@ function draw(paragraphs) {
     }
     const last = nodes.at(-1);
     const end = Math.min(to, last ? last.at + last.length : 0);
-    for (const at of [from, end]) ends.push(placeOf(nodes, root, at, isBefore));
+    // A selection ends in the text before a place, as it does when somebody selects
+    // with a mouse. One that ended at the start of the next text would go on there.
+    ends.push(placeOf(nodes, root, from, isBefore));
+    ends.push(placeOf(nodes, root, end, true));
   }
   getSelection().removeAllRanges();
   if (ends.length) getSelection().setBaseAndExtent(...ends[0], ...ends.at(-1));

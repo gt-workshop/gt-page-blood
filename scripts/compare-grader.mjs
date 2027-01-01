@@ -9,23 +9,14 @@ import { join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import * as original from 'gt-grader-typescript';
 import { corpus, MARKS, WORDS } from '../packages/grader/test/texts.mjs';
+import { Chance } from '../tools/bloodjs/test/chance.mts';
 import { isGiven, seedsOr } from '../tools/bloodjs/test/seeds.mts';
+import { tell } from './again.mjs';
 import { compareSlowChecks } from './compare-slow-checks.mjs';
 
 const root = resolve(import.meta.dirname, '..');
 const ours = await import(join(root, 'npm/grader/dist/index.js'));
 const seeds = seedsOr(1, 20);
-
-/** Numbers that are the same for the same seed (mulberry32). */
-function dice(seed) {
-  let state = seed;
-  return (sides) => {
-    state = (state + 0x6d2b79f5) | 0;
-    let t = Math.imul(state ^ (state >>> 15), 1 | state);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) % sides;
-  };
-}
 
 /** Words and marks in any order, more often with spaces between them than in real code. */
 function jumble(roll) {
@@ -165,7 +156,8 @@ const real = corpus();
 const counts = { seeds: 0, texts: 0, sessions: 0 };
 if (!isGiven) for (const text of real) compareText(seeds[0], text);
 for (const seed of seeds) {
-  const roll = dice(seed);
+  const chance = new Chance(seed);
+  const roll = (sides) => chance.below(sides);
   const texts = Array.from({ length: 400 }, () =>
     roll(4) ? jumble(roll) : real[roll(real.length)].slice(0, 400)
   );
@@ -187,4 +179,11 @@ for (const seed of seeds) {
 console.log(
   `${counts.texts} texts and ${counts.sessions} sessions of ${counts.seeds} seeds: ${problems.size} differences`
 );
-process.exitCode = problems.size ? 1 : 0;
+if (problems.size) {
+  const seeds = [...new Set(problems.values())].slice(0, 2);
+  const name = 'gt-grader says what its version in TypeScript says';
+  const command = `SEED=${seeds} pnpm compare:grader`;
+  const path = 'scripts/compare-grader.mjs';
+  console.log(tell([{ name, path, line: 1, command }]));
+  process.exitCode = 1;
+}

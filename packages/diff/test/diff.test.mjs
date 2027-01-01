@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { textChanges } from '../../../apps/page/src/editor/textChanges.ts';
 import { build } from '../../../tools/bloodjs/test/build.mjs';
-import { seedOr } from '../../../tools/bloodjs/test/seeds.mts';
+import { Chance } from '../../../tools/bloodjs/test/chance.mts';
 
 const { fast, checked } = await build(
   String.raw`
@@ -15,25 +15,25 @@ fn units(text: str, i: u64) -> f64 { chars.units(text[0..i].clone()).to_f64() }`
   ['chars', 'diff']
 );
 
-let state = seedOr(1);
-const below = (n) => {
-  state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
-  return Math.floor((state / 2 ** 32) * n);
-};
+const c = new Chance();
 const LETTERS = Array.from('abaaa 🐦🌲\n字é©e\u0301');
 const sample = (size, from = LETTERS) =>
-  Array.from({ length: size }, () => from[below(from.length)]);
+  Array.from({ length: size }, () => c.pick(from));
 
 /** Two versions of a text, most of them long with a few changes. */
 function versions(i) {
   const source = sample(
-    i % 2 ? 600 + below(1400) : below(60),
+    i % 2 ? 600 + c.below(1400) : c.below(60),
     i % 3 ? LETTERS : ['a', 'b']
   );
-  if (i % 7 === 0) return [source.join(''), sample(below(1200)).join('')];
+  if (i % 7 === 0) return [source.join(''), sample(c.below(1200)).join('')];
   const target = source.slice();
-  for (let n = below(i % 5 ? 15 : 120); n > 0; n--)
-    target.splice(below(target.length + 1), below(5), ...sample(below(5)));
+  for (let n = c.below(i % 5 ? 15 : 120); n > 0; n--)
+    target.splice(
+      c.below(target.length + 1),
+      c.below(5),
+      ...sample(c.below(5))
+    );
   return [source.join(''), target.join('')];
 }
 const expected = (old, next) =>

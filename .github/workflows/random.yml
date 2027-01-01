@@ -1,7 +1,8 @@
 name: Try random input for longer
 
 # In every check, random tests try the same: see tools/bloodjs/test/seeds.mts. This tries what nobody has tried yet, and what
-# a failure shows was mostly wrong before. Every night all tests on main do so once. By hand, for any branch:
+# a failure shows was mostly wrong before. Every night all tests on main do so once, and those with a browser also play in the
+# next version of Chrome. What they find is on the page of the run and in an issue. By hand, for any branch:
 #
 #   gh workflow run random.yml --ref BRANCH -f tests=all
 #
@@ -37,20 +38,30 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        chrome: ['', beta]
+        run:
+          - pnpm check:blood js --shard 1/4
+          - pnpm check:blood js --shard 2/4
+          - pnpm check:blood js --shard 3/4
+          - pnpm check:blood js --shard 4/4
+          - pnpm check:blood js --mac
+          - pnpm check web
         include:
-          - { os: ubuntu-latest, run: pnpm check:blood js --shard 1/4 }
-          - { os: ubuntu-latest, run: pnpm check:blood js --shard 2/4 }
-          - { os: ubuntu-latest, run: pnpm check:blood js --shard 3/4 }
-          - { os: ubuntu-latest, run: pnpm check:blood js --shard 4/4 }
-          - { os: macos-latest, run: pnpm check:blood js --mac }
-          - { os: macos-latest, run: pnpm check:blood test }
-          - { os: ubuntu-latest, run: TIMES=10 pnpm check web }
-          - { os: ubuntu-latest, run: TIMES=50 pnpm compare:grader }
-          - os: ubuntu-latest
-            run: TIMES=100 node --test tools/bloodjs/test/random.test.mjs
-    name: ${{ matrix.run }}
-    runs-on: ${{ matrix.os }}
+          - { run: pnpm check:blood js --mac, os: macos-latest }
+          - { run: pnpm check web, chrome: '', times: 10 }
+          # These need no browser.
+          - { run: pnpm check:blood test, os: macos-latest }
+          - { run: pnpm compare:grader, times: 50 }
+          - run: pnpm test:files tools/bloodjs/test/random.test.mjs
+            times: 100
+    name: ${{ matrix.run }}${{ matrix.chrome && ' in the newest Chrome' || '' }}
+    runs-on: ${{ matrix.os || 'ubuntu-latest' }}
     timeout-minutes: 60
+    env:
+      CHROME: ${{ matrix.chrome }}
+      # The newest Chrome plays what every check plays, so that only this Chrome can be the reason for what fails.
+      SEEDS: ${{ !matrix.chrome && 'new' || '' }}
+      TIMES: ${{ matrix.times || 1 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -59,12 +70,40 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
-          cache: pnpm
       - run: pnpm install --frozen-lockfile
       - uses: ./.github/actions/blood
-      - run: pnpm browsers --with-deps
-        if: runner.os == 'Linux' && (contains(matrix.run, ' js ') || contains(matrix.run, ' web'))
+      - run: pnpm browsers ${{ runner.os == 'Linux' && '--with-deps' || '' }} ${{ matrix.chrome && 'chrome-beta' || '' }}
+        if: contains(matrix.run, ' js ') || contains(matrix.run, ' web')
+      - name: Say which Chrome it is
+        if: matrix.chrome
+        run: |
+          newest=$(node tools/bloodjs/test/chrome.mts)
+          usual=$(CHROME='' node tools/bloodjs/test/chrome.mts)
+          echo "::notice title=Chrome::This is $newest, and every check has $usual"
       - run: ${{ matrix.run }}
+
+  report:
+    needs: all
+    if: >-
+      !cancelled() && needs.all.result != 'skipped' &&
+      github.repository == 'gt-workshop/gt-page-blood' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+      - run: node scripts/night.mjs --issue
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
 
   some:
     if: github.event_name == 'workflow_dispatch' && inputs.tests != 'all'
@@ -83,7 +122,6 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
-          cache: pnpm
       - run: pnpm install --frozen-lockfile
       - uses: ./.github/actions/blood
       - name: Run the tests until the time is over or five runs have failed
@@ -95,7 +133,7 @@ jobs:
           while [ "$SECONDS" -lt $((MINUTES * 60)) ] && [ "$failed" -lt 5 ]; do
             runs=$((runs + 1))
             # shellcheck disable=SC2086
-            if ! node --test $TESTS > said.txt 2>&1; then
+            if ! pnpm --silent test:files $TESTS > said.txt 2>&1; then
               failed=$((failed + 1))
               cut -c1-4000 said.txt
             fi

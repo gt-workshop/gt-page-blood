@@ -3,21 +3,50 @@ namespace layout
 
 /// The color of a bar, and that of its piece and its arrows, which is stronger for the one that the mouse is on.
 @derive(Copy)
-priv struct FluentGrays { track: u32, sign: u32, below: u32 }
-priv const FLUENT_LIGHT: FluentGrays = FluentGrays { track: 0xFCFCFCFF, sign: 0x8B8B8BFF, below: 0x636363FF }
-priv const FLUENT_DARK: FluentGrays = FluentGrays { track: 0x2C2C2CFF, sign: 0x9F9F9FFF, below: 0xD1D1D1FF }
-
-fn paint_fluent_bar(mut c: paint.Canvas, b: Bar, corner: Option<paint.Rect>, is_dark: bool) {
-    let grays = if is_dark { FLUENT_DARK } else { FLUENT_LIGHT }
-    c.fill(b.strip, styles.rgba(grays.track))
-    if corner is .Some(at) { c.fill(at, styles.rgba(grays.track)) }
-    let piece = b.fluent_piece()
-    if b.length > 0.0 { c.fill(piece, styles.rgba(b.gray(grays, .Piece)), std.num.min(piece.w, piece.h) / 2.0) }
-    if b.arrow <= 0.0 { return }
-    b.paint_arrow(mut c, .Back, b.is_first, grays)
-    b.paint_arrow(mut c, .Forth, b.is_last, grays)
+priv struct FluentColors {
+    track: u32
+    sign: u32
+    below: u32
+    /// What an arrow has that leads nowhere, and what is behind it, where a contrast theme shows that.
+    idle: Option<(u32, u32)> = .None
 }
-priv fn Bar.gray(b: Bar, grays: FluentGrays, part: BarPart) -> u32 { if b.strong_part() == .Some(part) { grays.below } else { grays.sign } }
+priv const FLUENT_LIGHT: FluentColors = FluentColors { track: 0xFCFCFCFF, sign: 0x8B8B8BFF, below: 0x636363FF }
+priv const FLUENT_DARK: FluentColors = FluentColors { track: 0x2C2C2CFF, sign: 0x9F9F9FFF, below: 0xD1D1D1FF }
+priv fn in_theme(c: styles.Contrast) -> FluentColors {
+    FluentColors { track: c.button, sign: c.button_text, below: c.highlight, idle: .Some((c.gray, c.canvas)) }
+}
+
+fn paint_fluent_bar(mut c: paint.Canvas, b: Bar, corner: Option<paint.Rect>, is_dark: bool, contrast: styles.Contrast) {
+    let colors = if contrast.is_on { in_theme(contrast) } else if is_dark { FLUENT_DARK } else { FLUENT_LIGHT }
+    if contrast.is_on { b.paint_framed(mut c, colors) } else { c.fill(b.strip, styles.rgba(colors.track)) }
+    if corner is .Some(at) { c.fill(at, styles.rgba(colors.track)) }
+    let piece = b.fluent_piece()
+    if b.length > 0.0 { c.fill(piece, styles.rgba(b.color(colors, .Piece)), std.num.min(piece.w, piece.h) / 2.0) }
+    if b.arrow <= 0.0 { return }
+    b.paint_arrow(mut c, .Back, b.is_first, colors)
+    b.paint_arrow(mut c, .Forth, b.is_last, colors)
+}
+priv fn Bar.color(b: Bar, colors: FluentColors, part: BarPart) -> u32 { if b.strong_part() == .Some(part) { colors.below } else { colors.sign } }
+
+/// Paints what is behind the piece and the arrows in a contrast theme, with a line of one pixel around all of it. Beside an
+/// arrow the line has the color of that.
+priv fn Bar.paint_framed(b: Bar, mut c: paint.Canvas, colors: FluentColors) {
+    let (line, end) = (1.0 / b.style.scale, b.long() - b.arrow)
+    c.fill(b.strip, styles.rgba(colors.sign))
+    c.fill(b.within_lines(b.arrow, end - b.arrow), styles.rgba(colors.track))
+    if b.arrow <= 0.0 { return }
+    let arrows: [(BarPart, bool, f64, f64); 2] = [(.Back, b.is_first, 0.0, line), (.Forth, b.is_last, end, end)]
+    for (part, is_idle, from, inside) in arrows {
+        let ground = if is_idle && colors.idle is .Some((_, ground)) { ground } else { colors.track }
+        c.fill(b.slice(from, b.arrow), styles.rgba(if is_idle { colors.sign } else { b.color(colors, part) }))
+        c.fill(b.within_lines(inside, b.arrow - line), styles.rgba(ground))
+    }
+}
+/// A part of the bar without the line on both of its long sides.
+priv fn Bar.within_lines(b: Bar, from: f64, long: f64) -> paint.Rect {
+    let (r, line) = (b.slice(from, long), 1.0 / b.style.scale)
+    if b.is_across { paint.rect(r.x, r.y + line, r.w, r.h - 2.0 * line) } else { paint.rect(r.x + line, r.y, r.w - 2.0 * line, r.h) }
+}
 
 /// The piece as it is painted, in the middle of the track, with as many pixels on both sides of it.
 fn Bar.fluent_piece(b: Bar) -> paint.Rect {
@@ -31,7 +60,7 @@ fn Bar.fluent_piece(b: Bar) -> paint.Rect {
 
 /// Paints one of the arrows, which stands a point nearer to the end than the middle of its button. It is smaller while somebody
 /// presses it. Nothing of that is seen when it `is_idle`, because there is nothing more to scroll.
-priv fn Bar.paint_arrow(b: Bar, mut c: paint.Canvas, part: BarPart, is_idle: bool, grays: FluentGrays) {
+priv fn Bar.paint_arrow(b: Bar, mut c: paint.Canvas, part: BarPart, is_idle: bool, colors: FluentColors) {
     let is_back = part is .Back
     let button = b.slice(if is_back { 0.0 } else { b.long() - b.arrow }, b.arrow)
     let scale = b.style.scale
@@ -47,7 +76,8 @@ priv fn Bar.paint_arrow(b: Bar, mut c: paint.Canvas, part: BarPart, is_idle: boo
         grid: "0 0 $side $side", with: " fill=\"currentColor\"", shapes: "<path d=\"${triangle(side, b.is_across, is_back)}\"/>"
     })
     let at = paint.rect(button.x + x / scale, button.y + y / scale, size / scale, size / scale)
-    c.add(.Picture(paint.Picture { at, picture, color: styles.rgba(if is_idle { grays.sign } else { b.gray(grays, part) }) }))
+    let color = if !is_idle { b.color(colors, part) } else if colors.idle is .Some((gray, _)) { gray } else { colors.sign }
+    c.add(.Picture(paint.Picture { at, picture, color: styles.rgba(color) }))
 }
 /// The pixels of a triangle in a square with sides of this length, because Chrome doesn't smooth it: rows from the tip to the
 /// base, or columns for one that points to a side.

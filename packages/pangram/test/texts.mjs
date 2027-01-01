@@ -1,17 +1,15 @@
 // Random texts, and Blood that writes passages as the original does. Checked builds count bytes, as native code does, so
 // their offsets are turned into UTF-16 units first.
 
+import { Chance } from '../../../tools/bloodjs/test/chance.mts';
 import { seedOr } from '../../../tools/bloodjs/test/seeds.mts';
 
 export const seed = seedOr(1);
-let state = seed;
+let c = new Chance(seed);
 /** Starts over with a seed of its own. */
-export const startFrom = (own) => void (state = own);
-export const below = (n) => {
-  state = (state * 48271) % 2147483647;
-  return state % n;
-};
-export const pick = (list) => list[below(list.length)];
+export const startFrom = (own) => void (c = new Chance(own));
+export const below = (n) => c.below(n);
+export const pick = (list) => c.pick(list);
 export const maybe = (n) => below(n) === 0;
 /** How seldom something is odd: in a calm round nearly nothing is. */
 export const mood = { calm: 1 };

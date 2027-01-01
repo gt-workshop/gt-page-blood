@@ -27,6 +27,8 @@ export const SHEETS = [
 ].map(style);
 /** What the editor has besides, so that a large library is fast. */
 export const ROWS = join(import.meta.dirname, 'rows.css');
+/** What its HTML needs until the editor runs. */
+const OPENING = join(import.meta.dirname, 'opening.css');
 
 /** What the original makes in its folder of public files. */
 const MADE = ['vendor.js', 'celsus.png', 'oauth/logo.png'];
@@ -200,7 +202,7 @@ export const site: Site = {
         path: '/',
         also: EDITOR,
         has,
-        styles: [...SHEETS, ROWS],
+        styles: [...SHEETS, ROWS, OPENING],
         more,
         first,
         html: (styles) => writePage({ ...head, early, styles, scripts }, body),
