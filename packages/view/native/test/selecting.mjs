@@ -10,7 +10,6 @@
 // - What can only be taken as a whole is in Chrome only so after each second move of a mouse that goes back over it.
 // - Behind a picture right inside of something with `display: contents` is no place for Chrome, and nothing is in a button
 //   without any text or icon.
-// - Shift with the arrow keys doesn't change what is selected in ours.
 import { randomFrom } from '../../../lines/native/test/paragraphs.mjs';
 import {
   click,
@@ -59,26 +58,26 @@ const CSS = `
   fieldset > div { margin: 0 }
 `;
 /** Something with a name, by which the mouse finds it. */
-const block = (depth, tag, name, text, more = {}) =>
+export const block = (depth, tag, name, text, more = {}) =>
   named(depth, tag, name, { text, ...more });
 /** A part of a text. */
-const part = (depth, tag, text, more = {}) =>
+export const part = (depth, tag, text, more = {}) =>
   line(depth, tag, { text, ...more });
-const play = (name, lines, ...steps) =>
+export const play = (name, lines, ...steps) =>
   session([show(lines.flat(2)), ...steps], { css: CSS, name });
 /** Presses the button at the first point and moves the mouse over all others. */
-const drag = (points, more = {}) => [
+export const drag = (points, more = {}) => [
   mouse('down', ...points[0], more),
   ...points.slice(1).map((at) => mouse('move', ...at)),
   mouse('up', ...points.at(-1), more),
 ];
 /** The mouse goes somewhere from where everything scrolls on by itself. */
 const pull = (...at) => [mouse('move', ...at, { goesOn: true }), wait(1500)];
-const twice = (at, x, y) => [
+export const twice = (at, x, y) => [
   ...click(at, x, y),
   ...click(at, x, y, { clicks: 2 }),
 ];
-const three = (at, x, y) => [
+export const three = (at, x, y) => [
   ...twice(at, x, y),
   ...click(at, x, y, { clicks: 3 }),
 ];
@@ -267,7 +266,7 @@ const OFF = [
   named(0, 'textarea', 'long', { given: [['disabled', '']] }),
 ];
 
-const DIALOG = [
+export const DIALOG = [
   block(0, 'div', 'behind', 'What is behind it'),
   named(0, 'dialog', 'dialog', {
     given: [['closedby', 'none']],
@@ -290,7 +289,7 @@ const MESSAGE = [
   block(0, 'div', 'message', 'Copied as MDX', { class: 'message' }),
 ];
 
-const LIST = [
+export const LIST = [
   named(0, 'div', 'list', { class: 'scroll' }),
   ...Array.from({ length: 12 }, (_, i) =>
     block(1, 'div', `row ${i}`, `Row number ${i}`)
@@ -324,6 +323,20 @@ export const sessions = () => [
     twice('long', 149, 10),
     twice('long', 149, 50),
     three('long', 20, 30)
+  ),
+  play(
+    'two clicks behind a line that ends without a space',
+    [
+      block(0, 'pre', 'hyphen', 'something well-known', { class: 'narrow' }),
+      block(0, 'pre', 'spaces', 'one two three   four', { class: 'narrow' }),
+      block(0, 'div', 'chinese', '漢字'.repeat(7), { class: 'narrow' }),
+      block(0, 'div', 'label', 'a label in', { class: 'narrow' }),
+      part(1, 'span', '漢字 and more', { class: 'letter' }),
+    ],
+    twice('hyphen', 149, 10),
+    twice('spaces', 149, 10),
+    twice('chinese', 149, 10),
+    twice('label', 149, 10)
   ),
   known(
     'two clicks, held and moved',
@@ -696,7 +709,7 @@ const WORDS = [
   ...['我们在学校学习', 'コンピューターゲーム', 'ภาษาไทยเป็นภาษา'],
   ...['ຂ້ອຍຮຽນພາສາລາວ', 'ខ្ញុំរៀនភាសាខ្មែរ', 'ကျွန်တော်သည်ကျောင်း'],
 ];
-const textOf = (r, most = 8) =>
+export const textOf = (r, most = 8) =>
   Array.from({ length: 1 + r.below(most) }, () => r.of(WORDS)).join(
     r.chance(0.1) ? '  ' : ' '
   );
