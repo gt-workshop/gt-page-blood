@@ -12,7 +12,8 @@ pub shareable service Errands {
     /// The highest number so far, after which those of another window start.
     fn last() -> u32
 
-    /// The next piece of work for a task, or nothing once that is stopped.
+    /// The next piece of work for a task, or nothing once that is stopped. From then on it counts as running, whoever of
+    /// the two looks first: the one who does it, or the one who waits for its end.
     fn next(hand: Hand) -> Option<u32>
     /// What has to be done, for the one who does it.
     fn job(number: u32) -> Option<page.Job>
@@ -50,8 +51,12 @@ pub layer Desk: Errands needs { Alarm } {
     }
     fn take() -> Vec<Done> { board.with { mut b => std.mem.take(mut b.done) } }
     fn last() -> u32 { board.with { mut b => b.last } }
-    fn next(hand: Hand) -> Option<u32> { if hand is .Grader { (try texts.recv()).ok() } else { (try errands.recv()).ok() } }
-    fn job(number: u32) -> Option<page.Job> { board.with { mut b => b.begin(number) } }
+    fn next(hand: Hand) -> Option<u32> {
+        let number = (if hand is .Grader { try texts.recv() } else { try errands.recv() }).ok()?
+        board.with { mut b => b.begin(number) }
+        .Some(number)
+    }
+    fn job(number: u32) -> Option<page.Job> { board.with { mut b => b.jobs.remove(number) } }
     fn wait_for_stop(number: u32) { let _ = bell.wait(.None) { => board.with { mut b => !b.running.contains(number) } } }
     fn finish(number: u32, move msg: page.Msg) {
         board.with { mut b => b.finish(number, move msg) }
@@ -66,7 +71,7 @@ priv fn forget(move a: std.sync.Channel<u32>, move b: std.sync.Channel<u32>, mov
 }
 
 priv struct Board {
-    /// What nobody has begun yet.
+    /// What nobody does yet.
     jobs: Map<u32, page.Job> = Map.new()
     running: Map<u32, bool> = Map.new()
     done: Vec<Done> = []
@@ -76,11 +81,8 @@ priv fn Board.add(mut b: Board, number: u32, move job: page.Job) {
     b.last = std.num.max(b.last, number)
     b.jobs.insert(number, move job)
 }
-priv fn Board.begin(mut b: Board, number: u32) -> Option<page.Job> {
-    let job = b.jobs.remove(number)?
-    b.running.insert(number, true)
-    .Some(move job)
-}
+/// Somebody takes the work, unless it has been stopped since.
+priv fn Board.begin(mut b: Board, number: u32) { if b.jobs.contains(number) { b.running.insert(number, true) } }
 priv fn Board.stop(mut b: Board, number: u32) {
     let _ = b.jobs.remove(number)
     let _ = b.running.remove(number)

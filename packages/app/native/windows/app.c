@@ -5,6 +5,7 @@
 #include <windows.h>
 #include <commctrl.h>
 #include <shobjidl.h>
+#include <wininet.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -209,6 +210,13 @@ void gt_app_front(uint64_t number) {
     if (!IsWindowVisible(window)) blood_ui_set_visible(number, 1);
     if (IsIconic(window)) ShowWindow(window, SW_RESTORE);
     SetForegroundWindow(window);
+}
+// Nobody does while it is in the taskbar.
+bool gt_app_is_seen(uint64_t number) { return !IsIconic(blood_win_hwnd_for_host(number)); }
+// Whether the computer has a connection.
+bool gt_app_is_online(void) {
+    DWORD kind;
+    return InternetGetConnectedState(&kind, 0);
 }
 void gt_app_minimize(uint64_t number) { ShowWindow(blood_win_hwnd_for_host(number), SW_MINIMIZE); }
 void gt_app_maximize(uint64_t number) {

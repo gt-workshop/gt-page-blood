@@ -1,6 +1,5 @@
 // One rule on one text, beside the engine of the original. Each run has other rules and texts.
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
 import { test } from 'node:test';
 import { both } from '../../library/test/both.mjs';
 import { seed } from './chance.mjs';
@@ -31,18 +30,6 @@ pub fn answer(question: Vec<str>) -> str {
 );
 globalThis.computed = () => Math.round(computed() * 1e6);
 
-// For now our interpreter needs rules without types, and its native program doesn't know `\p{..}`.
-const app = new URL('../../../apps/page/package.json', import.meta.url);
-const { transform } = createRequire(app)('sucrase');
-const options = { transforms: ['typescript'], disableESTransforms: true };
-function plain(source) {
-  try {
-    return transform(source, { ...options, production: true }).code;
-  } catch {
-    return source;
-  }
-}
-
 /** One that goes on forever may run out of memory or of time, whichever comes first. */
 const ended = (answer) =>
   answer === 'Trouble.Failed' ? 'Trouble.Limit' : answer;
@@ -57,8 +44,9 @@ function same(source, text, known) {
   if (known) assert.deepEqual(answer, known, source);
   const where = `${source}\non ${JSON.stringify(text)}`;
   const read = isLong ? ended : (said) => said;
+  // For now the native program doesn't know `\p{..}`.
   const natively = !source.includes('\\p{');
-  ask([plain(source), text], read(answer), where, natively, read);
+  ask([source, text], read(answer), where, natively, read);
   return trouble ?? 'Found';
 }
 
