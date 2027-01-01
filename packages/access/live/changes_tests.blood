@@ -1,13 +1,17 @@
 /// What happens to the things in a window is noticed once, and by its right name.
 namespace access.live
 
-/// Shows a page, and says what is different in it.
-priv fn Register.hear(mut r: Register, body: |mut view.View<u32>| -> ()) -> str {
+/// Shows a page, and says what is different in it, as far as every system wants to hear it.
+priv fn Register.hear(mut r: Register, body: |mut view.View<u32>| -> ()) -> str { r.hear_some(body, { what => !is_for_some(what) }) }
+priv fn is_for_some(what: What) -> bool { what is .Inside | .Described | .Enabled | .Picked }
+priv fn Register.hear_some(mut r: Register, body: |mut view.View<u32>| -> (), is_wanted: |What| -> bool) -> str {
     let t = view.draw<u32>(body)
     let _ = r.show(t, access.read(t, [access.plain_look(n.tag) for n in t.nodes], .{}), view.NOWHERE)
-    std.text.join(["${r.called(c.thing)}: ${c.what}" for c in r.take_news().changes], ", ").replace("What.", "").replace("Role.", "")
+    let all = ["${r.called(c.thing)}: ${c.what}" for c in r.take_news().changes if is_wanted(c.what)]
+    std.text.join(all, ", ").replace("What.", "").replace("Role.", "")
 }
 priv fn Register.called(r: Register, at: u32) -> str {
+    if at == view.NOWHERE { return "Window" }
     let t = r.thing(at)
     if t.name.is_empty() { "${t.role}" } else { t.name.clone() }
 }
@@ -107,6 +111,43 @@ test "rows, the active item, and menus that open and close" {
     let _ = r.show(t, access.read(t, looks, .{}), view.NOWHERE)
     let _ = r.show(.{}, access.read(.{}, [], .{}), view.NOWHERE)
     assert r.take_news().closed == 1
+}
+
+priv struct Shelf { first: str = "a", is_off: bool = false, has_rest: bool = false }
+priv fn draw_shelf(s: Shelf, mut v: view.View<u32>) {
+    v.el(.Ul, "") { mut v => for name in [s.first.clone(), "b"] { v.el(.Li, "") { mut v => v.key(name); v.text(name) } } }
+    v.button("") { mut v => v.label("Save"); v.title(s.first); v.disabled(s.is_off) }
+    v.div("") { mut v =>
+        v.role("listbox")
+        for id in ["a", "b"] { v.div("") { mut v => v.role("option"); v.label("Option $id"); v.bool(.AriaSelected, id == s.first) } }
+    }
+    if s.has_rest { v.say(.P, "", "Rest") }
+}
+
+test "what only some systems want to hear" {
+    let r = Register {}
+    assert r.hear_some({ mut v => draw_shelf(.{}, mut v) }, is_for_some) == "Window: Inside"
+    assert r.hear_some({ mut v => draw_shelf(Shelf { is_off: true, has_rest: true }, mut v) }, is_for_some) == "Window: Inside, Save: Enabled"
+    let other = Shelf { first: "c", is_off: true, has_rest: true }
+    assert r.hear_some({ mut v => draw_shelf(other, mut v) }, is_for_some) == "List: Inside, Save: Described, Option a: Picked"
+}
+
+test "what comes and what goes is told once, with all that is in it" {
+    let r = Register { counts_things: true }
+    let _ = r.hear({ mut v => draw_shelf(.{}, mut v) })
+    assert r.hear_of_things({ mut v => draw_shelf(Shelf { has_rest: true }, mut v) }) == "+Paragraph"
+    assert r.hear_of_things({ mut v => draw_shelf(Shelf { first: "c" }, mut v) }) == "-List 0, -NOWHERE 3, +ListItem"
+    assert r.hear_of_things({ mut v => v.say(.P, "", "Rest") }) == "-NOWHERE 2, -NOWHERE 1, -NOWHERE 0, +Paragraph"
+}
+/// Shows a page, and says what has come and what is gone.
+priv fn Register.hear_of_things(mut r: Register, body: |mut view.View<u32>| -> ()) -> str {
+    let t = view.draw<u32>(body)
+    let roles: Vec<str> = ["${one.thing.role}" for one in r.entries]
+    let _ = r.show(t, access.read(t, [access.plain_look(n.tag) for n in t.nodes], .{}), view.NOWHERE)
+    let news = r.take_news()
+    let gone = ["-${if one.parent == view.NOWHERE { "NOWHERE" } else { roles[one.parent.to_u64()] }} ${one.place}" for one in news.gone]
+    gone.append_move(["+${r.thing(at).role}" for at in news.come])
+    std.text.join(gone, ", ").replace("Role.", "")
 }
 
 priv fn edit(at: u64, gone: str, new: str) -> Edit {
