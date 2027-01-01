@@ -103,9 +103,15 @@ export async function capture({
     name,
     picture: Buffer.from(data, 'base64'),
     parts: withoutChance(parts, origin),
-    // Two fingers have made the page larger.
-    isLarger: await page.evaluate(() => visualViewport.scale !== 1),
+    ...(await page.evaluate(howLarge)),
   };
+}
+
+/** Whether two fingers have made the page larger, and whether they had at an earlier moment. */
+function howLarge() {
+  const isLarger = visualViewport.scale !== 1;
+  window.__wasLarger ||= isLarger;
+  return { isLarger, wasLarger: window.__wasLarger };
 }
 
 /** Parts of a capture without what is another one each time. Random ids count by when they are met first. */

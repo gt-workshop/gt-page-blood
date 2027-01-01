@@ -44,7 +44,7 @@ Read the Blood section of [the root instructions](../AGENTS.md) first. This page
 | `lines`, `lines.native`                        | Puts text into lines where Chrome breaks them, and measures it with the fonts of a window  |
 | `layout`                                       | Where every element and every line of text goes in the window, as Chrome puts it           |
 | `paint`, `paint.native`                        | What a window shows, as plain data, and the window that shows it                           |
-| `paint.native.photos`                          | Reads the files of pictures, and brings them to the size in which they are shown           |
+| `paint.native.photos`                          | Reads the files of pictures, brings them to the size in which they are shown, plays GIFs   |
 | `access`, `access.*`                           | What a screen reader finds in a window: what things are, their names and their states      |
 | `drops.native`                                 | Lets the system move what people drag, from one program into another                       |
 | `icons`                                        | Icons                                                                                      |
@@ -116,6 +116,8 @@ For something new, begin with what Chrome does. `packages/view/native/test` has 
 **Two who write at the same moment** would send each other steps, which [doc/transform/step.blood](doc/transform/step.blood) has, and not whole documents. Much of that is there: a step can be undone, moved behind the steps of somebody else (`Step.map`, with a `Mapping` that knows which of them cancel out) and joined to the next one, and nobody undoes an edit by accident whose `add_to_history` is false. Three things are missing, in this order. Steps need JSON as nodes, marks and slices have it: that of ProseMirror's `toJSON`, with positions in units of UTF-16, in which browsers and servers count. Natively a position counts bytes, and `from_units` needs the document that the step is for, so each is converted right before it is applied. Then, those that the server doesn't know yet go behind the ones that came in meanwhile, as in `prosemirror-collab`. And the cursors of the others are one more `Look` of [doc/decorations](doc/decorations/decoration.blood), beside `Incoming`.
 
 **What only the app has** is behind `page.is_app()`, which the website's build knows to be false, so that its JavaScript doesn't have that code. Work that needs the app's own services, such as the keychain, is a `page.shell.Job`, which only the app's shell does. An account's is a `page.Job.Account`.
+
+**Contrast themes.** Somebody can have one in the settings of Windows, and then a browser shows every page in its few colors. The website needs nothing for that. In the window, [styles/contrast](styles/contrast) does the same to each finished style, so a stylesheet works as it does in Chrome, with its `forced-colors` and its names such as `Highlight`. Code that paints with a color that no stylesheet gives, such as that of a scroll bar or of what is selected, asks `Page.contrast()` for the theme. `pnpm compare:native --contrast dark sidebar` plays scenes with one.
 
 **Time and chance** come from `std.sys.Clock` and `std.sys.Random`, never from JavaScript directly, so that tests can set them.
 

@@ -18,12 +18,14 @@ priv fn draw_writing(_: Vec<str>, mut v: view.View<str>) {
         v.foreign()
     }
 }
-/// What the guest hears of text.
+/// What the guest hears of text, and of the focus.
 priv fn hear_writing(move ask: Ask<str>, mut heard: Vec<str>) -> Answer<str> {
     match move ask {
         .Height { .. } => return .Height(20.0)
         .Hear { input: .Marked(m), .. } => heard.push("${m.text} ${m.from}-${m.to}")
         .Hear { input: .Typed(text), .. } => heard.push(text.clone())
+        .Hear { input: .Focus(has_focus), .. } => heard.push("focus $has_focus")
+        .Hear { input: .Active(is_active), .. } => heard.push("active $is_active")
         .Hear { input: .Swapped { text, units }, .. } => heard.push("$text for $units")
         _ => ()
     }
@@ -45,6 +47,11 @@ priv fn Writing.step(mut t: Writing) needs { Host } {
 }
 priv fn Writing.go_to(mut t: Writing, name: str) needs { Host } {
     t.program.screen.focus_on(name, false)
+    t.step()
+}
+/// Lets the system say something.
+priv fn Writing.tell(mut t: Writing, kind: u32, mods: u32 = 0, a: i32 = 0, b: i32 = 0) needs { Host } {
+    let _ = t.program.screen.window.ui.post_event(kind, mods, a, b)
     t.step()
 }
 priv fn Writing.mark(mut t: Writing, text: str, from: u64, to: u64) needs { Host } {
@@ -84,9 +91,38 @@ test "the input method hears that it is over when somebody goes elsewhere, and t
             t.go_to("second")
             assert !t.program.screen.is_composing && t.field("first") == ("abに", false)
             t.mark("に", 3, 3)
-            let _ = t.program.screen.window.ui.post_event(ui.engine.EV_DOWN, 0, 4 * 16, 30 * 16)
-            t.step()
+            t.tell(ui.engine.EV_DOWN, 0, 4 * 16, 30 * 16)
             assert !t.program.screen.is_composing && t.field("second") == ("abに", false)
+        }?
+    }
+}
+test "the text stays when somebody goes to another window, and the input method doesn't write it a second time" {
+    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+        in_writing { mut t =>
+            t.go_to("first")
+            t.mark("に", 3, 3)
+            t.tell(ui.engine.EV_BLUR)
+            assert !t.program.screen.is_composing && t.field("first") == ("abに", false)
+            t.tell(ui.engine.EV_PREEDIT, 3)
+            t.tell(ui.engine.EV_COMMIT, ui.engine.COMMIT_COMPOSED, 3)
+            assert t.field("first") == ("abに", false)
+            t.tell(ui.engine.EV_FOCUS)
+            t.mark("ほん", 6, 6)
+            t.program.screen.commit("本")
+            assert t.field("first") == ("abに本", false)
+        }?
+    }
+}
+test "a guest hears who has the focus also while somebody works in another window" {
+    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+        in_writing { mut t =>
+            t.tell(ui.engine.EV_BLUR)
+            t.go_to("guest")
+            t.tell(ui.engine.EV_FOCUS)
+            t.tell(ui.engine.EV_BLUR)
+            t.go_to("first")
+            t.tell(ui.engine.EV_FOCUS)
+            assert t.program.desk.state == ["focus true", "active true", "active false", "focus false"]
         }?
     }
 }
@@ -108,7 +144,7 @@ test "a guest hears of all of it" {
             t.program.screen.commit("二")
             t.program.screen.swap_typed("é", 1)
             t.step()
-            assert t.program.desk.state == ["に 0-3", "二", "é for 1"]
+            assert t.program.desk.state == ["focus true", "に 0-3", "二", "é for 1"]
         }?
     }
 }
