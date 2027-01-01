@@ -173,7 +173,7 @@ Measures both versions in the same browser, one after the other, and says what e
 [`pnpm bench:app`](../bench/README.md) measures in the way of the original's own benchmark, with limits that ours has to keep. This tool says what is behind such a number: how long the processor worked, what went through the line, and how both grow with a document.
 
 - **Times** are what somebody sees on the clock, so other programs on the machine make them longer. **Work** is the time in which the processor really worked for the page, which is steadier. Both versions take turns, so a busy machine is as busy for one as for the other.
-- **A visit** ends when the first letter that somebody types is there. **A key** ends with the frame that shows its letter.
+- **A visit** ends when the first letter that somebody types is there. A later one is the third with the same profile, so that the browser has kept what it compiled, and has a tab of its own. **A key** ends with the frame that shows its letter.
 - **The servers make no difference.** A small one in between serves both the way the website's host does: HTTP/2, brotli, and files that the browser keeps. Bytes are what then goes through the line.
 - **Memory** is what only the process of the page has, after it has been cleaned up.
 
