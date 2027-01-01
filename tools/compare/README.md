@@ -21,8 +21,11 @@ The original has to answer at http://localhost:9464 (`pnpm original:build:web &&
 | `--results DIR`               | Where pictures and texts go, otherwise `~/.cache/gt-page/compare`        |
 | `--without ".real-page, nav"` | Leaves parts of the page out, such as those that aren't written yet      |
 | `--unchecked`                 | Turns all writing checks off, as long as those aren't written yet        |
+| `--fresh`                     | Plays everything in the original again, also what was kept               |
 
 For each moment that differs you get a few lines, the paths of both pictures and a picture of the difference, in which every pixel that isn't the same is red. If a scene can't go on, because a button isn't there for example, you get a picture of that moment. The command fails if anything differs.
+
+The original doesn't change, so what it shows is kept in `~/.cache/gt-page/compare-original` and the next run only plays the new version. It's played again after a change of this tool, of the scene's file or of the original, and always before a difference is reported.
 
 `node apps/web/build.ts page && node apps/web/serve.ts page --port 9471` and `--new http://localhost:9471` compare a build of your own, which doesn't change while you look at it.
 
