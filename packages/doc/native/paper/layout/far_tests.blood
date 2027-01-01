@@ -1,0 +1,152 @@
+/// Tests of what is laid out while nothing else happens.
+namespace doc.native.paper
+
+priv const PICTURES: str = "
+    img { display: block; width: 100%; height: auto; margin: 10px 0 }
+    .google-image { display: inline-block; max-width: 100%; width: revert; margin: 0; vertical-align: middle }
+"
+/// Finds out how the element around the paper looks, as a window does before it lays out anything in there.
+fn Empty.look_around(mut e: Empty) needs { lines.Measure } {
+    let (families, scale) = (e.families.clone(), e.size.scale)
+    e.looks.reach_all(mut e.scene, e.tree, { _ => .None }, { l => families.sizes(l, scale) })
+}
+/// Shows that window on another display, which has so many pixels in a point.
+priv fn Empty.move_to(mut e: Empty, scale: f64) needs { lines.Measure } {
+    e.size = styles.Window { scale, ..e.size }
+    e.looks.show(mut e.scene, e.tree, styles.Now {}, e.size)
+    e.look_around()
+}
+/// How large a picture is by itself. Here its address says that.
+fn size_in(p: doc.Pool, n: doc.Node) -> Size {
+    let src: str = match p.kind(n) {
+        .Image { src, .. } => src.clone()
+        .GoogleImage { src, .. } => src.clone()
+        _ => ""
+    }
+    let size = src[(src.rfind("/") ?? 0) + 1..src.len()].split_once("x") ?? return Size { width: 0.0, height: 0.0 }
+    Size { width: std.num.parse_f64(size.before) ?? 0.0, height: std.num.parse_f64(size.after) ?? 0.0 }
+}
+/// Lays out a part of the paper as a view does, which also finds out what the pictures in there are.
+fn Empty.see(mut e: Empty, p: doc.Pool, mut s: Paper, from: f64) needs { lines.Measure } {
+    let _ = e.fit(p, mut s, from)
+    loop {
+        let wanted = s.wanted_pictures()
+        if wanted.is_empty() { return }
+        for n in wanted { s.learn_picture(p, n, .Some(Picture { size: size_in(p, n) })) }
+        let _ = e.fit(p, mut s, s.seen.from)
+    }
+}
+/// Lays out what nobody has seen yet, a turn at a time and each as short as it can be, until nothing is left, while somebody
+/// sees a part of the paper. The other pictures can have come by then or not. Says how many turns that were.
+fn Empty.rest(mut e: Empty, p: doc.Pool, mut s: Paper, has_pictures: bool = true) -> u32 needs { lines.Measure } {
+    let around = Around { pool: p, families: e.families, window: e.size }
+    let turns = 0
+    loop {
+        let left = s.look_further(mut e.looks, around, Outer { scene: e.scene, tree: e.tree, node: 0 }, 400.0) { => true }
+        if left is .Nothing { return turns }
+        turns += 1
+        if left is .Pictures { for n in s.unsized() { s.learn_size(n, if has_pictures { .Some(size_in(p, n)) } else { .None }) } }
+        if left is .Places { e.see(p, mut s, s.seen.from) }
+    }
+}
+/// Blocks of every kind but components, most of them with so much text that it takes several lines.
+priv fn long_blocks(mut p: doc.Pool, mut r: std.rand.Rng, count: u64, depth: u64) -> Vec<doc.Node> {
+    let out: Vec<doc.Node> = []
+    for _ in 0..count { out.push(long_block(mut p, mut r, depth)) }
+    out
+}
+priv fn long_text(mut p: doc.Pool, mut r: std.rand.Rng) -> Vec<doc.Node> {
+    let out: Vec<doc.Node> = []
+    for _ in 0..1 + r.below(3) {
+        let text = std.text.join(["word" for _ in 0..r.below(40)], if r.below(2) == 0 { " " } else { "  " })
+        match r.below(8) {
+            0 => out.push(p.node(.HardBreak, []))
+            3 => {
+                let src = "https://a.googleusercontent.com/${20 + r.below(500)}x${10 + r.below(300)}"
+                out.push(p.node(.GoogleImage { id: "", src, alt: "", width: .None, height: .None }, []))
+            }
+            1 => out.push(sized(mut p, "$text large ", 24.0))
+            2 => out.push(sized(mut p, " $text small", 8.0))
+            _ => out.push(say(mut p, "$text and "))
+        }
+    }
+    out
+}
+priv fn long_block(mut p: doc.Pool, mut r: std.rand.Rng, depth: u64) -> doc.Node {
+    match r.below(if depth < 3 { 10 } else { 4 }) {
+        0 => p.node(.HorizontalRule, [])
+        9 => p.node(.Image { src: "https://a.com/${1 + r.below(900)}x${1 + r.below(900)}", alt: .None, title: .None }, [])
+        1 => {
+            let text = long_text(mut p, mut r)
+            p.node(.Heading { level: 1 + r.below(6).to_u8() }, move text)
+        }
+        2 | 3 | 4 => {
+            let text = long_text(mut p, mut r)
+            p.node(.Paragraph, move text)
+        }
+        5 => {
+            let count = 1 + r.below(3)
+            let inside = long_blocks(mut p, mut r, count, depth + 1)
+            p.node(.Blockquote, move inside)
+        }
+        6 | 7 => {
+            let items: Vec<Vec<doc.Node>> = []
+            for _ in 0..1 + r.below(if depth == 0 { 30 } else { 3 }) {
+                let (inside, count): (Vec<doc.Node>, u64) = ([words(mut p, "first")], r.below(3))
+                for _ in 0..count { inside.push(long_block(mut p, mut r, depth + 1)) }
+                items.push(move inside)
+            }
+            list(mut p, move items)
+        }
+        _ => {
+            let (text, other) = (long_block(mut p, mut r, 3), long_block(mut p, mut r, 3))
+            let all: Vec<Vec<f64>> = [[1.0, 1.0], [2.0, 0.0, 1.0], [1.0, 3.0, 0.0, 0.0]]
+            table(mut p, all[r.below(3)], text, other)
+        }
+    }
+}
+/// How far down each position is.
+priv fn Paper.all_tops(s: Paper, p: doc.Pool, d: doc.Node) -> Vec<f64> { s.tops([pos for pos in 0..p.size(d)]).all }
+
+test "what nobody has seen is as high as if somebody had, and its lines are where they belong" (seed: u64) {
+    provide { lines.Measure.Even } {
+        let (r, p) = (std.rand.seeded(seed), doc.Pool.new())
+        let e = empty("$HIGH $TABLES $PICTURES")?
+        e.look_around()
+        let count = 10 + r.below(20)
+        let first = long_blocks(mut p, mut r, count, 0)
+        let d = p.node(.Doc { format: .Mdx }, move first)
+        let s = Paper.new(p, What { doc: d }, frames())
+        for round in 0..4 {
+            e.move_to([1.0f64, 1.25, 2.0][r.below(3)])
+            // The controls of components far away are as large as they were when somebody saw them.
+            for id in numbers(s) { let _ = s.learn_bar(Wanted { id, room: 400.0 }, BarSize { width: 60.0, height: 39.0 }) }
+            let from = r.below(1_000).to_f64() * 5.0
+            e.see(p, mut s, from)
+            let (seen, anchor) = (s.seen.from, s.root.anchor_at(s.seen))
+            // The pictures of Google Docs come one after the other.
+            if r.below(3) == 0 {
+                let _ = e.rest(p, mut s, false)
+                s.ask_again()
+            }
+            let turns = e.rest(p, mut s)
+            // At first most of a long one is far from what somebody sees.
+            assert turns > 0 || round > 0 || s.height() < 3_000.0
+            // What somebody sees has gone as far down as the part of the paper that they see, and is on the same pixel.
+            if anchor is .Some(one) && s.root.find_shown(one.id) is .Some(at) {
+                let (before, now) = (one.top - seen, at.y - s.root.at.y - s.seen.from)
+                let scale = e.size.scale
+                std.test.assert_msg((before * scale).round() == (now * scale).round(), "It was at $before, and is at $now")
+            }
+            let other = Paper.new(p, What { doc: d }, frames())
+            e.fit_all(p, mut other)
+            std.test.assert_eq_str(p.text_content(d), std.text.join(s.places(), "\n"), std.text.join(other.places(), "\n"))
+            let (tops, right) = (s.all_tops(p, d), other.all_tops(p, d))
+            for i in 0..tops.len() { std.test.assert_msg((tops[i] - right[i]).abs() < 0.001, "$i is at ${tops[i]} and not at ${right[i]}") }
+            // Nothing is left to do until something changes.
+            assert e.rest(p, mut s) == 0
+            d = altered(mut p, mut r, d, 0)
+            s.show(p, What { doc: d })
+        }
+    }
+}

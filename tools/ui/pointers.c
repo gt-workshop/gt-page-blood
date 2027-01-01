@@ -1,5 +1,7 @@
 // Tries which pictures of a theme `wayland-without-shapes.patch` gives to a desktop with Wayland, without one. What a desktop
 // does stands in here, and writes down what it hears.
+// On Linux, the headers only have all of POSIX for programs that ask for it, as the files of `ui` do.
+#define _POSIX_C_SOURCE 200809L
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
