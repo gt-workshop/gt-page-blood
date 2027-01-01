@@ -56,6 +56,10 @@ export function hands() {
     };
   }
 
+  /** Whether the next key writes something. Elsewhere it can press a button. */
+  const isInText = () =>
+    document.activeElement?.matches('input, textarea, [contenteditable=true]');
+
   /** What lies above the document at a place, such as an open menu, and whether a click there would lead away. */
   function above({ x, y }) {
     const element = document.elementFromPoint(x, y);
@@ -84,5 +88,5 @@ export function hands() {
           effect?.getComputedTiming().endTime !== Infinity
       );
 
-  window.__hands = { look, above, reach, middle, isMoving };
+  window.__hands = { look, isInText, above, reach, middle, isMoving };
 }
