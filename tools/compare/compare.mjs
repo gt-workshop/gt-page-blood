@@ -79,17 +79,25 @@ const unplayed = options.same ? [] : scenes.filter((scene) => scene.app);
 scenes = scenes.filter((scene) => !unplayed.includes(scene));
 const app = scenes.some((scene) => scene.app) && (await serveApp());
 const sides = [
-  { name: 'original', url: options.original },
-  { name: 'new', url: options.same ? options.original : options.new },
+  {
+    name: 'original',
+    url: options.original,
+    start: 'pnpm original:build:web && pnpm original:preview',
+  },
+  {
+    name: 'new',
+    url: options.same ? options.original : options.new,
+    start: 'pnpm dev',
+  },
 ];
-for (const { name, url } of sides) {
+for (const { name, url, start } of sides) {
   const isThere = await fetch(url).then(
     (response) => response.ok,
     () => false
   );
   if (!isThere) {
     console.error(
-      `Nothing answers at ${url}, where the ${name} version should be.`
+      `Nothing answers at ${url}, where the ${name} version should be. \`${start}\` starts it.`
     );
     process.exit(1);
   }
