@@ -244,6 +244,11 @@ bool gt_app_is_online(void) {
     DWORD kind;
     return InternetGetConnectedState(&kind, 0);
 }
+// Whether somebody has asked for less motion. The window hears when that changes.
+bool gt_app_keeps_still(void) {
+    BOOL is_moving = TRUE;
+    return SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &is_moving, 0) && !is_moving;
+}
 void gt_app_minimize(uint64_t number) { ShowWindow(blood_win_hwnd_for_host(number), SW_MINIMIZE); }
 void gt_app_maximize(uint64_t number) {
     HWND window = blood_win_hwnd_for_host(number);

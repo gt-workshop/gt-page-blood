@@ -21,7 +21,7 @@ pub fn answer(q: Vec<str>) -> str {
     provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, library.files.Pictures.Given(q[3]) } {
         if q[0] == "read" { return read(q[1], q[2]) }
         let d = library.read_document(json.parse(q[1]) ?? json.null()) ?? return "0"
-        if q[2] == "json" { return json.encode((library.files.file_of(library.Entry.of(d), .Json) ?? return "1").text) }
+        if q[2] == "json" { return json.encode((library.files.file_of(d, .Json) ?? return "1").text) }
         json.encode(library.files.source_text(d, q[2] == "mdx") ?? return "1")
     }
 }
@@ -53,7 +53,7 @@ pub struct Given { problem: str, files: Vec<host.TextFile> = [], texts: Vec<str>
 pub fn download(v: json.Value, kind: library.files.FileType) -> Given needs { std.tasks.Tasks } {
     provide { Site, library.files.Pictures.Fetched, host.Window.Brief } {
         let d = library.read_document(v) ?? return Given { problem: "0" }
-        match try library.files.download(library.Entry.of(d), kind) {
+        match try library.files.download(d, kind) {
             .Ok(_) => Given { problem: "", files: host.Saved.files() }
             .Err(why) => Given { problem: why.problem(library.DOWNLOAD_FAILED).text() }
         }

@@ -29,7 +29,7 @@ Keep credentials, blind corpora, generated files and reports out of Git.
 
 These are times of an M3 Max that was busy with other work at a load of 100 to 350. `unit` computes for 5 minutes and `js` for 28, spread over several cores, so a free machine needs a fraction. The first run also builds our compiler and all test programs.
 
-Many tests in JavaScript try new random input each time. One that fails names its seed, and `SEED=123 pnpm alone google js` tries it again. If it fails on `main` too, it's a find rather than your mistake: say so and carry on.
+Random tests try the same input each time, so a red one is about your change. [The guide to our packages](packages/AGENTS.md) says when to try something new, and how.
 
 While you work on one package, `pnpm alone json` does all of that for this package by itself. `pnpm lint:fix packages/json` puts right what the linter and the formatter can.
 

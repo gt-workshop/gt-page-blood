@@ -3,11 +3,9 @@ import { createRequire } from 'node:module';
 import { test } from 'node:test';
 import { decode, encode } from '../../../../../tools/compare/picture.mjs';
 import { native } from '../../../../../tools/bloodjs/test/native.mjs';
+import { seedsOr } from '../../../../../tools/bloodjs/test/seeds.mts';
 import { Chance } from '../../../../highlight/test/chance.mjs';
 
-const seed = Number(process.env.SEED ?? Math.floor(Math.random() * 2 ** 32));
-const TIMES = Number(process.env.TIMES ?? 1);
-console.log(`SEED=${seed}`);
 /** How many pixels of the screen there are to a CSS pixel. */
 const SCALE = 2;
 /**
@@ -91,8 +89,7 @@ test('pictures look as in Chrome', { timeout: 300_000 }, async () => {
   try {
     const page = await browser.newPage({ viewport: null });
     const shown = [];
-    for (let i = 0; i < 40 * TIMES; i++) {
-      const own = (seed + i * 7919) >>> 0;
+    for (const own of seedsOr(1, 40)) {
       const c = new Chance(own);
       const size = [
         1 + c.below(c.pick([60, 1500, 3000])),

@@ -331,6 +331,8 @@ export const scenes = [
       const { capture, press, walk } = person;
       await review(person);
       await walk(4);
+      // A browser has a toolbar that Tab goes through too, and an app is one further.
+      await person.find('textbox', 'Commit message').focus();
       await capture('the message');
       await press('ArrowRight');
       await person.type(' again');

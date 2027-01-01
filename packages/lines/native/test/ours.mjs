@@ -114,6 +114,12 @@ export function write(p, scale, more = []) {
       lines.push(['box', box.width, box.height, 0, ...alignOf(box.align)]);
     else lines.push(['break']);
   }
+  if (p.selected) {
+    // It goes on after the paragraph when it ends behind the text.
+    const { from, to, ground, ink } = p.selected;
+    const end = bytes[to] ?? bytes.at(-1) + 1;
+    lines.push(['select', bytes[from], end, ...ground, ...ink]);
+  }
   for (const q of p.questions ?? []) {
     if (q.point) lines.push(['point', ...q.point]);
     else if (q.range) lines.push(['range', ...q.range.map((i) => bytes[i])]);

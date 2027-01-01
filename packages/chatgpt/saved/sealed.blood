@@ -6,30 +6,33 @@ priv const FIXES_FILE: str = "chatgpt-fixes"
 priv const SECRET: str = "chatgpt"
 priv const NONCE_SIZE: u64 = 12
 
-/// Reads the profile. `is_quiet` is for a start of the app, when nobody asked for it: then the system doesn't ask for a
-/// password. Once a person refuses to give one, the next start doesn't read it either.
-priv fn open_profile(is_quiet: bool) -> Profile needs { host.Secrets, host.Settings, std.sys.Random } fails { Trouble } {
-    let found = try { if is_quiet { host.Secrets.get_quietly(SECRET)? } else { host.Secrets.get(SECRET)? } } catch {
-        host.Locked { .. } => {
-            if !is_quiet { Hint.save(.Nobody) }
-            fail .Storage
-        }
-    }
-    let .Some(text) = found else { return Profile.new()? }
-    let p = Profile.read(text) catch {
+/// Reads the profile for this build of the app, unless it has done so before. The system may ask the person for a password.
+/// Once they refuse to give one, the next start doesn't read it by itself.
+priv fn open_profile(build: str) -> Profile needs { host.Secrets, host.Settings, Memory, std.sys.Random } fails { Trouble } {
+    if Memory.earlier().profile is .Some(known) { return known }
+    let saved = saved_profile() catch {
         why => {
-            Hint.save(.Nobody)
+            Hint.Nobody.save(build)
             fail why
         }
     }
-    Hint.save(p.hint())
+    let p = Profile { build: build.clone(), ..saved.clone() ?? Profile.new()? }
+    if saved is .Some { p.hint().save(build) }
+    p.remember()
     p
 }
-
-pub fn Profile.save(p: Profile) needs { host.Secrets, host.Settings } fails { Trouble } {
-    host.Secrets.set(SECRET, p.write()) catch { host.Locked { .. } => fail .Storage }
-    Hint.save(p.hint())
+priv fn saved_profile() -> Option<Profile> needs { host.Secrets } fails { Trouble } {
+    let text = host.Secrets.get(SECRET) catch { host.Locked { .. } => fail .Storage }
+    .Some(Profile.read(text ?? return .None)?)
 }
+
+pub fn Profile.save(p: Profile) needs { host.Secrets, host.Settings, Memory } fails { Trouble } {
+    host.Secrets.set(SECRET, p.write()) catch { host.Locked { .. } => fail .Storage }
+    p.remember()
+    p.hint().save(p.build)
+}
+/// Keeps it for the next window.
+fn Profile.remember(p: Profile) needs { Memory } { Memory.change { mut earlier => earlier.profile = .Some(p.clone()) } }
 
 /// Reads the saved fixes of whoever is signed in. A file that is missing, too large, for another account or for other
 /// instructions is the same as an empty one.

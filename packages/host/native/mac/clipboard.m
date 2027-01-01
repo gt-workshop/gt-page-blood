@@ -57,6 +57,26 @@ uint64_t gt_clip_take(const uint8_t *name, size_t size) {
   }
 }
 
+// Keeps what somebody drops, as gt_clip_take does, and the addresses of pages and pictures after that, each in a line of its
+// own. Browsers don't tell where files are. The code that hears of it calls this, in packages/drops/native.
+uint64_t gt_clip_take_dropped(NSPasteboard *board) {
+  @autoreleasepool {
+    @try {
+      ALONE {
+        NSMutableArray<NSString *> *addresses = [NSMutableArray array];
+        for (NSPasteboardItem *item in board.pasteboardItems) {
+          NSString *address = [item stringForType:NSPasteboardTypeURL];
+          if (address && ![address hasPrefix:@"file:"]) [addresses addObject:address];
+        }
+        NSData *lines = [[addresses componentsJoinedByString:@"\n"] dataUsingEncoding:NSUTF8StringEncoding];
+        return (uint64_t)CFBridgingRetain([formats_of(board) arrayByAddingObject:lines]);
+      }
+    } @catch (NSException *problem) {
+      return 0;
+    }
+  }
+}
+
 // A picture as PNG, which most programs copy by itself. Others copy a TIFF or a PDF, and browsers make a PNG of that. What
 // stands for a file is no picture, also when there is one in the file.
 static NSData *picture_of(NSPasteboard *board) {
@@ -81,22 +101,26 @@ uint64_t gt_clip_take_picture(const uint8_t *name, size_t size) {
 }
 
 static NSData *part_of(uint64_t clip, int32_t format) { return ((__bridge NSArray<NSData *> *)(void *)clip)[(NSUInteger)format]; }
-// How long a format is: 0 is HTML, 1 plain text, and 2 what a page has made up.
+// How long a format is: 0 is HTML, 1 plain text, 2 what a page has made up, and 3 the addresses of what was dropped.
 uint64_t gt_clip_size(uint64_t clip, int32_t format) { return part_of(clip, format).length; }
 void gt_clip_copy(uint64_t clip, int32_t format, uint8_t *out, size_t room) { [part_of(clip, format) getBytes:out length:room]; }
 void gt_clip_free(uint64_t clip) { CFBridgingRelease((void *)clip); }
 
-// Puts a text on a board in both formats, or only as plain text when there is no HTML. Returns whether it is there.
+// A text in both formats, or only as plain text when there is no HTML.
+NSPasteboardItem *gt_clip_item(const uint8_t *html, size_t html_size, const uint8_t *text, size_t text_size) {
+  NSPasteboardItem *item = [NSPasteboardItem new];
+  if (html_size) [item setString:text_of(html, html_size) forType:NSPasteboardTypeHTML];
+  [item setString:text_of(text, text_size) forType:NSPasteboardTypeString];
+  return item;
+}
+// Puts it on a board. Returns whether it is there.
 bool gt_clip_put(const uint8_t *name, size_t size, const uint8_t *html, size_t html_size, const uint8_t *text, size_t text_size) {
   @autoreleasepool {
     @try {
       ALONE {
         NSPasteboard *board = board_of(name, size);
-        NSPasteboardItem *item = [NSPasteboardItem new];
-        if (html_size) [item setString:text_of(html, html_size) forType:NSPasteboardTypeHTML];
-        [item setString:text_of(text, text_size) forType:NSPasteboardTypeString];
         [board clearContents];
-        return [board writeObjects:@[ item ]];
+        return [board writeObjects:@[ gt_clip_item(html, html_size, text, text_size) ]];
       }
     } @catch (NSException *problem) {
       return false;

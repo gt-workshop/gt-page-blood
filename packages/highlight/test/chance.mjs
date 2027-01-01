@@ -1,9 +1,8 @@
 // Random numbers that a seed decides.
 
-/** A new seed for every run, unless `SEED` has one to repeat. */
-export const seed = Number(
-  process.env.SEED ?? Math.floor(Math.random() * 1_000_000_000)
-);
+import { seedOr } from '../../../tools/bloodjs/test/seeds.mts';
+
+export const seed = seedOr(1);
 
 export class Chance {
   #state;

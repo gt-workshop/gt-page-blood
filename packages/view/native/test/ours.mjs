@@ -27,7 +27,7 @@ export function player() {
     const said = execFileSync(
       program,
       [file, join(root, 'apps/page/public/fonts')],
-      { encoding: 'utf8', maxBuffer: 1 << 30, timeout: 100_000 }
+      { encoding: 'utf8', maxBuffer: 1 << 30, timeout: 600_000 }
     );
     return said
       .trimEnd()

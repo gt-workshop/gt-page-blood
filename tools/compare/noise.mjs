@@ -118,6 +118,12 @@ export const noise = {
    */
   generatedIds: ['^[_«:][rR]', '^id-?\\d'],
 
+  /**
+   * What copied HTML says of a node around it that has no attributes. ProseMirror writes `{}` or `null`, as the node was
+   * made, and both mean the same to whoever pastes it.
+   */
+  noAttributes: '(?<=&quot;,)\\{\\}(?=[,\\]])',
+
   /** White space between elements that only comes from how the source of a page is written. */
   between: '^\\s*\\n\\s*$',
 
@@ -133,8 +139,8 @@ export const noise = {
   /** What the new version notes only for itself: the fonts that it loads first the next time. */
   notes: ['localStorage gt-page-fonts'],
 
-  /** Stores that don't count while they are empty, because the new version makes them when it needs them. */
-  emptyStores: ['gt-page-rules rules'],
+  /** Stores that don't count while they are empty, because the new version makes them before its program is there. */
+  emptyStores: ['gt.page documents', 'gt.page versions', 'gt-page-rules rules'],
 
   /** Random ids of documents. The first one that is met is 1, the next one 2, and so on. */
   uuids: '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}',
