@@ -1,6 +1,6 @@
 # The Blood code
 
-Read the Blood section of [the root instructions](../AGENTS.md) first. This page says what the packages are, how the app fits together and how to work here. [Blood in short](BLOOD.md) is about the language, which is newer than most models and search results, and about how it becomes JavaScript.
+Read the Blood section of [the root instructions](../AGENTS.md) first. This page says what the packages are, how the app fits together and how to work here. [Blood in short](BLOOD.md) is about the language, which is newer than most models and search results, and about how it becomes JavaScript. [What is open](OPEN.md) says what is missing or wrong today, and what is in the way of what comes next. When you mend something of it or leave something open yourself, change that page in the same commit.
 
 ## Packages
 
