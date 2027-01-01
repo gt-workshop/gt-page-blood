@@ -5,7 +5,8 @@ import { COMPANION, isForHost } from './app/computer.mjs';
 import { OpenAI } from './app/openai.mjs';
 import { Pangram } from './app/pangram.mjs';
 import { capture } from './capture.mjs';
-import { configure, Google } from './google.mjs';
+import { configure, Google, unset } from './google.mjs';
+import { addInstallers } from './installers.mjs';
 import { isFrom, Outside } from './outside.mjs';
 import { bridge } from './page/app.mjs';
 import { computer } from './page/computer.mjs';
@@ -34,6 +35,10 @@ const SYSTEMS = {
   linux: {
     platform: 'Linux x86_64',
     userAgent: `Mozilla/5.0 (X11; Linux x86_64) ${CHROME} Safari/537.36`,
+  },
+  ubuntu: {
+    platform: 'Linux x86_64',
+    userAgent: `Mozilla/5.0 (X11; Ubuntu; Linux x86_64) ${CHROME} Safari/537.36`,
   },
   iphone: {
     platform: 'iPhone',
@@ -169,7 +174,7 @@ export async function play(
         ...scene.sites,
       },
       origin,
-      configure: google && !scene.app && configure,
+      configure: changeFor(scene),
     });
     const { context, page, devtools, outside, time } = app;
     const host =
@@ -186,6 +191,7 @@ export async function play(
       if (account) account.host = host;
     for (const address of scene.holds ?? []) outside.hold(address);
     await outside.open(context, host);
+    if (scene.installers) await addInstallers(context, origin);
     if (host) {
       await context.addInitScript(bridge, scene.app);
       await context.addInitScript(computer);
@@ -254,9 +260,17 @@ export async function play(
   return { captures, failure };
 }
 
+/** What changes the scripts on their way. Scenes of the app have their settings from the build. */
+function changeFor({ app, google }) {
+  if (google === false) return unset;
+  return google && !app && configure;
+}
+
 /** Puts documents and settings into the browser before the app opens. */
 async function prepare({ page, devtools, origin, scene, unchecked, host }) {
-  const { stored } = scene;
+  const { stored: given } = scene;
+  // What takes a while to make is only made when its scene is played.
+  const stored = typeof given === 'function' ? await given() : given;
   const own = host?.settings;
   if (!stored && !scene.theme && !unchecked && !own) return;
   const address = `${origin}/nothing-here-yet`;
@@ -274,6 +288,7 @@ async function prepare({ page, devtools, origin, scene, unchecked, host }) {
       ...stored?.settings,
     },
     raw: { ...own, ...stored?.raw },
+    session: stored?.session ?? {},
     documents: stored?.documents ?? [],
     versions: stored?.versions ?? [],
     rules: stored?.rules ?? [],

@@ -28,7 +28,7 @@ function readFor({ status = 200, type = 'text/plain', text = '' }) {
     : { status: 502 };
 }
 
-/** Scripts that were changed on their way, by their address. They are the same in every scene. */
+/** Scripts that were changed on their way, by what has changed them and their address. */
 const configured = new Map();
 function isMeant(pattern, address) {
   if (pattern instanceof RegExp) return pattern.test(address);
@@ -94,6 +94,8 @@ export class Outside {
   #world;
   /** Ends when the page has taken in all answers so far. */
   #taken = Promise.resolve();
+  /** Lets this class answer for the program too. Otherwise that comes from its server without a detour. */
+  #watch;
 
   /**
    * `configure` may change a script of the page on its way, and gives nothing for those that stay as they are. A page
@@ -126,11 +128,13 @@ export class Outside {
         (url) => isOurs(url) && isForHost(url),
         (route) => host.answer(route)
       );
-    if (this.#held('scripts') || this.configure)
-      await context.route(
+    let watching;
+    this.#watch = () =>
+      (watching ??= context.route(
         (url) => isOurs(url) && /\.m?js$/.test(url.pathname),
         (route) => this.#program(route)
-      );
+      ));
+    if (this.#held('scripts') || this.configure) await this.#watch();
   }
 
   /** The program itself. It can be kept back, and the page that comes from the server works without it for a moment. */
@@ -143,14 +147,15 @@ export class Outside {
       released();
     }
     const url = request.url();
-    if (this.configure && !configured.has(url))
+    const name = `${this.configure?.name} ${url}`;
+    if (this.configure && !configured.has(name))
       configured.set(
-        url,
+        name,
         fetch(url)
           .then((response) => response.text())
           .then(this.configure)
       );
-    const body = this.configure && (await configured.get(url));
+    const body = this.configure && (await configured.get(name));
     await (
       body
         ? route.fulfill({ contentType: 'text/javascript', body })
@@ -189,6 +194,7 @@ export class Outside {
   /** Keeps the answers of an address back until `release` is called. `scripts` are those of the page itself. */
   hold(pattern) {
     this.#world.holds.push({ pattern, ...Promise.withResolvers() });
+    return pattern === 'scripts' ? this.#watch?.() : undefined;
   }
 
   /** With `again`, only those that wait already are answered, and the next ones have to wait again. */

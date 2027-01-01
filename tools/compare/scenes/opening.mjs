@@ -1,15 +1,15 @@
 import { few, h, id, library, p, title } from '../documents.mjs';
 
 export const covers = [
-  'src/routes/__root.tsx',
-  'src/routes/_editor.tsx',
-  'src/workspace/WorkspaceShell.tsx',
-  'src/workspace/Workspace.tsx',
-  'src/workspace/appearance.js',
-  'src/library/storage.ts',
-  'src/library/documents.ts',
-  'src/library/settings.ts',
-  'src/library/order.ts',
+  'routes/__root.tsx',
+  'routes/_editor.tsx',
+  'workspace/WorkspaceShell.tsx',
+  'workspace/Workspace.tsx',
+  'workspace/appearance.js',
+  'library/storage.ts',
+  'library/documents.ts',
+  'library/settings.ts',
+  'library/order.ts',
 ];
 
 /** Documents of earlier versions of the app. The oldest ones kept the title apart from the text. */
