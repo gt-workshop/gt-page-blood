@@ -1,8 +1,8 @@
 // Compares where everything is in the original and in the native window.
 import { noise } from '../noise.mjs';
 
-/** By less than this, in points, two places only differ in how they were rounded. */
-const NEAR = 0.07;
+/** Both sides count in 128ths of a point, so what is closer than half of that is the same place. */
+const NEAR = 0.004;
 
 /** Elements that only divide others into groups, by their class and that of the one around them. */
 const WRAPPERS = noise.wrappers
@@ -142,6 +142,15 @@ const inWords = ([x, y]) =>
     .join(' and ');
 
 /**
+ * The notes of the writing checks that nobody can see. Of thousands of them, a native window draws those near to what is
+ * seen.
+ */
+const isNoteOutOfSight = (node, height) =>
+  has(node, 'note') &&
+  Boolean(node.rect) &&
+  (node.rect[1] >= height || node.rect[1] + node.rect[3] <= 0);
+
+/**
  * Compares two lists of ./read.mjs. Gives how many things somebody can see, how many of those are at another place, and
  * what differs, in words. What only moved with the thing around it isn't named. An element that nobody can see itself
  * only counts when it takes all that is in it along. Elements with the classes in `without` are left out with all that is
@@ -149,13 +158,15 @@ const inWords = ([x, y]) =>
  */
 export function comparePlaces(original, native, without = []) {
   const found = { count: 0, moved: 0, said: [], tree: grow(original) };
+  const height = found.tree.children.find(({ rect }) => rect)?.rect[3] ?? 0;
   const say = (text) => found.said.push(text);
   const differs = (text) => {
     found.count++;
     found.moved++;
     say(text);
   };
-  const isMeant = (node) => !without.some((one) => has(node, one));
+  const isMeant = (node) =>
+    !without.some((one) => has(node, one)) && !isNoteOutOfSight(node, height);
   const both = (a, b) =>
     pairs(inside(a).filter(isMeant), inside(b).filter(isMeant));
   /** The steps of the outermost things in an element that somebody can see. */

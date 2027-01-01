@@ -1,0 +1,178 @@
+/// The notes beside the text: how far down each of them stands, and which of them are near enough to be drawn. What their
+/// places go by is up to [[page.editor.notes]].
+namespace page.native
+
+/// What is known of the notes, all counted from the top of their column.
+struct Notes {
+    heights: page.editor.notes.Heights = page.editor.notes.Heights.new()
+    /// Where the notes belong, what that was found out for, and the one that stays beside its line whatever is above it.
+    lines: Vec<f64> = []
+    found_for: FoundFor = .{}
+    selected: Option<u64> = .None
+    /// Where they begin.
+    tops: Vec<f64> = []
+    sight: Sight = .{}
+    /// The number of the one that has the focus.
+    focus: Option<u64> = .None
+}
+/// What decides where the lines of the notes are.
+@derive(Copy, Eq)
+priv struct FoundFor {
+    turn: u32 = 0
+    shifts: u32 = 0
+    /// Where the document begins.
+    from: f64 = 0.0
+}
+/// What the window shows of the column.
+@derive(Copy, Eq)
+priv struct Sight {
+    from: f64 = 0.0
+    to: f64 = 0.0
+    /// The room between two notes.
+    gap: f64 = 0.0
+    /// Whether it is a list below the text, as in a narrow window.
+    is_list: bool = false
+}
+
+/// Notes that are so near to what is seen have to be there. If one isn't, all up to [[DRAWN]] are drawn, so that this happens
+/// only now and then while somebody scrolls.
+priv const NEEDED: f64 = 200.0
+priv const DRAWN: f64 = 600.0
+
+/// Comes before the program draws, which can have other notes now.
+fn Notes.follow(mut n: Notes, mut s: page.State, v: doc.native.View) {
+    let _ = n.heights.follow(s)
+    let _ = n.find_lines(s, v, n.found_for.from)
+    n.stack()
+    let _ = n.bring(mut s)
+}
+/// Comes after everything was painted, and is where it is now. Says whether the notes have to be drawn again, because others
+/// are near now, or because something above them or in them is higher or lower than it was.
+fn Notes.look(mut n: Notes, mut s: page.State, v: doc.native.View, screen: view.native.Screen) -> bool {
+    let document = screen.place(screen.named(page.editor.DOCUMENT)) ?? return false
+    let column = screen.named(page.editor.notes.NOTES)
+    let .Some(at) = screen.place(column) else {
+        // They will begin where the document does, more or less.
+        n.sight = Sight { from: -document.y, to: screen.size().height - document.y, ..n.sight }
+        return false
+    }
+    // Other ones are drawn soon.
+    if n.found_for.turn != s.editor.notes.turn { return false }
+    n.heights.set_width(s, at.w)
+    let is_other_height = n.heights.learn(s, heights_in(screen, column))
+    let is_other_line = n.find_lines(s, v, document.y - at.y)
+    let was = std.mem.replace(mut n.sight, sight_of(screen, column, at))
+    if is_other_height || is_other_line || was.gap != n.sight.gap || was.is_list != n.sight.is_list { n.stack() }
+    n.focus = focus_in(s, screen, column)
+    n.bring(mut s)
+}
+
+/// Finds out how far down the notes belong, if that can be somewhere else now.
+priv fn Notes.find_lines(mut n: Notes, s: page.State, v: doc.native.View, from: f64) -> bool {
+    let now = FoundFor { turn: s.editor.notes.turn, shifts: v.shifts(), from }
+    if n.found_for == now { return false }
+    n.found_for = now
+    let (places, selected, end) = page.editor.notes.places(s)
+    n.lines = page.editor.notes.beside(places, v.tops_at([std.num.min(at ?? 0, end) for at in places]), -from)
+    n.selected = selected
+    true
+}
+/// Finds out where each note begins. In a list they stand one below the other.
+priv fn Notes.stack(mut n: Notes) {
+    let heights: view Vec<f64> = n.heights.all
+    let rooms = if n.sight.is_list || n.lines.len() != heights.len() { [0.0 for _ in heights] } else {
+        // A browser tells a page the heights in whole pixels, so the room is found out with those.
+        page.editor.notes.room_above(n.lines.clone(), [h.round() for h in heights], n.sight.gap, n.selected)
+    }
+    let end: f64 = 0.0
+    let tops: Vec<f64> = []
+    for i in 0..heights.len() {
+        tops.push(end + rooms[i])
+        end += rooms[i] + heights[i] + n.sight.gap
+    }
+    n.tops = move tops
+}
+
+/// Lets the program draw the notes that have to be there, with the room above each. Says whether that is anything new.
+priv fn Notes.bring(mut n: Notes, mut s: page.State) -> bool {
+    let some = page.editor.notes.drawn(s)
+    if !n.around(NEEDED).all({ at => some.contains(at) }) || some.any({ at => at >= n.tops.len() }) { some = n.around(DRAWN) }
+    let end: f64 = 0.0
+    let near: Vec<page.editor.notes.Near> = []
+    for at in some {
+        near.push(page.editor.notes.Near { at, room: n.tops[at] - end })
+        end = n.tops[at] + n.heights.all[at] + n.sight.gap
+    }
+    page.editor.notes.bring(mut s, move near)
+}
+/// The notes that are at most this far from what is seen, from the top, and those that have to be there in any case. The
+/// last one makes the column as high as it is, and somebody can go on with Tab from the one that has the focus.
+priv fn Notes.around(n: Notes, far: f64) -> Vec<u64> {
+    let count = n.tops.len()
+    if count == 0 { return [] }
+    let out: Vec<u64> = [0, count - 1]
+    for at in n.heights.unknown { out.push(at) }
+    if n.selected is .Some(at) { out.push(at) }
+    if n.focus is .Some(at) { for i in (if at == 0 { 0 } else { at - 1 })..at + 2 { out.push(i) } }
+    let at = n.first_below(n.sight.from - far)
+    while at < count && n.tops[at] < n.sight.to + far {
+        out.push(at)
+        at += 1
+    }
+    out = [i for i in out if i < count]
+    out.sort_u64()
+    out.dedup()
+    out
+}
+/// The number of the first note that ends below a height.
+priv fn Notes.first_below(n: Notes, y: f64) -> u64 {
+    let (low, high) = (0u64, n.tops.len())
+    while low < high {
+        let middle = (low + high) / 2
+        if n.tops[middle] + n.heights.all[middle] <= y { low = middle + 1 } else { high = middle }
+    }
+    low
+}
+
+// What the window says about them.
+
+priv fn sight_of(screen: view.native.Screen, column: u32, at: paint.Rect) -> Sight {
+    let .Some(look) = screen.look(column) else { return .{} }
+    let gap = look.style.frame.row_gap.within(0.0)
+    if look.style.frame.overflow_y is .Auto {
+        let from = screen.scrolled(column).y
+        return Sight { from, to: from + at.h, gap, is_list: true }
+    }
+    let size = screen.size()
+    let plan = screen.layout.plan()
+    let seen = plan.window_of(screen.looks, plan.box_of(screen.elements.node(column)), paint.rect(0.0, 0.0, size.width, size.height))
+    Sight { from: seen.y - at.y, to: seen.bottom() - at.y, gap }
+}
+/// How high the notes are that were drawn, from the top.
+priv fn heights_in(screen: view.native.Screen, column: u32) -> Vec<f64> {
+    let plan = screen.layout.plan()
+    let out: Vec<f64> = []
+    for node in notes_in(screen, column) {
+        let i = plan.box_of(node)
+        if i == view.NOWHERE { return [] }
+        out.push(plan.boxes[i.to_u64()].at.h)
+    }
+    out
+}
+priv fn notes_in(screen: view.native.Screen, column: u32) -> Vec<u32> {
+    let around = screen.elements.node(column)
+    let out: Vec<u32> = []
+    let at = around + 1
+    while at < screen.tree.next(around) {
+        out.push(at)
+        at = screen.tree.next(at)
+    }
+    out
+}
+/// The number of the note with the focus.
+priv fn focus_in(s: page.State, screen: view.native.Screen, column: u32) -> Option<u64> {
+    let focus = screen.elements.node(screen.focus.at)
+    if focus == view.NOWHERE { return .None }
+    let i = notes_in(screen, column).find_index({ node => focus >= node && focus < screen.tree.next(node) })?
+    page.editor.notes.drawn(s).get_cloned(i)
+}

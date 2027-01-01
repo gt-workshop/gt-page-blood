@@ -32,14 +32,14 @@ const scene = (name, play) => ({
  * first screen with everything else that this can do without, so here it has lost the connection before that. The grade
  * belongs to the same part, and isn't there either until the connection is back.
  */
-const dialog = (name, play) => ({
+const early = (name, play) => ({
   ...scene(name, play),
   lacks: /\/rest-/,
   without: '.stats-slot',
 });
 
 export const scenes = [
-  dialog('a dialog', async (person) => {
+  early('a dialog', async (person) => {
     const { click, connect, hold, release, capture } = person;
     await choose(person, 'Rename');
     await capture('it says so');
@@ -52,7 +52,7 @@ export const scenes = [
     await release('scripts');
     await capture('the connection is back');
   }),
-  dialog('a dialog that nobody waits for', async (person) => {
+  early('a dialog that nobody waits for', async (person) => {
     const { connect, press, capture } = person;
     await choose(person, 'Rename');
     await press('Escape');
@@ -61,7 +61,7 @@ export const scenes = [
     await choose(person, 'Rename');
     await capture('opened again');
   }),
-  dialog('the versions of a document', async ({ click, capture }) => {
+  early('the versions of a document', async ({ click, capture }) => {
     await click('button', 'Version history');
     await capture();
   }),
@@ -84,17 +84,36 @@ export const scenes = [
       await person.capture();
     })
   ),
+  // Whatever changes the text, opens another document or gives the focus to a field is there from the start in both versions.
   {
-    ...scene('a command of the menu', async (person) => {
-      const { connect, capture } = person;
+    name: 'a document is duplicated, and gets a folder and a link',
+    stored: { documents: few() },
+    lacks: /\/rest-/,
+    without: '.stats-slot',
+    async play(person) {
       await choose(person, 'Duplicate');
-      await capture('it says so');
-      await connect(true);
-      await choose(person, 'Duplicate');
-      await capture('the connection is back');
+      await person.capture('duplicated');
+      await person.click('button', 'New folder');
+      await person.type('Recipes');
+      await person.press('Enter');
+      await person.capture('a folder');
+      await person.select('boats');
+      await person.press('Mod+k');
+      await person.type('example.com');
+      await person.press('Enter');
+      await person.capture('a link');
+    },
+  },
+  {
+    ...scene('a copy as MDX', async (person) => {
+      await choose(person, 'Copy as MDX');
+      await person.capture('it says so');
+      await person.connect(true);
+      await choose(person, 'Copy as MDX');
+      await person.capture('the connection is back');
     }),
     isCutOff: true,
     differs:
-      'The original has every command from the start. In the new version most of them come right after the first screen.',
+      'The original only misses what writes MDX, and says that it can’t copy. The new version misses more, and says that a part of it didn’t load.',
   },
 ];

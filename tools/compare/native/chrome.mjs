@@ -80,7 +80,8 @@ export async function playInChrome(scene, app, opened) {
   };
   const side = { name: 'original', url: app.url, computer: app.computer };
   const { failure } = await play(
-    { ...scene, app: scene.app ?? {}, play: act },
+    // The window shows animations that never end as they begin.
+    { ...scene, app: scene.app ?? {}, endless: 0, play: act },
     side,
     opened
   );

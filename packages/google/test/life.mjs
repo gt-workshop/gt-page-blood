@@ -85,7 +85,6 @@ export async function live(
   const check = async () => {
     // Parts of GT Page are drawn again all the time. Until then the original can show what isn't so any more.
     original.shown.draw();
-    original.forgetPosted();
     await time.settle();
     if (isBehind(original.google.session)) return count('behind');
     const [wanted, found] = [original, our].map((desk) => state(desk));

@@ -86,6 +86,7 @@ export function read({ noise, without, within }) {
     const name = element.localName;
     const classes = [...element.classList]
       .filter((one) => !noise.classes.includes(one))
+      .map((one) => noise.names[one] ?? one)
       .sort();
     return [name, ...classes].join('.');
   }
