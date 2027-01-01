@@ -52,7 +52,7 @@ One scene stands in quotes, with the name that a report gives it: `-f scenes='"s
 
 Ten machines play a tenth of the scenes each. That takes about six minutes instead of an hour, and nothing of your computer. So play here what you work on, and everything there. It also runs every night for `main`, with a finger and in the other browsers too. All of us share twenty machines, so a run may have to wait for its turn.
 
-The page of the run has a table of all that differs, and a link to the same with its pictures, which your browser shows right away. The run fails if anything differs that isn't meant to. `gh run watch RUN` waits for it, `gh run view RUN --log-failed` shows the table in a terminal, and `gh run download RUN --pattern 'results-*'` gets the pictures as files.
+The page of the run has a table of all that differs, and a link to the same with its pictures, which your browser shows right away. The run fails if anything differs that isn't meant to. `gh run watch RUN --interval 60` waits for it, without using up the requests to GitHub that all of us share. `gh run view RUN --log-failed` shows the table in a terminal, and `gh run download RUN --pattern 'results-*'` gets the pictures as files.
 
 The machines run Linux, with fonts for all scripts and with settings that let a browser behave as on a Mac ([browser.mjs](browser.mjs)). Apart from fractions of a pixel, the original shows the same on both systems, but for `keyboard › keys of a Mac on Windows do nothing` and `toolbar › text styles with the keyboard`, where the browser itself does something else on a Mac. `-f system=macos-latest` plays on Macs, of which GitHub has only five for us.
 
