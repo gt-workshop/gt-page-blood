@@ -46,6 +46,8 @@ static size_t chosen_count;
 static uint8_t allowed[256];
 
 void gt_app_wake(void) { blood_win_wake_ui(); }
+// The app says nothing about what is below the pointer yet.
+void gt_app_hint(uint64_t window, const uint8_t *text, size_t size) { (void)window, (void)text, (void)size; }
 int64_t gt_app_next(void) {
     if (!chosen_count) return -1;
     int64_t line = chosen[0];
