@@ -1,0 +1,118 @@
+/// Links in the document: the window beside one, and what someone does with it.
+namespace page.editor.links
+
+pub struct State {
+    /// The window beside a link, while there is one.
+    pub panel: Option<Panel> = .None
+    /// How many there were.
+    count: u32 = 0
+}
+
+pub enum Msg {
+    /// Shows the window for a link, or for text that can become one: its address, or the form that changes it.
+    Show { target: Target, is_editing: bool }
+    /// What someone types into the form.
+    Text(str)
+    Address(str)
+    Apply
+    Remove
+    Copy
+    /// What came of that in the window with this number.
+    Copied { id: u32, is_done: bool }
+    /// Opens the address of a link.
+    Open(str)
+    /// The same from the window, which isn't needed any more then.
+    Leave(str)
+    /// Someone went elsewhere, so the window goes away.
+    Dismiss
+    /// Someone is done with the window and goes on writing.
+    Finish
+}
+
+/// What someone does with an address.
+pub enum Job { Copy { id: u32, address: str }, Visit(str) }
+pub fn perform(move job: Job) -> page.Msg needs { host.Clipboard, host.Window } {
+    match move job {
+        .Copy { id, address } => send(.Copied { id, is_done: (try host.Clipboard.write(.{ text: address })) is .Ok(_) })
+        .Visit(address) => {
+            host.Window.open_beside(address)
+            .Nothing
+        }
+    }
+}
+
+pub fn on(mut s: page.State, move msg: Msg, mut c: view.Commands<page.Msg, page.Job>) {
+    match move msg {
+        .Show { target, is_editing } => show(mut s, target, is_editing, mut c)
+        .Text(text) => change(mut s.editor.links) { mut p => p.text = text.clone() }
+        .Address(address) => change(mut s.editor.links) { mut p =>
+            p.address = address.clone()
+            p.is_refused = false
+        }
+        .Apply => apply(mut s, mut c)
+        .Remove => remove(mut s, mut c)
+        .Copy => if s.editor.links.panel is .Some(p) { c.run(.LinkAddress(.Copy { id: p.id, address: p.target.href.clone() })) }
+        .Copied { id, is_done } => after_copy(mut s, id, is_done, mut c)
+        .Open(href) => go(mut s, href, mut c)
+        .Leave(href) => {
+            hide(mut s, mut c)
+            go(mut s, href, mut c)
+        }
+        .Dismiss => hide(mut s, mut c)
+        .Finish => finish(mut s, mut c)
+    }
+}
+
+/// Shows the form for the selected link, or for the selected text. There is none where a link can't be.
+pub fn edit_selected(mut s: page.State, mut c: view.Commands<page.Msg, page.Job>) {
+    let .Some(o) = s.editor.open else { return }
+    let target = link_target(o.pool, o.now) ?? return
+    show(mut s, target, true, mut c)
+}
+
+/// Lets the window follow an edit, before which `was` was selected. It goes when the text changes, and comes when someone
+/// moves the cursor into a link with the keys. A click says by itself which link it is for.
+pub fn follow(mut s: page.State, was: doc.Selection, change: doc.Transaction, mut c: view.Commands<page.Msg, page.Job>) {
+    if change.doc_changed() { return hide(mut s, mut c) }
+    let .Some(o) = s.editor.open else { return }
+    if !s.editor.can_edit || o.now.selection == was { return }
+    let is_reading = !change.pointer && o.now.selection.is_empty() && s.editor.has_focus
+    let found: Option<Target> = if is_reading { selected_link(o.pool, o.now.doc, o.now.selection) } else { .None }
+    if found is .Some(link) { show(mut s, link, false, mut c) } else { hide(mut s, mut c) }
+}
+
+// What the window does.
+
+priv fn finish(mut s: page.State, mut c: view.Commands<page.Msg, page.Job>) {
+    hide(mut s, mut c)
+    page.editor.ask(mut c, .Focus)
+}
+
+priv fn apply(mut s: page.State, mut c: view.Commands<page.Msg, page.Job>) {
+    let .Some(o) = s.editor.open else { return }
+    let is_mdx = o.pool.kind(o.now.doc) is .Doc { format: .Mdx }
+    let .Some(p) = s.editor.links.panel else { return }
+    let (target, text) = (p.target.clone(), new_text(p))
+    let .Some(href) = link_address(p.address, is_mdx, target.href) else {
+        change(mut s.editor.links) { mut p => p.is_refused = true }
+        return c.focus(FIELD)
+    }
+    let _ = page.editor.carry_out(mut s, mut c) { now, mut p => apply_link(now, mut p, target, href, text) }
+    finish(mut s, mut c)
+}
+
+priv fn remove(mut s: page.State, mut c: view.Commands<page.Msg, page.Job>) {
+    let .Some(p) = s.editor.links.panel else { return }
+    let target = p.target.clone()
+    let _ = page.editor.carry_out(mut s, mut c) { now, mut p => remove_link(now, mut p, target) }
+    finish(mut s, mut c)
+}
+
+/// An address that was copied needs no window any more. One that wasn't is shown in a field, where the person can copy it.
+priv fn after_copy(mut s: page.State, id: u32, is_done: bool, mut c: view.Commands<page.Msg, page.Job>) {
+    let .Some(p) = s.editor.links.panel else { return }
+    if p.id != id { return }
+    if is_done { return if !p.is_editing { finish(mut s, mut c) } }
+    if !p.is_by_hand { c.select(FIELD) }
+    change(mut s.editor.links) { mut p => p.is_by_hand = true }
+}
