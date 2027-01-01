@@ -1,6 +1,6 @@
 // What a saved editor gets from GT Page, and everything that it may ask for or do wrong. ./saved-editor.mjs plays the
 // one of GT Page itself.
-import { few, h, library, p } from '../documents.mjs';
+import { customRule, few, h, library, matching, p } from '../documents.mjs';
 import { inside, savedEditor, withEditor } from '../saved-editor.mjs';
 
 export const covers = [
@@ -119,20 +119,7 @@ export const scenes = [
     name: 'it has the rules run',
     stored: {
       ...mine(),
-      rules: [
-        {
-          id: 'rivers',
-          name: 'Rivers',
-          description: 'Say which one it is.',
-          color: '#0a7d4f',
-          source: `function detect(text: string) {
-  return [...text.matchAll(/river/gi)].map((match) => ({
-    start: match.index,
-    end: match.index + match[0].length,
-  }));
-}`,
-        },
-      ],
+      rules: [customRule('rivers', 'Rivers', matching('/river/gi'))],
     },
     async play({ click, capture }) {
       await click('button', 'Run the rules', inside);
