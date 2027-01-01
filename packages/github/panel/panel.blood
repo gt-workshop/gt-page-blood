@@ -17,6 +17,8 @@ pub struct Panel {
     branch: str
     /// The job that reads the list, the one that opens a file with the file's path, and the one that begins a new branch.
     lists: Option<u32> = .None
+    /// Whether nobody is told that the list is being read, because the repository was in sight when it was chosen again.
+    is_quiet: bool = false
     opens: Option<u32> = .None
     path: str = ""
     begins: Option<u32> = .None
@@ -24,6 +26,7 @@ pub struct Panel {
     /// It is missing when there are no files.
     tree: Option<FileTree> = .None
 }
+fn Panel.is_listing(p: Panel) -> bool { p.lists is .Some && !p.is_quiet }
 fn Panel.waits_for(p: Panel, turn: u32) -> bool { p.lists == .Some(turn) || p.opens == .Some(turn) || p.begins == .Some(turn) }
 
 /// Opens and closes it, and lets its tree follow the drafts and the document on the screen.
@@ -49,13 +52,28 @@ fn State.drop_panel(mut s: State) {
     s.work.stop(p.lists)
     s.work.stop(p.opens)
 }
+/// Makes way for another workspace. An imported repository that is chosen once more keeps its panel, which reads the list
+/// again if it had one.
+fn State.pass_panel(mut s: State, next: Option<Workspace>) {
+    let .Some(p) = s.panel.take() else { return }
+    let is_same = if next is .Some(w) { w.is_project && w.branch == p.branch } else { false }
+    if is_same && s.files.listed is .Some && next is .Some(w) {
+        p.is_quiet = !p.is_listing()
+        s.work.stop(p.lists)
+        p.lists = .Some(s.work.start(.ListProject(w.clone())))
+    }
+    s.panel = .Some(p)
+    if !is_same { s.drop_panel() }
+}
 
 fn State.on_panel(mut s: State, msg: PanelMsg) {
     let (.Some(p), .Some(w)) = (s.panel.take(), s.workspace.clone()) else { return }
     match msg {
         .Leave => s.shows_project = false
-        .Refresh => if p.lists is .None && p.opens is .None && !s.is_pushing() {
+        .Refresh => if !p.is_listing() && p.opens is .None && !s.is_pushing() {
             p.error = ""
+            p.is_quiet = false
+            s.work.stop(p.lists)
             p.lists = .Some(s.work.start(.ListProject(w)))
         }
         .Fresh => if p.begins is .None && p.opens is .None && !s.is_pushing() && !s.is_pending() {
@@ -90,7 +108,10 @@ priv fn State.open_in(mut s: State, mut p: Panel, path: str) {
 
 fn State.hear_panel(mut s: State, turn: u32, move done: Done) {
     let .Some(p) = s.panel.take() else { return }
-    if p.lists == .Some(turn) { p.lists = .None }
+    if p.lists == .Some(turn) {
+        p.lists = .None
+        p.is_quiet = false
+    }
     if p.begins == .Some(turn) { p.begins = .None }
     if p.opens == .Some(turn) {
         p.opens = .None
