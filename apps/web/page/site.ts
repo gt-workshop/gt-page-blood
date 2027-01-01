@@ -17,7 +17,7 @@ import { visitors } from './visitors.ts';
 /** The original holds the styles, the fonts and the pictures until it is gone. */
 const original = join(root, 'apps/page');
 const files = join(original, 'public');
-const style = (path: string) => join(original, 'src', path);
+export const style = (path: string) => join(original, 'src', path);
 
 /** What every page loads, before styles of its own. */
 export const SHEETS = [
@@ -33,6 +33,15 @@ const LOGO = '/gt-logo.svg';
 const FONT = '/fonts/KatagamiText-s.p.0pcx5ymlqbm5x.woff2';
 
 type Head = Omit<import('#blood/site/site.js').Head, 'styles'>;
+
+/** What every page has at its top, without scripts of its own. */
+export const headOf = async (made: Made): Promise<Head> => ({
+  title: 'GT Page',
+  logo: made.file(LOGO),
+  font: await made.font(FONT),
+  early: made.early(style('workspace/appearance.js')),
+  scripts: '',
+});
 
 /** Installers from this machine are only for someone who builds them, never for the website. */
 const built = process.env.VERCEL
@@ -142,13 +151,7 @@ export const site: Site = {
     ]),
   async pages(made) {
     const { writePage, missing } = await import('#blood/site/site.js');
-    const head: Head = {
-      title: 'GT Page',
-      logo: made.file(LOGO),
-      font: made.font(FONT),
-      early: made.early(style('workspace/appearance.js')),
-      scripts: '',
-    };
+    const head = await headOf(made);
     const lost = missing();
     const pages: Page[] = [
       {
@@ -158,14 +161,16 @@ export const site: Site = {
         html: (styles) => writePage({ ...head, styles }, lost),
       },
     ];
-    const scripts = (await made.embed('page/fonts.ts')) + made.script('editor');
+    const early =
+      head.early + made.early(join(import.meta.dirname, 'early.js'));
+    const scripts = made.script('editor');
     for (const { body, has } of await editor())
       pages.push({
         path: '/',
         also: EDITOR,
         has,
         styles: SHEETS,
-        html: (styles) => writePage({ ...head, styles, scripts }, body),
+        html: (styles) => writePage({ ...head, early, styles, scripts }, body),
       });
     return [...pages, ...(await around(made, head))];
   },

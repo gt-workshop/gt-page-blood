@@ -1,0 +1,115 @@
+/// The dialogs about Google Docs: the settings, a new document, another name, the recent documents, and the question before
+/// edits are thrown away.
+namespace page.google
+
+priv fn dialogs(mut v: view.View<page.Msg>, s: page.State) {
+    let docs = s.google.docs
+    let .Some(d) = docs.dialog() else { return }
+    match d.kind {
+        .Settings => settings(mut v, docs, d)
+        .New { name, created } => {
+            let is_created = created is .Some(_)
+            name_dialog(mut v, docs, d, Naming {
+                title: google.NEW, name: name.clone(), is_created
+                command: if is_created { google.OPEN_RECENT } else { google.CREATE }, working: if is_created { google.OPENING } else { google.CREATING }
+                labels: [google.CREATE, google.CREATING, google.OPEN_RECENT, google.OPENING]
+            })
+        }
+        .Rename { name, .. } => name_dialog(mut v, docs, d, Naming {
+            title: google.RENAME, name: name.clone(), command: page.ui.RENAME, working: google.RENAMING, labels: [page.ui.RENAME, google.RENAMING]
+        })
+        .Recent { files, .. } => if files.is_empty() { no_recent(mut v) } else { recent(mut v, s, d, files) }
+    }
+}
+priv fn problem_of(d: google.Dialog) -> str { if d.problem is .Some(why) { why.text() } else { "" } }
+/// Something that a dialog of Google Docs says.
+priv fn says(msg: google.DialogMsg) -> page.Msg { .Google(.Docs(.Dialog(msg.clone()))) }
+
+// The settings.
+
+priv fn settings(mut v: view.View<page.Msg>, docs: google.State, d: google.Dialog) {
+    // The access can end while they are open.
+    if !docs.is_connected() && !d.is_busy {
+        return page.ui.bare_dialog(mut v, page.ui.Dialog {
+            id: "google", title: google.SETTINGS, icon: .Some(icons.GOOGLE_DOCS), command: google.RECONNECT, dismiss: .Some(page.ui.DONE)
+            error: problem_of(d), close: says(.Close), submit: .Google(.Docs(.Open))
+        })
+    }
+    page.ui.dialog(mut v, page.ui.Dialog {
+        id: "google", title: google.SETTINGS, icon: .Some(icons.GOOGLE_DOCS), subtitle: page.connections.CONNECTED, dismiss: .Some(page.ui.DONE)
+        danger: .Some(page.ui.disconnect(google.DISCONNECT, .Google(.Docs(.Disconnect)))), busy: d.is_busy, error: problem_of(d)
+        close: says(.Close), submit: .Google(.Docs(.Open))
+    }) { mut v =>
+        v.div("connection-actions") { mut v =>
+            v.flag(.Inert, d.is_busy)
+            page.connections.action(mut v, page.connections.Action { id: "google-open", mark: icons.FOLDER_OPEN, label: google.OPEN })
+            page.connections.action(mut v, page.connections.Action { id: "google-new", mark: icons.FILE_PLUS, label: google.NEW, msg: .Google(.Docs(.New)) })
+            page.connections.action(mut v, page.connections.Action { id: "google-recent", mark: icons.HISTORY, label: google.RECENT, msg: .Google(.Docs(.Recent)) })
+        }
+    }
+}
+
+// A name.
+
+/// A dialog that asks for the name of a document.
+priv struct Naming { title: str, name: str, command: str, working: str, labels: Vec<str>, is_created: bool = false }
+
+priv fn name_dialog(mut v: view.View<page.Msg>, docs: google.State, d: google.Dialog, n: Naming) {
+    page.ui.dialog(mut v, page.ui.Dialog {
+        id: "google-name", title: n.title.clone(), command: n.command.clone(), working: if d.is_busy { n.working.clone() } else { "" }, labels: n.labels.clone()
+        error: problem_of(d), busy: d.is_busy, status: .Some(if n.is_created { google.CREATED } else { "" }), disabled: !docs.can_submit(d)
+        close: says(.Close), submit: says(.Submit)
+    }) { mut v =>
+        v.input("") { mut v =>
+            v.label(page.files.NAME)
+            v.attr(.Autocomplete, "off")
+            v.placeholder(page.files.NAME)
+            v.value(n.name)
+            v.disabled(d.is_busy || n.is_created)
+            v.on_input { text => says(.Type(text.clone())) }
+        }
+    }
+}
+
+// Recent documents.
+
+priv fn no_recent(mut v: view.View<page.Msg>) {
+    page.ui.dialog(mut v, page.ui.Dialog {
+        id: "google-recent", title: google.RECENT, command: google.CLOSE, dismiss: .None, close: says(.Close), submit: says(.Close)
+    }) { mut v => v.say(.P, "", google.NO_RECENT) }
+}
+priv fn recent(mut v: view.View<page.Msg>, s: page.State, d: google.Dialog, files: [google.Recent]) {
+    let .Some(choice) = s.google.looks.choice else { return }
+    let open = if s.google.docs.session.file is .Some(f) { f.document.id.clone() } else { "" }
+    page.ui.dialog(mut v, page.ui.Dialog {
+        id: "google-recent", title: google.RECENT, size: .Medium, command: google.OPEN_RECENT, working: if d.is_busy { google.OPENING } else { "" }
+        labels: [google.OPENING, google.OPEN_RECENT], busy: d.is_busy, error: problem_of(d), disabled: !s.google.docs.can_submit(d)
+        close: says(.Close), submit: says(.Submit)
+    }) { mut v =>
+        v.say(.P, "", google.RECENT_HELP)
+        page.ui.choices(mut v, google.RECENT, choice, [recent_row(files, i, open) for i in 0..files.len()]) { next => .Google(.Choose(next.clone())) }
+    }
+}
+/// Documents with the same name are told apart by when they were changed, or by the end of their id.
+priv fn recent_row(files: [google.Recent], at: u64, open: str) -> page.ui.Row {
+    let f = files[at]
+    let is_double = files.any { other => other.id != f.id && other.title == f.title }
+    let context = if !is_double { "" } else if f.when.is_empty() { end_of(f.id) } else { f.when.clone() }
+    page.ui.Row {
+        value: f.id.clone(), label: f.title.clone(), icon: .Some(icons.GOOGLE_DOCS)
+        note: if f.id == open { google.CURRENT } else { context.clone() }, context
+    }
+}
+
+/// The last eight characters of an id, which has only letters and digits.
+priv fn end_of(id: str) -> str { id[if id.len() > 8 { id.len() - 8 } else { 0 }..id.len()].clone() }
+
+/// Asks before edits are thrown away.
+priv fn discard(mut v: view.View<page.Msg>, s: page.State) {
+    if !s.google.docs.is_discarding() { return }
+    let .Some(f) = s.google.docs.session.file else { return }
+    page.ui.dialog(mut v, page.ui.Dialog {
+        id: "google-discard", title: google.discard_title(f.document.title), command: google.DISCARD, destructive: true
+        close: .Google(.Docs(.KeepEdits)), submit: .Google(.Docs(.Discard))
+    }) { mut v => v.say(.P, "", google.DISCARD_DETAIL) }
+}

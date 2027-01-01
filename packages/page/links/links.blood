@@ -2,6 +2,7 @@
 /// [[library.Links]] decides what happens with them, and this does it.
 namespace page.links
 
+@derive(doc.Holder)
 pub struct State {
     pub now: library.Links = .{}
     /// What happens when there is no document behind the link that was pasted last, so that it still gets into the text.
@@ -23,12 +24,17 @@ pub enum Job {
 /// The link in a text, if it can be one to a document. `own` is the origin of this page.
 priv fn read_link(text: str, own: str) -> Option<library.Link> {
     let address = library.link_text(text, own)?
+    if google.library_link(address) is .Some(link) { return .Some(link) }
     .Some(github.document_link(address) ?? library.markdown_link(address)?)
 }
 /// Where a link in a document leads to.
 priv fn follow_link(d: library.Document, href: str) -> Option<library.Link> { .Some(github.follow_link(d, href) ?? library.follow_markdown(d, href)?) }
 /// The address that a document came from, or nothing.
 pub fn source_of(d: library.Document) -> str { if github.source_of(d) is .Some(file) { file.url.clone() } else { library.markdown_source(d) ?? "" } }
+/// The address of what is open. A document in Google Docs is in front of the one in the library.
+priv fn open_source(s: page.State, d: library.Document) -> str {
+    if s.google.docs.session.file is .Some(f) { google.url(f.document.id, .Some(f.tab().id.clone())) } else { source_of(d) }
+}
 
 // What people do with links.
 
@@ -48,11 +54,13 @@ pub fn paste(mut s: page.State, text: str, move otherwise: page.Msg, mut c: view
 }
 
 /// Whether a link without a whole address can lead somewhere, because the site of the open document is known.
-pub fn can_follow(s: page.State) -> bool { if s.files.entry(s.files.active) is .Some(e) { !source_of(e.document).is_empty() } else { false } }
+pub fn can_follow(s: page.State) -> bool {
+    !s.google.is_open() && s.files.entry(s.files.active) is .Some(e) && !source_of(e.document).is_empty()
+}
 /// Opens the document that a link in the open one leads to.
 pub fn go(mut s: page.State, href: str, mut c: view.Commands<page.Msg, page.Job>) {
     let at = s.files.place_of(s.files.active) ?? return
-    let link = follow_link(s.files.entries[at].document, href)
+    let link = follow_link(s.files.shelf.entries[at].document, href)
     let hash = if link is .Some(found) && urls.resolve(href, found.url) is .Some(url) { url.hash.clone() } else { "" }
     on(mut s, .Follow { link, hash }, mut c)
 }
@@ -73,15 +81,22 @@ pub fn follow(mut s: page.State, mut c: view.Commands<page.Msg, page.Job>) {
 priv fn now_open(s: page.State) -> library.Open {
     if !s.files.is_ready { return .{ id: "" } }
     let .Some(e) = s.files.entry(s.files.active) else { return .{ id: "" } }
-    library.Open { id: e.document.id.clone(), changes: e.changes, source: source_of(e.document), is_busy: s.files.is_asking() || page.github.is_open(s) }
+    library.Open {
+        id: e.document.id.clone(), changes: e.changes, source: open_source(s, e.document)
+        is_busy: s.google.is_busy() || s.files.is_asking() || page.github.is_open(s)
+    }
 }
 
 priv fn carry_out(mut s: page.State, move act: library.LinkAct, mut c: view.Commands<page.Msg, page.Job>) {
     match move act {
-        .Open { link, turn } => open(s, link, turn, mut c)
-        // Only Google Docs asks something first.
-        .Proceed { .. } | .ShowLive => ()
-        .Stop => c.stop(WORK)
+        .Open { link, turn } => open(mut s, link, turn, mut c)
+        // Only Google Docs asks something first, and has documents that aren't in the library.
+        .Proceed { turn, .. } => tell_google(mut s, .Proceed(turn), mut c)
+        .ShowLive => tell_google(mut s, .Show, mut c)
+        .Stop => {
+            c.stop(WORK)
+            tell_google(mut s, .Stop, mut c)
+        }
         .Show { id, hash } => {
             page.files.open(mut s, id, mut c)
             show_heading(s, hash, mut c)
@@ -97,8 +112,13 @@ priv fn carry_out(mut s: page.State, move act: library.LinkAct, mut c: view.Comm
 /// What the work on a link is called, so that another link stops it.
 priv const WORK: str = "link"
 
+priv fn tell_google(mut s: page.State, move msg: google.LinkMsg, mut c: view.Commands<page.Msg, page.Job>) {
+    page.google.on(mut s, .Docs(.Link(move msg)), mut c)
+}
+
 /// Opens a link. A document that came from there before is still in the library.
-priv fn open(s: page.State, link: library.Link, turn: u32, mut c: view.Commands<page.Msg, page.Job>) {
+priv fn open(mut s: page.State, link: library.Link, turn: u32, mut c: view.Commands<page.Msg, page.Job>) {
+    if link.provider == .GoogleDocs && google.read_link(link.url) is .Some(own) { return tell_google(mut s, .Open { link: own, turn }, mut c) }
     if opened_before(s, link) is .Some(id) { return c.next(.Link(.Opened { turn, what: .Known(id) })) }
     match job_for(s, link, turn) {
         .Some(job) => c.run_as(WORK, job)
@@ -108,13 +128,13 @@ priv fn open(s: page.State, link: library.Link, turn: u32, mut c: view.Commands<
 priv fn opened_before(s: page.State, link: library.Link) -> Option<str> {
     // Where a link in a document leads isn't known yet.
     if link.href is .Some(_) { return .None }
-    if link.provider == .Github { github.opened_before(s.files.entries, link.url) } else { library.opened_before(s.files.entries, library.web_page(link.url)?) }
+    if link.provider == .Github { github.opened_before(s.files.shelf.entries, link.url) } else { library.opened_before(s.files.shelf.entries, library.web_page(link.url)?) }
 }
 priv fn job_for(s: page.State, link: library.Link, turn: u32) -> Option<page.Job> {
     if link.provider != .Github { return .Some(.Link(.Read { page: library.web_page(link.url)?, turn })) }
     if page.is_app() { return page.github.job_for(s, link, turn) }
     let e = s.files.entry(s.files.active)?
-    .Some(.Link(.ReadGithub { route: github.Route.of(link, e.document, s.files.entries, false)?, turn }))
+    .Some(.Link(.ReadGithub { route: github.Route.of(link, e.document, s.files.shelf.entries, false)?, turn }))
 }
 /// Goes to the heading that the end of a link names, if it names one.
 priv fn show_heading(s: page.State, hash: str, mut c: view.Commands<page.Msg, page.Job>) {

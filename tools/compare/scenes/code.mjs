@@ -1,12 +1,12 @@
 import { bullets, code, h, library, p, quote } from '../documents.mjs';
 
 export const covers = [
-  'src/editor/codeBlocks.ts',
-  'src/editor/codeHighlight.ts',
-  'src/workspace/highlightCode.ts',
-  'src/workspace/syntax.ts',
-  'src/workspace/syntax.worker.ts',
-  'src/grading/fences.ts',
+  'editor/codeBlocks.ts',
+  'editor/codeHighlight.ts',
+  'workspace/highlightCode.ts',
+  'workspace/syntax.ts',
+  'workspace/syntax.worker.ts',
+  'grading/fences.ts',
 ];
 
 const samples = {

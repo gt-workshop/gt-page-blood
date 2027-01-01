@@ -1,0 +1,292 @@
+/// What the functions of the library do, and how its objects get them.
+///
+/// Every subject has a file with three things: an enum of its functions, a table that says which object has which of
+/// them, and a function `do_..` that calls the right one.
+namespace script.machine
+
+/// What a function of the library does.
+@derive(Copy)
+pub enum Builtin {
+    /// Nothing
+    None
+    // These are for the machine, which goes on with another call.
+    Call
+    Apply
+    Bound
+    Generator(Asked)
+    AsyncGenerator(Asked)
+    /// A constructor
+    New(Class)
+    Object(ObjectFunction)
+    Function(FunctionFunction)
+    Error(ErrorFunction)
+    List(ListFunction)
+    Text(TextFunction)
+    Number(NumberFunction)
+    Math(MathFunction)
+    Symbol(SymbolFunction)
+    Global(GlobalFunction)
+    Steps(StepsFunction)
+    Iterator(IteratorFunction)
+    Helper(HelperFunction)
+    Table(Kind, TableFunction)
+    Weak(WeakFunction)
+    Reflect(ReflectFunction)
+    Json(JsonFunction)
+    Regex(RegexFunction)
+    Date(DateFunction)
+    Buffer(Kind, BufferFunction)
+    View(ViewFunction)
+    Typed(TypedFunction)
+    Promise(PromiseFunction)
+}
+/// What a constructor makes.
+@derive(Copy)
+pub enum Class {
+    Object
+    Function(FunctionSort)
+    Error(ErrorKind)
+    List
+    Iterator
+    Number
+    Bool
+    Text
+    Symbol
+    Big
+    Date
+    Regex
+    Map
+    Set
+    WeakMap
+    WeakSet
+    Buffer
+    SharedBuffer
+    Typed
+    Numbers(script.bytes.NumberKind)
+    View
+    Promise
+    WeakRef
+    Registry
+    Proxy
+}
+
+/// Calls a function of the library.
+fn Machine.do_library(mut m: Machine, does: Builtin, args: Args) -> Value needs { World } fails { Thrown } {
+    match does {
+        .None | .Call | .Apply | .Bound | .Generator | .AsyncGenerator => .Undefined
+        .New(class) => m.do_class(class, args)?
+        .Object(f) => m.do_object(f, args)?
+        .Function(f) => m.do_function(f, args)?
+        .Error(f) => m.do_error(f, args)?
+        .List(f) => m.do_list(f, args)?
+        .Text(f) => m.do_text(f, args)?
+        .Number(f) => m.do_number(f, args)?
+        .Math(f) => m.do_math(f, args)?
+        .Symbol(f) => m.do_symbol(f, args)?
+        .Global(f) => m.do_global(f, args)?
+        .Steps(f) => m.do_steps(f, args)?
+        .Iterator(f) => m.do_iterator(f, args)?
+        .Helper(f) => m.do_helper(f, args)?
+        .Table(kind, f) => m.do_table(kind, f, args)?
+        .Weak(f) => m.do_weak(f, args)?
+        .Reflect(f) => m.do_reflect(f, args)?
+        .Json(f) => m.do_json(f, args)?
+        .Regex(f) => m.do_regex(f, args)?
+        .Date(f) => m.do_date(f, args)?
+        .Buffer(kind, f) => m.do_buffer(kind, f, args)?
+        .View(f) => m.do_view(f, args)?
+        .Typed(f) => m.do_typed(f, args)?
+        .Promise(f) => m.do_promise(f, args)?
+    }
+}
+priv fn Machine.do_class(mut m: Machine, class: Class, args: Args) -> Value needs { World } fails { Thrown } {
+    match class {
+        .Object => m.construct_object(args)?
+        .Error(kind) => m.construct_error(kind, args)?
+        .Function(sort) => m.construct_function(sort, args)?
+        .List => m.construct_list(args)?
+        .Iterator => m.construct_iterator(args)?
+        .Text => m.construct_text(args)?
+        .Number => m.construct_number(args)?
+        .Bool => m.construct_bool(args)?
+        .Big => m.construct_big(args)?
+        .Symbol => m.construct_symbol(args)?
+        .Regex => m.construct_regex(args)?
+        .Date => m.construct_date(args)?
+        .Map => m.construct_table(.Map, args)?
+        .Set => m.construct_table(.Set, args)?
+        .WeakMap => m.construct_table(.WeakMap, args)?
+        .WeakSet => m.construct_table(.WeakSet, args)?
+        .WeakRef => m.construct_weak(.WeakRef, args)?
+        .Registry => m.construct_weak(.Registry, args)?
+        .Proxy => m.construct_proxy(args)?
+        .Buffer => m.construct_buffer(.Buffer, args)?
+        .SharedBuffer => m.construct_buffer(.SharedBuffer, args)?
+        .View => m.construct_view(args)?
+        .Numbers(kind) => m.construct_typed(kind, args)?
+        .Typed => fail m.type_error("cannot be called")
+        .Promise => m.construct_promise(args)?
+    }
+}
+
+// Giving objects their properties.
+
+/// Gives an object of the library, or a function, the properties that nobody asked for so far.
+fn Machine.fill(mut m: Machine, o: Handle) -> () {
+    if m.objects[o.id.to_u64()].shape == LAZY_FUNCTION { return m.fill_function(o) }
+    // All this was there from the start, as far as the program knows.
+    let (blocks, fuel) = (m.blocks, m.fuel)
+    let shape = m.add_shape(Shape { proto: .Null, is_own: true })
+    m.objects[o.id.to_u64()].shape = shape
+    m.fill_known(o)
+    m.blocks = blocks
+    m.fuel = fuel
+}
+priv fn Machine.fill_known(mut m: Machine, o: Handle) -> () {
+    // A constructor has an even number and its prototype the next one.
+    let (is_class, is_prototype) = (o.id < MATH && o.id % 2 == 0 || o.id == PROXY_CLASS, o.id < MATH && o.id % 2 == 1)
+    m.inherit(o, parent_of(o.id, is_class))
+    if is_class || o.id == FUNCTION_PROTOTYPE { m.name_builtin(o) }
+    if o.id >= ERROR_CLASS && o.id < TYPED_CLASS { m.fill_errors(o) }
+    if o.id >= TYPED_CLASS && o.id < MATH { m.fill_number_class(o) }
+    match o.id {
+        GLOBAL_OBJECT => return m.fill_global(o)
+        OBJECT => m.fill_object(o)
+        OBJECT_PROTOTYPE => m.fill_object_prototype(o)
+        FUNCTION_PROTOTYPE => m.fill_function_prototype(o)
+        GENERATOR_FUNCTION_PROTOTYPE => return m.fill_sort_prototype(o, .Generator)
+        ASYNC_FUNCTION_PROTOTYPE => return m.fill_sort_prototype(o, .Async)
+        ASYNC_GENERATOR_FUNCTION_PROTOTYPE => return m.fill_sort_prototype(o, .AsyncGenerator)
+        LIST => m.fill_list(o)
+        LIST_PROTOTYPE => m.fill_list_prototype(o)
+        ITERATOR => m.fill_iterator(o)
+        ITERATOR_PROTOTYPE => return m.fill_iterator_prototype(o)
+        HELPER_PROTOTYPE | WRAPPED_PROTOTYPE | CONCAT_PROTOTYPE => m.fill_helper_prototype(o)
+        GENERATOR_PROTOTYPE | ASYNC_GENERATOR_PROTOTYPE => m.fill_generator_prototype(o)
+        ASYNC_ITERATOR_PROTOTYPE => m.give(o, "Symbol.asyncIterator", 0, .Iterator(.Itself))
+        NUMBER => m.fill_number(o)
+        NUMBER_PROTOTYPE | BOOL_PROTOTYPE | BIG_PROTOTYPE => m.fill_number_prototype(o)
+        BIG => {
+            m.give(o, "asUintN", 2, .Number(.AsUnsigned))
+            m.give(o, "asIntN", 2, .Number(.AsSigned))
+        }
+        TEXT => m.fill_text(o)
+        TEXT_PROTOTYPE => return m.fill_text_prototype(o)
+        SYMBOL => m.fill_symbol(o)
+        SYMBOL_PROTOTYPE => m.fill_symbol_prototype(o)
+        DATE => m.fill_date(o)
+        DATE_PROTOTYPE => m.fill_date_prototype(o)
+        REGEX => m.fill_regex(o)
+        REGEX_PROTOTYPE => m.fill_regex_prototype(o)
+        MAP | SET_CLASS => m.fill_table(o)
+        MAP_PROTOTYPE | SET_PROTOTYPE | WEAK_MAP_PROTOTYPE | WEAK_SET_PROTOTYPE => m.fill_table_prototype(o)
+        WEAK_REF_PROTOTYPE | REGISTRY_PROTOTYPE => m.fill_weak_prototype(o)
+        BUFFER | SHARED_BUFFER => m.fill_buffer(o)
+        BUFFER_PROTOTYPE | SHARED_BUFFER_PROTOTYPE => m.fill_buffer_prototype(o)
+        VIEW_PROTOTYPE => m.fill_view_prototype(o)
+        TYPED => m.fill_typed(o)
+        PROMISE_CLASS => m.fill_promise(o)
+        PROMISE_PROTOTYPE => m.fill_promise_prototype(o)
+        TYPED_PROTOTYPE => return m.fill_typed_prototype(o)
+        MATH => m.fill_math(o)
+        REFLECT => m.fill_reflect(o)
+        JSON_OBJECT => m.fill_json(o)
+        PROXY_CLASS => m.give(o, "revocable", 2, .Reflect(.Revocable))
+        LIST_STEPS_PROTOTYPE | TEXT_STEPS_PROTOTYPE | MAP_STEPS_PROTOTYPE | SET_STEPS_PROTOTYPE | REGEX_STEPS_PROTOTYPE => {
+            m.fill_steps_prototype(o)
+        }
+        _ => {}
+    }
+    if is_class && o.id != PROXY_CLASS { m.add(o, PROTOTYPE, m.known(o.id + 1), 0) }
+    if is_prototype { m.add(o, CONSTRUCTOR, m.known(o.id - 1), HIDDEN) }
+}
+/// What an object of the library inherits from.
+priv fn parent_of(id: u32, is_class: bool) -> u32 {
+    if id > ERROR_CLASS + 1 && id < TYPED_CLASS { return if is_class { ERROR_CLASS } else { ERROR_CLASS + 1 } }
+    if id >= TYPED_CLASS && id < MATH { return if is_class { TYPED } else { TYPED_PROTOTYPE } }
+    if is_class {
+        return if id is GENERATOR_FUNCTION | ASYNC_FUNCTION | ASYNC_GENERATOR_FUNCTION { FUNCTION } else { FUNCTION_PROTOTYPE }
+    }
+    match id {
+        GENERATOR_FUNCTION_PROTOTYPE | ASYNC_FUNCTION_PROTOTYPE | ASYNC_GENERATOR_FUNCTION_PROTOTYPE => FUNCTION_PROTOTYPE
+        LIST_STEPS_PROTOTYPE | TEXT_STEPS_PROTOTYPE | MAP_STEPS_PROTOTYPE | SET_STEPS_PROTOTYPE => ITERATOR_PROTOTYPE
+        REGEX_STEPS_PROTOTYPE => ITERATOR_PROTOTYPE
+        HELPER_PROTOTYPE | WRAPPED_PROTOTYPE | CONCAT_PROTOTYPE | GENERATOR_PROTOTYPE => ITERATOR_PROTOTYPE
+        ASYNC_GENERATOR_PROTOTYPE => ASYNC_ITERATOR_PROTOTYPE
+        _ => OBJECT_PROTOTYPE
+    }
+}
+/// Gives a function of the library its length and its name.
+priv fn Machine.name_builtin(mut m: Machine, o: Handle) -> () {
+    let at = m.objects[o.id.to_u64()].at
+    m.add(o, LENGTH, .Number(m.functions[at.to_u64()].length), CONFIGURABLE)
+    let name = m.name_of_function(at)
+    m.add(o, NAME, .Text(name), CONFIGURABLE)
+}
+/// Lets an object of the library inherit from another.
+fn Machine.inherit(mut m: Machine, o: Handle, proto: u32) -> () {
+    let shape = m.objects[o.id.to_u64()].shape.to_u64()
+    m.shapes[shape].proto = m.known(proto)
+}
+/// Gives an object a function. A name that starts with `get ` is one of a property that the function reads.
+fn Machine.give(mut m: Machine, o: Handle, name: str, length: u32, does: Builtin) -> () {
+    if name.starts_with("get ") {
+        let key = m.key_of_library(name[4..])
+        let get = m.new_builtin(key, 0, does, GET)
+        let pair = m.new_pair(get, .Undefined)
+        return m.add(o, key, pair, CONFIGURABLE | ACCESSOR)
+    }
+    let key = m.key_of_library(name)
+    let f = m.new_builtin(key, length, does, 0)
+    m.add(o, key, f, HIDDEN)
+}
+/// Gives an object the same function under another name.
+fn Machine.give_again(mut m: Machine, o: Handle, name: str, known: str) -> () {
+    let from = m.key_of_str(known)
+    let slot = m.slot_of(o, from)
+    let key = m.key_of_library(name)
+    m.add(o, key, m.objects[o.id.to_u64()].slots[slot.to_u64()], HIDDEN)
+}
+/// Gives an object a property with one function that reads it and one that writes it. `length` is that of the second.
+fn Machine.give_both(
+    mut m: Machine, o: Handle, name: u32, key: u32, length: u32, get: Builtin, set: Builtin
+) -> () {
+    let is_named = name != NAMES
+    let first = m.new_builtin(name, 0, get, if is_named { GET } else { 0 })
+    let second = m.new_builtin(name, length, set, if is_named { SET } else { 0 })
+    let pair = m.new_pair(first, second)
+    m.add(o, key, pair, CONFIGURABLE | ACCESSOR)
+}
+/// Gives an object another one of the library under its name.
+fn Machine.give_known(mut m: Machine, o: Handle, id: u32) -> () {
+    let name = match id {
+        MATH => m.key_of_str("Math")
+        REFLECT => m.key_of_str("Reflect")
+        JSON_OBJECT => m.key_of_str("JSON")
+        _ => m.functions[m.objects[id.to_u64()].at.to_u64()].name
+    }
+    m.add(o, name, m.known(id), HIDDEN)
+}
+/// Gives an object the text that `Object.prototype.toString` shows.
+fn Machine.give_tag(mut m: Machine, o: Handle, tag: str) -> () {
+    let text = m.text_of(tag)
+    m.add(o, SYMBOL_TO_STRING_TAG, .Text(text), CONFIGURABLE)
+}
+fn Machine.new_builtin(mut m: Machine, name: u32, length: u32, does: Builtin, prefix: u32) -> Value {
+    let code = match each_of(does) {
+        .None => NOWHERE
+        .Some(.Reduce | .ReduceRight) => REDUCE_CODE
+        .Some => EACH_CODE
+    }
+    let at = m.add_function(Function { code, does, name, prefix, length: length.to_f64() })
+    let f = m.allocate(.Function, LAZY_FUNCTION, [], [])
+    m.objects[f.id.to_u64()].at = at
+    .Object(f)
+}
+/// The key for a name in the tables, where `Symbol.iterator` and its like stand for the symbols.
+fn Machine.key_of_library(mut m: Machine, name: str) -> u32 {
+    if name.starts_with("Symbol.") {
+        for key in SYMBOL_ITERATOR..SYMBOL_SPLIT + 1 { if m.name(key).text.to_str() == name { return key } }
+    }
+    m.key_of_str(name)
+}

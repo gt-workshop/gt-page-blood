@@ -14,11 +14,11 @@ import {
   type Page,
 } from 'playwright-core';
 import { dist } from '../build/folders.ts';
-import { readCharacters } from '../build/font/characters.ts';
-import { readFont } from '../build/font/woff2.ts';
+import { charactersOf } from '../build/subset.ts';
 import { visit } from './visit.ts';
 
 const { origin } = await visit('page');
+const docs = await visit('docs');
 
 test('styles ask fonts only for what their first parts can do', () => {
   const asked = globSync('{page,docs}/static/{_,assets}/**/*.{css,html}', {
@@ -31,13 +31,40 @@ test('styles ask fonts only for what their first parts can do', () => {
         ([, value]) => value
       )
     );
-  // Two of these are in the list in `build/font/layout.ts`, and one turns something off.
+  // Two of these are in the list in `build/subset.ts`, and one turns something off.
   assert.deepEqual(Array.from(new Set(asked)).sort(), [
     '"cv05"',
     'none',
     'tabular-nums',
   ]);
 });
+
+/** The characters in the `unicode-range` of a rule. */
+function rangeOf(rule: string) {
+  const [, range = ''] = /unicode-range:([^;}]*)/.exec(rule) ?? [];
+  return range.split(',').flatMap((one) => {
+    // `U+4??` stands for `U+400-4FF`.
+    const [start, end] = one.trim().slice(2).split('-');
+    const first = parseInt(start!.replaceAll('?', '0'), 16);
+    const last = parseInt(end ?? start!.replaceAll('?', 'F'), 16);
+    return Array.from({ length: last - first + 1 }, (_, i) => first + i);
+  });
+}
+
+for (const site of ['page', 'docs'])
+  test(`the rule for a whole font in ${site} names the letters that it has, and no others`, async () => {
+    const cwd = join(dist, site, 'static');
+    const styles = globSync('{_,assets}/**/*.{css,html}', { cwd })
+      .map((file) => readFileSync(join(cwd, file), 'utf8'))
+      .flatMap((css) => css.match(/@font-face\{[^}]*\}/g) ?? []);
+    const rules = new Set(styles.filter((one) => !one.includes('-latin-')));
+    assert.equal(rules.size, 3);
+    for (const rule of rules) {
+      const [, file] = /url\(\/fonts\/([^)]+)\)/.exec(rule)!;
+      const font = readFileSync(join(cwd, 'fonts', file!));
+      assert.deepEqual(rangeOf(rule), await charactersOf(font), file);
+    }
+  });
 
 const engines = [
   () => chromium.launch({ channel: 'chrome' }),
@@ -66,12 +93,9 @@ const [parts, wholes] = ['-latin-*', '-s.*'].map((end) =>
   globSync(`Katagami*${end}.woff2`, { cwd: folder }).sort()
 );
 /** What a part has, as single letters. */
-const lettersOf = (file: string) => {
-  const { tables } = readFont(readFileSync(join(folder, file)));
-  const own = tables.find(({ name }) => name === 'cmap')!;
-  return Array.from(readCharacters(own.data).keys(), (one) =>
-    String.fromCodePoint(one)
-  );
+const lettersOf = async (file: string) => {
+  const all = await charactersOf(readFileSync(join(folder, file)));
+  return all.map((one) => String.fromCodePoint(one));
 };
 
 /** Texts where letters depend on each other, or on what a style asks for. */
@@ -90,7 +114,7 @@ const STYLES = [
 
 for (const [i, part] of parts!.entries())
   test(`the letters of ${part.split('-')[0]} look as in the whole font`, async () => {
-    const all = lettersOf(part);
+    const all = await lettersOf(part);
     assert.ok(all.length > 400, `${all.length} letters`);
     await everywhere(async (open, engine) => {
       const page = await open();
@@ -165,27 +189,37 @@ async function compare({ part, whole, all, texts, styles }: Compared) {
   return different;
 }
 
-/** The names of the fonts that a page has asked for. */
-function fontsOf(page: Page) {
+/** Lets fonts come late, as over a slow connection and never from a cache. Gives the names of those that a page asks for. */
+async function slowFonts(page: Page) {
   const asked: string[] = [];
-  page.on('request', (request) => {
-    const [, name] = /\/fonts\/(.+)\.woff2$/.exec(request.url()) ?? [];
-    if (name) asked.push(name.replace(/-latin-.{8}$/, '-latin'));
+  await page.route('**/fonts/*', async (route) => {
+    const [, name] = /([^/]+)\.woff2$/.exec(route.request().url())!;
+    asked.push(name!.replace(/-latin-.{8}$/, '-latin'));
+    await new Promise((done) => setTimeout(done, 200));
+    await route.continue();
   });
   return asked;
 }
 
-test('pages load only the first parts of fonts', () =>
+test('pages load only the first parts of fonts, and each once', () =>
   everywhere(async (open, engine) => {
-    const page = await open();
-    const asked = fontsOf(page);
-    for (const path of ['/', '/legal', '/legal/terms', '/connections'])
-      await page.goto(origin + path, { waitUntil: 'networkidle' });
-    assert.ok(asked.includes('KatagamiText-latin'), engine);
-    assert.ok(
-      asked.every((one) => one.endsWith('-latin')),
-      `${engine}: ${asked.join(', ')}`
-    );
+    for (const address of [
+      ...['/', '/legal/terms', '/connections'].map((path) => origin + path),
+      ...['/page/writing', '/grader/api'].map((path) => docs.origin + path),
+    ]) {
+      const page = await open();
+      const asked = await slowFonts(page);
+      await page.goto(address, { waitUntil: 'networkidle' });
+      const parts = ['KatagamiText', 'KatagamiText_Italic', 'KatagamiMono'].map(
+        (one) => `${one}-latin`
+      );
+      assert.ok(asked.includes(parts[0]!), `${engine} ${address}`);
+      assert.deepEqual(
+        asked.toSorted(),
+        parts.filter((one) => asked.includes(one)).toSorted(),
+        `${engine} ${address}`
+      );
+    }
   }));
 
 /** How wide texts are in a font, once it has loaded what they need. This runs in a browser. */
@@ -219,16 +253,83 @@ test('a text with other letters gets the whole font for all of its letters', () 
     const expected = await other.evaluate(measure, { font: 'whole', texts });
 
     const page = await open();
+    const asked = await slowFonts(page);
     await page.goto(`${origin}/`, { waitUntil: 'networkidle' });
-    const asked = fontsOf(page);
+    asked.length = 0;
+    // Some extensions add a stylesheet that the page can't read.
+    const url = 'http://extension.test/styles.css';
+    const styles = { contentType: 'text/css', body: 'x-y { color: blue }' };
+    await page.route(url, (route) => route.fulfill(styles));
+    await page.addStyleTag({ url });
     const font = 'Katagami Text';
     // The first part has the letters of a name, and no part of the font has the others.
     await page.evaluate(measure, { font, texts: ['Łódź', '你好', '😀 ✅ ⌚'] });
     assert.equal(asked.length, 0, `${engine}: ${asked.join(', ')}`);
     await page.evaluate(measure, { font, texts });
     assert.ok(asked.includes(whole), engine);
+    await page.waitForFunction(() =>
+      Array.from(document.querySelectorAll('style'))
+        .flatMap(({ sheet }) => Array.from(sheet!.cssRules))
+        .every(({ cssText }) => !cssText.includes('KatagamiText-latin'))
+    );
     // A change of any style must not bring the first part back.
     await page.addStyleTag({ content: 'x-y { color: red }' });
     const seen = await page.evaluate(measure, { font, texts });
     assert.deepEqual(seen, expected, engine);
+  }));
+
+/** Notes where each line of a document ends, in every frame in which that changes. This runs in a browser. */
+function watch() {
+  const seen: string[] = [];
+  Object.assign(window, { seen });
+  const look = () => {
+    const ends = Array.from(
+      document.querySelectorAll('.ProseMirror > *'),
+      (line) => {
+        const range = document.createRange();
+        range.selectNodeContents(line);
+        return range.getBoundingClientRect().right;
+      }
+    ).join();
+    if (ends !== (seen.at(-1) ?? '')) seen.push(ends);
+    requestAnimationFrame(look);
+  };
+  requestAnimationFrame(look);
+}
+
+test('whoever comes back sees a document with its fonts from the start', () =>
+  everywhere(async (open, engine) => {
+    const page = await open();
+    // GT Page doesn't wait for long, but this computer can be busy.
+    await page.addInitScript(() => {
+      const { setTimeout } = window;
+      const patient = (act: () => void, time?: number) =>
+        time === 200 ? 0 : setTimeout(act, time);
+      Object.assign(window, { setTimeout: patient });
+    });
+    await page.goto(origin);
+    await page.click('.ProseMirror');
+    await page.keyboard.insertText('Ταξίδι, Привет and ');
+    await page.keyboard.press('ControlOrMeta+i');
+    await page.keyboard.insertText('English');
+    const noted = () =>
+      page.evaluate(() => localStorage['gt-page-fonts'] as string);
+    await page.waitForFunction(() =>
+      /KatagamiText-s.*KatagamiText_Italic-latin/.test(
+        localStorage['gt-page-fonts'] as string
+      )
+    );
+    const before = await noted();
+
+    await page.addInitScript(watch);
+    const text = page.getByText('Ταξίδι, Привет and English');
+    await slowFonts(page);
+    // It takes a moment until the text is saved.
+    do await page.reload({ waitUntil: 'networkidle' });
+    while (!(await text.count()));
+    const seen = await page.evaluate(
+      () => (window as unknown as { seen: string[] }).seen
+    );
+    assert.equal(seen.length, 1, `${engine}: ${seen.join(' then ')}`);
+    assert.equal(await noted(), before, engine);
   }));

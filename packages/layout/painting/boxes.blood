@@ -1,0 +1,92 @@
+/// Paints the boxes of a layer in the order of the tree.
+namespace layout
+
+/// A box that cuts off what is inside of it, and moves it when it is scrolled.
+@derive(Copy)
+priv struct Frame { box: u32, end: u32, scroll: Scroll, seen: paint.Rect, first_outline: u32 }
+
+/// Paints a box and what is inside of it, and adds the layers in there to `waiting`.
+fn Painter.paint_layer(p: Painter, mut c: paint.Canvas, root: u32, mut waiting: Vec<Layer>, fill: |mut paint.Canvas, Hole| -> ()) {
+    let end = p.plan.boxes[root.to_u64()].end
+    let around: Vec<Frame> = [Frame { box: view.NOWHERE, end, scroll: p.plan.moved(root), seen: p.plan.window_of(p.looks, root, p.whole()), first_outline: 0 }]
+    let outlines: Vec<u32> = []
+    let i = root
+    while i < end {
+        while i >= around[around.len() - 1].end { p.close_frame(mut c, mut around, mut outlines) }
+        let now = around[around.len() - 1]
+        let b = p.plan.boxes[i.to_u64()]
+        if i != root {
+            if p.is_front_box(i) { i = b.end; continue }
+            if p.layer_of(i) is .Some(layer) {
+                waiting.push(layer)
+                i = b.end
+                continue
+            }
+        }
+        let at = b.at.moved(-now.scroll.x, -now.scroll.y)
+        p.paint_box(mut c, i, at, now.seen, fill)
+        let s = p.style(i)
+        if s.paint.outline.width > 0.0 { outlines.push(i) }
+        if p.is_hole(i) { i = b.end; continue }
+        if b.end > i + 1 && cuts_off(s.frame) {
+            let inside = p.begin_cut(mut c, i, at)
+            let by = p.plan.scrolled.lookup(b.node) ?? Scroll {}
+            let scroll = Scroll { x: now.scroll.x + by.x, y: now.scroll.y + by.y }
+            around.push(Frame { box: i, end: b.end, scroll, seen: now.seen.shared(inside), first_outline: outlines.len().to_u32() })
+            // Nothing in it can be seen when it can't be seen itself.
+            if !now.seen.meets(inside) { i = b.end; continue }
+        }
+        i += 1
+    }
+    while !around.is_empty() { p.close_frame(mut c, mut around, mut outlines) }
+}
+
+/// Lines around elements are in front of everything that is scrolled with them.
+priv fn Painter.close_frame(p: Painter, mut c: paint.Canvas, mut around: Vec<Frame>, mut outlines: Vec<u32>) {
+    let .Some(Frame { box, scroll, first_outline, .. }) = around.try_pop() else { return }
+    for n in first_outline.to_u64()..outlines.len() {
+        let i = outlines[n]
+        let s = p.style(i)
+        if !s.ink.is_hidden { c.outline(p.plan.boxes[i.to_u64()].at.moved(-scroll.x, -scroll.y), s, p.window.scale) }
+    }
+    outlines.truncate(first_outline.to_u64())
+    if box != view.NOWHERE { c.end_clip() }
+}
+
+/// How far the shadow of a box can be seen from it.
+priv const REACH: f64 = 48.0
+
+/// Paints one box, without the boxes inside of it.
+priv fn Painter.paint_box(p: Painter, mut c: paint.Canvas, i: u32, at: paint.Rect, seen: paint.Rect, fill: |mut paint.Canvas, Hole| -> ()) {
+    let b = p.plan.boxes[i.to_u64()]
+    if b.holds is .Text(n) { return p.paint_text(mut c, i, p.plan.texts[n.to_u64()], at, seen) }
+    let s = p.style(i)
+    if s.ink.is_hidden || !seen.meets(at.grown(REACH)) { return }
+    c.dress(at, s, p.window.scale)
+    if !s.ink.ignores_pointer && b.node != view.NOWHERE {
+        let box = at.snapped(p.window.scale)
+        c.spot(box, b.node, paint.corners_of(s.paint.radius, box))
+    }
+    let room = at.within(edges_of(s.frame, at.w))
+    if s.paint.picture is .File(name) {
+        let picture = c.pictures.file(paint.File { name: name.clone(), is_dark: s.ink.is_dark })
+        c.add(.Picture(paint.Picture { at: at.within(s.frame.border).snapped(p.window.scale), picture, fit: .Inside }))
+    }
+    if p.is_hole(i) { return fill(mut c, Hole { node: b.node, box: i, at: room, seen: seen.shared(at.within(s.frame.border)) }) }
+    if b.piece is .Whole { p.paint_thing(mut c, b.node, room, s) }
+}
+
+/// Whether somebody else paints what is in a box: a document, or the text of a field.
+priv fn Painter.is_hole(p: Painter, i: u32) -> bool {
+    let b = p.plan.boxes[i.to_u64()]
+    if !(b.piece is .Whole) || b.node == view.NOWHERE { return false }
+    b.holds is .Guest(_) || holds_text(p.tree, b.node)
+}
+/// Whether an element is a field in which somebody can write.
+fn holds_text(t: view.Tree, node: u32) -> bool {
+    match t.nodes[node.to_u64()].tag {
+        .Textarea => true
+        .Input => !is_switch(t, node) && !is_range(t, node)
+        _ => false
+    }
+}

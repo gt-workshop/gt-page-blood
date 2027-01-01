@@ -1,0 +1,224 @@
+/// What lists of numbers can do that other lists can, too.
+namespace script.machine
+
+fn Machine.do_typed_list(mut m: Machine, does: ListFunction, args: Args) -> Value needs { World } fails { Thrown } {
+    let (this, first) = (m.this_of(args), m.argument(args, 0))
+    match does {
+        .Species => return this
+        .From => return m.typed_from(this, args)?
+        .Of => {
+            let out = m.new_typed_by(this, [.Number(args.count.to_f64())])?
+            for i in 0..args.count { m.set_typed_element(out, i.to_u32(), m.argument(args, i))? }
+            return .Object(out)
+        }
+        .Sort if !(first is .Undefined) && !m.is_callable(first) => fail m.type_error("not a function")
+        .At | .With => {
+            let o = m.need_typed(this)?
+            if m.is_outside(o) { fail m.type_error("ArrayBuffer is detached") }
+        }
+        _ => {}
+    }
+    let o = m.need_numbers(this)?
+    let length = m.typed_length(o)
+    match does {
+        .At => {
+            let i = m.to_whole(first)?
+            if i < 0.0 { i += length.to_f64() }
+            // Asking for the place may have changed the length.
+            if i < 0.0 || i >= m.typed_length(o).to_f64() { .Undefined } else { m.typed_element(o, i.to_u64()) }
+        }
+        .With => m.typed_with(o, first, m.argument(args, 1))?
+        .Values => .Object(m.new_steps(.List, this, .Values))
+        .Keys => .Object(m.new_steps(.List, this, .Keys))
+        .Entries => .Object(m.new_steps(.List, this, .Entries))
+        .CopyWithin => m.typed_copy_within(o, args)?
+        .Fill => m.typed_fill(o, args)?
+        .Reverse => {
+            m.reverse_numbers(o)?
+            this
+        }
+        .ToReversed => {
+            let out = m.typed_like(m.number_kind(o), .Undefined, o, length)?
+            m.reverse_numbers(out)?
+            .Object(out)
+        }
+        .Slice => m.typed_slice(o, first, m.argument(args, 1))?
+        .Sort => {
+            m.sort_numbers(o, first)?
+            this
+        }
+        .ToSorted => {
+            let out = m.typed_like(m.number_kind(o), .Undefined, o, length)?
+            if !(first is .Undefined) && !m.is_callable(first) { fail m.type_error("not a function") }
+            m.sort_numbers(out, first)?
+            .Object(out)
+        }
+        .Join => m.join_all(o, length.to_f64(), first, false)?
+        .ToLocaleText => m.join_all(o, length.to_f64(), .Undefined, true)?
+        .IndexOf | .LastIndexOf | .Includes => m.find_number(does, o, first, args)?
+        // The others have steps of their own.
+        _ => .Undefined
+    }
+}
+
+/// `Uint8Array.from(..)`
+priv fn Machine.typed_from(mut m: Machine, this: Value, args: Args) -> Value needs { World } fails { Thrown } {
+    let (from, f, f_this) = (m.argument(args, 0), m.argument(args, 1), m.argument(args, 2))
+    if !(f is .Undefined) && !m.is_callable(f) { fail m.type_error("not a function") }
+    let method = m.get_of(from, SYMBOL_ITERATOR)?
+    if !is_nothing(method) && !m.is_callable(method) { fail m.type_error("value is not iterable") }
+    let source = m.to_object(from)?
+    let list = if is_nothing(method) { source } else { m.new_list([]) }
+    if !is_nothing(method) {
+        let iterator = m.start_iterator(from, method)?
+        let next = m.get_of(iterator, NEXT)?
+        while m.ask_iterator(iterator, next)? is .Some(item) {
+            m.spend(1)?
+            m.add_last(list, item)?
+        }
+    }
+    let count = m.length_of(list)?
+    let out = m.new_typed_by(this, [.Number(count)])?
+    let i: f64 = 0.0
+    while i < count {
+        m.spend(1)?
+        let item = m.get_element(list, i)?
+        if !(f is .Undefined) { item = m.call(f, f_this, [item, .Number(i)])? }
+        m.put_element(out, i, item)?
+        i += 1.0
+    }
+    .Object(out)
+}
+priv fn Machine.typed_with(
+    mut m: Machine, o: Handle, at: Value, value: Value
+) -> Value needs { World } fails { Thrown } {
+    let length = m.typed_length(o)
+    let i = m.to_whole(at)?
+    if i < 0.0 { i += length.to_f64() }
+    let plain = m.to_plain(value, .Number)?
+    if m.is_outside(o) || i < 0.0 || i >= m.typed_length(o).to_f64() { fail m.range_error("invalid array index") }
+    let out = m.typed_like(m.number_kind(o), .Undefined, o, length)?
+    m.set_typed_element(out, i.to_u32(), plain)?
+    .Object(out)
+}
+priv fn Machine.typed_copy_within(mut m: Machine, o: Handle, args: Args) -> Value needs { World } fails { Thrown } {
+    let length = m.typed_length(o).to_f64()
+    let to = m.to_place(m.argument(args, 0), length)?
+    let from = m.to_place(m.argument(args, 1), length)?
+    let end = if m.argument(args, 2) is .Undefined { length } else { m.to_place(m.argument(args, 2), length)? }
+    m.need_numbers(.Object(o))?
+    // Asking for the places may have made the buffer shorter.
+    let left = m.typed_length(o).to_f64() - std.num.max(to, from)
+    let count = std.num.min(std.num.min(end - from, length - to), left)
+    if count > 0.0 { m.move_numbers(o, from.to_u64(), o, to.to_u64(), count.to_u64()) }
+    .Object(o)
+}
+priv fn Machine.typed_fill(mut m: Machine, o: Handle, args: Args) -> Value needs { World } fails { Thrown } {
+    let length = m.typed_length(o).to_f64()
+    let n = m.to_kind(m.argument(args, 0), m.number_kind(o))?
+    let from = if m.argument(args, 1) is .Undefined { 0.0 } else { m.to_place(m.argument(args, 1), length)? }
+    let end = if m.argument(args, 2) is .Undefined { length } else { m.to_place(m.argument(args, 2), length)? }
+    m.need_numbers(.Object(o))?
+    let count = std.num.min(end, m.typed_length(o).to_f64())
+    while from < count {
+        m.spend(1)?
+        m.set_number(o, from.to_u64(), n)
+        from += 1.0
+    }
+    .Object(o)
+}
+priv fn Machine.reverse_numbers(mut m: Machine, o: Handle) -> () needs { World } fails { Thrown } {
+    let count = m.typed_length(o)
+    for i in 0..count / 2 {
+        m.spend(1)?
+        let (first, last) = (m.typed_element(o, i), m.typed_element(o, count - 1 - i))
+        m.set_number(o, i, last)
+        m.set_number(o, count - 1 - i, first)
+    }
+}
+priv fn Machine.typed_slice(
+    mut m: Machine, o: Handle, first: Value, last: Value
+) -> Value needs { World } fails { Thrown } {
+    let length = m.typed_length(o).to_f64()
+    let from = m.to_place(first, length)?
+    let to = if last is .Undefined { length } else { m.to_place(last, length)? }
+    let wanted = std.num.max(to - from, 0.0)
+    let out = m.typed_as(o, [.Number(wanted)])?
+    if wanted == 0.0 { return .Object(out) }
+    m.need_numbers(.Object(o))?
+    let count = std.num.min(wanted, std.num.max(m.typed_length(o).to_f64() - from, 0.0)).to_u64()
+    if m.number_kind(out) == m.number_kind(o) && m.window_of(out).buffer.id != m.window_of(o).buffer.id {
+        m.move_numbers(o, from.to_u64(), out, 0, count)
+        return .Object(out)
+    }
+    for i in 0..count {
+        m.spend(1)?
+        m.set_typed_element(out, i.to_u32(), m.typed_element(o, from.to_u64() + i))?
+    }
+    .Object(out)
+}
+/// Looks for a number: its place, or whether it is there.
+priv fn Machine.find_number(
+    mut m: Machine, does: ListFunction, o: Handle, wanted: Value, args: Args
+) -> Value needs { World } fails { Thrown } {
+    let length = m.typed_length(o).to_f64()
+    let found: f64 = -1.0
+    let goes_back = does == .LastIndexOf
+    let i = if goes_back { length - 1.0 } else { 0.0 }
+    if length > 0.0 && args.count > 1 {
+        if goes_back {
+            let n = m.to_whole(m.argument(args, 1))?
+            i = if n < 0.0 { std.num.max(n + length, -1.0) } else { std.num.min(n, length - 1.0) }
+        } else { i = m.to_place(m.argument(args, 1), length)? }
+    }
+    while i >= 0.0 && i < length && found < 0.0 {
+        m.spend(1)?
+        let item = m.typed_element(o, i.to_u64())
+        if does == .Includes {
+            if m.is_alike(if is_missing(item) { .Undefined } else { item }, wanted) { found = i }
+        } else if !is_missing(item) && m.is_same(item, wanted) { found = i }
+        i += if goes_back { -1.0 } else { 1.0 }
+    }
+    if does == .Includes { .Bool(found >= 0.0) } else { .Number(found) }
+}
+
+// Sorting.
+
+/// Sorts numbers by size, or as a function of the program says.
+priv fn Machine.sort_numbers(mut m: Machine, o: Handle, compare: Value) -> () needs { World } fails { Thrown } {
+    let count = m.typed_length(o)
+    m.spend(count)?
+    if !(compare is .Undefined) { return m.sort_numbers_by(o, count, compare)? }
+    if script.bytes.is_big(m.number_kind(o)) {
+        let all: Vec<script.big.Integer> = []
+        for i in 0..count { if m.typed_element(o, i) is .Big(b) { all.push(script.big.as_signed(m.integer(b), 65)) } }
+        all.sort_by { (a: script.big.Integer, b: script.big.Integer) -> Ordering => std.Ord.cmp(script.big.order(a, b), 0) }
+        for i in 0..count { m.set_number(o, i, .Big(m.big(script.big.as_signed(all[i], 65)))) }
+        return
+    }
+    let all: Vec<f64> = []
+    for i in 0..count { if m.typed_element(o, i) is .Number(n) { all.push(n) } }
+    sort_by_size(mut all)
+    for i in 0..count { m.set_number(o, i, .Number(all[i])) }
+}
+/// Sorts numbers by size, with -0 before 0 and `NaN` at the end.
+/// js: !new Float64Array(#0).sort().forEach((n, i) => { #0[i] = n })
+priv fn sort_by_size(mut all: Vec<f64>) -> () {
+    all.sort_by { (a: f64, b: f64) -> Ordering =>
+        if a.is_nan() || b.is_nan() { std.Ord.cmp(a.is_nan(), b.is_nan()) }
+        else if a == b { std.Ord.cmp(1.0 / a > 0.0, 1.0 / b > 0.0) }
+        else if a < b { .Less } else { .Greater }
+    }
+}
+priv fn Machine.sort_numbers_by(
+    mut m: Machine, o: Handle, count: u64, compare: Value
+) -> () needs { World } fails { Thrown } {
+    m.need_memory(count)?
+    let s = Sorting { values: [], order: [k.to_u32() for k in 0..count], compare, numbers: .Some(o) }
+    m.sort_all(mut s)?
+    // Nothing moves when the function took numbers away.
+    if s.is_over { return }
+    let left = std.num.min(count, m.typed_length(o))
+    let all = [m.typed_element(o, i) for i in 0..left]
+    for i in 0..left { if s.order[i].to_u64() < left { m.set_number(o, i, all[s.order[i].to_u64()]) } }
+}

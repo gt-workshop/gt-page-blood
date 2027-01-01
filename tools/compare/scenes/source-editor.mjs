@@ -11,12 +11,12 @@ import {
 } from '../documents.mjs';
 
 export const covers = [
-  'src/editor/MdxSource.tsx',
-  'src/editor/mdxEdit.ts',
-  'src/editor/markdown.ts',
-  'src/editor/serializeMarkdown.ts',
-  'src/editor/Surfaces.tsx',
-  'src/editor/Page.tsx',
+  'editor/MdxSource.tsx',
+  'editor/mdxEdit.ts',
+  'editor/markdown.ts',
+  'editor/serializeMarkdown.ts',
+  'editor/Surfaces.tsx',
+  'editor/Page.tsx',
 ];
 
 const guide = () =>

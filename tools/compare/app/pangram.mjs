@@ -2,10 +2,10 @@
 //
 // A scene says `pangram: { finds: { 'A line to flag.': 0.95 } }`. Its `play` gets the same Pangram as `pangram`, and does
 // there what the person does in the browser. Errors come from a scene's `answer`.
-import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { START } from '../time.mjs';
 import { json } from './openai.mjs';
+import { SignIn } from './sign-in.mjs';
 
 const TOKEN = 'test-pangram-token';
 const REFRESH = 'test-pangram-refresh-token';
@@ -58,9 +58,8 @@ export const found = (structuredContent) =>
   says('tools/call', { result: { structuredContent } });
 const problem = (status, error) => json({ error }, status);
 
-export class Pangram {
-  /** The app around the page, whose browser the person uses. */
-  host;
+export class Pangram extends SignIn {
+  always = { iss: ISSUER };
   #isOver = false;
   #renewals = 0;
 
@@ -73,6 +72,7 @@ export class Pangram {
    * beginning of the scene.
    */
   constructor({ finds = {}, polls = 0, form, kept } = {}) {
+    super();
     Object.assign(this, { finds, polls, form });
     this.files = kept ? this.#keep(kept) : {};
     this.sites = {
@@ -103,28 +103,6 @@ export class Pangram {
     };
   }
 
-  /** The address to which the browser comes back. `result` is what Pangram adds to it. */
-  back(result = { code: 'test-code' }) {
-    this.asked = new URL(this.host.opened.at(-1)).searchParams;
-    const back = new URL(this.asked.get('redirect_uri'));
-    back.search = new URLSearchParams({
-      state: this.asked.get('state'),
-      iss: ISSUER,
-      ...result,
-    });
-    return back.href;
-  }
-
-  /** The person signs in with the browser. `result` changes what it brings back. */
-  allow(result) {
-    return this.host.browse(this.back({ code: 'test-code', ...result }));
-  }
-
-  /** The person cancels in the browser. */
-  deny() {
-    return this.host.browse(this.back({ error: 'access_denied' }));
-  }
-
   /** Pangram doesn't accept the app's token any longer. */
   end() {
     this.#isOver = true;
@@ -137,11 +115,7 @@ export class Pangram {
   #exchange({ body }) {
     const form = new URLSearchParams(body);
     if (form.get('grant_type') === 'authorization_code') {
-      const challenge = createHash('sha256')
-        .update(form.get('code_verifier'))
-        .digest('base64url');
-      if (challenge !== this.asked.get('code_challenge'))
-        return problem(400, 'invalid_grant');
+      if (!this.isSame(form)) return problem(400, 'invalid_grant');
     } else if (this.#isOver || form.get('refresh_token') !== REFRESH)
       return problem(400, 'invalid_grant');
     else this.#renewals++;

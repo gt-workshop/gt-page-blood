@@ -21,10 +21,28 @@ The original has to answer at http://localhost:9464 (`pnpm original:build:web &&
 | `--results DIR`               | Where pictures and texts go, otherwise `~/.cache/gt-page/compare`        |
 | `--without ".real-page, nav"` | Leaves parts of the page out, such as those that aren't written yet      |
 | `--unchecked`                 | Turns all writing checks off, as long as those aren't written yet        |
+| `--fresh`                     | Plays everything in the original again, also what was kept               |
+| `--random 50`                 | Plays that many scenes that chance makes up, see below                   |
 
 For each moment that differs you get a few lines, the paths of both pictures and a picture of the difference, in which every pixel that isn't the same is red. If a scene can't go on, because a button isn't there for example, you get a picture of that moment. The command fails if anything differs.
 
+The original doesn't change, so what it shows is kept in `~/.cache/gt-page/compare-original` and the next run only plays the new version. It's played again after a change of this tool, of the scene's file or of the original, and always before a difference is reported.
+
 `node apps/web/build.ts page && node apps/web/serve.ts page --port 9471` and `--new http://localhost:9471` compare a build of your own, which doesn't change while you look at it.
+
+## Scenes that chance makes up
+
+`pnpm compare:app --random 50` makes up fifty documents and what somebody does with each, and compares every moment. It finds what nobody has thought of. When something differs, the tool leaves out every step and every block that isn't needed to see it, and shows what remains:
+
+```
+random › 4711 › press Enter
+  a block     {"type":"paragraph","content":[…]}
+  a step      click at 12 % of the blocks, 99 % of its text
+  a step      press Enter
+  …
+```
+
+`pnpm compare:app "random 4711"` plays that scene again. What it finds deserves a scene of its own in [scenes](scenes) or a test of the package. The documents and steps are made in [random.mjs](random.mjs).
 
 ## What is compared
 
@@ -48,26 +66,48 @@ Scenes are in [scenes](scenes), in one file for each part of the app. A file say
 }
 ```
 
-- **Before it opens.** `size: [1280, 800]`, `phone: true`, `theme: 'dark'`, `media: { forcedColors: 'active' }`, `system: 'windows'`, `address: '/?safe=1'`, and `stored` with `documents`, `versions`, `rules` and `settings`, in the form in which the original keeps them. [documents.mjs](documents.mjs) makes documents. `stored: { space: 120_000 }` leaves room for that many bytes.
-- **Steps** find things by role and name, as a person does. All of them are in [person.mjs](person.mjs), also those for fingers, the wheel, dragging, files, input methods and a lost connection. `{ in: ['dialog', 'Rename document'] }` says where to look if two things have the same name.
-- **Time.** The clock of the page stands still. After a step one second passes, in order and without waiting for it: timers, frames and animations that are due run one after the other, and each waits until the page is calm. `{ time: 0 }` shows what is there right after a step, and `wait(5000)` lets more time pass. `sleep(600_000)` closes the computer for ten minutes: when it wakes up, everything that was due happens at once. A page that is loaded again goes on at the time at which the one before it stopped.
+- **Before it opens.** `size: [1280, 800]`, `phone: true`, `theme: 'dark'`, `media: { forcedColors: 'active' }`, `system: 'windows'`, `address: '/?safe=1'`, and `stored` with `documents`, `versions`, `rules` and `settings`, in the form in which the original keeps them. [documents.mjs](documents.mjs) makes documents: `few()` for scenes that are about something else, and `mixed()` with some of everything. `stored: { space: 120_000 }` leaves room for that many bytes. Its `raw` and `session` are texts that the browser keeps under their full names, for good and for the tab, such as the editor of somebody's own that [editor.mjs](editor.mjs) makes. `stored` can also be a function, which only runs when its scene is played. `installers: true` is a server that has the app for every computer.
+- **Steps** find things by role and name, as a person does. All of them are in [person.mjs](person.mjs), also those for fingers, the wheel, dragging, files, input methods and a lost connection. `{ in: ['dialog', 'Rename document'] }` says where to look if two things have the same name, and `{ in: ['frame', 'Custom editor'] }` looks into the frame of a saved editor. [programs.mjs](programs.mjs) has what other programs copy, for `paste`.
+- **Time.** The clock of the page stands still. After a step one second passes, in order and without waiting for it: timers, frames and animations that are due run one after the other, and each waits until the page is calm. `{ time: 0 }` shows what is there right after a step, and `wait(5000)` lets more time pass. `sleep(600_000)` closes the computer for ten minutes: when it wakes up, everything that was due happens at once. A page that is loaded again goes on at the time at which the one before it stopped. Only the list of a native select opens without its fade, because the browser keeps that animation to itself. Animations that never end don't move, because how far they are only says how old their element is.
 - **Chance.** Random numbers are the same each time, and random ids are numbered.
-- **The world outside.** `sites` says what other addresses answer. Every address that isn't there is refused, and the capture says so. `hold(address)` keeps an answer back until `release(address)`, and with `{ again: true }` only what waits already is answered. `holds: [address]` does it from the beginning, and `holds: ['scripts']` shows the page before its program is there. `answer(address, { status: 503 })` gives another answer from then on, and `answer(address)` the first one again. An address may end with `*`.
-- **Google.** `google: { files: [file('plan', 'Plan', …)] }` makes up an account with documents, which [google.mjs](google.mjs) keeps and changes as Google does. The original's build has no Google settings, so they are added to its program on the way. The new version needs them when it's built: `VITE_GOOGLE_CLIENT_ID=test-client VITE_GOOGLE_API_KEY=test-key VITE_GOOGLE_APP_ID=1234`.
+- **The world outside.** `sites` says what other addresses answer. Every address that isn't there is refused, and the capture says so. Nothing ever leaves the machine, because the browser can only reach the two versions. `hold(address)` keeps an answer back until `release(address)`, and with `{ again: true }` only what waits already is answered. `holds: [address]` does it from the beginning, and `holds: ['scripts']` shows the page before its program is there. `answer(address, { status: 503 })` gives another answer from then on, and `answer(address)` the first one again. An address may end with `*`.
+- **Google.** `google: { files: [file('plan', 'Plan', …)] }` makes up an account with documents, which [google.mjs](google.mjs) keeps and changes as Google does. The original's build has no Google settings, so they are added to its program on the way. The new version needs them when it's built: `VITE_GOOGLE_CLIENT_ID=test-client VITE_GOOGLE_API_KEY=test-key VITE_GOOGLE_APP_ID=1234`. `google: false` takes them out again.
 
 ## Scenes of the app
 
 `app: {}` plays GT Page as the app on a computer, with the accounts that only the app has. The original then runs as its own build for the app, and its services are the original's own code from `apps/desktop/src`, with the clock of the page, a keychain and a browser that are made up, and the same made-up world outside. `files` is what the app kept from the time before, and `isLocked: true`, `hasBrowser: false` and `hasPort: false` are a keychain that refuses everything, a computer without a browser, and a port that another program has. `restart()` quits the app and opens it again.
 
-Each account has a server of its own that remembers what the page does. `play` gets it by the same name, and the scene tells it there what the person does in the browser: `await github.allow()`, `await chatgpt.deny()` or `await pangram.end()`. `kept: {}` says that somebody has signed in the time before. The app forgets GitHub when it's closed, so those scenes begin with `connect(person)`. Each server exports `AT`, its addresses for `hold` and `answer`.
+Each account has a server of its own that remembers what the page does. `play` gets it by the same name, and the scene tells it there what the person does in the browser: `await github.allow()`, `await chatgpt.deny()` or `await pangram.end()`. `kept: {}` says that somebody has signed in the time before. The app forgets GitHub and Google when it's closed, so scenes with GitHub begin with `connect(person)`, and those with Google with a click on "Connect Google Docs" and `await google.allow()`. Each server exports `AT`, its addresses for `hold` and `answer`.
 
 - `github: { repos: [repo('ada/manual', { 'README.md': '# Manual' })] }`: repositories with branches, commits and pull requests, see [app/github.mjs](app/github.mjs).
 - `chatgpt: { kept: {}, fixes: { really: '' } }`: models, and what ChatGPT writes for a marked text, see [app/openai.mjs](app/openai.mjs).
 - `pangram: { kept: {}, finds: { 'A line to flag.': 0.95 } }`: which passages read as if a machine wrote them, and how certain that is, see [app/pangram.mjs](app/pangram.mjs).
 
-`await person.go(chatgpt.back())` shows the page that the person sees in the browser at the end of a sign-in, and `back({ error: 'access_denied' })` the one after saying no.
+`visit(address, async (tab) => { … })` opens an address in a browser tab beside the app. `tab` has the same steps and `capture`, and closes at the end. `visit(chatgpt.back())` shows the page at the end of a sign-in, `back({ error: 'access_denied' })` the one after saying no, and `visit(host.opened.at(-1), …)` what the app opened last, such as Google's window with files.
 
-These scenes can only be played with `--same` so far. The new version needs a program for tests that reaches the same servers.
+The menu above the window, updates and the offer to add a shortcut come from the app as well. `app: { updates: { current: '1.4.0', phase: 'ready', version: '1.5.0' } }` says how far an update is at the start, and `shortcut: '/home/ada/GT-Page.AppImage'` where the app is, if it offers to add itself to the computer's list of apps. With `tell` of [page/app.mjs](page/app.mjs) the app says more later: `await tell(person, 'menu', { type: 'new' })`. What the page asks the app for is in the messages of a capture.
+
+The new version's app has a window of its own, which isn't a browser. So each run builds [apps/web/app](../../apps/web/app/site.ts) from your checkout: the same screens and accounts in a page that asks this tool for whatever a computer does, such as its keychain, its files and its browser. [app/ours.mjs](app/ours.mjs) answers, and [app/kept.mjs](app/kept.mjs) turns what the original's app kept into what the new version keeps. [app/computer.mjs](app/computer.mjs) is what both versions have in common. An account gets there with its services in `packages/page/web/app/app.blood`. Google Docs isn't there yet, so those scenes need `--same`.
+
+## Measuring
+
+```sh
+pnpm measure:app                                  # everything, about two minutes for each run
+pnpm measure:app typing                           # the parts whose name has that word
+pnpm measure:app --new http://localhost:9471      # a build of your own
+pnpm measure:app --list                           # which parts there are
+```
+
+Measures both versions in the same browser, one after the other, and says what each needed and how they compare: a first visit, also on a slow line, later visits, typing in documents of 500, 10,000 and 100,000 words, opening one of 100,000 words, and memory. `--runs 9` takes more runs than three. Measure a real build and not the development server, because that one may be building while you measure.
+
+[`pnpm bench:app`](../bench/README.md) measures in the way of the original's own benchmark, with limits that ours has to keep. This tool says what is behind such a number: how long the processor worked, what went through the line, and how both grow with a document.
+
+- **Times** are what somebody sees on the clock, so other programs on the machine make them longer. **Work** is the time in which the processor really worked for the page, which is steadier. Both versions take turns, so a busy machine is as busy for one as for the other.
+- **A visit** ends when the first letter that somebody types is there. **A key** ends with the frame that shows its letter.
+- **The servers make no difference.** A small one in between serves both the way the website's host does: HTTP/2, brotli, and files that the browser keeps. Bytes are what then goes through the line.
+- **Memory** is what only the process of the page has, after it has been cleaned up.
+
+`--save` keeps what the original needed in [original.json](original.json). Those numbers stand in for it when it isn't running. They belong to the machine on which they were taken, which the file names.
 
 ## Changing the tool
 

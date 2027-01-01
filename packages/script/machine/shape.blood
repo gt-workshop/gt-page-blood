@@ -1,0 +1,157 @@
+/// The shapes of objects: which properties they have, and where.
+///
+/// Objects that got the same properties in the same order share a shape, so that a step which finds a property once
+/// knows where it is in all of them. An object with many properties, or one that lost some, has a shape of its own.
+namespace script.machine
+
+/// What a property allows. The bits are as in an argument for `add`.
+pub const WRITABLE: u32 = 1
+pub const ENUMERABLE: u32 = 2
+pub const CONFIGURABLE: u32 = 4
+/// The property has functions for reading and writing it, which are in an object of the kind [[Kind.Pair]].
+pub const ACCESSOR: u32 = 8
+/// What an assignment makes, and what the library makes
+pub const OPEN: u32 = 7
+pub const HIDDEN: u32 = 5
+
+/// Places by number. There are none before the first one is put, which costs nothing.
+/// ts: Map<number, number> | null
+pub struct Places { priv map: Map<u64, u32> }
+/// js: null
+pub fn Places.none() -> Places { Places { map: Map.new() } }
+/// js: new Map()
+pub fn Places.new() -> Places { Places { map: Map.new() } }
+/// js: (#0 === null)
+pub fn Places.is_none(p: Places) -> bool { p.map.is_empty() }
+/// js: (#0.get(#1) ?? 1073741823)
+pub fn Places.find(p: Places, key: u64) -> u32 { p.map.lookup(key) ?? NOWHERE }
+/// js: !#0.set(#1, #2)
+pub fn Places.put(mut p: Places, key: u64, place: u32) -> () { p.map.insert(key, place) }
+/// js: !#0.delete(#1)
+pub fn Places.remove(mut p: Places, key: u64) -> () { let _ = p.map.remove(key) }
+/// js: [...#0]
+pub fn Places.all(p: Places) -> Vec<(u64, u32)> { [(key, place) for (key, place) in p.map.entries()] }
+
+pub struct Shape {
+    /// The prototype, or `null`
+    pub proto: Value
+    /// The keys in the order of the slots. [[NOWHERE]] is a slot whose property was deleted.
+    pub keys: Vec<u32> = []
+    pub flags: Vec<u32> = []
+    /// Where each key is, once there are many
+    places: Places = Places.none()
+    /// The shapes with one property more, by its key and flags
+    next: Places = Places.none()
+    /// The shape with one property less that led to it, or itself
+    pub parent: u32 = 0
+    /// Whether it belongs to one object, which may change it
+    pub is_own: bool = false
+    /// Whether it is a place for a new shape
+    is_free: bool = false
+    /// How many slots lost their property
+    empty: u32 = 0
+}
+
+/// How many keys a shape searches one by one.
+priv const FEW: u64 = 8
+/// How many keys an object has when it gets a shape of its own.
+priv const MANY: u64 = 64
+
+/// Shapes that every machine has: objects whose properties are made when somebody asks for one, which are those of the
+/// library and functions.
+pub const LAZY: u32 = 0
+pub const LAZY_FUNCTION: u32 = 1
+
+/// Where a key is, or [[NOWHERE]].
+pub fn Shape.find(mut s: Shape, key: u32) -> u32 {
+    if s.keys.len() <= FEW {
+        for i in 0..s.keys.len() { if s.keys[i] == key { return i.to_u32() } }
+        return NOWHERE
+    }
+    if s.places.is_none() {
+        s.places = Places.new()
+        for i in 0..s.keys.len() { if s.keys[i] != NOWHERE { s.places.put(s.keys[i].to_u64(), i.to_u32()) } }
+    }
+    s.places.find(key.to_u64())
+}
+
+/// The shape of an object without properties whose prototype is `proto`, an object or `null`.
+pub fn Machine.root_shape(mut m: Machine, proto: Value) -> u32 {
+    let id = if proto is .Object(h) { h.id.to_u64() } else { 0 }
+    let found = m.roots.find(id)
+    if found != NOWHERE { return found }
+    if proto is .Object(h) { m.make_proto(h) }
+    let at = m.add_shape(Shape { proto })
+    m.roots.put(id, at)
+    at
+}
+/// Gets an object ready to be the prototype of others. Nobody else has its shape from then on, so that every change of
+/// it is one that [[Machine.changed]] hears of.
+priv fn Machine.make_proto(mut m: Machine, o: Handle) -> () {
+    if m.objects[o.id.to_u64()].locks & PROTO != 0 { return }
+    m.open(o)
+    let _ = m.own_shape(o)
+    m.objects[o.id.to_u64()].locks |= PROTO
+    if m.may_have_elements(o) { m.inherits_elements = true }
+}
+/// Whether others could find elements in an object, or in what it asks.
+priv fn Machine.may_have_elements(m: Machine, o: Handle) -> bool {
+    if m.objects[o.id.to_u64()].kind is .List | .Arguments | .Text | .Typed | .Proxy { return true }
+    for key in m.shapes[m.objects[o.id.to_u64()].shape.to_u64()].keys { if is_element(key) { return true } }
+    false
+}
+pub fn Machine.add_shape(mut m: Machine, move s: Shape) -> u32 {
+    if m.free_shapes.try_pop() is .Some(at) {
+        m.shapes[at.to_u64()] = move s
+        return at
+    }
+    m.shapes.push(move s)
+    (m.shapes.len() - 1).to_u32()
+}
+
+/// The shape that one more property leads to, which the object's shape becomes.
+pub fn Machine.grown_shape(mut m: Machine, from: u32, key: u32, flags: u32) -> u32 {
+    let at = from.to_u64()
+    if m.shapes[at].is_own {
+        let place = m.shapes[at].keys.len().to_u32()
+        if !m.shapes[at].places.is_none() { m.shapes[at].places.put(key.to_u64(), place) }
+        m.shapes[at].keys.push(key)
+        m.shapes[at].flags.push(flags)
+        return from
+    }
+    let step = key.to_u64() * 16 + flags.to_u64()
+    if !m.shapes[at].next.is_none() {
+        let known = m.shapes[at].next.find(step)
+        if known != NOWHERE { return known }
+    }
+    let keys = script.copied(m.shapes[at].keys)
+    let all_flags = script.copied(m.shapes[at].flags)
+    keys.push(key)
+    all_flags.push(flags)
+    let is_own = keys.len() > MANY
+    let to = m.add_shape(Shape { proto: m.shapes[at].proto, keys, flags: all_flags, parent: from, is_own })
+    if !is_own {
+        if m.shapes[at].next.is_none() { m.shapes[at].next = Places.new() }
+        m.shapes[at].next.put(step, to)
+    }
+    to
+}
+
+/// Gives an object a shape of its own, in which a step that knew its old one finds nothing.
+pub fn Machine.own_shape(mut m: Machine, o: Handle) -> u32 {
+    let from = m.objects[o.id.to_u64()].shape.to_u64()
+    let copy = Shape { proto: m.shapes[from].proto, is_own: true }
+    if m.shapes[from].is_own {
+        // Nobody else has it, so it can move.
+        copy.keys = std.mem.take(mut m.shapes[from].keys)
+        copy.flags = std.mem.take(mut m.shapes[from].flags)
+        copy.places = std.mem.replace(mut m.shapes[from].places, Places.none())
+        copy.empty = m.shapes[from].empty
+    } else {
+        copy.keys = script.copied(m.shapes[from].keys)
+        copy.flags = script.copied(m.shapes[from].flags)
+    }
+    let to = m.add_shape(move copy)
+    m.objects[o.id.to_u64()].shape = to
+    to
+}

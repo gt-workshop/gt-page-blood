@@ -13,11 +13,11 @@ import {
 } from '../documents.mjs';
 
 export const covers = [
-  'src/editor/Page.tsx',
-  'src/editor/schema.ts',
-  'src/editor/pageDocument.ts',
-  'src/editor/linked.ts',
-  'src/library/documentName.ts',
+  'editor/Page.tsx',
+  'editor/schema.ts',
+  'editor/pageDocument.ts',
+  'editor/linked.ts',
+  'library/documentName.ts',
 ];
 
 const text = () =>
@@ -281,6 +281,45 @@ export const scenes = [
     },
   },
   {
+    name: 'everything is replaced from outside of the document',
+    stored: { documents: few() },
+    async play({ click, press, type, paste, capture }) {
+      const selectAll = async () => {
+        await click('button', 'Toggle writing suggestions');
+        await press('Mod+a');
+      };
+      await selectAll();
+      await press('Mod+x');
+      await capture('cut');
+      await selectAll();
+      await press('Mod+v');
+      await capture('pasted again');
+      await selectAll();
+      await type('New text');
+      await capture('typed over');
+      await press('Mod+z');
+      await capture('undone');
+      await selectAll();
+      await paste('# A heading\n\nand *text*');
+      await capture('pasted over');
+    },
+  },
+  {
+    name: 'everything in a field or a dialog is selected there',
+    stored: { documents: few() },
+    async play({ clickText, click, press, type, capture }) {
+      await clickText('river', { times: 2 });
+      await press('Mod+k');
+      await type('example.com/river');
+      await press('Mod+a');
+      await capture('an address');
+      await press('Escape');
+      await click('button', 'Settings');
+      await press('Mod+a');
+      await capture('in a dialog');
+    },
+  },
+  {
     name: 'undo goes back step by step',
     stored: { documents: text() },
     async play({ clickText, type, wait, press, capture }) {
@@ -381,6 +420,32 @@ export const scenes = [
       await press('Enter');
       await compose('み', 'みず', '水');
       await capture('another one');
+    },
+  },
+  {
+    name: 'Greek and Russian words in an English text',
+    stored: { documents: text() },
+    async play({ clickText, type, press, capture }) {
+      await clickText('past', { side: 'start' });
+      await type('мимо ');
+      await capture('a Russian word');
+      await press('Mod+i');
+      await type('Ταξίδι ');
+      await capture('a slanted Greek word');
+      await press('Mod+i');
+      await press('Backspace', { times: 12 });
+      await capture('only English again');
+    },
+  },
+  {
+    name: 'signs that not every font has',
+    stored: { documents: text() },
+    async play({ clickText, type, capture }) {
+      await clickText('mill.', { side: 'end' });
+      await type(
+        ' № 5, ₽20, x ∈ ℝ, H₂O, ⅔, ✓ ☐ ◐ ⌘K, x̂ and ṽ, Łódź, İzmir, Việt.'
+      );
+      await capture();
     },
   },
   {

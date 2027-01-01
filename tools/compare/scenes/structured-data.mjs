@@ -1,11 +1,11 @@
 import { code, library, mdx, p, source } from '../documents.mjs';
 
 export const covers = [
-  'src/grading/fences.ts',
-  'src/grading/values.ts',
-  'src/grading/yaml.ts',
-  'src/grading/projection.ts',
-  'src/grading/document.ts',
+  'grading/fences.ts',
+  'grading/values.ts',
+  'grading/yaml.ts',
+  'grading/projection.ts',
+  'grading/document.ts',
 ];
 
 const JSON_TEXT = `{

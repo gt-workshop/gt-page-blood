@@ -1,0 +1,115 @@
+/// Which way the parts of a paragraph are written, and the order in which the pieces of a line are then seen.
+namespace lines
+
+/// The level of a paragraph as a whole.
+fn Rules.level(r: Rules) -> u8 { if r.is_right_to_left { 1 } else { 0 } }
+
+/// Finds which way each item is written, and divides those in which that changes.
+fn Content.turn(mut c: Content) {
+    let base = c.rules.level()
+    c.is_mixed = base == 1 || has_leftward(c.text)
+    if !c.is_mixed { return }
+    let runs = runs_of(c.text, base)
+    runs.push(Run { to: c.text.len() + 1, level: base })
+    let items: Vec<Item> = []
+    let r: u64 = 0
+    for item in c.items {
+        // What is empty belongs to the text after it, but the end of a span to the text before it.
+        while runs[r].to < item.from || runs[r].to == item.from && !(item.kind is .Close) { r += 1 }
+        let from = item.from
+        while runs[r].to < item.to {
+            items.push(Item { from, to: runs[r].to, level: runs[r].level, ..item })
+            from = runs[r].to
+            r += 1
+        }
+        items.push(Item { from, level: runs[r].level, ..item })
+    }
+    c.items = move items
+}
+
+/// The numbers of some parts in the order in which they are seen from the left: rule L2.
+fn order_of(levels: Vec<u8>) -> Vec<u64> {
+    let order = [i for i in 0..levels.len()]
+    let highest: u8 = 0
+    for l in levels { highest = std.num.max(highest, l) }
+    while highest > 0 {
+        let i: u64 = 0
+        while i < order.len() {
+            let end = i
+            while end < order.len() && levels[order[end]] >= highest { end += 1 }
+            turn_around(mut order, i, end)
+            i = end + 1
+        }
+        highest -= 1
+    }
+    order
+}
+priv fn turn_around(mut order: Vec<u64>, from: u64, to: u64) {
+    let (i, j) = (from, to)
+    while i + 1 < j {
+        j -= 1
+        let last = order[j]
+        order[j] = order[i]
+        order[i] = last
+        i += 1
+    }
+}
+
+/// What a line ends with that is nothing but spaces: everything from the number `first` on, and the text before that from
+/// `from` on.
+@derive(Copy)
+struct Blank { first: u64, from: u64 }
+
+fn Breaker.blank(b: Breaker, c: Content) -> Blank {
+    let n = b.taken.len()
+    while n > 0 && !(b.tail is .Start | .None) {
+        let t = b.taken[n - 1]
+        match c.items[t.item].kind {
+            .Open | .Close | .Gap | .Nothing | .Break => {}
+            .Box => break
+            .Text | .Tabs => {
+                let from = chars.skip_back(c.text, t.to, { s => s != chars.END && (s == '\t' || Way.of(s) is .Ws) })
+                if from > t.from { return Blank { first: n, from } }
+            }
+        }
+        n -= 1
+    }
+    Blank { first: n, from: c.text.len() }
+}
+
+/// Puts the seats of a line in the order in which they are seen. `base` is the level of the paragraph.
+fn Row.put_in_order(mut r: Row, base: u8) {
+    // A span that nothing is in is seen with what comes after it.
+    let level = base
+    for i in 0..r.seats.len() {
+        let n = r.seats.len() - 1 - i
+        if r.seats[n].is_piece { level = r.seats[n].level } else { r.seats[n] = Seat { level, ..r.seats[n] } }
+    }
+    r.order = order_of([s.level for s in r.seats])
+}
+
+/// Finds where the boxes of spans are seen, from left to right, and around others first.
+fn Row.find_blocks(mut r: Row, is_right_to_left: bool) {
+    for n in 0..r.stretches.len() {
+        let t = r.stretches[n]
+        if r.order.is_empty() {
+            r.blocks.push(Block { stretch: n, first: t.from, last: t.to - 1, has_left: t.is_first, has_right: t.is_last })
+        } else { r.add_blocks(n, if is_right_to_left { (t.is_last, t.is_first) } else { (t.is_first, t.is_last) }) }
+    }
+    if !r.order.is_empty() { r.blocks.sort_by({ a, b => if a.first == b.first { a.stretch.cmp(b.stretch) } else { a.first.cmp(b.first) } }) }
+}
+/// Adds the parts of a box that has something else between them. The first has its left side, and the last its right one.
+priv fn Row.add_blocks(mut r: Row, n: u64, sides: (bool, bool)) {
+    let t = r.stretches[n]
+    let from = r.blocks.len()
+    let i: u64 = 0
+    while i < r.order.len() {
+        let first = i
+        while i < r.order.len() && r.order[i] >= t.from && r.order[i] < t.to { i += 1 }
+        if i > first { r.blocks.push(Block { stretch: n, first, last: i - 1, has_left: false, has_right: false }) }
+        i += 1
+    }
+    let last = r.blocks.len() - 1
+    r.blocks[from] = Block { has_left: sides.0, ..r.blocks[from] }
+    r.blocks[last] = Block { has_right: sides.1, ..r.blocks[last] }
+}

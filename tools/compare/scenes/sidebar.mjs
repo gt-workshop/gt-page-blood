@@ -1,14 +1,14 @@
 import { few, h, id, library, p, title } from '../documents.mjs';
 
 export const covers = [
-  'src/workspace/DocumentTree.tsx',
-  'src/workspace/DocumentList.tsx',
-  'src/workspace/useDocumentDrag.ts',
-  'src/workspace/listDrag.ts',
-  'src/workspace/FolderDialog.tsx',
-  'src/editor/SidebarHandle.tsx',
-  'src/library/folders.ts',
-  'src/library/order.ts',
+  'workspace/DocumentTree.tsx',
+  'workspace/DocumentList.tsx',
+  'workspace/useDocumentDrag.ts',
+  'workspace/listDrag.ts',
+  'workspace/FolderDialog.tsx',
+  'editor/SidebarHandle.tsx',
+  'library/folders.ts',
+  'library/order.ts',
 ];
 
 const named = (title) => ['button', `${title} · GT Page document`];

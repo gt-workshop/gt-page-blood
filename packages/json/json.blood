@@ -8,12 +8,12 @@
 /// ```
 ///
 /// [[json.Json]] says how a type is read and written. In JavaScript this is as fast as `JSON.parse`, because a [[Value]]
-/// is the value that it gives.
+/// is the value that it gives. Natively it is a text that knows its parts, and copying one is a single step.
 namespace json
 
 /// Any JSON value. Nothing changes one once it is made.
 /// ts: unknown
-pub struct Value { priv inner: std.json.Value }
+pub struct Value { priv flat: Flat }
 
 /// Where a value is not what it should be.
 @derive(Eq, Show)
@@ -32,11 +32,11 @@ pub fn parse(text: str) -> Value fails { Bad } {
 /// The value in a list, or an empty list for text that isn't JSON.
 /// js: ((text) => { try { return [JSON.parse(text)]; } catch { return []; } })(#0)
 priv fn parsed(text: str) -> Vec<Value> {
-    try { [Value { inner: std.json.Value.parse(text)? }] } catch { std.json.Bad { .. } => [] }
+    if scan(text) is .Some(flat) { [Value { flat }] } else { [] }
 }
 /// The value as JSON text.
 /// js: JSON.stringify(#0)
-pub fn Value.write(v: Value) -> str { v.inner.encode() }
+pub fn Value.write(v: Value) -> str { v.flat.text.clone() }
 
 /// Reads a type from JSON text.
 pub fn decode<T: Json>(text: str) -> T fails { Bad } { T.from_json(parse(text)?)? }
@@ -48,79 +48,96 @@ pub fn encode<T: Json>(x: T) -> str { T.to_json(x).write() }
 // Looking into a value whose type isn't known.
 
 /// js: #0 === null
-pub fn Value.is_null(v: Value) -> bool { v.inner.is_null() }
+pub fn Value.is_null(v: Value) -> bool { v.flat.begins_with('n') }
 pub fn Value.is_object(v: Value) -> bool { is_keyed(v) }
 /// js: (typeof #0 === "object" && #0 !== null && !Array.isArray(#0))
-priv fn is_keyed(v: Value) -> bool { v.inner.is_object() }
+priv fn is_keyed(v: Value) -> bool { v.flat.begins_with('{') }
 /// js: Array.isArray(#0)
-pub fn Value.is_list(v: Value) -> bool { v.inner.is_array() }
+pub fn Value.is_list(v: Value) -> bool { v.flat.begins_with('[') }
 /// js: (typeof #0 === "string" ? #0 : undefined)
-pub fn Value.as_str(v: Value) -> Option<str> { v.inner.as_str() }
+pub fn Value.as_str(v: Value) -> Option<str> { if v.flat.begins_with('"') { .Some(v.flat.unquoted(0, v.flat.text.len())) } else { .None } }
 /// js: (typeof #0 === "number" ? #0 : undefined)
-pub fn Value.as_f64(v: Value) -> Option<f64> { v.inner.as_f64() }
+pub fn Value.as_f64(v: Value) -> Option<f64> {
+    let c = v.flat.text.byte(0)
+    if c == '-' || (c >= '0' && c <= '9') { .Some(std.num.parse_f64(v.flat.text) ?? 0.0) } else { .None }
+}
 /// js: (typeof #0 === "boolean" ? #0 : undefined)
-pub fn Value.as_bool(v: Value) -> Option<bool> { v.inner.as_bool() }
+pub fn Value.as_bool(v: Value) -> Option<bool> {
+    if v.flat.begins_with('t') { .Some(true) } else if v.flat.begins_with('f') { .Some(false) } else { .None }
+}
 
 /// What an object has for `key`, unless that is `null`.
 pub fn Value.get(v: Value, key: str) -> Option<Value> { if v.has(key) { at_key(v, key) } else { .None } }
 /// js: (#0[#1] ?? undefined)
 priv fn at_key(v: Value, key: str) -> Option<Value> {
-    let found = v.inner.get_view(key)?
-    if found.is_null() { .None } else { .Some(Value { inner: found.to_owned() }) }
+    let found = Value { flat: v.flat.part(v.flat.find(key)?) }
+    if found.is_null() { .None } else { .Some(found) }
 }
 /// Whether an object has `key`, even for `null`.
 pub fn Value.has(v: Value, key: str) -> bool { v.is_object() && has_key(v, key) }
 /// js: Object.hasOwn(#0, #1)
-priv fn has_key(v: Value, key: str) -> bool { v.inner.get_view(key) is .Some }
+priv fn has_key(v: Value, key: str) -> bool { v.flat.find(key) is .Some }
 /// The values in a list, or none when it is something else.
 /// js: (Array.isArray(#0) ? #0 : [])
 pub fn Value.items(v: Value) -> Vec<Value> {
-    match v.inner {
-        .List { items } => [Value { inner: items.get(i).clone() } for i in 0..items.len()]
-        .Null | .Bool { .. } | .Number { .. } | .Str { .. } | .Object { .. } => []
-    }
+    let out: Vec<Value> = []
+    if !v.is_list() { return out }
+    let p = Place {}
+    while v.flat.has(p) { out.push(Value { flat: v.flat.part(p) }); p = v.flat.after(p) }
+    out
 }
 /// What an object has, or nothing when it is something else.
 pub fn Value.entries(v: Value) -> Vec<(str, Value)> { if v.is_object() { all_keys(v) } else { [] } }
 /// js: Object.entries(#0)
 priv fn all_keys(v: Value) -> Vec<(str, Value)> {
-    match v.inner {
-        .Object { keys, values } => [(keys.get(i).clone(), Value { inner: values.get(i).clone() }) for i in 0..keys.len()]
-        .Null | .Bool { .. } | .Number { .. } | .Str { .. } | .List { .. } => []
+    let out: Vec<(str, Value)> = []
+    let p = Place {}
+    while v.flat.has(p) {
+        let value = v.flat.after(p)
+        out.push((v.flat.unquoted(p.at, value.at - 1), Value { flat: v.flat.part(value) }))
+        p = v.flat.after(value)
     }
+    out
 }
 
 // Making a value.
 
 /// js: null
-pub fn null() -> Value { Value { inner: .Null } }
+pub fn null() -> Value { scalar("null") }
 /// js: #0
-pub fn text(s: str) -> Value { Value { inner: .Str { value: s.clone() } } }
+pub fn text(s: str) -> Value { scalar(quoted(s)) }
 /// js: #0
-pub fn number(x: f64) -> Value {
-    // A whole number has no `.0`, as in JavaScript.
-    let is_whole = x.floor() == x && x.abs() <= LARGEST
-    Value { inner: if is_whole { std.json.Value.from_i64(x.to_i64()) } else { std.json.Value.from_f64(x) } }
-}
+pub fn number(x: f64) -> Value { scalar(number_text(x)) }
 /// js: #0
-pub fn boolean(on: bool) -> Value { Value { inner: .Bool { value: on } } }
+pub fn boolean(on: bool) -> Value { scalar(if on { "true" } else { "false" }) }
+priv fn scalar(text: str) -> Value { Value { flat: Flat { text: text.clone() } } }
 /// js: #0
 pub fn list(move items: Vec<Value>) -> Value {
-    let all = std.buf.new<std.json.Value>()
-    for item in move items { all.push(item.inner) }
-    Value { inner: .List { items: all } }
+    let all = Flat { text: "[" }
+    for item in items {
+        if !all.inside.is_empty() { all.text.push(",") }
+        all.add(item.flat.text, item.flat.inside)
+    }
+    all.text.push("]")
+    Value { flat: all }
 }
 
 /// An object that is being made.
 /// ts: Record<string, unknown>
-pub struct Object { priv inner: std.json.ObjectBuilder }
+pub struct Object { priv flat: Flat }
 /// js: {}
-pub fn object() -> Object { Object { inner: std.json.object() } }
+pub fn object() -> Object { Object { flat: Flat { text: "{" } } }
 /// Adds a key that the object doesn't have yet.
 /// js: !#0[#1] = #2
 pub fn Object.put(mut o: Object, key: str, move value: Value) {
-    o.inner.keys.push(key.clone())
-    o.inner.values.push(value.inner)
+    if !o.flat.inside.is_empty() { o.flat.text.push(",") }
+    o.flat.add(quoted(key), [])
+    o.flat.text.push(":")
+    o.flat.add(value.flat.text, value.flat.inside)
 }
 /// js: #0
-pub fn Object.done(move o: Object) -> Value { Value { inner: o.inner.finish() } }
+pub fn Object.done(move o: Object) -> Value {
+    let flat = move o.flat
+    flat.text.push("}")
+    Value { flat }
+}

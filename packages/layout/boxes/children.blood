@@ -1,0 +1,129 @@
+/// What stands directly inside of an element: other elements, texts, and parts such as `::before`.
+namespace layout
+
+@derive(Copy, Eq)
+struct Child {
+    node: u32
+    part: styles.Part = .Whole
+    sort: Sort
+    /// Things in a row stand in this order when a stylesheet asks for it.
+    order: i32 = 0
+}
+
+/// What something is for the lines and the boxes around it.
+@derive(Copy, Eq)
+enum Sort {
+    Text
+    /// The end of a line, `<br>`.
+    Break
+    /// Its text stands in the lines around it.
+    Inline
+    /// It stands in a line like a letter.
+    Letter
+    /// It has all the room from left to right.
+    Block
+    /// It doesn't count for what is beside it.
+    Free
+}
+
+/// What makes the boxes of a tree.
+struct Maker {
+    plan: Plan = .{}
+    families: Families = .{}
+    /// Where containers and anchors were when the boxes had places last.
+    areas: Map<u32, styles.Area> = Map.new()
+    /// How high each element is inside that somebody else shows.
+    guests: Map<u32, f64> = Map.new()
+    scale: f64 = 2.0
+    draft: Draft = .{}
+}
+
+/// Finds out how the element of a node looks.
+fn Maker.reach(m: Maker, mut looks: styles.Page, mut s: styles.Scene, t: view.Tree, node: u32) needs { lines.Measure } {
+    looks.reach(mut s, t, node, { at => m.areas.lookup(at) }, { letters => m.families.sizes(letters, m.scale) })
+}
+
+/// How an element or a part of one looks.
+fn style_of(looks: styles.Page, s: styles.Scene, c: Child) -> view styles.Style {
+    let look: view styles.Look = looks.look(s, c.node)
+    if c.part is .Whole { return look.style }
+    look.part(c.part) ?? look.style
+}
+
+/// Lists what is inside of an element, without what nobody sees.
+fn Maker.list(m: Maker, mut looks: styles.Page, mut s: styles.Scene, t: view.Tree, node: u32, mut out: Vec<Child>) needs { lines.Measure } {
+    let n = t.nodes[node.to_u64()]
+    if n.tag is .Select { return list_select(looks, s, node, mut out) }
+    add_part(looks, s, node, .Checkmark, mut out)
+    add_part(looks, s, node, .Before, mut out)
+    if !n.raw && !n.foreign {
+        let at = node + 1
+        while at < n.end {
+            m.list_one(mut looks, mut s, t, at, mut out)
+            at = t.next(at)
+        }
+    }
+    add_part(looks, s, node, .After, mut out)
+}
+
+fn Maker.list_one(m: Maker, mut looks: styles.Page, mut s: styles.Scene, t: view.Tree, node: u32, mut out: Vec<Child>) needs { lines.Measure } {
+    match t.nodes[node.to_u64()].tag {
+        .Text => out.push(Child { node, sort: .Text })
+        .Br => out.push(Child { node, sort: .Break })
+        .Window | .Document | .Inside => ()
+        _ => {
+            m.reach(mut looks, mut s, t, node)
+            let f = looks.look(s, node).style.frame
+            match f.display {
+                .None => ()
+                .Contents => m.list(mut looks, mut s, t, node, mut out)
+                _ => out.push(Child { node, sort: sort_of(f, t.nodes[node.to_u64()].tag), order: f.order })
+            }
+        }
+    }
+}
+
+priv fn add_part(looks: styles.Page, s: styles.Scene, node: u32, part: styles.Part, mut out: Vec<Child>) {
+    let style = looks.look(s, node).part(part) ?? return
+    let f = style.frame
+    if f.display is .None || f.content is .None && part is .Before | .After { return }
+    out.push(Child { node, part, sort: sort_of(f, .Span), order: f.order })
+}
+
+/// A checkbox that doesn't look like those of the system can have parts, such as the knob of a switch.
+fn list_parts(looks: styles.Page, s: styles.Scene, node: u32, mut out: Vec<Child>) {
+    add_part(looks, s, node, .Before, mut out)
+    add_part(looks, s, node, .After, mut out)
+}
+fn has_parts(looks: styles.Page, s: styles.Scene, t: view.Tree, node: u32) -> bool {
+    let out: Vec<Child> = []
+    if is_switch(t, node) { list_parts(looks, s, node, mut out) }
+    !out.is_empty()
+}
+
+/// A `select` shows the option that is chosen, and its arrow. All others are in its list.
+priv fn list_select(looks: styles.Page, s: styles.Scene, node: u32, mut out: Vec<Child>) {
+    out.push(Child { node, sort: .Text })
+    add_part(looks, s, node, .PickerIcon, mut out)
+    add_part(looks, s, node, .Picker, mut out)
+}
+
+priv fn sort_of(f: styles.Frame, tag: view.Tag) -> Sort {
+    if f.position is .Absolute | .Fixed { return .Free }
+    match f.display {
+        .Inline => if is_thing(tag) { .Letter } else { .Inline }
+        .InlineBlock | .InlineFlex | .InlineGrid => .Letter
+        _ => .Block
+    }
+}
+/// Whether an element is something by itself, and not only what is inside of it.
+fn is_thing(tag: view.Tag) -> bool { tag is .Svg | .Img | .Input | .Textarea | .Iframe | .Video | .Progress }
+
+fn is_switch(t: view.Tree, node: u32) -> bool { has_type(t, node, "checkbox") || has_type(t, node, "radio") }
+fn is_range(t: view.Tree, node: u32) -> bool { has_type(t, node, "range") }
+priv fn has_type(t: view.Tree, node: u32, name: str) -> bool { t.nodes[node.to_u64()].tag is .Input && (t.attr(node, .Type) ?? "") == name }
+
+/// Whether nobody would see a text, because it only has spaces that CSS takes away.
+fn is_blank(text: str, l: styles.Letters) -> bool {
+    l.space is .Collapse && std.bytes.of_str(text).all({ c => c == ' ' || c == '\n' || c == '\t' || c == '\r' })
+}

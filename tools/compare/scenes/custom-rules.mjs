@@ -1,13 +1,22 @@
-import { code, library, marked, p } from '../documents.mjs';
+import {
+  code,
+  customRule,
+  few,
+  library,
+  marked,
+  matching,
+  p,
+} from '../documents.mjs';
+import { connect, file, line, link } from '../google.mjs';
 
 export const covers = [
-  'src/remix/useRules.ts',
-  'src/remix/rules.ts',
-  'src/remix/ruleTools.ts',
-  'src/remix/ruleRuntime.ts',
-  'src/remix/ruleEngine.ts',
-  'src/remix/rule.worker.ts',
-  'src/editor/Writing.tsx',
+  'remix/useRules.ts',
+  'remix/rules.ts',
+  'remix/ruleTools.ts',
+  'remix/ruleRuntime.ts',
+  'remix/ruleEngine.ts',
+  'remix/rule.worker.ts',
+  'editor/Writing.tsx',
 ];
 
 const text = () =>
@@ -19,22 +28,7 @@ const text = () =>
       code('', 'river'),
     ],
   });
-const rule = (id, name, source, more = {}) => ({
-  id,
-  name,
-  description: 'Say which one it is.',
-  color: '#0a7d4f',
-  source,
-  ...more,
-});
-const find = (pattern) =>
-  `function detect(text: string) {
-  return [...text.matchAll(${pattern})].map((match) => ({
-    start: match.index,
-    end: match.index + match[0].length,
-  }));
-}`;
-const rivers = rule('rivers', 'Rivers', find('/river/gi'));
+const rivers = customRule('rivers', 'Rivers', matching('/river/gi'));
 const show = ['button', /^Readability/];
 const analysis = { in: ['region', 'Writing analysis'] };
 
@@ -80,12 +74,17 @@ export const scenes = [
       documents: text(),
       rules: [
         rivers,
-        rule('mills', 'Mills and much more', find('/the old mill/g'), {
-          color: '#c0392b',
-          description:
-            'A long description that goes on for more than one line of the note, to see where it ends.',
-        }),
-        rule('old', 'Old', find('/old/g'), { color: '#8e44ad' }),
+        customRule(
+          'mills',
+          'Mills and much more',
+          matching('/the old mill/g'),
+          {
+            color: '#c0392b',
+            description:
+              'A long description that goes on for more than one line of the note, to see where it ends.',
+          }
+        ),
+        customRule('old', 'Old', matching('/old/g'), { color: '#8e44ad' }),
       ],
     },
     async play({ click, capture }) {
@@ -99,7 +98,10 @@ export const scenes = [
     name: 'one rule fails',
     stored: {
       documents: text(),
-      rules: [rivers, rule('broken', 'Broken', 'function detect(text) {')],
+      rules: [
+        rivers,
+        customRule('broken', 'Broken', 'function detect(text) {'),
+      ],
     },
     async play({ click, capture }) {
       await click(...show);
@@ -117,11 +119,15 @@ export const scenes = [
     stored: {
       documents: text(),
       rules: [
-        rule('none', 'No function', 'const a = 1;'),
-        rule('throws', 'Throws', 'function detect() { throw 1 }'),
-        rule('range', 'Out of range', 'function detect() { return [{}] }'),
-        rule('endless', 'Endless', 'function detect() { for (;;); }'),
-        rule('list', 'No list', 'function detect() { return 1 }'),
+        customRule('none', 'No function', 'const a = 1;'),
+        customRule('throws', 'Throws', 'function detect() { throw 1 }'),
+        customRule(
+          'range',
+          'Out of range',
+          'function detect() { return [{}] }'
+        ),
+        customRule('endless', 'Endless', 'function detect() { for (;;); }'),
+        customRule('list', 'No list', 'function detect() { return 1 }'),
         rivers,
       ],
     },
@@ -139,11 +145,33 @@ export const scenes = [
         title: 'Many',
         content: [p('a '.repeat(600))],
       }),
-      rules: [rule('letters', 'Letters', find('/a/g'))],
+      rules: [customRule('letters', 'Letters', matching('/a/g'))],
     },
     async play({ click, capture }) {
       await click(...show);
       await capture();
+    },
+  },
+  {
+    name: 'rules in a Google document',
+    stored: { documents: few(), rules: [rivers] },
+    google: {
+      files: [
+        file('river', 'The river', [
+          line('The river was high in March.'),
+          line('The boats stayed out of the river.'),
+        ]),
+      ],
+    },
+    address: link('river'),
+    async play(person) {
+      await connect(person);
+      await person.capture('at rest');
+      await person.clickText('of the river.', { side: 'end' });
+      await person.type(' Old river.');
+      await person.capture('after somebody wrote');
+      await person.click(...show);
+      await person.capture('their groups');
     },
   },
   {
@@ -155,7 +183,7 @@ export const scenes = [
     stored: {
       documents: text(),
       rules: Array.from({ length: 21 }, (_, i) =>
-        rule(`rule-${i}`, `Rule ${i}`, find('/river/g'))
+        customRule(`rule-${i}`, `Rule ${i}`, matching('/river/g'))
       ),
     },
   },

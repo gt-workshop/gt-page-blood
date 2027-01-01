@@ -1,60 +1,11 @@
-// What the original and ours have in common: the time, servers that answer both the same, chance, and a keychain that can be
-// locked.
+// What the original and ours have in common: servers that answer both the same, and chance.
 import crypto from 'node:crypto';
 import { syncBuiltinESMExports } from 'node:module';
-import timers from 'node:timers/promises';
 import { resource } from '../../../../../apps/desktop/src/pangramAuth.ts';
-import { Time } from '../../../../host/test/time.mjs';
 import { conversation } from '../../../../pangram/test/pangram.mjs';
 import { signinReply } from '../../../../pangram/test/signins.mjs';
 import { below, maybe, pick } from '../../../../pangram/test/texts.mjs';
-
-const START = Date.UTC(new Date().getFullYear(), 5, 1);
-/** How often to look whether something still goes on that doesn't wait for a timer. */
-const ROUNDS = 3;
-const next = setImmediate;
-
-/** Time for everything in both versions, until the test is over. */
-export class Clock extends Time {
-  constructor(t) {
-    super(START);
-    t.after(() => this.end());
-    t.mock.method(performance, 'now', () => this.now);
-    t.mock.method(timers, 'setTimeout', async (ms, value, options) => {
-      await wait(ms, options?.signal);
-      return value;
-    });
-    syncBuiltinESMExports();
-    t.mock.method(AbortSignal, 'timeout', (ms) => {
-      const controller = new AbortController();
-      const late = new DOMException('Too late', 'TimeoutError');
-      setTimeout(() => controller.abort(late), ms);
-      return controller.signal;
-    });
-  }
-  settle = async () => {
-    for (let i = 0; i < ROUNDS; i++) await new Promise((done) => next(done));
-  };
-  /** What `std.sys.Clock` is for ours. */
-  service = {
-    now: () => (this.now - START) * 1e6 + 1e9,
-    wall: () => ({ ns: BigInt(this.now) * 1_000_000n }),
-    zoneOffset: () => 0,
-    sleep() {},
-  };
-}
-/** Waits for a while, or until somebody stops it. */
-function wait(ms, signal) {
-  return new Promise((done, fail) => {
-    signal?.throwIfAborted();
-    const timer = setTimeout(done, ms);
-    const stop = () => {
-      clearTimeout(timer);
-      fail(signal.reason);
-    };
-    signal?.addEventListener('abort', stop, { once: true });
-  });
-}
+import { wait } from '../../../test/clock.mjs';
 
 /** Most servers are quick, and some take longer than anybody waits. */
 const slow = (reply) => ({
