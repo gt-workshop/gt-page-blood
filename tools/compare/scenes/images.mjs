@@ -1,7 +1,7 @@
 import {
+  address,
   bullets,
   component,
-  gif,
   image,
   library,
   mdx,
@@ -10,6 +10,7 @@ import {
   png,
   quote,
 } from '../documents.mjs';
+import { film } from '../moving.mjs';
 
 export const covers = [
   'editor/imageDrag.ts',
@@ -32,6 +33,30 @@ const text = () =>
       bullets('An item.'),
       p('The last paragraph.'),
     ],
+  });
+
+/** Boats that come and go on the water, in a picture of this format. Its file can end too early. */
+const boats = (format, end) => {
+  // A WebP can't bring back what was there.
+  const after = format === 'webp' ? 'stays' : 'brings back';
+  const file = film(format, 240, 120, [
+    { at: [0, 0, 240, 120], color: [70, 130, 220] },
+    {
+      at: [20, 16, 90, 60],
+      color: [220, 60, 60],
+      line: 9,
+      after: 'leaves a hole',
+    },
+    { at: [150, 20, 60, 70], color: [60, 160, 90], after },
+    { at: [80, 50, 100, 50], color: [240, 190, 40], line: 12 },
+  ]);
+  const bytes = file.subarray(0, end);
+  return image(address(`image/${format}`, bytes), 'Boats');
+};
+const harbor = (...boats) =>
+  library({
+    title: 'Rivers',
+    content: [p('Above the boats.'), ...boats, p('Below the boats.')],
   });
 
 export const scenes = [
@@ -154,6 +179,7 @@ export const scenes = [
           image('data:image/png;base64,AAAA', 'Something broken'),
           image('data:image/png;base64,AAAA'),
           image('https://example.com/river.png', 'Somewhere else'),
+          boats('webp', -9),
           p('Text.'),
         ],
       }),
@@ -208,26 +234,9 @@ export const scenes = [
       await capture('another one takes its place');
     },
   },
-  {
-    name: 'a GIF that moves',
-    stored: {
-      documents: library({
-        title: 'Rivers',
-        content: [
-          p('Above the boats.'),
-          image(
-            gif(240, 120, [
-              { at: [0, 0, 240, 120], color: [70, 130, 220] },
-              { at: [20, 15, 90, 60], color: [220, 60, 60], line: 9, after: 2 },
-              { at: [150, 20, 60, 70], color: [60, 160, 90], after: 3 },
-              { at: [80, 50, 100, 50], color: [240, 190, 40], line: 12 },
-            ]),
-            'Boats'
-          ),
-          p('Below the boats.'),
-        ],
-      }),
-    },
+  ...['GIF', 'PNG', 'WebP'].map((format) => ({
+    name: `a ${format} that moves`,
+    stored: { documents: harbor(boats(format.toLowerCase())) },
     async play({ wait, click, press, capture }) {
       // A browser plays it in its own time, which is over long before a picture is taken.
       await wait(1000);
@@ -236,6 +245,14 @@ export const scenes = [
       await capture('selected');
       await press('ArrowDown');
       await capture('left again');
+    },
+  })),
+  {
+    name: 'a PNG that moves and ends too early',
+    stored: { documents: harbor(boats('png', -150)) },
+    async play({ wait, capture }) {
+      await wait(1000);
+      await capture('the upper half of its last frame is there');
     },
   },
   {

@@ -94,47 +94,11 @@ export function png(width, height, color = [70, 130, 220]) {
     }
   return encode({ width, height, pixels });
 }
-/** The address of such a picture, as a document keeps it. */
-export const picture = (...size) =>
-  `data:image/png;base64,${png(...size).toString('base64')}`;
-
-/**
- * The address of a GIF that is played once. Each of its frames is a box with a frame in one color, and what was there
- * shines through its middle: { at: [x, y, width, height], color, line, after }. After its time it stays (1), leaves a hole
- * (2), or what was there comes back (3).
- */
-export function gif(width, height, frames) {
-  const word = (n) => [n & 255, n >> 8];
-  const out = [...Buffer.from('GIF89a'), ...word(width), ...word(height)];
-  out.push(0, 0, 0);
-  for (const { at, color, line = Infinity, after = 1 } of frames) {
-    const [, , wide, high] = at;
-    out.push(0x21, 0xf9, 4, (after << 2) | 1, ...word(3), 0, 0);
-    out.push(0x2c, ...at.flatMap(word), 0x80, 0, 0, 0, ...color);
-    // A code has three bits as long as every third one says that all begins again.
-    const codes = [];
-    for (let i = 0; i < wide * high; i++) {
-      const [x, y] = [i % wide, Math.floor(i / wide)];
-      const edge = Math.min(x, y, wide - 1 - x, high - 1 - y);
-      if (i % 2 === 0) codes.push(4);
-      codes.push(edge < line ? 1 : 0);
-    }
-    codes.push(5);
-    const bytes = new Array(Math.ceil((codes.length * 3) / 8)).fill(0);
-    codes.forEach((code, i) => {
-      for (let bit = 0; bit < 3; bit++)
-        if (code & (1 << bit))
-          bytes[(i * 3 + bit) >> 3] |= 1 << ((i * 3 + bit) & 7);
-    });
-    out.push(2);
-    for (let i = 0; i < bytes.length; i += 255) {
-      const part = bytes.slice(i, i + 255);
-      out.push(part.length, ...part);
-    }
-    out.push(0);
-  }
-  return `data:image/gif;base64,${Buffer.from([...out, 0x3b]).toString('base64')}`;
-}
+/** The address of a file, as a document keeps it. */
+export const address = (type, file) =>
+  `data:${type};base64,${file.toString('base64')}`;
+/** That of such a picture. */
+export const picture = (...size) => address('image/png', png(...size));
 
 /** A text with marks: marked('word', 'strong', 'em') or marked('word', { type: 'link', attrs: { href } }). */
 export const marked = (text, ...marks) => ({
