@@ -59,6 +59,18 @@ bool shape(const Face *face, const uint8_t *text, size_t size, bool is_leftward,
   return from == size || shape_part(face, text, size, from, size, script, is_leftward, look, own);
 }
 
+int32_t halved_width_of(const Face *face, uint32_t c) {
+  const hb_feature_t halved = { HB_TAG('h', 'a', 'l', 't'), 1, HB_FEATURE_GLOBAL_START, HB_FEATURE_GLOBAL_END };
+  hb_buffer_t *buffer = hb_buffer_create();
+  hb_buffer_add_utf32(buffer, &c, 1, 0, 1);
+  hb_buffer_set_direction(buffer, HB_DIRECTION_LTR);
+  hb_buffer_set_script(buffer, HB_SCRIPT_HAN);
+  hb_shape(face->shapes, buffer, &halved, 1);
+  int32_t width = hb_buffer_get_glyph_positions(buffer, NULL)->x_advance;
+  hb_buffer_destroy(buffer);
+  return width;
+}
+
 // A glyph in units of the font, and what makes them those of a band.
 typedef struct { Band *band; double scale; } Outline;
 static Point place_of(const Outline *o, const FT_Vector *p) { return (Point){ (double)p->x * o->scale, -(double)p->y * o->scale }; }

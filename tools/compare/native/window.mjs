@@ -1,5 +1,6 @@
 // A native window that nobody sees, in a program that does what it is told: see packages/page/native/trial.
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 
@@ -18,12 +19,12 @@ const VERSIONS = ['apps/page', 'npm/grader'].map(
 export class NativeWindow {
   #waiting = [];
 
-  /** `home` is the folder with what belongs to the person, see ./home.mjs. */
-  constructor({ program, resources, home, size, isSafe }) {
+  /** `home` is the folder with what belongs to the person, see ./home.mjs, and `world` the address of a ./world.mjs. */
+  constructor({ program, resources, home, size, world = '', isSafe }) {
     this.child = spawn(
       program,
       [
-        ...[resources, home, ...size.map(String), ...VERSIONS],
+        ...[resources, home, ...size.map(String), ...VERSIONS, world],
         ...(isSafe ? ['--safe'] : []),
       ],
       { env: { ...process.env, TZ: 'America/New_York' } }
@@ -58,7 +59,9 @@ export class NativeWindow {
   post = (kind, mods = 0, a = 0, b = 0) =>
     this.ask({ post: [kind, mods, Math.round(a), Math.round(b)] });
 
-  close() {
+  /** Ends the program, and waits until it's gone. */
+  async close() {
     this.child.stdin.end();
+    if (!this.isGone) await once(this.child, 'close');
   }
 }
