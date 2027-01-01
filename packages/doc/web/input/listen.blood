@@ -1,0 +1,131 @@
+/// Hearing of what people do in the document.
+namespace doc.web
+
+/// The events that matter wherever a document is shown.
+priv const HEARD: [str; 13] = [
+    "mousedown", "click", "touchstart", "touchmove", "touchend", "touchcancel", "contextmenu", "copy", "dragstart"
+    "dragend", "focus", "blur", "beforeinput"
+]
+/// Those that only matter where people can edit it.
+priv const HEARD_IN_EDITING: [str; 11] = [
+    "keydown", "keyup", "keypress", "compositionstart", "compositionupdate", "compositionend", "cut", "paste", "dragover"
+    "dragenter", "drop"
+]
+
+pub fn View.start_listening(v: View) {
+    for name in HEARD { v.listen(name, false) }
+    for name in HEARD_IN_EDITING { v.listen(name, true) }
+    // The view itself has nothing to do for this one.
+    v.add_listener(v.dom().listen("pointerdown", false) { event => let _ = v.asks_program(event) })
+    // Safari loses what somebody writes when they press Enter, unless anybody listens to this.
+    if browser().safari { v.add_listener(v.dom().listen("input", false) { _ => () }) }
+}
+priv fn View.listen(v: View, name: str, only_editing: bool) {
+    let dom = v.dom()
+    v.add_listener(if name.starts_with("touch") {
+        dom.listen_only(name) { event => v.hear(event, only_editing) }
+    } else {
+        dom.listen(name, false) { event => v.hear(event, only_editing) }
+    })
+}
+priv fn View.add_listener(v: View, stop: js.Fn<fn() -> ()>) { v.use { mut e => e.input.listeners.push(stop) } }
+
+pub fn View.stop_listening(v: View) {
+    if v.press() is .Some(press) { press.let_go() }
+    v.stop_watching()
+    let stops = v.use { mut e =>
+        let all = std.mem.take(mut e.input.listeners)
+        if e.input.stop_composing is .Some(stop) { all.push(stop) }
+        if e.input.stop_enter is .Some(stop) { all.push(stop) }
+        all
+    }
+    for stop in stops { stop.call() }
+}
+
+/// Does what an event is for, unless it is for somebody else.
+priv fn View.hear(v: View, event: js.Event, only_editing: bool) {
+    if !v.is_for_document(event) { return }
+    let name = event.name()
+    let is_key = name == "keydown"
+    // Safari tells of the Enter that ended what somebody wrote only after the end.
+    if browser().safari && (is_key || name == "keypress") && event.key() == "Enter" && v.has_just_written(200) { return }
+    if v.is_composing() && (is_key || name == "beforeinput") && !event.is_composing() { v.leave_writing(true) }
+    if is_first_event(name) && v.asks_program(event) { return }
+    if !only_editing || v.is_editable() { v.take(name, event) }
+}
+priv fn is_first_event(name: str) -> bool {
+    for other in FIRST_EVENTS { if other == name { break true } } else { false }
+}
+/// Whether an event has to do with the document, and not with something in a node that the program draws.
+priv fn View.is_for_document(v: View, event: js.Event) -> bool {
+    if !event.bubbles() { return true }
+    if event.is_prevented() { return false }
+    let at = event.target()
+    while !at.same(v.dom()) {
+        if part_of(at) is .Some(t) && t.keeps_event(event) { return false }
+        let .Some(around) = at.parent() else { return false }
+        at = around
+    }
+    true
+}
+priv fn Part.keeps_event(t: Part, event: js.Event) -> bool {
+    t.drawing() is .Some(drawing) && drawing.keeps_event is .Some(keeps) && keeps.call1(event)
+}
+/// Lets the program have an event first, and says whether nothing is left to do.
+priv fn View.asks_program(v: View, event: js.Event) -> bool {
+    let ask = v.use { mut e => e.asks.event }
+    ask.call1(event) || event.is_prevented()
+}
+
+priv fn View.take(v: View, name: str, event: js.Event) {
+    match name {
+        "keydown" => v.on_key_down(event)
+        "keyup" => v.on_key_up(event)
+        "keypress" => v.on_key_press(event)
+        "beforeinput" => v.on_before_input(event)
+        "mousedown" => v.on_mouse_down(event)
+        "click" => v.on_click(event)
+        "touchstart" => v.on_touch_start(event)
+        "touchmove" => v.on_touch_move()
+        "touchend" => v.on_touch_end()
+        "touchcancel" => v.on_touch_cancel()
+        "contextmenu" => v.end_writing(false)
+        "focus" => v.on_focus()
+        "blur" => v.on_blur(event)
+        "compositionstart" | "compositionupdate" => v.on_writing()
+        "compositionend" => if v.is_composing() { v.leave_writing(false) }
+        "copy" => v.on_copy(event, false)
+        "cut" => v.on_copy(event, true)
+        "paste" => v.on_paste(event)
+        "dragstart" => v.on_drag_start(event)
+        "dragend" => v.on_drag_end()
+        "dragover" | "dragenter" => event.prevent()
+        "drop" => v.on_drop(event)
+        _ => ()
+    }
+}
+
+// Edits.
+
+/// Starts an edit of what is shown.
+pub fn View.tr(v: View) -> doc.Transaction {
+    v.use { mut e =>
+        doc.State { doc: e.shown.doc, selection: e.shown.selection, stored_marks: e.shown.stored_marks }.tr()
+    }
+}
+/// Asks the program to make an edit. What came out of it is shown when this returns.
+pub fn View.make(v: View, move tr: doc.Transaction) {
+    let edit = v.use { mut e => e.asks.edit }
+    edit.send(js.Ref.of(move tr))
+}
+/// Selects something, and nothing else.
+pub fn View.make_selection(v: View, s: doc.Selection, how: Selecting = Selecting {}) {
+    let tr = v.tr()
+    tr.set_selection(s)
+    tr.scroll_into_view = how.scrolls
+    tr.pointer = how.by_pointer
+    v.make(move tr)
+}
+/// How somebody selects something.
+@derive(Copy)
+pub struct Selecting { scrolls: bool = false, by_pointer: bool = false }

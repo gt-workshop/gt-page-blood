@@ -1,0 +1,136 @@
+/// The marks on the text. Most of them stay from one grade to the next, so only those that don't are made again.
+namespace grading
+
+/// What the marks were made for.
+@derive(Copy)
+struct Shown {
+    /// How long the document was, and the part of it that has changed since then.
+    size: u64 = 0
+    changed: Option<Span> = .None
+    /// The number of the last finding.
+    last: u32 = 0
+}
+
+/// Notes what an edit changes.
+fn Shown.follow(mut s: Shown, m: doc.Mapping) {
+    for map in m.maps {
+        if s.changed is .Some(span) { s.changed = .Some(Span { from: map.map(span.from, .Before), to: map.map(span.to, .After) }) }
+        for c in map.changes {
+            let span = s.changed ?? Span { from: c.new_from, to: c.new_to }
+            s.changed = .Some(Span { from: std.num.min(span.from, c.new_from), to: std.num.max(span.to, c.new_to) })
+        }
+    }
+}
+
+/// The findings that changed, by their places in the old list and in the new one.
+@derive(Copy)
+priv struct Changed { start: u64, old_end: u64, end: u64 }
+
+/// Gives the findings of a new report their numbers, and moves on from the marks of the last report to theirs.
+fn State.follow_findings(mut s: State, p: doc.Pool, document: doc.Node, mut now: Vec<Finding>) {
+    let old: Vec<Finding> = if s.report.take() is .Some(report) { report.findings } else { [] }
+    let size = p.content(document).size()
+    let moved = size.to_i64() - s.shown.size.to_i64()
+    let changed = find_changed(old, now, s.shown.changed, moved)
+    s.number(old, mut now, changed)
+    if s.marks.is_empty() || changed.end - changed.start > now.len() / 2 {
+        s.marks = doc.decorations.DecorationSet.new(p, document, s.marks_of(now[..]))
+    } else {
+        s.replace_marks(p, document, old, now, changed)
+    }
+    s.shown.size = size
+    s.shown.changed = .None
+}
+
+/// What isn't the same at both ends of two lists, when the end of the document has moved by `moved`. An edit can have
+/// changed every mark that it touches, so those count too.
+priv fn find_changed(old: Vec<Finding>, now: Vec<Finding>, edited: Option<Span>, moved: i64) -> Changed {
+    let most = std.num.min(old.len(), now.len())
+    let start: u64 = 0
+    while start < most && old[start].is_same(now[start], 0) {
+        if edited is .Some(span) && now[start].to >= span.from { break }
+        start += 1
+    }
+    let (old_end, end) = (old.len(), now.len())
+    while old_end > start && end > start && old[old_end - 1].is_same(now[end - 1], moved) {
+        if edited is .Some(span) && now[end - 1].from <= span.to { break }
+        old_end -= 1
+        end -= 1
+    }
+    Changed { start, old_end, end }
+}
+
+/// Findings that stay keep their numbers, and the others get new ones.
+priv fn State.number(mut s: State, old: Vec<Finding>, mut now: Vec<Finding>, changed: Changed) {
+    for i in 0..changed.start { now[i].id = old[i].id }
+    for i in changed.end..now.len() { now[i].id = old[i - changed.end + changed.old_end].id }
+    let next = changed.start
+    for i in changed.start..changed.end {
+        while next < changed.old_end && old[next].from < now[i].from { next += 1 }
+        let k = next
+        while k < changed.old_end && old[k].from == now[i].from && !(old[k].is_beside(now[i]) && is_free(now, i, old[k].id)) { k += 1 }
+        if k < changed.old_end && old[k].from == now[i].from { now[i].id = old[k].id } else {
+            s.shown.last += 1
+            now[i].id = s.shown.last
+        }
+    }
+}
+/// Whether none of the findings that start in the same place as this one, and come before it, has the number.
+priv fn is_free(now: Vec<Finding>, i: u64, id: u32) -> bool {
+    let k = i
+    while k > 0 && now[k - 1].from == now[i].from {
+        k -= 1
+        if now[k].id == id { return false }
+    }
+    true
+}
+
+/// Changes the marks of some findings.
+priv fn State.replace_marks(mut s: State, p: doc.Pool, document: doc.Node, old: Vec<Finding>, now: Vec<Finding>, changed: Changed) {
+    let (old_end, end) = (changed.old_end, changed.end)
+    // Marks of the same place stay in the order of their findings. So what follows a new one and overlaps it is made again.
+    let reach = reach_of(now[changed.start..end])
+    while end < now.len() && now[end].from <= reach {
+        old_end += 1
+        end += 1
+    }
+    if old_end > changed.start {
+        let gone: Set<u32> = Set.new()
+        for f in old[changed.start..old_end] { let _ = gone.insert(f.id) }
+        // Marks only move between those before them and the end of the document.
+        let from = if changed.start == 0 { 0 } else { now[changed.start - 1].from }
+        let marks = s.marks.find(from, if end < now.len() && !has_spans(old[changed.start..old_end]) { now[end].from } else { p.content(document).size() })
+        marks.retain { mark => gone.contains(mark.number) }
+        s.marks = std.mem.take(mut s.marks).remove(move marks)
+    }
+    if end > changed.start {
+        let marks = s.marks_of(now[changed.start..end])
+        s.marks = std.mem.take(mut s.marks).add(p, document, move marks)
+    }
+}
+priv fn has_spans(findings: [Finding]) -> bool { findings.any { f => !f.spans.is_empty() } }
+/// Where the last one ends.
+priv fn reach_of(findings: [Finding]) -> u64 {
+    let end: u64 = 0
+    for f in findings { end = std.num.max(end, f.to) }
+    end
+}
+
+priv fn State.marks_of(s: State, findings: [Finding]) -> Vec<doc.decorations.Decoration> {
+    let has_colors = !s.settings.rules.is_empty() || s.service.rule is .Some(_)
+    let out: Vec<doc.decorations.Decoration> = []
+    for f in findings {
+        let color: Option<str> = if has_colors { s.color_of(f.check) } else { .None }
+        if f.spans.is_empty() { out.push(mark_of(f, f.from, f.to, color)) }
+        for span in f.spans { out.push(mark_of(f, span.from, span.to, color)) }
+    }
+    out
+}
+priv fn mark_of(f: Finding, from: u64, to: u64, color: Option<str>) -> doc.decorations.Decoration {
+    doc.decorations.Decoration { from, to, look: .Issue { name: f.check.clone(), color: color.clone() }, number: f.id }
+}
+/// The color of a rule. Those of our own checks are in the styles.
+priv fn State.color_of(s: State, check: str) -> Option<str> {
+    if s.service.rule is .Some(rule) && rule.id == check { return .Some(rule.color.clone()) }
+    for rule in s.settings.rules { if rule.id == check { break .Some(rule.color.clone()) } } else { .None }
+}

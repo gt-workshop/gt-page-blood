@@ -1,0 +1,115 @@
+/// Works out how an element looks, from the rules that fit it and from what is around it.
+namespace styles
+
+/// How an element looks, and every other one that looks the same.
+@derive(Eq)
+pub struct Look {
+    pub style: Style
+    /// The parts of it that have a style of their own.
+    pub parts: Vec<PartLook> = []
+    /// How it looks at the moment in which it appears, when that is different.
+    pub start: Option<Style> = .None
+    priv scope: u32 = view.NOWHERE
+}
+@derive(Eq)
+pub struct PartLook { pub part: Part, pub style: Style, pub start: Option<Style> = .None }
+
+/// The style of a part, if it has one of its own.
+pub fn Look.part(l: Look, part: Part) -> Option<view Style> {
+    for one in l.parts { if one.part == part { return .Some(one.style) } }
+    .None
+}
+
+/// A rule that fits an element. The one with the largest `order` counts most.
+@derive(Copy)
+priv struct Found { part: Part, at_start: bool, order: u64, rule: u32 }
+
+fn Page.look_for(mut p: Page, t: view.Tree, at: u32, outer: Element, measure: |Letters| -> Sizes) -> Look {
+    let found = p.find(t, at, outer.room)
+    let around = p.outer(outer)
+    let itself = p.given_by_itself(t, at)
+    let (style, scope) = p.style(found, .Whole, false, itself, around, measure)
+    let out = Look { style, scope }
+    if found.any({ f => f.part is .Whole && f.at_start }) { out.start = .Some(p.style(found, .Whole, true, itself, around, measure).0) }
+    let inside = Outer { style: out.style.clone(), scope, ..around }
+    for f in found {
+        if f.part is .Whole || out.parts.any({ one => one.part == f.part }) { continue }
+        let one = PartLook { part: f.part, style: p.style(found, f.part, false, Given {}, inside, measure).0 }
+        if found.any({ other => other.part == f.part && other.at_start }) { one.start = .Some(p.style(found, f.part, true, Given {}, inside, measure).0) }
+        out.parts.push(move one)
+    }
+    out
+}
+
+/// What is passed on to an element from the one around it.
+priv fn Page.outer(p: Page, e: Element) -> Outer {
+    let room = p.rooms[e.room.to_u64()]
+    if e.look == view.NOWHERE { return Outer { style: Style {}, scope: view.NOWHERE, room, rem: 16.0 } }
+    let look = p.looks[e.look.to_u64()]
+    Outer { style: look.inside(e.tag).to_owned(), scope: look.scope, room, rem: p.looks[p.scene.at(ROOT_ELEMENT).look.to_u64()].style.letters.size }
+}
+
+/// The number of a look, which is the same for two that are equal.
+fn Page.number_of(mut p: Page, move look: Look) -> u32 {
+    for i in 0..p.looks.len() { if p.looks[i] == look { return i.to_u32() } }
+    p.looks.push(move look)
+    (p.looks.len() - 1).to_u32()
+}
+
+/// The style that is passed on from an element with this tag. The options of a `select` are in its list.
+priv fn Look.inside(l: Look, tag: view.Tag) -> view Style {
+    if tag is .Select && l.part(.Picker) is .Some(style) { style } else { l.style }
+}
+
+/// The rules that fit an element, in the order in which they count.
+priv fn Page.find(p: Page, t: view.Tree, at: u32, room: u32) -> Vec<Found> {
+    let out: Vec<Found> = []
+    for i in p.kinds[p.scene.at(at).kind.to_u64()].rules {
+        let rule = p.sheet.rules[i.to_u64()]
+        if !p.counts(rule, room) || !p.scene.fits(t, p.kinds, rule.selector.parts, at, view.NOWHERE) { continue }
+        let side: u64 = if i < p.sheet.browser_rules { 0 } else if i < p.sheet.fixed_from { 1 } else { 2 }
+        let order = side << 60 | rule.selector.weight.to_u64() << 32 | i.to_u64()
+        out.push(Found { part: rule.selector.part, at_start: rule.at_start, order, rule: i })
+    }
+    out.sort_by { a, b => a.order.cmp(b.order) }
+    out
+}
+
+/// Whether the conditions around a rule hold, in a container with this number.
+priv fn Page.counts(p: Page, rule: Rule, room: u32) -> bool {
+    for i in rule.conditions {
+        if !p.holding[i.to_u64()] { return false }
+        if p.sheet.conditions[i.to_u64()] is .Container(asked) && (room == 0 || !all_hold(asked, p.rooms[room.to_u64()], p.window)) { return false }
+    }
+    true
+}
+
+priv fn Page.style(mut p: Page, found: [Found], part: Part, at_start: bool, itself: Given, outer: Outer, measure: |Letters| -> Sizes) -> (Style, u32) {
+    let g = itself.clone()
+    for f in found {
+        if f.part != part || f.at_start && !at_start { continue }
+        let rule = p.sheet.rules[f.rule.to_u64()]
+        for i in rule.from..rule.to { if f.rule < p.sheet.browser_rules { g.browser.push(i) } else if f.rule < p.sheet.fixed_from { g.ours.push(i) } else { g.fixed.push(i) } }
+    }
+    put_together(p.sheet, p.window, p.anchors, outer, g, mut p.scopes, mut p.problems, measure)
+}
+
+/// What an element says about its own style, and the size that a picture is given.
+priv fn Page.given_by_itself(mut p: Page, t: view.Tree, at: u32) -> Given {
+    let out = Given {}
+    let node = p.scene.node(at)
+    if node == view.NOWHERE { return out }
+    let n = t.nodes[node.to_u64()]
+    for i in n.given_from..n.given_to {
+        let g = t.given[i.to_u64()]
+        let is_hint = n.tag is .Svg | .Img && g.name is .Width | .Height
+        if !is_hint && !(g.name is .Style) { continue }
+        let name = if is_hint { g.name.html_name() } else { g.property.clone() }
+        let value = tokens_of(if is_hint { "${g.value}px" } else { g.value.clone() }) catch {
+            Unknown { what, .. } => { p.problems.push(Problem { file: name, line: 0, what }); continue }
+        }
+        let d = Declaration.new(name, value, 0, 0)
+        if is_hint { out.hints.push(d) } else { out.own.push(d) }
+    }
+    out
+}

@@ -1,6 +1,7 @@
 // Runs React components of the original without a browser: what they show, what their buttons do and what becomes of them
 // over time. Nothing is measured here and nothing has the focus, so the effects that only do that (`useLayoutEffect`) are
-// left out, and whoever asks for an element gets one that takes everything and says nothing.
+// left out, and whoever asks for an element gets one that takes everything and says nothing. A test that brings elements of
+// its own can run some of these effects.
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { SOURCE } from './original.mjs';
@@ -42,8 +43,16 @@ export class Screen {
   #isStale = true;
   #nodes = [];
   #outside = [];
-  constructor(draw) {
+  #elementFor;
+  #measures;
+  /** `elementFor` gives what stands for a node in the page, and `measures` says which effects run that only look at it. */
+  constructor(
+    draw,
+    { elementFor = () => nothing, measures = () => false } = {}
+  ) {
     this.#draw = draw;
+    this.#elementFor = elementFor;
+    this.#measures = measures;
   }
 
   html() {
@@ -61,6 +70,10 @@ export class Screen {
     this.#isStale = true;
   }
 
+  /** The first element that is like this, with its `tag` and its `props`. */
+  find(is) {
+    return this.#all().find(is);
+  }
   /** What can be pressed, by the names that a screen reader says. */
   controls() {
     return this.#inFront().filter(canPress).map(this.#nameOf);
@@ -154,8 +167,8 @@ export class Screen {
     node.children = this.#expand(props.children, place);
     for (const child of node.children)
       if (typeof child === 'object') child.parent = node;
-    if (typeof props.ref === 'function') props.ref(nothing);
-    else if (props.ref) props.ref.current = nothing;
+    if (typeof props.ref === 'function') props.ref(this.#elementFor(node));
+    else if (props.ref) props.ref.current = this.#elementFor(node);
     return node;
   }
   #within({ type, props }, place) {
@@ -207,7 +220,10 @@ export class Screen {
       useState,
       useEffect,
       useMemo,
-      useLayoutEffect: () => void keep(() => ({})),
+      useLayoutEffect: (start, needs) =>
+        void (this.#measures(needs)
+          ? useEffect(start, needs)
+          : keep(() => ({}))),
       useRef: (first) => keep(() => ({ current: first })),
       useCallback: (f, needs) => useMemo(() => f, needs),
       useId: () => keep(() => `_r_${(ids++).toString(36)}_`),
