@@ -92,6 +92,11 @@ function* programs(count) {
   }
 }
 
+/** Each function of `Math` that takes one number, where it has its edges. The last digits depend on the system. */
+const EDGES = `"abs acos acosh asin asinh atan atanh cbrt ceil clz32 cos cosh exp expm1 f16round floor fround log log10 log1p log2 round sign sin sinh sqrt tan tanh trunc"
+  .split(' ').map(name => name + ' ' + [0, 5e-324, 1e-300, 1e-10, 2 ** -27, 0.1, 0.5, 1 - 2 ** -53, 1, 1 + 2 ** -52, 1.5, 2, 2.5, 3, 10, 709.7, 710, 710.5, 745.2, 2 ** 27, 2 ** 32, 2 ** 53, 77682718634605.4, 1e22, 1e155, Number.MAX_VALUE, Infinity, NaN]
+    .map(x => [x, -x].map(x => Math[name](x)).map(y => Object.is(y, -0) ? '-0' : Number.isFinite(y) ? Number(y.toPrecision(12)) : y)).join(' ')).join(', ')`;
+
 // What is different on purpose: natively a program is a text of Blood's, which has `�` in the place of half a character, and
 // an error about one shows it.
 const alike = (line) =>
@@ -102,6 +107,6 @@ const alike = (line) =>
 
 test('random programs and calls do the same', async () => {
   const steps = Number(process.env.STEPS ?? 100);
-  const given = [program, ...programs(steps)].join('\u{1}');
+  const given = [program, EDGES, ...programs(steps)].join('\u{1}');
   await play({ seed, steps, given, alike });
 });

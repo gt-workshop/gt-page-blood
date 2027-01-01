@@ -53,12 +53,15 @@ class View {
   }
 }
 
-/** What is marked in the text: from where to where, and the comment. */
+/** What is marked in the text, from the start on: from where to where, and the comment. */
+export const inOrder = (marks) =>
+  marks.sort(([a, , one], [b, , other]) => a - b || (one < other ? -1 : 1));
 const marked = (set) =>
-  set
-    .find()
-    .map(({ from, to, type }) => [from, to, type.attrs['data-comment'] ?? ''])
-    .sort(([a, , one], [b, , other]) => a - b || (one < other ? -1 : 1));
+  inOrder(
+    set
+      .find()
+      .map(({ from, to, type }) => [from, to, type.attrs['data-comment'] ?? ''])
+  );
 
 export class Theirs extends Original {
   constructor(drive) {

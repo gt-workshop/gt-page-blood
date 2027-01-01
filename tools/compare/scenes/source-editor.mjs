@@ -316,6 +316,7 @@ export const scenes = [
   },
   {
     name: 'it does not load',
+    native: { needs: 'parts that load later' },
     stored: { documents: few() },
     async play({ connect, click, press, capture }) {
       await connect(false);

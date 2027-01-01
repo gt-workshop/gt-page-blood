@@ -14,7 +14,7 @@ import {
 } from '../../../../pangram/test/texts.mjs';
 import { Clock } from '../../../test/clock.mjs';
 import { troubleIn } from '../../../test/trouble.mjs';
-import { Life, PASSAGE } from './life.mjs';
+import { LINK, Life, PASSAGE } from './life.mjs';
 import { OurComputer } from './ours.mjs';
 import { TheirComputer } from './theirs.mjs';
 import { Chance, Servers } from './world.mjs';
@@ -90,7 +90,7 @@ function* kinds(html) {
   const [, problem] = /role="alert"[^>]*>([^<]*)/.exec(html) ?? [];
   if (problem) yield `“${problem}”`;
   if (html.includes(PASSAGE)) yield 'passages';
-  if (html.includes('"match-link"')) yield 'a list of passages';
+  if (html.includes(LINK)) yield 'a list of passages';
   const [checking] = /note-checking"[^]*?<\/div>/.exec(html) ?? [];
   if (checking)
     yield checking.includes('note-advice')

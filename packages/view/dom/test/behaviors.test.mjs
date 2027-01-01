@@ -7,9 +7,9 @@ import { join } from 'node:path';
 import { after, test as once } from 'node:test';
 import { build, root } from './build.mjs';
 
-const { chromium } = createRequire(join(root, 'apps/desktop/package.json'))(
-  'playwright-core'
-);
+const { chromium, webkit } = createRequire(
+  join(root, 'apps/desktop/package.json')
+)('playwright-core');
 
 const dir = build('behaviors');
 const PAGE = `<!doctype html><style>
@@ -25,6 +25,7 @@ const PAGE = `<!doctype html><style>
   import * as trial from '/view/dom/trial.js';
   const program = trial.start(document.getElementById('root'));
   window.show = (lines) => trial.send(program, { $: 'Show', _0: lines });
+  window.focusOn = (name) => trial.send(program, { $: 'Ask', _0: { $: 'Focus', _0: name } });
 </script>`;
 const server = createServer(async (request, response) => {
   if (request.url === '/')
@@ -35,8 +36,9 @@ const server = createServer(async (request, response) => {
 });
 await new Promise((done) => server.listen(0, 'localhost', done));
 const browser = await chromium.launch({ channel: 'chrome' });
+const safari = await webkit.launch();
 after(async () => {
-  await browser.close();
+  await Promise.all([browser.close(), safari.close()]);
   server.close();
 });
 
@@ -67,10 +69,8 @@ function test(name, play) {
 }
 const LOG = line(0, 'p', id('log'));
 
-async function open() {
-  const page = await browser.newPage({
-    viewport: { width: 600, height: 500 },
-  });
+async function open(own = browser) {
+  const page = await own.newPage({ viewport: { width: 600, height: 500 } });
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   await page.goto(`http://localhost:${server.address().port}/`);
@@ -179,6 +179,26 @@ test('who gets the focus back from a dialog hears nothing of it, as with React',
   await page.evaluate(() => document.activeElement.blur());
   await page.focus('#opener');
   assert.equal(await log(), 'opener focus,opener focus');
+  await end();
+});
+
+// Safari refuses that until somebody asks what the element looks like.
+test('something new gets the focus while a dialog goes, in Safari too', async () => {
+  const { page, show, focused, end } = await open(safari);
+  const list = line(0, 'div', id('list'));
+  const row = (name) =>
+    line(1, 'button', { ...id(name), name, text: name, kept: keeps });
+  await show([list, row('old'), LOG]);
+  await page.focus('#old');
+  await show([list, row('old'), ...dialog({}, [field]).slice(1)]);
+  await page.evaluate(
+    (lines) => {
+      window.show(lines);
+      window.focusOn('new');
+    },
+    [list, row('new'), LOG]
+  );
+  assert.equal(await focused(), 'new');
   await end();
 });
 
