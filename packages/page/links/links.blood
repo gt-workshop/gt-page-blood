@@ -1,0 +1,127 @@
+/// Documents from links: those that someone pastes or follows in a document, and the one in the address of the page.
+/// [[library.Links]] decides what happens with them, and this does it.
+namespace page.links
+
+pub struct State {
+    pub now: library.Links = .{}
+    /// What happens when there is no document behind the link that was pasted last, so that it still gets into the text.
+    otherwise: Option<page.Msg> = .None
+}
+
+pub enum Job {
+    /// Looks for Markdown at an address. The answer repeats `turn`.
+    Read { page: library.WebPage, turn: u32 }
+    /// Lets the address bar say where the open document came from, or nothing.
+    Address(str)
+}
+
+// The ways to open a link, in the order in which they are asked.
+
+/// The link in a text, if it can be one to a document. `own` is the origin of this page.
+priv fn read_link(text: str, own: str) -> Option<library.Link> { library.markdown_link(library.link_text(text, own)?) }
+/// Where a link in a document leads to.
+priv fn follow_link(d: library.Document, href: str) -> Option<library.Link> { library.follow_markdown(d, href) }
+/// The address that a document came from, or nothing.
+pub fn source_of(d: library.Document) -> str { library.markdown_source(d) ?? "" }
+
+// What people do with links.
+
+/// Starts with the address of a document behind our own, as in `gt.page/https://example.com/notes.md`, if there is one.
+pub fn start(mut s: page.State, path: str, query: str) {
+    if library.source_url(path, query) is .Some(url) { let _ = s.links.now.on(.Start(read_link(url, "")), .{ id: "" }) }
+}
+
+/// Opens the link that someone pasted where its text could go too. Says no when that is all there is to do. Some links are
+/// to pages that only might have Markdown, and for those without it `otherwise` happens later.
+pub fn paste(mut s: page.State, text: str, move otherwise: page.Msg, mut c: view.Commands<page.Msg, page.Job>) -> bool {
+    if !now_open(s).can_open() { return false }
+    let link = read_link(text, s.origin) ?? return false
+    s.links.otherwise = .Some(move otherwise)
+    on(mut s, .Paste { link, text: text.clone() }, mut c)
+    true
+}
+
+/// Whether a link without a whole address can lead somewhere, because the site of the open document is known.
+pub fn can_follow(s: page.State) -> bool { if s.files.entry(s.files.active) is .Some(e) { !source_of(e.document).is_empty() } else { false } }
+/// Opens the document that a link in the open one leads to.
+pub fn go(mut s: page.State, href: str, mut c: view.Commands<page.Msg, page.Job>) {
+    let at = s.files.place_of(s.files.active) ?? return
+    let link = follow_link(s.files.entries[at].document, href)
+    let hash = if link is .Some(found) && urls.resolve(href, found.url) is .Some(url) { url.hash.clone() } else { "" }
+    on(mut s, .Follow { link, hash }, mut c)
+}
+
+// What comes of them.
+
+pub fn on(mut s: page.State, move msg: library.LinkMsg, mut c: view.Commands<page.Msg, page.Job>) {
+    let now = now_open(s)
+    for act in move s.links.now.on(move msg, now) { carry_out(mut s, move act, mut c) }
+}
+/// Comes after everything that happens, whether it was about links or not.
+pub fn follow(mut s: page.State, mut c: view.Commands<page.Msg, page.Job>) {
+    let now = now_open(s)
+    for act in move s.links.now.watch(now) { carry_out(mut s, move act, mut c) }
+}
+
+/// The document that is open, for what decides about links.
+priv fn now_open(s: page.State) -> library.Open {
+    if !s.files.is_ready { return .{ id: "" } }
+    let .Some(e) = s.files.entry(s.files.active) else { return .{ id: "" } }
+    library.Open { id: e.document.id.clone(), changes: e.changes, source: source_of(e.document), is_busy: s.files.is_asking() }
+}
+
+priv fn carry_out(mut s: page.State, move act: library.LinkAct, mut c: view.Commands<page.Msg, page.Job>) {
+    match move act {
+        .Open { link, turn } => open(s, link, turn, mut c)
+        // Only Google Docs asks something first.
+        .Proceed { .. } | .ShowLive => ()
+        .Stop => c.stop(WORK)
+        .Show { id, hash } => {
+            page.files.open(mut s, id, mut c)
+            show_heading(s, hash, mut c)
+        }
+        .Add { document, hash } => {
+            page.files.add(mut s, move document, "", mut c)
+            show_heading(s, hash, mut c)
+        }
+        .PutText(_) => if std.mem.take(mut s.links.otherwise) is .Some(msg) { c.next(msg) }
+        .Address(source) => c.run(.Link(.Address(source)))
+    }
+}
+/// What the work on a link is called, so that another link stops it.
+priv const WORK: str = "link"
+
+/// Opens a link. A document that came from there before is still in the library.
+priv fn open(s: page.State, link: library.Link, turn: u32, mut c: view.Commands<page.Msg, page.Job>) {
+    let found = library.web_page(link.url)
+    let .Some(page) = found else { return c.next(.Link(.Failed { turn, problem: library.LINK_UNSUPPORTED.text(), needs_account: false })) }
+    if library.opened_before(s.files.entries, page) is .Some(id) {
+        c.next(.Link(.Opened { turn, what: .Known(id) }))
+    } else { c.run_as(WORK, .Link(.Read { page, turn })) }
+}
+/// Goes to the heading that the end of a link names, if it names one.
+priv fn show_heading(s: page.State, hash: str, mut c: view.Commands<page.Msg, page.Job>) {
+    if !hash.is_empty() { c.next(.Files(.Find { id: s.files.active.clone(), hash: hash.clone() })) }
+}
+
+/// Does a piece of work and says what came of it.
+pub fn perform(move job: Job) -> page.Msg needs { library.Downloads, host.Window, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    match move job {
+        .Read { page, turn } => .Link(js.later { => read_page(page, turn) })
+        .Address(source) => show_address(source)
+    }
+}
+priv fn read_page(page: library.WebPage, turn: u32) -> library.LinkMsg needs { library.Downloads, std.sys.Clock, std.sys.Random } {
+    match try library.open_page(page, { name, text => library.files.read_markdown(name, text) }) {
+        .Ok(document) => .Opened { turn, what: .New(document) }
+        .Err(why) => .Failed { turn, problem: why.problem().text(), needs_account: false }
+    }
+}
+/// An app has no address bar, and so no address.
+priv fn show_address(source: str) -> page.Msg needs { host.Window } {
+    let .Some(url) = urls.parse(host.Window.address()) else { return .Nothing }
+    let here = library.Location { origin: url.origin, path: url.pathname, query: url.search, hash: url.hash }
+    let .Some(address) = library.address_of(if source.is_empty() { .None } else { .Some(source.clone()) }, here) else { return .Nothing }
+    try { host.Window.show_address(address)? } catch { host.NotShown { .. } => return .Link(.Unaddressed) }
+    .Nothing
+}
