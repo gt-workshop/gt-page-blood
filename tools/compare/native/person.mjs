@@ -138,8 +138,14 @@ export function person({ open, keep, world }) {
       ([x, y, w, h]) => at.x >= x && at.x <= x + w && at.y >= y && at.y <= y + h
     );
 
+  // The system counts in 16ths. The middle of something belongs to its lower half, whatever is lost there.
   const tellMouse = (kind, button = 0) =>
-    window.post(kind, held | (button << 16), mouse.x * 16, mouse.y * 16);
+    window.post(
+      kind,
+      held | (button << 16),
+      mouse.x * 16,
+      Math.ceil(mouse.y * 16)
+    );
   async function move(to) {
     mouse = to;
     await tellMouse(MOVE);
