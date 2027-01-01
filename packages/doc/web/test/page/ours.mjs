@@ -7,7 +7,12 @@ const hooks = (program) => ({
   event: (event) => program?.event(event) ?? false,
   paste: ({ slice, formats, isPlain }) =>
     program?.paste(theirSlice(slice), isPlain, formats.map(({ name, text }) => [name, text])) ?? false,
-  copied: (slice) => (program ? ourSlice(program.copied(theirSlice(slice))) : slice),
+  copied(slice) {
+    const theirs = theirSlice(slice);
+    const now = program ? program.copied(theirs) : theirs;
+    // What stays as it is keeps its nodes, as in the original.
+    return now === theirs ? slice : ourSlice(now);
+  },
   draws: [],
   draw() {
     throw new Error('Nothing is drawn here');

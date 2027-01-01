@@ -2,7 +2,7 @@
 import { pass } from './time.mjs';
 import { schema } from 'app/editor/schema.ts';
 import { Chance, randomDocument } from '../../../test/random.mjs';
-import { copy, instead, paste, randomClipboard, randomForeign } from './clipboard.mjs';
+import { copy, dragged, dropFrom, instead, paste, randomClipboard, randomForeign } from './clipboard.mjs';
 import { randomFeatures, randomLongDocument } from './draw.mjs';
 import { Ours } from './ours.mjs';
 import { selected } from './places.mjs';
@@ -32,6 +32,7 @@ const program = {
   },
 };
 
+addEventListener('dragstart', (event) => told.push(`drags ${dragged(event)}`));
 // Without a focus, some keys would scroll the window, and how far depends on how fast the computer is.
 addEventListener('keydown', (event) => event.target === document.body && event.preventDefault());
 
@@ -52,6 +53,15 @@ export async function start(kind, { seed = 1, json, editable = true, isMarked = 
   view = new VIEWS[kind](root, doc, { editable, marks, program });
   return String(doc);
 }
+/** Points from which something can be dragged: on what is selected, and on pictures. */
+function grips() {
+  const selection = document.getSelection();
+  const selected = selection.isCollapsed ? [] : [...selection.getRangeAt(0).getClientRects()];
+  const pictures = [...view.dom.querySelectorAll('img:not(.ProseMirror-separator)')].map((n) => n.getBoundingClientRect());
+  return [...selected, ...pictures]
+    .map(({ left, right, top, bottom }) => [(left + right) / 2, (top + bottom) / 2])
+    .filter(([x, y]) => x > 0 && y > 0 && x < innerWidth && y < innerHeight);
+}
 /** What there is to see and to know some time after something was done, and where the document is in the window. */
 export async function look(ms = 30) {
   await pass(ms);
@@ -60,7 +70,7 @@ export async function look(ms = 30) {
   told = [];
   const { left, top, width, height } = view.dom.getBoundingClientRect();
   return {
-    box: { left, top, width, height: Math.min(height, 700) },
+    box: { left, top, width, height: Math.min(height, 700), grips: grips() },
     document: JSON.stringify(schema.nodeFromJSON(doc.toJSON?.() ?? doc)),
     selection: JSON.stringify(selection),
     'marks for the next text': JSON.stringify(storedMarks ?? null),
@@ -77,3 +87,5 @@ export function pasteRandom(seed) {
   const c = new Chance(seed);
   return paste(view.dom, randomClipboard(c), randomForeign(c));
 }
+/** Drops something random from another window at a point. */
+export const dropRandom = (seed, point) => dropFrom(randomClipboard(new Chance(seed)), point);

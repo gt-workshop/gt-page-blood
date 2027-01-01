@@ -88,6 +88,8 @@ export function randomDeed(c, box, kinds) {
   if (kind === 'copy') return randomCopy(c);
   if (kind === 'paste') return randomPaste(c);
   const points = [0, 1].map(() => [box.left + c.next() * box.width, box.top + c.next() * box.height]);
+  if (kind === 'drop') return randomDrop(c, points[0]);
+  if (kind === 'move' && box.grips.length) return dragOver(c.pick(box.grips), points[1], c.is(0.3) ? ['Alt'] : []);
   return kind === 'click' ? randomClick(c, points[0]) : dragOver(...points);
 }
 /** How long the person waits after that, in milliseconds. */
@@ -109,16 +111,23 @@ function randomClick(c, point) {
     (page) => holding(page, held, () => page.mouse.click(...point, { clickCount })),
   ];
 }
-const dragOver = (from, to) => [
-  `dragging from ${rounded(from)} to ${rounded(to)}`,
+/** Goes from one point to another with the button down. That drags what was there, or selects what is between them. */
+const dragOver = (from, to, held = []) => [
+  `dragging from ${rounded(from)} to ${rounded(to)} with ${held}`,
   async (page) => {
     await page.mouse.move(...from);
     await page.mouse.down();
-    await page.mouse.move((from[0] + to[0]) / 2, (from[1] + to[1]) / 2);
-    await page.mouse.move(...to);
-    await page.mouse.up();
+    await holding(page, held, async () => {
+      await page.mouse.move((from[0] + to[0]) / 2, (from[1] + to[1]) / 2);
+      await page.mouse.move(...to);
+      await page.mouse.up();
+    });
   },
 ];
+function randomDrop(c, point) {
+  const seed = c.below(2 ** 31);
+  return [`dropping ${seed} at ${rounded(point)}`, taking('', 'dropRandom', seed, point)];
+}
 /** Does something for which the program may take over, as `taken` says. */
 const taking = (taken, name, ...args) => (page) =>
   page.evaluate(

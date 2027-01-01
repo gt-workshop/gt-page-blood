@@ -10,7 +10,7 @@ import { Both, randomDeed, randomPause } from './person.mjs';
 const seed = Number(process.env.SEED ?? Math.floor(Math.random() * 2 ** 32));
 const times = Number(process.env.TIMES ?? 1);
 const names = (process.env.BROWSERS ?? 'chrome').split(',');
-const DEEDS = (process.env.DEEDS ?? 'type,type,key,key,key,click,click,copy,paste').split(',');
+const DEEDS = (process.env.DEEDS ?? 'type,type,key,key,key,click,click,copy,paste,drag,move,drop').split(',');
 /** How many documents there are, how many at a time, and how much is done to each. */
 const [DOCUMENTS, AT_ONCE, STEPS] = [process.env.SEED ? 1 : 80 * times, 4, 20];
 console.log(`SEED=${seed}`);
