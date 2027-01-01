@@ -153,6 +153,19 @@ export const scenes = [
     },
   },
   {
+    name: 'everything is selected, with an empty line at the end',
+    stored: { documents: crowded() },
+    async play({ click, clickText, press, capture }) {
+      await clickText('The end.', { side: 'end' });
+      await press('Enter');
+      await press('Mod+a');
+      await capture('beside notes');
+      await click('button', 'Toggle writing suggestions');
+      await press('Mod+a');
+      await capture('without notes, the last line has nothing');
+    },
+  },
+  {
     name: 'with the keyboard',
     stored: { documents: crowded() },
     async play({ find, press, walk, capture }) {

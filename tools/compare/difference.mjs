@@ -121,9 +121,13 @@ function inPicture({ count, clear, most, box, sizes }) {
  * So few pixels can have another shade that nobody sees, because of the order in which a browser puts its layers together,
  * such as at the corners of the ring around the focus.
  */
-const FEW = 4;
-const isSeen = ({ count, most, sizes }) =>
-  Boolean(sizes) || most > FAINT || count > FEW;
+const FEW = 30;
+/** Once two fingers have made a page larger, its round edges and shadows can have another shade by this much of 255. */
+const BLURRED = 63;
+function isSeen({ count, most, sizes }, wasLarger) {
+  if (sizes) return true;
+  return wasLarger ? most > BLURRED : most > FAINT || count > FEW;
+}
 
 /** How two captures of the same moment differ, and in which parts. Gives nothing if they don't. */
 export function compare(original, other) {
@@ -133,7 +137,8 @@ export function compare(original, other) {
   // While a page is larger, the browser doesn't draw it the same way each time.
   const differing =
     !original.isLarger && differ(original.picture, other.picture);
-  const picture = differing && isSeen(differing) ? differing : undefined;
+  const picture =
+    differing && isSeen(differing, original.wasLarger) ? differing : undefined;
   if (picture) {
     parts.push('picture');
     said.push(`${'picture'.padEnd(14)}${inPicture(picture)}`);
@@ -142,6 +147,8 @@ export function compare(original, other) {
     const one = original.parts[name];
     const two = other.parts[name];
     if (isLeftOut(one) || isLeftOut(two)) continue;
+    // Nobody sees what a finger points at unless it looks different.
+    if (name === 'pointed' && !picture) continue;
     const found = describe(...(PAIRED[name]?.(one, two) ?? [one, two]));
     if (!found.length) continue;
     parts.push(name);

@@ -5,6 +5,16 @@
 // (`said`), the `areas` in which pixels differ, and the `path` of its files. A scene that stopped early has its `group`,
 // its `scene` and the reason as `why`. It `isUnplayed` if the tool doesn't know a step, and not because something is wrong.
 
+/** How a report calls what a run has compared: what somebody sees, or what a screen reader hears. */
+export const callsOf = (isHeard) =>
+  isHeard
+    ? { same: 'Sound the same', things: 'Things', others: 'Different' }
+    : {
+        same: 'Look the same',
+        things: 'Boxes and texts',
+        others: 'Elsewhere',
+      };
+
 export const title = ({ group, scene, moment }) =>
   [group, scene, moment].filter(Boolean).join(' › ');
 
@@ -45,17 +55,17 @@ export function numbersOf(moments, stopped) {
 }
 
 /** A table with the numbers of each group: its head, and a row for each of them. */
-export function groupTable(moments, stopped) {
+export function groupTable(moments, stopped, calls) {
   const names = [...moments, ...stopped].map(({ group }) => group);
   const isOwn = (group) => (one) => one.group === group;
   return {
     head: [
       'Group',
       'Moments',
-      'Look the same',
+      calls.same,
       'Hardly differ',
-      'Boxes and texts',
-      'Elsewhere',
+      calls.things,
+      calls.others,
       'Stopped early',
     ],
     rows: [...new Set(names)].toSorted().map((group) => {

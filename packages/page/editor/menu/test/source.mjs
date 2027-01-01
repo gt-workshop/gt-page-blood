@@ -70,13 +70,13 @@ fn point(mut s: page.State, a: Step) -> Seen {
     if held.shift { return Seen { is_done } }
     let .Some(o) = s.editor.open else { return Seen {} }
     let inside: Option<u64> = if a.inside < 0.0 { .None } else { .Some(o.pool.from_units(o.now.doc, a.inside.to_u64())) }
-    let hit = page.editor.menu.Hit { pos: o.pool.from_units(o.now.doc, a.at), inside, side: a.side.to_i32() }
+    let hit = doc.Hit { pos: o.pool.from_units(o.now.doc, a.at), inside, side: a.side.to_i32() }
     let line = view.Bounds { left: LEFT, top: 0.0, right: LEFT, bottom: HEIGHT }
-    let seen = ask(mut s, .{ x: a.x, y: 10.0 }, .Some(hit.within(line, a.x)), a.note)
+    let seen = ask(mut s, .{ x: a.x, y: 10.0 }, .Some(page.editor.menu.within_line(hit, line, a.x)), a.note)
     seen.is_done = is_done
     seen
 }
-fn ask(mut s: page.State, at: view.Floating, hit: Option<page.editor.menu.Hit>, note: f64) -> Seen {
+fn ask(mut s: page.State, at: view.Floating, hit: Option<doc.Hit>, note: f64) -> Seen {
     let seen = tell(mut s, .Editor(.Menu(.Ask { at, hit, note: if note < 0.0 { .None } else { .Some(note.to_u32()) } })))
     // The program in the page does that.
     seen.asks.push("focus document")

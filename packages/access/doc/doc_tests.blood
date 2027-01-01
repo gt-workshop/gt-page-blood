@@ -1,0 +1,228 @@
+/// What is told about a document in a window, and what of it is told again after a change.
+namespace access.doc
+
+priv const SIZE: styles.Window = styles.Window { width: 400.0, height: 300.0, scale: 1.0 }
+/// With the layer that the tests use, letters are 8 wide. Lines are 20 high and have room for 50 letters.
+priv const SHEET: str = "
+    body, p, h1, ul, ol, li, pre { margin: 0; padding: 0; font-size: 16px; line-height: 20px; font-weight: 400 }
+    ul, ol { padding-left: 20px }
+    .ProseMirror { white-space: break-spaces }
+    .ProseMirror > p:only-child:has(> br:only-child)::before { content: 'Write here'; position: absolute }
+    @media (max-width: 300px) { p { color: #333 } }
+"
+
+/// A picture that a document may show.
+priv const PICTURE: str = "data:image/png;base64,AAAA"
+
+/// A window with nothing in it but a document, and what a screen reader knows about that.
+struct Trial {
+    pool: doc.Pool
+    doc: doc.Node
+    paper: doc.native.paper.Paper
+    tree: view.Tree
+    size: styles.Window = SIZE
+    looks: styles.Page
+    scene: styles.Scene
+    about: About = About { label: "Document body", can_edit: true, hint: "Write here", bars: "bar ", button: "Edit" }
+    wrong: spelling.Marks = .{}
+    reader: Reader = .{}
+    known: access.live.Register = .{}
+}
+priv fn read(mut p: doc.Pool, html: str) -> doc.Node {
+    doc.html.read(mut p, doc.html.parse(html), doc.html.ROOT, .{}, { t, n => doc.html.Known { looks: t.looks(n) } }).node
+}
+fn open(html: str) -> Trial fails { styles.Refused } {
+    let p = doc.Pool.new()
+    let d = read(mut p, html)
+    show(move p, d)?
+}
+fn show(move p: doc.Pool, d: doc.Node) -> Trial fails { styles.Refused } {
+    let tree = view.draw<u32>({ mut v => v.div("") { mut v => v.foreign() } })
+    let looks = styles.Page.new(styles.read([styles.File { name: "a.css", text: SHEET.clone() }])?)
+    let scene = styles.Scene.new()
+    looks.show(mut scene, tree, styles.Now {}, SIZE)
+    let paper = doc.native.paper.Paper.new(p, doc.native.paper.What { doc: d }, [
+        doc.native.paper.Frame { of: .MdxComponent, class: "jsx-block", bar: "jsx-controls", body: "jsx-body" }
+        doc.native.paper.Frame { of: .MdxSpan, class: "jsx-inline", bar: "jsx-controls", body: "jsx-body" }
+    ])
+    Trial { pool: move p, doc: d, paper: move paper, tree: move tree, looks: move looks, scene: move scene }
+}
+/// Lays out what can be seen from there on, and what is close to that.
+fn Trial.look(mut t: Trial, from: f64 = 0.0) needs { lines.Measure } {
+    let around = doc.native.paper.Around { pool: t.pool, families: layout.Families { names: ["Even"] }, window: t.size }
+    let outer = doc.native.paper.Outer { scene: t.scene, tree: t.tree, node: 0 }
+    let _ = t.paper.fit(mut t.looks, around, outer, t.size.width, doc.native.paper.Reach { from, to: from + t.size.height }, [])
+}
+/// Makes the window this wide.
+fn Trial.widen(mut t: Trial, width: f64) {
+    t.size.width = width
+    t.looks.show(mut t.scene, t.tree, styles.Now {}, t.size)
+}
+fn Trial.shown(t: Trial) -> Shown { Shown { pool: t.pool, paper: t.paper, looks: t.looks, wrong: t.wrong, x: 0.0, y: 0.0, scale: SIZE.scale } }
+/// Tells what is different since the last time. Gives how many blocks were told, and how many have got other places.
+fn Trial.tell(mut t: Trial, selection: Option<doc.Selection> = .None) -> (u64, u64) {
+    let reader = std.mem.replace(mut t.reader, Reader {})
+    let visit = reader.read(t.shown(), t.about, selection)
+    t.reader = move reader
+    let whole = access.Now { focus: 0, guest: .Some(thing_for(t.about)) }
+    let looks = [if n.tag is .Inside { access.Look { flow: .Through } } else { access.plain_look(n.tag) } for n in t.tree.nodes]
+    let _ = t.known.show(t.tree, access.read(t.tree, looks, whole), 0)
+    let all = paint.rect(0.0, 0.0, 400.0, 300.0)
+    t.known.put(access.live.Places { nodes: Vec.filled(t.tree.nodes.len(), access.live.Place { at: all }) }, all, 1.0)
+    let counts = (if visit.content is .Some(c) { c.told.len() } else { 0u64 }, visit.laid_out.len())
+    let _ = t.known.visit(move visit)
+    t.known.select(.{})
+    counts
+}
+/// Puts another document in the place of this one.
+fn Trial.show(mut t: Trial, d: doc.Node) {
+    t.doc = d
+    t.paper.show(t.pool, doc.native.paper.What { doc: d })
+}
+
+/// Everything in a thing: its role, what it is called or says, and what is in it.
+fn Trial.outline(t: Trial, at: u32 = view.NOWHERE) -> str {
+    let all: Vec<str> = []
+    let is_document = at != view.NOWHERE && t.known.thing(at).role is .TextField
+    for one in t.known.children(at) {
+        let it = t.known.thing(one)
+        let role = "${it.role}".replace("Role.", "")
+        if it.level > 0 { role.push(" ${it.level}") }
+        if !it.name.is_empty() { role.push(" '${it.name}'") }
+        let inside = t.outline(one)
+        if !inside.is_empty() { role.push(" ($inside)") }
+        all.push(move role)
+    }
+    std.text.join(all, if is_document { "; " } else { ", " })
+}
+/// The same for each block of the document, without the element around all of it.
+fn Trial.blocks(t: Trial) -> Vec<str> { t.outline(t.known.children(view.NOWHERE)[0]).split("; ") }
+priv fn numbers(r: Option<paint.Rect>) -> str { if r is .Some(one) { "${one.x} ${one.y} ${one.w} ${one.h}" } else { "nowhere" } }
+/// The thing with a name.
+fn Trial.named(t: Trial, name: str) -> u32 {
+    for at in 0..t.known.entries.len().to_u32() { if t.known.has(at) && t.known.thing(at).name == name { return at } }
+    view.NOWHERE
+}
+
+test "blocks say what they are before anybody has laid them out" {
+    let t = open("<h1>Title</h1><p>Some <strong>bold</strong> <a href='https://a.b/'>link</a></p><ul><li><p>One</p><ol start='3'><li><p>Two</p></li></ol></li></ul>")?
+    assert t.tell() == (3, 3)
+    assert t.outline().starts_with("TextField 'Document body' (Heading 1")
+    let all = t.blocks()
+    assert all.len() == 3 && all[0] == "Heading 1 'Title' (Text 'Title')"
+    assert all[1] == "Paragraph (Text 'Some ', Strong (Text 'bold'), Text ' ', Link 'link' (Text 'link'))"
+    assert all[2] == "List (ListItem 1 (ListMarker '• ', Paragraph (Text 'One'), List (ListItem 2 (ListMarker '3. ', Paragraph (Text 'Two')))))"
+    // Nothing is told again as long as nothing changes.
+    assert t.tell() == (0, 0)
+}
+
+test "a line, a picture and code say what they are" {
+    let t = open("<hr><img src='$PICTURE' alt='A cat'><pre><code>let a\nlet b</code></pre>")?
+    assert t.tell() == (3, 3)
+    assert std.text.join(t.blocks(), "; ") == "Separator; Image 'A cat'; Generic (Code (Text 'let a\nlet b'))"
+}
+
+test "a table says how many columns and rows its cells fill" {
+    let p = doc.Pool.new()
+    let cells: Vec<doc.Node> = []
+    for (colspan, text) in [(2.0f64, "a"), (1.0f64, "b"), (1.0f64, "c")] {
+        let words = p.words(text)
+        let inside = p.node(.Paragraph, [words])
+        cells.push(p.node(.GoogleCell { colspan, rowspan: 1.0 }, [inside]))
+    }
+    let rows = [p.node(.GoogleRow, [cells[0]]), p.node(.GoogleRow, [cells[1], cells[2]])]
+    let table = p.node(.GoogleTable, rows.to_vec())
+    let d = p.node(.Doc(.Page), [table])
+    let t = show(move p, d)?
+    assert t.tell() == (1, 1)
+    let rows = "Row (Cell 'a' (Paragraph (Text 'a'))), Row (Cell 'b' (Paragraph (Text 'b')), Cell 'c' (Paragraph (Text 'c')))"
+    assert t.blocks()[0] == "Table ($rows)"
+    let (a, b) = (t.known.thing(t.named("a")), t.known.thing(t.named("b")))
+    assert a.role is .Cell && a.columns == 2 && b.role is .Cell && b.columns == 1
+}
+
+test "the dots of a list are in no name" {
+    let p = doc.Pool.new()
+    let word = p.words("Boats")
+    let inside = p.node(.Paragraph, [word])
+    let item = p.node(.ListItem, [inside])
+    let list = p.node(.BulletList, [item])
+    let cell = p.node(.GoogleCell { colspan: 1.0, rowspan: 1.0 }, [list])
+    let row = p.node(.GoogleRow, [cell])
+    let table = p.node(.GoogleTable, [row])
+    let d = p.node(.Doc(.Page), [table])
+    let t = show(move p, d)?
+    let _ = t.tell()
+    assert t.blocks()[0] == "Table (Row (Cell 'Boats' (List (ListItem 1 (ListMarker '• ', Paragraph (Text 'Boats'))))))"
+}
+
+test "an empty document has its hint until somebody writes" {
+    provide { lines.Measure.Even } {
+        let t = open("<p></p>")?
+        t.look()
+        let _ = t.tell(.Some(.cursor_at(1)))
+        assert t.blocks()[0] == "Paragraph (Generic (Text 'Write here'), LineBreak '\n')"
+        assert t.known.read(t.named("Document body")) == "Write here\n"
+        let hint = t.named("Write here")
+        let (box, letters) = (t.known.whole(t.known.parent(hint)), t.known.whole(hint))
+        assert numbers(.Some(box)) == "0.0 0.0 80.0 20.0" && numbers(.Some(letters)) == "0.0 2.0 80.0 16.0"
+        // The first letter takes its place.
+        t.show(read(mut t.pool, "<p>W</p>"))
+        assert t.tell(.Some(.cursor_at(2))) == (1, 1) && t.blocks()[0] == "Paragraph (Text 'W')"
+    }
+}
+
+test "every place in a text is found again" {
+    let t = open("<p>ab<br>c<strong>de</strong></p><ul><li><p>fg</p></li><li><p></p></li></ul><img src='$PICTURE' alt='x'><p>h</p>")?
+    let _ = t.tell()
+    let all: Vec<str> = []
+    for pos in 0..=t.pool.content(t.doc).size() {
+        if !t.pool.type_of(t.pool.resolve(t.doc, pos).parent()).is_textblock() { continue }
+        let s = t.reader.selected(t.shown(), .Text { anchor: pos, head: pos })
+        assert s.anchor == s.head && t.reader.position(t.shown(), s.head) == .Some(pos)
+        let _ = t.tell(.Some(.cursor_at(pos)))
+        let at = t.known.selection.head
+        all.push("$pos ${t.known.thing(at.of).role} '${t.known.thing(at.of).name}' ${at.at}".replace("Role.", ""))
+    }
+    assert std.text.join(all[0..7].to_vec(), ", ") == "1 Text 'ab' 0, 2 Text 'ab' 1, 3 Text 'ab' 2, 4 Text 'c' 0, 5 Text 'c' 1, 6 Text 'de' 1, 7 Text 'de' 2"
+    assert std.text.join(all[7..all.len()].to_vec(), ", ") == "11 Text 'fg' 0, 12 Text 'fg' 1, 13 Text 'fg' 2, 17 LineBreak '\n' 0, 22 Text 'h' 0, 23 Text 'h' 1"
+}
+
+test "the lines of a text are where the paper has them" {
+    provide { lines.Measure.Even } {
+        let t = open("<h1>One</h1><p>Two <em>and</em> three</p><ul><li><p>Four</p></li></ul>")?
+        t.look()
+        let _ = t.tell()
+        let (and, four) = (t.named("and"), t.named("Four"))
+        // Letters are as high as the font says, and a block as all of its lines.
+        assert numbers(t.known.rect_of(and, 1, 3)) == "40.0 22.0 16.0 16.0" && numbers(t.known.rect_of(four, 0, 4)) == "20.0 42.0 32.0 16.0"
+        let (em, item) = (t.known.whole(t.known.parent(and)), t.known.whole(t.known.parent(four)))
+        assert numbers(.Some(em)) == "32.0 22.0 24.0 16.0" && numbers(.Some(item)) == "20.0 40.0 380.0 20.0"
+    }
+}
+
+/// Changes one of the texts, takes a block away, or writes one twice.
+priv fn Trial.change(mut t: Trial, mut dice: std.rand.Rng) {
+    let (count, kind) = (t.pool.count(t.doc), dice.below(4))
+    let (i, all) = (dice.below(count), t.pool.nodes(t.pool.content(t.doc)))
+    if kind == 0 && count > 1 { let _ = all.try_remove(i) } else if kind == 1 { all.insert(i, all[i]) ?? () } else {
+        all[i] = read(mut t.pool, ["<p>new $i</p>", "<p></p>", "<ul><li><p>x</p></li></ul>", "<h2>y$i</h2>"][dice.below(4)])
+        all[i] = t.pool.child(all[i], 0)
+    }
+    let inside = t.pool.fragment(move all)
+    t.show(t.pool.with_content(t.doc, inside))
+}
+test "a document that changes is told as if all of it was new" (seed: u64) {
+    provide { lines.Measure.Even } {
+        let dice = std.rand.seeded(seed)
+        let t = open("<h1>Title</h1><p>Some words</p><ul><li><p>One</p></li><li><p>Two</p></li></ul><blockquote><p>a</p><p>b</p></blockquote>")?
+        for _ in 0..30 {
+            if dice.below(2) == 0 { t.look(dice.below(100).to_f64()) }
+            let _ = t.tell()
+            let new = Trial { known: .{}, reader: .{}, ..t.clone() }
+            let _ = new.tell()
+            assert t.outline() == new.outline() && t.known.read(view.NOWHERE) == new.known.read(view.NOWHERE)
+            t.change(mut dice)
+        }
+    }
+}

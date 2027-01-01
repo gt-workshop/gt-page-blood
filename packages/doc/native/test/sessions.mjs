@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { after } from 'node:test';
 import { isGiven, seedsOr } from '../../../../tools/bloodjs/test/seeds.mts';
 import { root } from '../../../lines/native/test/ours.mjs';
 import { schema } from '../../test/original.mjs';
@@ -15,10 +16,13 @@ const OWN_STYLE = `
   .jsx-body:empty, [data-closed] > .jsx-body { display: none }
   .jsx-inline { padding: 2px 4px } .jsx-inline > .jsx-controls { font-size: 12px }
   .ProseMirror img.google-image { display: inline-block; width: 30px; height: 20px }
+  .ProseMirror table { margin: 1.2em 0; font-size: 0.94em }
+  .ProseMirror td { padding: 0.35em 0.65em; border: 1px solid; vertical-align: top; overflow-wrap: anywhere }
+  .ProseMirror td p { margin: 0 }
 `;
 
-/** A page with a random document. */
-export async function open(browser, script, own, c) {
+/** A page with a random document, which can be one of tables. */
+export async function open(browser, script, own, c, hasTables) {
   const page = await browser.newPage({
     viewport: { width: 700, height: 200 + c.below(500) },
   });
@@ -40,8 +44,8 @@ export async function open(browser, script, own, c) {
   const devtools = await page.context().newCDPSession(page);
   // RARE puts more of what is rare into documents.
   await page.evaluate(
-    ([own, hasRare]) => globalThis.tests.start(own, hasRare),
-    [own, Boolean(process.env.RARE)]
+    ([own, kind]) => globalThis.tests.start(own, kind),
+    [own, { hasRare: Boolean(process.env.RARE), hasTables }]
   );
   return { page, devtools };
 }
@@ -58,26 +62,30 @@ export async function sessionsOf(record) {
   return sessions;
 }
 
+/** The folder with the program that plays them, which all tests of a file share. */
+let built;
+after(() => built && rmSync(built, { recursive: true }));
+function build() {
+  if (built) return built;
+  const dir = mkdtempSync(join(tmpdir(), 'sessions-'));
+  const args = ['build', 'doc.native.trial.main', '-o', join(dir, 'trial')];
+  const stdio = ['ignore', 'ignore', 'inherit'];
+  execFileSync(process.env.BLOOD ?? 'blood', args, { cwd: root, stdio });
+  return (built = dir);
+}
 /** What `doc.native.trial` says to sessions in JSON, each of which is one line. */
 function play(sessions) {
-  const dir = mkdtempSync(join(tmpdir(), 'sessions-'));
-  const [program, file] = [join(dir, 'trial'), join(dir, 'sessions.txt')];
-  try {
-    const args = ['build', 'doc.native.trial.main', '-o', program];
-    const stdio = ['ignore', 'ignore', 'inherit'];
-    execFileSync(process.env.BLOOD ?? 'blood', args, { cwd: root, stdio });
-    writeFileSync(file, sessions.join('\n'));
-    const said = execFileSync(program, [file], {
-      encoding: 'utf8',
-      maxBuffer: 1 << 30,
-    });
-    return said
-      .trim()
-      .split('\n')
-      .map((line) => JSON.parse(line));
-  } finally {
-    rmSync(dir, { recursive: true });
-  }
+  const dir = build();
+  const file = join(dir, 'sessions.txt');
+  writeFileSync(file, sessions.join('\n'));
+  const said = execFileSync(join(dir, 'trial'), [file], {
+    encoding: 'utf8',
+    maxBuffer: 1 << 30,
+  });
+  return said
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line));
 }
 
 /** What there was before the step that went wrong, and two steps before it. */

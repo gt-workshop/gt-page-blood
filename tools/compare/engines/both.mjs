@@ -16,9 +16,10 @@ const PATIENCE = 5000;
 const PAUSE = 150;
 
 /** Opens a version, with what the browser has kept from the time before. */
-async function open(browser, url, { size, stored }) {
+async function open(browser, url, { size, stored, device }) {
   const { origin } = new URL(url);
   const context = await browser.newContext({
+    ...device?.options,
     viewport: { width: size[0], height: size[1] },
     locale: 'en-US',
     timezoneId: 'America/New_York',
@@ -30,9 +31,10 @@ async function open(browser, url, { size, stored }) {
     (route) => route.abort()
   );
   await bringWholeFonts(context);
+  await device?.prepare(context);
   await context.addInitScript(hands);
   const page = await context.newPage();
-  const version = { page, context, origin, messages: [], files: [] };
+  const version = { page, context, origin, device, messages: [], files: [] };
   listen(version);
   const before = `${origin}/nothing-here-yet`;
   await page.route(before, (route) =>
@@ -71,18 +73,18 @@ function listen({ page, context, messages, files }) {
 }
 
 /** What a version shows and keeps, unless it's on its way to something else. */
-async function look({ page, origin, messages, files }, started) {
+async function look({ page, origin, device, messages, files }, started) {
   const isOnItsWay = () =>
     !document.querySelector('.ProseMirror') || window.__hands.isMoving();
   try {
     if (await page.evaluate(isOnItsWay)) return undefined;
-    const { focus, title, address, stored, ...seen } = await page.evaluate(
-      read,
-      { noise }
-    );
+    const seen = await page.evaluate(read, { noise });
+    const { focus, pointed, title, address, stored } = seen;
     const parts = {
-      ...seen,
+      page: seen.page,
       focus: [focus],
+      pointed: device ? [pointed] : [],
+      selection: seen.selection,
       title: [title],
       address: [address],
       // The two don't save in the same millisecond.

@@ -19,11 +19,8 @@ struct Waiting {
     is_selecting: bool = false
 }
 
-/// How long somebody holds text that is selected before they can drag it, in milliseconds.
-const MOMENT: f64 = 150.0
-
-/// Starts with a press. Shift moves the closer end of what is selected, and a press beside something puts the cursor there.
-/// On what the mouse would drag, nothing happens yet.
+/// Starts with a press. Shift moves an end of what is selected, and a press beside something puts the cursor there. On what the
+/// mouse would drag, nothing happens yet.
 pub fn Hands.select_waiting(mut h: Hands, mut k: Press, p: doc.Pool, hidden: Hidden, now: Shown) -> Outcome {
     let (d, hit) = (now.doc, k.first)
     let is_on_picture = node_under(p, d, hit) is .Some(n) && p.type_of(n) is .Image | .GoogleImage
@@ -38,7 +35,7 @@ pub fn Hands.select_waiting(mut h: Hands, mut k: Press, p: doc.Pool, hidden: Hid
     if k.at.held.alt && is_on_link(p, d, hit) { k.waits.drags = .Some(false) }
     if k.at.held.shift && !k.waits.is_on_handle && !is_on_link(p, d, hit) {
         k.waits.extends = true
-        let from = h.ends.kept_by_shift(p, d, place)
+        let from = h.kept_by_shift(p, d, hidden, place)
         k.waits.is_selecting = from != place
         return h.extend(p, hidden, now, from, place, hit)
     }
@@ -52,7 +49,7 @@ pub fn Hands.select_waiting(mut h: Hands, mut k: Press, p: doc.Pool, hidden: Hid
 /// Goes on with the mouse at another place, after what ProseMirror has selected there, if anything. Chrome starts over as
 /// long as only a cursor comes of it, and selects from there once the mouse has been at `first`, where it went down.
 pub fn Hands.extend_waiting(
-    mut h: Hands, mut k: Press, p: doc.Pool, hidden: Hidden, now: Shown, move done: Outcome, first: Hit, there: Hit
+    mut h: Hands, mut k: Press, p: doc.Pool, hidden: Hidden, now: Shown, move done: Outcome, first: doc.Hit, there: doc.Hit
 ) -> Outcome {
     if k.waits.drags == .Some(true) { return move done }
     let .Some(start) = stop_at(p, now.doc, hidden, first.pos) else { return move done }
@@ -88,16 +85,18 @@ fn Waiting.select(mut w: Waiting, mut ends: Ends, to: Stop) {
     w.is_selecting = from != to || ends.anchor == from && ends.head == to
     ends = Ends { anchor: from, head: to }
 }
-/// Whether the mouse drags something after it has moved so `far`, some milliseconds after the press.
-fn Waiting.is_dragging(mut w: Waiting, since: f64, far: f64) -> bool {
-    let drags = w.drags ?? (!w.extends && (w.is_on_handle || w.is_on_selected && since >= MOMENT))
+/// Whether the mouse drags something after it has moved so `far`, and was held for `waited` milliseconds.
+fn Waiting.is_dragging(mut w: Waiting, system: typing.System, waited: f64, far: f64) -> bool {
+    let drags = w.drags ?? (!w.extends && (w.is_on_handle || w.is_on_selected && can_drag_text(system, waited)))
     w.drags = .Some(drags)
     // ProseMirror has selected something else when the mouse jumps.
     drags && far >= 3.0 && (far <= JUMP || w.is_on_handle)
 }
+/// Whether somebody has held text that is selected for long enough to drag it.
+fn can_drag_text(system: typing.System, waited: f64) -> bool { waited >= system.habits().drag_delay.to_f64() }
 
 /// Takes over what Chrome has selected. The mouse is there already, so nothing has to be scrolled.
-pub fn Hands.take(mut h: Hands, p: doc.Pool, now: Shown, anchor: Stop, head: Stop, hit: Hit) -> Outcome {
+pub fn Hands.take(mut h: Hands, p: doc.Pool, now: Shown, anchor: Stop, head: Stop, hit: doc.Hit) -> Outcome {
     h.ends = Ends { anchor, head, side: if hit.side < 0 { .Before } else { .After } }
     match move h.select(p, now) {
         .Edit(tr) => {
@@ -111,8 +110,16 @@ pub fn Hands.take(mut h: Hands, p: doc.Pool, now: Shown, anchor: Stop, head: Sto
 pub fn Ends.holds(e: Ends, place: Stop) -> bool {
     e.is_range() && !place.is_before(e.start()) && !e.end().is_before(place)
 }
-/// The end of what is selected that stays when a press with Shift moves the other one to a place, which is the closer one.
-fn Ends.kept_by_shift(e: Ends, p: doc.Pool, d: doc.Node, place: Stop) -> Stop {
+/// The end of what is selected that stays when a press with Shift moves the other one to a place. On a Mac the closer one moves,
+/// whatever keys have said, and elsewhere the head.
+fn Hands.kept_by_shift(h: Hands, p: doc.Pool, d: doc.Node, hidden: Hidden, place: Stop) -> Stop {
+    let e = h.ends
+    if h.system.habits().has_direction {
+        if !e.by_words || place.is_before(e.anchor) == e.is_back() { return e.anchor }
+        // On the other side of it, the word where somebody has begun stays selected.
+        let (start, end) = word_under(p, d, hidden, e.anchor, e.is_back())
+        return if e.is_back() { start } else { end }
+    }
     let (start, end) = (e.start(), e.end())
     let is_near_start = place.is_before(start) || !end.is_before(place) && is_closer(p, d, start, place, end)
     if is_near_start { end } else { start }
@@ -126,9 +133,9 @@ priv fn length_between(p: doc.Pool, d: doc.Node, from: u64, to: u64) -> u64 {
 }
 
 /// The innermost node that a point is in.
-priv fn node_under(p: doc.Pool, d: doc.Node, hit: Hit) -> Option<doc.Node> { p.node_at(d, hit.inside?) }
+priv fn node_under(p: doc.Pool, d: doc.Node, hit: doc.Hit) -> Option<doc.Node> { p.node_at(d, hit.inside?) }
 /// Whether a point is on the text of a link.
-priv fn is_on_link(p: doc.Pool, d: doc.Node, hit: Hit) -> bool {
+priv fn is_on_link(p: doc.Pool, d: doc.Node, hit: doc.Hit) -> bool {
     let at = p.resolve(d, hit.pos)
     let index = if hit.side < 0 && at.text_offset() == 0 { at.index_after(at.depth) } else { at.index(at.depth) + 1 }
     if index == 0 { return false }
