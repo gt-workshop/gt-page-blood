@@ -54,14 +54,14 @@ export type MacApp = {
 };
 
 /** Makes the app at this path, which nobody has signed yet. */
-export function makeMacApp(path: string, made: MacApp) {
+export async function makeMacApp(path: string, made: MacApp) {
   const { about, program, id = idOf(about.build), feed } = made;
   const contents = join(path, 'Contents');
   const resources = join(contents, 'Resources');
   rmSync(path, { recursive: true, force: true });
   mkdirSync(join(contents, 'MacOS'), { recursive: true });
   cpSync(program, join(contents, 'MacOS', NAME));
-  writeResources(resources, about);
+  await writeResources(resources, about);
   if (feed) writeFileSync(join(resources, 'app-update.yml'), feed);
   writeIcon(join(resources, 'GT.icns'));
   followElectron(contents);

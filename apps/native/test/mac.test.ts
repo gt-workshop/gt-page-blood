@@ -41,11 +41,11 @@ function folder(t: TestContext) {
   return path;
 }
 
-test('a Mac knows the app by its old names', onMac, (t: TestContext) => {
+test('a Mac knows the app by its old names', onMac, async (t: TestContext) => {
   const path = join(folder(t), `${NAME}.app`);
   const made = { ...about('release'), version: '1.2.3' };
   const feed = updateConfig('darwin', {});
-  makeMacApp(path, { program: '/usr/bin/true', about: made, feed });
+  await makeMacApp(path, { program: '/usr/bin/true', about: made, feed });
   signForHere(path);
   execFileSync('codesign', ['--verify', '--deep', '--strict', path]);
   const contents = join(path, 'Contents');

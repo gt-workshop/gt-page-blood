@@ -26,22 +26,23 @@ export const lastApp = () =>
   process.platform === 'darwin' ? macApp('development') : folderFor(HERE);
 
 /** The app for this Mac. It never gets new versions, because nobody has signed it. */
-export function makeLocalMacApp(computer: Computer, build: Build) {
+export async function makeLocalMacApp(computer: Computer, build: Build) {
   const program = work(computer);
   compile(computer, program);
   const path = macApp(build);
-  makeMacApp(path, { about: about(build), program });
+  await makeMacApp(path, { about: about(build), program });
   signForHere(path);
   return path;
 }
 
 /** The app for everybody’s Mac. */
-export function makeMacRelease(signer: Signer) {
+export async function makeMacRelease(signer: Signer) {
   const program = work('darwin-universal');
   compileUniversal(program);
   const path = join(dist, 'release', `${NAME}.app`);
   const feed = updateConfig('darwin', process.env);
-  makeMacApp(path, { about: about('release', teamOf(signer)), program, feed });
+  const made = about('release', teamOf(signer));
+  await makeMacApp(path, { about: made, program, feed });
   signApp(path, signer);
   return path;
 }
@@ -50,7 +51,7 @@ export function makeMacRelease(signer: Signer) {
  * The folder with the app for Windows or Linux. `program` is one that was
  * built before, maybe on another computer.
  */
-export function makeFolder(computer: Computer, program?: string) {
+export async function makeFolder(computer: Computer, program?: string) {
   const isWindows = computer.startsWith('win32');
   const compiled = program ?? work(computer + (isWindows ? '.exe' : ''));
   if (!program) compile(computer, compiled);
@@ -61,7 +62,7 @@ export function makeFolder(computer: Computer, program?: string) {
   const to = join(folder, isWindows ? `${NAME}.exe` : LINUX_PROGRAM);
   cpSync(compiled, to);
   chmodSync(to, 0o755);
-  writeResources(resources, about('release'));
+  await writeResources(resources, about('release'));
   // An AppImage adds itself to the computer's list of apps, with this picture.
   if (!isWindows) writeIcon(join(resources, 'icon.png'));
   // The installers for Linux write this themselves, each with its own kind.

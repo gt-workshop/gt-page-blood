@@ -27,3 +27,7 @@ uint64_t lines_crossings(
   (void)face; (void)is_leftward; (void)text; (void)size; (void)over; (void)under; (void)spacing; (void)out; (void)room;
   return 0;
 }
+uint64_t lines_words(const uint8_t *text, size_t size, uint32_t *ends, size_t room) {
+  (void)text; (void)size; (void)ends; (void)room;
+  return 0;
+}

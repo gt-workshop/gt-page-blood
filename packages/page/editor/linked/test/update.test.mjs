@@ -175,7 +175,9 @@ class Both {
   }
   takeOver(next, isMarked) {
     this.log.push(`take over ${text(next)} ${isMarked}`);
-    const tr = linked.externalUpdate(this.state, next, isMarked);
+    // As in the app, so that no block is the same object as another one. The original would take it for that one.
+    const read = schema.nodeFromJSON(JSON.parse(text(next)));
+    const tr = linked.externalUpdate(this.state, read, isMarked);
     const own = this.build.takeOver(
       this.ours,
       this.value(next),

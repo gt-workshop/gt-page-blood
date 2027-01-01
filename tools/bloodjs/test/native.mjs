@@ -1,4 +1,5 @@
 // Builds a small program natively. Tests ask it many questions in one run and compare the answers with the browser's.
+import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import {
   closeSync,
@@ -10,7 +11,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { after } from 'node:test';
+import { after, test } from 'node:test';
 import { build } from '../kept.mjs';
 import { copyPackages, workspaceOf } from './packages.mjs';
 
@@ -68,4 +69,78 @@ export function native(source, uses = [], flags = []) {
       closeSync(input);
     }
   };
+}
+
+// Stand between the parts of a question, for nothing and for an error. Like the one above, they aren't characters.
+const [PART, NOTHING, ERROR] = ['\u{10fffe}', '\u{10fffd}', '\u{10fffc}'];
+/** How Blood reads each type from a part. */
+const READ = {
+  str: (part) => `${part}.clone()`,
+  bool: (part) => `${part} == "true"`,
+  u64: (part) => `std.text.parse_u64(${part}) ?? 0`,
+};
+/** How it writes them. */
+const WRITE = { str: 'x', bool: '"$x"', u64: '"$x"' };
+for (const type of Object.keys(READ)) {
+  const own = `Option<${type}>`;
+  READ[own] = (part) =>
+    `if ${part} == "\\u{10fffd}" { ${own}.None } else { .Some(${READ[type](part)}) }`;
+  WRITE[own] = `if x is .Some(x) { ${WRITE[type]} } else { "\\u{10fffd}" }`;
+}
+
+/**
+ * Lets native code say all that the checked build of the same source has said, see `build.mjs`. Gives that build to ask,
+ * and `natively`, which adds the test and belongs at the end of a file of tests. It is about the public functions that
+ * take texts, whole numbers and truth values, or maybe one, give one of these, and may fail.
+ */
+export function remembered(source, uses, checked) {
+  const asked = [];
+  const own = { ...checked };
+  const cases = [];
+  const functions = /^pub fn (\w+)\((.*)\) -> ([\w<>]+)( fails \{.*?\})? \{/gm;
+  for (const [, name, takes, gives, fails] of source.matchAll(functions)) {
+    const types = [...takes.matchAll(/: ([\w<>]+)/g)].map(([, type]) => type);
+    if (!WRITE[gives] || !types.every((type) => READ[type])) continue;
+    const call = `${name}(${types.map((type, i) => READ[type](`q[${i + 1}]`)).join(', ')})`;
+    const caught = fails ? ' catch { _ => return "\\u{10fffc}" }' : '';
+    cases.push(`"${name}" => { let x = ${call}${caught}; ${WRITE[gives]} }`);
+    const key = name.replace(/_(\w)/g, (_, c) => c.toUpperCase());
+    own[key] = (...args) => {
+      const remember = (answer) =>
+        asked.push({
+          parts: [name, ...args].map((x) => `${x ?? NOTHING}`),
+          answer,
+        });
+      try {
+        const answer = checked[key](...args);
+        remember(`${answer ?? NOTHING}`);
+        return answer;
+      } catch (error) {
+        // Native code stops for good where this is a trap.
+        if (error.name !== 'BloodTrap') remember(ERROR);
+        throw error;
+      }
+    };
+  }
+  const natively = () => {
+    const ask = native(
+      `${source}
+pub fn answer(question: str) -> str {
+    let q = question.split("\\u{10fffe}")
+    match q[0] {
+        ${cases.join('\n        ')}
+        _ => "no question"
+    }
+}`,
+      uses
+    );
+    test('native code says the same', (t) => {
+      t.diagnostic(`${asked.length} questions`);
+      assert.ok(asked.length > 50);
+      const answers = ask(asked.map(({ parts }) => parts.join(PART)));
+      for (const [i, { parts, answer }] of asked.entries())
+        assert.equal(answers[i], answer, JSON.stringify(parts).slice(0, 2000));
+    });
+  };
+  return { checked: own, natively };
 }
