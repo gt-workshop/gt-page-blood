@@ -5,6 +5,10 @@ import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { publicFiles } from '../../../apps/native/build/folders.ts';
+import {
+  withPlainFonts,
+  writeFonts,
+} from '../../../apps/native/build/fonts.ts';
 import { joined, STYLES } from '../../../apps/native/build/styles.ts';
 
 const root = fileURLToPath(new URL('../../..', import.meta.url));
@@ -21,17 +25,16 @@ const run = (...args) =>
   });
 
 /** Gives the paths of both. Blood builds again only what has changed. */
-export function buildProgram() {
+export async function buildProgram() {
   const program = join(folder, 'trial');
   const resources = join(folder, 'resources');
   rmSync(resources, { recursive: true, force: true });
-  mkdirSync(join(resources, 'fonts'), { recursive: true });
-  for (const file of globSync('{fonts/Katagami*,gt-logo.svg,landscape.svg}', {
-    cwd: publicFiles,
-  }))
+  mkdirSync(resources, { recursive: true });
+  for (const file of globSync('{gt-logo,landscape}.svg', { cwd: publicFiles }))
     cpSync(join(publicFiles, file), join(resources, file));
+  await writeFonts(join(resources, 'fonts'));
   for (const [name, paths] of Object.entries(STYLES))
-    writeFileSync(join(resources, name), joined(paths));
+    writeFileSync(join(resources, name), withPlainFonts(joined(paths)));
   run('packages/highlight/scripts/grammars.mjs', join(resources, 'grammars'));
   run(
     'scripts/alone.mjs',
