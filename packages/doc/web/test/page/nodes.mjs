@@ -32,12 +32,14 @@ export const ourSlice = ({ content, openStart, openEnd }) => ({
 });
 
 /** One of ours as the original has it. */
-export const theirSlice = (slice) => Slice.fromJSON(schema, JSON.parse(trial.writeSlice(slice)));
+export const theirSlice = (slice) =>
+  Slice.fromJSON(schema, JSON.parse(trial.writeSlice(slice)));
 
 export function ourSelection(selection) {
   const { type, anchor, head } = selection.toJSON();
   if (type === 'text') return { $: 'Text', anchor, head };
-  if (type === 'node') return { $: 'Node', from: selection.from, to: selection.to };
+  if (type === 'node')
+    return { $: 'Node', from: selection.from, to: selection.to };
   return { $: 'All', to: selection.to };
 }
 /** One of ours as the original writes it. */

@@ -11,6 +11,11 @@ export type Site = {
   files: () => Promise<Map<string, string>>;
   /** Stylesheets that a script adds to a page later: an address for `file`, and what each is made of. */
   sheets?: Record<string, string[]>;
+  /**
+   * The characters that pages load at first of each font, as a `unicode-range`
+   * in a stylesheet has them. Without it, they load whole fonts.
+   */
+  letters?: string;
   /** What the code can use by name, because only the build knows it. */
   constants?: (made: Files) => Promise<Record<string, unknown>>;
   /** The pages, once the scripts and files have their names. */
@@ -28,6 +33,8 @@ export type Site = {
 export type Files = {
   /** The address of a file that can be cached forever, for `/gt-logo.svg`. */
   file: (address: string) => string;
+  /** The same for what a page loads first of a font, for `/fonts/KatagamiText-s.woff2`. */
+  font: (address: string) => string;
   /** Serves a text at an address of its own. */
   text: (address: string, content: string) => void;
   /** Serves a text that can be cached forever, and gives its address. */
@@ -58,13 +65,9 @@ export type Page = {
   has?: Has[];
   /** Its stylesheets, in order. */
   styles: string[];
-  /**
-   * The markup that it can ever show, to leave out the rules for anything else
-   * and to put the rest into the page itself. Without it, the page loads all
-   * of its styles from a file.
-   */
+  /** The markup that it can ever show, to leave out the rules for anything else. */
   markup?: string[];
-  /** The whole page, given the tags for its styles. */
+  /** The whole page, given the tag with its styles. */
   html: (styles: string) => string;
 };
 

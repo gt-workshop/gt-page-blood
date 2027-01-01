@@ -9,7 +9,11 @@ const OURS = {
 registerHooks({
   resolve(specifier, context, next) {
     const [theirs, ours] = OURS[context.parentURL?.split('/').at(-1)] ?? [];
-    return theirs && specifier.endsWith('/' + theirs) ? { url: new URL(ours, import.meta.url).href, shortCircuit: true } : next(specifier, context);
+    return theirs && specifier.endsWith('/' + theirs)
+      ? { url: new URL(ours, import.meta.url).href, shortCircuit: true }
+      : next(specifier, context);
   },
 });
-for (const name of Object.keys(OURS)) if (process.env.ONLY !== 'fast' || !name.endsWith('checked')) await import('../../../apps/page/tests/' + name);
+for (const name of Object.keys(OURS))
+  if (process.env.ONLY !== 'fast' || !name.endsWith('checked'))
+    await import('../../../apps/page/tests/' + name);

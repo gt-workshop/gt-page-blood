@@ -12,7 +12,7 @@ pnpm alone view.native
 pnpm alone page.native blood build page.native.main -o /tmp/gtpage
 ```
 
-Everywhere else, as in `pnpm check:blood` and in a fresh checkout, Blood's own `ui` from `package.lock` is enough: the patches leave its functions and types alone.
+`pnpm check` does the same for all packages. A plain `blood` command in the repository takes Blood's own `ui` from `package.lock`. That is enough to check and lint, because the patches leave its functions and types alone.
 
 The system compiles the changed shaders when a window opens for the first time on a machine, which takes about 0.2 seconds, and keeps the result. Xcode can compile them beforehand for an app that is given to others: `mac/shaders_metallib.inc` in `ui` says how it finds the result.
 

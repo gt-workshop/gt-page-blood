@@ -77,15 +77,18 @@ const { open } = await chrome(
    const problems = formatErrors(workspaceErrors);
    // What a browser would do with it. Nothing touches the clipboard of the person who runs this.
    let given;
+   // Blob.text() leaves out a byte order mark at the start, but the file has it.
+   const whole = async (blob) =>
+     new TextDecoder('utf-8', { ignoreBOM: true }).decode(await blob.arrayBuffer());
    URL.createObjectURL = (blob) => {
-     given.files.push({ kind: blob.type, text: blob.text() });
+     given.files.push({ kind: blob.type, text: whole(blob) });
      return 'blob:none';
    };
    HTMLAnchorElement.prototype.click = function () {
      given.files[0].name = this.download;
    };
    const write = async ([item]) => {
-     given.texts.push(await (await item.getType('text/plain')).text());
+     given.texts.push(await whole(await item.getType('text/plain')));
    };
    Object.defineProperty(navigator, 'clipboard', { value: { write } });
    async function told(work, failed) {

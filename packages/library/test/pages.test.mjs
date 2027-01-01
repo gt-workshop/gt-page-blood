@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createIntegrations } from '../../../apps/page/src/library/integrations.ts';
 import { both } from './both.mjs';
-import { chance, pick, seed, some } from './random.mjs';
+import { chance, pick, seed } from './random.mjs';
 
 const [ask, askNatively] = await both(
   `
@@ -25,12 +25,10 @@ fn link(found: Option<library.Link>) -> str {
 struct Turn { url: str, method: str, failed: str, status: u32, kind: str, body: str, is_exact: bool }
 fn turn_of(t: Turn) -> host.Turn {
     let answer: Result<host.Response, host.NoAnswer> = match t.failed {
-        "long" => .Err(.TooLong)
         "gone" => .Err(.Unreachable { detail: "" })
-        _ => .Ok(host.Response { status: t.status, headers: [("content-type", t.kind.clone())], body: t.body.clone(), is_utf8: t.is_exact })
+        _ => .Ok(host.Response { status: t.status, headers: [("content-type", t.kind.clone())], body: t.body.clone(), is_utf8: t.is_exact, is_cut: t.failed == "long" })
     }
-    let method: host.Method = match t.method { "POST" => .Post, "HEAD" => .Head, _ => .Get }
-    host.Turn { method, url: t.url.clone(), answer }
+    host.Turn { method: if t.method == "POST" { .Post } else { .Get }, url: t.url.clone(), answer }
 }
 @derive(json.Json)
 struct Outcome { asked: Vec<str>, title: str = "", format: Option<library.Format>, url: Option<str>, content: Option<json.Value>, problem: str = "" }
@@ -41,7 +39,7 @@ fn from_site(url: str) -> str needs { std.sys.Clock, std.sys.Random, host.Net, h
     provide { library.Downloads.Relayed } {
         let page = library.web_page(url) ?? return "null"
         let got = try library.open_page(page, { name, text => library.files.read_markdown(name, text) })
-        let asked = ["\${if r.method == .Post { "POST" } else { "GET" }} \${r.url} \${r.body}" for r in host.Asked.requests() if r.method != .Head]
+        let asked = ["\${if r.method == .Post { "POST" } else { "GET" }} \${r.url} \${r.body}" for r in host.Asked.requests()]
         json.encode(match got {
             .Ok(d) => Outcome { asked, title: d.title.clone(), format: d.import_format, url: d.markdown_url.clone(), content: .Some(d.content.clone()) }
             .Err(why) => Outcome { asked, format: .None, url: .None, content: .None, problem: why.problem().text() }
@@ -154,9 +152,6 @@ test('where the Markdown of a page is found', async (t) => {
     mock.mock.restore();
     problems.set(outcome.problem, (problems.get(outcome.problem) ?? 0) + 1);
     const given = turns.map(({ original, ...turn }) => turn);
-    // Ours asks what it is that is too long.
-    for (const turn of given.filter(({ failed }) => failed === 'long'))
-      given.push({ ...turn, method: 'HEAD', failed: '' });
     const question = ['open', url, JSON.stringify(given)];
     ask(question, { asked, ...outcome }, `seed ${seed}: ${question}`);
   }

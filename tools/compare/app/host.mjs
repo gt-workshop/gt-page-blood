@@ -316,11 +316,10 @@ export class Host {
   }
 
   /** What the app answers a browser that comes back from a sign-in. */
-  #browse(address, { method = 'GET', headers = {}, body } = {}) {
+  #browse(address, { headers = {}, ...request } = {}) {
     const { host } = new URL(COMPANION);
-    const all = { ...headers, host };
     return this.app.browser(
-      new Request(address, { method, headers: all, body })
+      new Request(address, { ...request, headers: { ...headers, host } })
     );
   }
 
