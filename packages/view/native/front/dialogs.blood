@@ -1,0 +1,132 @@
+/// Dialogs: where the focus starts, what stays in place while something changes, and when one may close.
+namespace view.native
+
+/// What a dialog is like now. None for anything else.
+fn Screen.dialog_of(s: Screen, element: u32) -> Option<view.Dialog> { if s.behavior(element) is .Dialog(d) { .Some(d.clone()) } else { .None } }
+
+/// An operation at work has to say how it went first.
+fn Screen.ask_to_close(mut s: Screen, dialog: u32) {
+    let d = s.dialog_of(dialog) ?? return
+    if !d.busy { s.dismiss(dialog, true) }
+}
+
+/// Opens a dialog, with the focus where it starts.
+fn Screen.open_dialog_with(mut s: Screen, dialog: u32, d: view.Dialog) needs { lines.Measure } {
+    s.show_modal(dialog)
+    s.place_dialog(dialog)
+    // What is hard to undo starts on the way out. So does a dialog that has neither a field nor a command, where a browser
+    // would pick another button, such as one that disconnects.
+    let start = s.part_of(dialog, if d.destructive { .WayOut } else { .Start })
+    if start == view.NOWHERE { start = s.part_of(dialog, .WayOut) }
+    // Arrows move from the current choice.
+    let choice = s.find_in(dialog) { node => is_radio(s.tree, node) && !s.is_disabled(node) && s.is_on(s.elements.of(node)) }
+    let is_choice = choice != view.NOWHERE && is_radio(s.tree, s.elements.node(start))
+    if is_choice { start = choice }
+    if !s.can_focus(start) { start = s.first_stop_in(dialog) }
+    s.give_focus(if start == view.NOWHERE { dialog } else { start }, .Program)
+    if !is_choice && s.node(start) is .Some(n) && n.tag is .Input { s.coming.push(.Do(.SelectAll(start))) }
+    if !d.invalid.is_empty() { s.coming.push(.Do(.Correct(dialog))) }
+}
+priv fn is_radio(t: view.Tree, node: u32) -> bool { node != view.NOWHERE && t.nodes[node.to_u64()].tag is .Input && t.attr(node, .Type) == .Some("radio") }
+
+fn Screen.change_dialog(mut s: Screen, dialog: u32, was: view.Dialog, d: view.Dialog) needs { lines.Measure } {
+    if d.loading { return }
+    if was.loading { return s.open_dialog_with(dialog, d) }
+    for part in d.next_focus(was, s.is_within(s.focus.at, dialog)) {
+        let target = s.part_of(dialog, part)
+        if target == view.NOWHERE { continue }
+        s.give_focus(target, .Program)
+        break
+    }
+    if d.invalid != was.invalid { s.coming.push(.Do(.Correct(dialog))) }
+}
+
+/// Ties the message of a dialog to the field that it is about, and goes there. Without a message the field is fine again.
+fn Screen.correct_field(mut s: Screen, dialog: u32) needs { lines.Measure } {
+    let d = s.dialog_of(dialog) ?? return
+    let before = s.find_in(dialog) { node => s.tree.attr(node, .AriaInvalid) is .Some(_) }
+    for name in [view.Attr.AriaInvalid, .AriaDescribedby] { s.take_back(before, name) }
+    let field = s.part_of(dialog, .Field)
+    if d.invalid.is_empty() || field == view.NOWHERE { return }
+    s.give(field, .AriaInvalid, "true")
+    let message = s.find_in(dialog) { node => s.has_class(node, "dialog-error") }
+    if message != view.NOWHERE { s.give(field, .AriaDescribedby, s.attr(message, .Id) ?? "") }
+    s.give_focus(field, .Program)
+}
+
+/// What a key does in a dialog, once the program has heard of it.
+fn Screen.use_key_in_dialog(mut s: Screen, dialog: u32, d: view.Dialog, mut h: Happened) {
+    let .Key(k) = h.event_for(dialog) else { return }
+    match d.key(k) {
+        .Pass => return
+        .Hold => ()
+        .Ask => s.dismiss(dialog, true)
+        .Command => s.press(s.part_of(dialog, .Command), .Program)
+    }
+    h.is_prevented = true
+}
+
+// Where a dialog is, and how large.
+
+/// A dialog in the middle of the window grows both ways. This keeps its top where it is when it opens, so that it only grows
+/// downward.
+priv fn Screen.place_dialog(mut s: Screen, dialog: u32) needs { lines.Measure } {
+    s.take_back(dialog, .Style, "--dialog-top")
+    s.settle()
+    let at = s.place(dialog) ?? return
+    s.give_style(dialog, "--dialog-top", pixels(view.dialog_top(std.f64.round(at.h), s.window.height)))
+}
+
+/// How large a dialog is and what is in it, so that it can stay like that.
+@derive(Copy)
+priv struct DialogSizes {
+    element: u32
+    /// Whether it is as high as it can be.
+    is_full: bool
+    body: u32
+    body_height: f64 = 0.0
+    command: u32
+    command_width: f64 = 0.0
+}
+priv fn Screen.measure_dialog(s: Screen, dialog: u32) -> Option<DialogSizes> {
+    let at = s.place(dialog)?
+    let most = if s.look(dialog)?.style.frame.max_height is .Is(most) { most.within(s.window.height) } else { styles.ENDLESS }
+    let out = DialogSizes { element: dialog, is_full: at.h > most - 1.0, body: s.find_in(dialog) { node => s.has_class(node, "dialog-body") }, command: s.part_of(dialog, .Command) }
+    if s.place(out.body) is .Some(body) { out.body_height = body.h }
+    if s.place(out.command) is .Some(command) { out.command_width = command.w }
+    .Some(out)
+}
+/// The sizes of the dialogs that could stay as they are when the next tree comes.
+fn Screen.measure_dialogs(mut s: Screen) -> Vec<DialogSizes> needs { lines.Measure } {
+    let dialogs = [one.element for one in s.front.open if s.dialog_of(one.element) is .Some(d) && !d.asking]
+    if dialogs.is_empty() { return [] }
+    s.settle()
+    let out: Vec<DialogSizes> = []
+    for dialog in dialogs { if s.measure_dialog(dialog) is .Some(sizes) { out.push(sizes) } }
+    out
+}
+/// Keeps everything in place while a command says how it went: new rows scroll inside, and a shorter command doesn't move
+/// what is beside it.
+fn Screen.hold_dialog(mut s: Screen, at: DialogSizes, d: view.Dialog) {
+    if at.is_full || d.reports { s.give_style(at.body, "max-height", pixels(at.body_height)) }
+    s.give_style(at.command, "min-width", pixels(at.command_width))
+    s.give(at.element, .DataHeld, "")
+}
+/// The same for a dialog whose form is sent.
+fn Screen.hold_around(mut s: Screen, form: u32) needs { lines.Measure } {
+    let at = form
+    while at != view.NOWHERE {
+        if s.dialog_of(at) is .Some(d) && !d.asking && !d.busy {
+            s.settle()
+            if s.measure_dialog(at) is .Some(sizes) { s.hold_dialog(sizes, d) }
+        }
+        at = s.around(at)
+    }
+}
+/// Lets everything find its place again in a window of another size.
+fn Screen.release_dialog(mut s: Screen, dialog: u32) needs { lines.Measure } {
+    s.take_back(s.find_in(dialog) { node => s.has_class(node, "dialog-body") }, .Style, "max-height")
+    s.take_back(s.part_of(dialog, .Command), .Style, "min-width")
+    s.take_back(dialog, .DataHeld)
+    s.place_dialog(dialog)
+}

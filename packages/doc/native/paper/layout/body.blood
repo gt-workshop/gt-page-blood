@@ -14,6 +14,8 @@ pub struct Body {
     nest: Option<Nest> = .None
     /// The elements as stylesheets see them, for the blocks inside.
     scene: styles.Scene
+    /// The node that the mouse is on in it, or [[view.NOWHERE]].
+    pointed: u32 = view.NOWHERE
     /// What all of this was made for.
     made_for: MadeFor
     /// The last round in which somebody needed it.
@@ -54,6 +56,8 @@ struct MadeFor {
 /// What the blocks of a document are laid out with.
 struct Bench {
     bodies: Bodies = .{}
+    /// The elements that the mouse is on.
+    pointed: Vec<Element> = []
     known: Known
     frames: Vec<Frame>
     /// Counts how often somebody looked at the document, and how many blocks were laid out in this round.
@@ -70,20 +74,20 @@ fn Bench.make(
 ) -> Body needs { lines.Measure } {
     t.made += 1
     let elements = elements_of(a.pool, b.node, m.over, beside, t.frames)
-    let scene = styles.Scene.new()
-    looks.show_inside(mut scene, elements.tree, .None, styles.Now {}, outer.scene, outer.tree, outer.node)
-    looks.reach_all(mut scene, elements.tree, { _ => .None }, { l => a.families.sizes(l, a.window.scale) })
+    let pointed = t.pointed_in(b.id)
+    let scene = shown_in(mut looks, a, outer, elements, pointed)
     let numbers = [scene.look(i.to_u32()) for i in 0..elements.tree.nodes.len()]
     let style = looks.look_at(numbers[elements.own.to_u64()]).style
-    let frame = framing(style.frame, m.room, a.window.scale)
+    let of_cells = looks.look_at(numbers[elements.cell().to_u64()]).style.frame.border
+    let frame = b.share_border(framing(style.frame, m.room, a.window.scale), of_cells)
     let line = a.families.sizes(style.letters, a.window.scale).line
     let inside = frame.room(m.room)
     let (holds, hint): (Holds, Option<Hint>) = if style.frame.display is .None { (.Nothing, .None) } else if b.kind.is_textblock() {
-        let words = words_of(elements, numbers, b.spans, looks, mut t.known, a, inside)
+        let words = words_of(elements, numbers, b.spans, looks, mut t.known, a, inside, frame.top() == 0.0)
         (.Words(move words), hint_of(looks.look_at(numbers[elements.own.to_u64()]), a, inside))
     } else { (if b.kind.is_leaf() { .Thing } else { .Blocks }, .None) }
     let nest = nest_of(elements, numbers, looks, b.inside.len(), inside, a.window.scale)
-    Body { elements, looks: numbers, holds: move holds, hint: move hint, line, frame, nest: move nest, scene: move scene, made_for: move m, round: t.round }
+    Body { elements, looks: numbers, holds: move holds, hint: move hint, line, frame, nest: move nest, scene: move scene, pointed, made_for: move m, round: t.round }
 }
 
 /// Gives a block the size that its body says.
@@ -93,11 +97,13 @@ fn Block.size_up(mut b: Block, mut d: Body, looks: styles.Page, mut k: Known, sc
     b.room = room
     b.left = f.margin.left
     b.is_gone = d.holds is .Nothing
-    b.at.w = std.num.max(room - f.margin.left - f.margin.right, f.left() + f.right())
+    b.at.w = f.width(room)
+    // The table puts the cells of a row in their places.
+    if b.role is .Row { .. } { return }
     match d.holds {
         .Words(w) => {
             b.at.h = f.top() + w.lines.height + f.bottom()
-            b.over = margin(f.margin.top)
+            b.over = margin(f.margin.top).and(margin(w.over))
             b.under = margin(f.margin.bottom)
         }
         .Thing => {
@@ -120,10 +126,14 @@ fn Block.size_up(mut b: Block, mut d: Body, looks: styles.Page, mut k: Known, sc
                 let all = b.stack_nest(mut nest, f, f.room(room), mut k)
                 d.nest = .Some(move nest)
                 all
-            } else { b.stack(f.left(), f.top(), Open { above: f.top() == 0.0, below: f.bottom() == 0.0 }) }
+            } else {
+                b.set_rows(f.room(room), scale)
+                b.stack(f.left(), f.top(), Open { above: f.top() == 0.0, below: f.bottom() == 0.0 })
+            }
             b.at.h = f.top() + done.height + f.bottom()
             b.over = margin(f.margin.top).and(done.over)
             b.under = margin(f.margin.bottom).and(done.under)
+            b.keep_height()
         }
     }
 }

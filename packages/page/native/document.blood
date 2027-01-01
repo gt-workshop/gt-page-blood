@@ -53,7 +53,9 @@ priv fn Paper.follow(mut p: Paper, mut s: page.State, mut screen: view.native.Sc
     p.generation = o.generation
     p.is_new = true
     p.components = .{}
-    p.view = .Some(doc.native.View.new(page.editor.DOCUMENT, o.pool, shown_of(s.editor, o), move sets, frames(page.editor.linked.is_shown(s))))
+    let v = doc.native.View.new(page.editor.DOCUMENT, o.pool, shown_of(s.editor, o), move sets, frames(page.editor.linked.is_shown(s)))
+    v.name_bars(page.editor.mdx.BARS)
+    p.view = .Some(move v)
     screen.lay_out_again()
     // Another document is read from its start.
     screen.shift(-1.0e9)
@@ -79,7 +81,7 @@ priv fn Paper.fit(
     let .Some(o) = desk.state.editor.open else { return 0.0 }
     let .Some(v) = p.view.take() else { return 0.0 }
     let height = v.fit(o.pool, mut screen, place, width)
-    bring_components(mut desk, v)
+    p.components.bring(mut desk, v)
     p.view = .Some(move v)
     height
 }
@@ -90,7 +92,15 @@ priv fn Paper.paint(
     let .Some(o) = desk.state.editor.open else { return }
     let .Some(v) = p.view.take() else { return }
     v.paint(o.pool, mut screen, place)
-    bring_components(mut desk, v)
+    p.components.bring(mut desk, v)
+    p.view = .Some(move v)
+}
+
+/// Lets the view go on with what moves by itself.
+priv fn Paper.pass(mut p: Paper, s: page.State, mut screen: view.native.Screen) needs { lines.Measure, std.sys.Fs } {
+    let .Some(o) = s.editor.open else { return }
+    let .Some(v) = p.view.take() else { return }
+    v.tick(o.pool, mut screen)
     p.view = .Some(move v)
 }
 
@@ -102,6 +112,9 @@ priv fn Paper.hear(
 ) -> bool needs { host.Clipboard, lines.Measure, std.sys.Fs } {
     let now = screen.now
     match move input {
+        // What happens in the controls of components is for the program, which draws them.
+        .Key(k) if !k.within.is_empty() => false
+        .Down(at) | .Move(at) | .Up(at) if !at.within.is_empty() => false
         .Key(k) => p.press(mut desk, mut screen, k)
         .Typed(text) => p.write(mut desk, mut screen, text)
         .Edit(action) => {
@@ -109,22 +122,35 @@ priv fn Paper.hear(
             true
         }
         .Down(at) => {
+            if p.press_for_menu(mut desk, mut screen, at) { return true }
+            let is_for_menu = at.button == 2 || at.held.ctrl
             let _ = p.use_view(mut desk, mut screen) { mut v, mut pool, mut screen =>
-                if at.button == 2 || at.held.ctrl { v.push_menu(mut pool, mut screen, pointer_of(at, now)) }
+                v.note_press(pointer_of(at, now))
+                if is_for_menu { v.push_menu(mut pool, mut screen, pointer_of(at, now)) }
                     else if at.button == 0 { v.push(mut pool, mut screen, pointer_of(at, now)) } else { .Nothing }
             }
             false
         }
         .Move(at) => {
             let _ = p.use_view(mut desk, mut screen) { mut v, mut pool, mut screen =>
+                v.follow_mouse(pool, mut screen)
                 if v.is_pressing() { v.pull(mut pool, mut screen, pointer_of(at, now)) } else { .Nothing }
             }
             false
         }
+        .Leave => {
+            let _ = p.use_view(mut desk, mut screen) { mut v, mut pool, mut screen =>
+                v.follow_mouse(pool, mut screen)
+                .Nothing
+            }
+            false
+        }
         .Up(at) => {
+            let clicked: Option<Vec<doc.native.paper.Element>> = if at.button == 0 { p.clicked(screen, pointer_of(at, now)) } else { .None }
             let _ = p.use_view(mut desk, mut screen) { mut v, mut pool, mut screen =>
                 if v.is_pressing() { v.let_go(mut pool, mut screen, pointer_of(at, now)) } else { .Nothing }
             }
+            if move clicked is .Some(path) { p.click(mut desk, path) }
             false
         }
         .Focus(has_focus) => {
@@ -145,14 +171,26 @@ priv fn Paper.hear(
             false
         }
         .Time => {
-            screen.repaint()
+            p.pass(desk.state, mut screen)
             false
         }
-        .Leave | .Marked(_) => false
+        .Marked(_) => false
     }
 }
 priv fn pointer_of(at: view.native.Pointer, now: f64) -> doc.native.Pointer {
     doc.native.Pointer { x: at.x, y: at.y, clicks: at.clicks, held: at.held, time: now }
+}
+
+/// The elements that somebody has clicked on who lets go of the button now, if that is in the document.
+priv fn Paper.clicked(mut p: Paper, screen: view.native.Screen, at: doc.native.Pointer) -> Option<Vec<doc.native.paper.Element>> {
+    let .Some(v) = p.view.take() else { return .None }
+    let path = v.clicked(screen, at)
+    p.view = .Some(move v)
+    move path
+}
+/// Does what such a click is for, besides what it selects. Links come first, then comments, marks and pictures.
+priv fn Paper.click(p: Paper, mut desk: view.native.Desk<page.State, page.Msg, page.Job>, path: Vec<doc.native.paper.Element>) {
+    p.click_on_mark(mut desk, path)
 }
 
 /// Does what a key is for, and says whether it is for anything.
@@ -160,6 +198,7 @@ priv fn Paper.press(
     mut p: Paper, mut desk: view.native.Desk<page.State, page.Msg, page.Job>, mut screen: view.native.Screen, k: view.native.Key
 ) -> bool needs { lines.Measure, std.sys.Fs } {
     let press = doc.KeyPress { key: k.key.clone(), code: k.code, shift: k.held.shift, ctrl: k.held.ctrl, alt: k.held.alt, meta: k.held.meta }
+    if p.type_for_menu(mut desk, mut screen, press) { return true }
     if move p.press_in_program(mut desk.state, screen, press, k.is_repeat) is .Some(msg) {
         desk.send(move msg)
         return true
@@ -203,12 +242,11 @@ priv fn Paper.use_view(
     desk.state.editor.open = .Some(move o)
     match move outcome {
         .Nothing => false
-        .Done => true
+        .Done | .Scroll(_) => true
         .Edit(tr) => {
             desk.send(.Editor(.Edit(move tr)))
             true
         }
-        .Scroll(_) => false
     }
 }
 

@@ -40,10 +40,12 @@ const classes = {
   isLineBreak: /^[\r\n\v\f\u0085\u2028\u2029]$/u,
   // What `.` leaves out.
   isJsLineEnd: /^(?!.)[^]$/u,
+  isControl: /^\p{Cc}$/u,
   isAsciiDigit: /^[0-9]$/,
   isAsciiLetter: /^[A-Za-z]$/,
   isAsciiAlnum: /^[A-Za-z0-9]$/,
   isAsciiWord: /^\w$/,
+  isTabOrSpace: /^[ \t]$/,
   isHexDigit: /^[0-9A-Fa-f]$/,
 };
 const characters = Array.from({ length: 0x110000 }, (_, c) => c).filter(

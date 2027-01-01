@@ -38,10 +38,12 @@ priv fn Item.x_of(i: Item, sum: i64) -> i64 { if i.is_leftward() { -up(i.width -
 /// Finds how much of `item` from `from` on fits into `room`. Gives nothing if that is less than a word and
 /// `is_strict`, so that words can be broken instead.
 fn Breaker.fit(mut b: Breaker, c: Content, item: Item, from: Place, room: i64, is_strict: bool) -> Option<Fit> needs { Measure } {
-    if from.at == item.from && room >= up(item.width) { return .Some(Fit { to: item.to, width: item.width }) }
+    let is_whole = from.at == item.from && room >= up(item.width) && !(b.may_change_at(from.at) && c.is_tight(from.at))
+    if is_whole { return .Some(Fit { to: item.to, width: item.width }) }
     let r = b.room_from(c, item, from, room)
     let most = c.reach(r)
     if most >= item.to { return .Some(b.rest(c, r)) }
+    if b.fit_short(c, r, most) is .Some(short) { return .Some(short) }
 
     let next = from.at + chars.width(chars.at(c.text, from.at))
     let too_wide = false
@@ -77,7 +79,7 @@ fn Breaker.fit(mut b: Breaker, c: Content, item: Item, from: Place, room: i64, i
 fn Breaker.fit_until(mut b: Breaker, c: Content, item: Item, from: Place, to: u64) -> Fit needs { Measure } {
     let r = b.room_from(c, item, from, 0)
     if r.whole >= to && r.head > 0 {
-        let only = b.change(c, item, from.at, to)
+        let only = b.change(c, item, from.at, to, .{ starts_line: true })
         return Fit { to, width: b.change_width(only), first_change: only }
     }
     let ends_with_space = !c.is_exact(item.span) && is_line_space(chars.before(c.text, to))
@@ -92,12 +94,32 @@ fn Breaker.fit_until(mut b: Breaker, c: Content, item: Item, from: Place, to: u6
 priv fn Breaker.room_from(mut b: Breaker, c: Content, item: Item, from: Place, room: i64) -> Room needs { Measure } {
     let start_x = item.x_of(from.sum)
     let r = Room { item, from, end_x: start_x + room, whole: from.at, head: 0, every: c.look(item.span).space is .Break }
-    if from.at == 0 || from.at != b.start.at || b.follows_break { return r }
+    if !b.may_change_at(from.at) { return r }
     let whole = c.safe_after(item, from.at)
     if whole == from.at { return r }
-    let head = b.change(c, item, from.at, whole)
+    let head = b.change(c, item, from.at, whole, .{ starts_line: true })
     let was = item.x_of(from.sum + c.width_of(from.at, whole)) - start_x
     Room { end_x: start_x + std.num.max(room + was - up(b.change_width(head)), 0), whole, head, ..r }
+}
+
+/// Whether the letters from a place on may have moved, because a word was broken there to start the line.
+priv fn Breaker.may_change_at(b: Breaker, at: u64) -> bool { at > 0 && at == b.start.at && !b.follows_break }
+
+/// Lets a sign such as `」` at `most` end the line that only fits without its empty half.
+priv fn Breaker.fit_short(mut b: Breaker, c: Content, r: Room, most: u64) -> Option<Fit> needs { Measure } {
+    let sign = chars.at(c.text, most)
+    if !may_be_short(sign) { return .None }
+    let to = most + chars.width(sign)
+    if b.end_before(c, to, r.from.at) != to { return .None }
+    let safe = c.safe_before(r.item, most)
+    let is_first = safe < r.whole
+    if is_first { safe = r.from.at }
+    let last = b.change(c, r.item, safe, to, .{ starts_line: is_first && r.whole > r.from.at, is_short: true })
+    let safe_x = r.item.x_of(r.from.sum + c.width_of(r.from.at, safe))
+    if b.change_width(last) > (r.end_x - safe_x) << 10 { return .None }
+    if is_first { return .Some(Fit { to, width: b.change_width(last), last_change: last }) }
+    let width = b.change_width(r.head) + c.width_of(r.whole, safe) + b.change_width(last)
+    .Some(Fit { to, width, first_change: r.head, last_change: last })
 }
 
 /// Ends the text at a chance, or at an earlier one if its last word is too wide without the letters after it. `is_end` says
@@ -108,7 +130,7 @@ priv fn Breaker.cut(
     let next = r.from.at + chars.width(chars.at(c.text, r.from.at))
     let to = found.end(r, next)
     if r.whole >= to {
-        let only = b.change(c, r.item, r.from.at, to)
+        let only = b.change(c, r.item, r.from.at, to, .{ starts_line: true })
         return .Some(Fit { to, width: b.change_width(only), is_too_wide: too_wide, first_change: only })
     }
     // A letter moves closer to a space after it, and Chrome leaves it there, unless the end of the line has to be exact.
