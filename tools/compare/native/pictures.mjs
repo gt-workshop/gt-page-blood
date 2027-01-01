@@ -1,0 +1,123 @@
+// Compares two pictures that different programs have drawn. Their letters and edges are never the same to the last bit, so
+// only what somebody could see counts.
+import { decode, encode } from '../picture.mjs';
+
+/** Up to this much of 255, an edge is only smoothed in another way. */
+const FAINT = 8;
+/** From this much on, a pixel has clearly another color, and from the second on nobody can miss it. */
+const CLEAR = 48;
+const STRONG = 128;
+/** The side of a cell in pixels. Cells that differ and touch each other are one area. */
+const CELL = 40;
+/** So many clear or strong pixels make an area. A period has more strong ones, and smoothed edges have hardly any. */
+const LEAST = 40;
+const LEAST_STRONG = 8;
+
+/**
+ * Where two pictures differ. `without` lists rectangles in points that don't count. Gives the share of pixels that differ
+ * at all, the areas in points with what differs clearly, and the new picture, pale, with red where it isn't the same.
+ */
+export function comparePictures(original, native, { without = [], scale = 2 }) {
+  const a = decode(original);
+  const b = decode(native);
+  if (a.width !== b.width || a.height !== b.height)
+    return { share: 1, areas: [], sizes: [a, b] };
+  const { width, height } = a;
+  const skipped = new Uint8Array(width * height);
+  for (const [x, y, w, h] of without) {
+    const right = Math.min(width, Math.ceil((x + w) * scale));
+    const bottom = Math.min(height, Math.ceil((y + h) * scale));
+    for (let row = Math.max(0, Math.floor(y * scale)); row < bottom; row++)
+      skipped.fill(
+        1,
+        row * width + Math.max(0, Math.floor(x * scale)),
+        row * width + Math.max(0, right)
+      );
+  }
+  const shown = Buffer.alloc(width * height * 4, 255);
+  const [columns, rows] = [Math.ceil(width / CELL), Math.ceil(height / CELL)];
+  const cells = new Uint32Array(columns * rows);
+  const strong = new Uint32Array(columns * rows);
+  let [count, all] = [0, 0];
+  for (let y = 0; y < height; y++)
+    for (let x = 0; x < width; x++) {
+      const i = y * width + x;
+      const at = i * 4;
+      if (skipped[i]) {
+        shown[at] = shown[at + 1] = shown[at + 2] = 235;
+        continue;
+      }
+      all++;
+      const by = Math.max(
+        Math.abs(a.pixels[at] - b.pixels[at]),
+        Math.abs(a.pixels[at + 1] - b.pixels[at + 1]),
+        Math.abs(a.pixels[at + 2] - b.pixels[at + 2])
+      );
+      if (by > FAINT) {
+        count++;
+        shown[at] = 230;
+        shown[at + 1] = shown[at + 2] = by > CLEAR ? 0 : 150;
+        const cell = Math.floor(y / CELL) * columns + Math.floor(x / CELL);
+        if (by > CLEAR) cells[cell]++;
+        if (by > STRONG) strong[cell]++;
+      } else
+        for (let c = 0; c < 3; c++)
+          shown[at + c] = 255 - ((255 - b.pixels[at + c]) >> 2);
+    }
+  const areas = joined(cells, strong, columns, rows)
+    .filter((one) => one.count >= LEAST || one.strong >= LEAST_STRONG)
+    .map(({ count: clear, left, top, right, bottom }) => ({
+      count: clear,
+      rect: [left, top, right - left, bottom - top].map(
+        (value) => (value * CELL) / scale
+      ),
+    }))
+    .toSorted((one, two) => two.count - one.count);
+  return {
+    share: all ? count / all : 0,
+    areas,
+    picture: () => encode({ width, height, pixels: shown }),
+  };
+}
+
+/** Cells that touch each other, as areas. */
+function joined(cells, strong, columns, rows) {
+  const known = new Uint8Array(cells.length);
+  const areas = [];
+  for (let first = 0; first < cells.length; first++) {
+    if (!cells[first] || known[first]) continue;
+    known[first] = 1;
+    const area = {
+      ...{ count: 0, strong: 0 },
+      ...{ left: columns, top: rows, right: 0, bottom: 0 },
+    };
+    const next = [first];
+    while (next.length) {
+      const i = next.pop();
+      const [x, y] = [i % columns, Math.floor(i / columns)];
+      area.count += cells[i];
+      area.strong += strong[i];
+      area.left = Math.min(area.left, x);
+      area.top = Math.min(area.top, y);
+      area.right = Math.max(area.right, x + 1);
+      area.bottom = Math.max(area.bottom, y + 1);
+      for (
+        let row = Math.max(0, y - 1);
+        row <= Math.min(rows - 1, y + 1);
+        row++
+      )
+        for (
+          let column = Math.max(0, x - 1);
+          column <= Math.min(columns - 1, x + 1);
+          column++
+        ) {
+          const other = row * columns + column;
+          if (!cells[other] || known[other]) continue;
+          known[other] = 1;
+          next.push(other);
+        }
+    }
+    areas.push(area);
+  }
+  return areas;
+}
