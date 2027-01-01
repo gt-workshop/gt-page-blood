@@ -98,10 +98,32 @@ export class Both {
       ],
     ].join('\n');
   }
+  /** Waits for some work with both pages, but no longer than this. A page in which a script never ends says nothing any more. */
+  async inTime(work, ms) {
+    const { promise, reject } = Promise.withResolvers();
+    const timer = setTimeout(() => this.tellLate(ms).then(reject, reject), ms);
+    await Promise.race([work, promise]).finally(() => clearTimeout(timer));
+  }
+  /** Says which page hangs, and after what. */
+  async tellLate(ms) {
+    const [ours, theirs] = await Promise.all(
+      this.pages.map((page) =>
+        Promise.race([page.evaluate(() => 'answers'), soon(5000, 'hangs')])
+      )
+    );
+    const Kind = ours === 'answers' && theirs === 'hangs' ? Broken : Error;
+    return new Kind(
+      `After ${ms} ms our page ${ours}, and the original's ${theirs}:\n  ${this.story.slice(-15).join('\n  ')}`
+    );
+  }
+  /** Closes both. One that hangs is left behind. */
   close() {
-    return Promise.all(this.pages.map((page) => page.close()));
+    const closed = Promise.all(this.pages.map((page) => page.close()));
+    return Promise.race([closed, soon(5000)]);
   }
 }
+const soon = (ms, value) =>
+  new Promise((done) => setTimeout(done, ms, value).unref());
 
 const TYPED = ['a', 'b', 'x', ' ', '.', '1'];
 const KEYS = [
