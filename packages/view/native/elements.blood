@@ -1,0 +1,145 @@
+/// The elements of a window. Each has a number that stays the same for as long as it is there, however often the program
+/// draws it again, as a browser keeps its elements. Everything that the window remembers of one goes by that number.
+namespace view.native
+
+pub struct Elements {
+    /// The number of the element that each node of the tree stands for.
+    priv numbers: Vec<u32> = []
+    /// The node of each element, or [[view.NOWHERE]] once it is gone.
+    priv nodes: Vec<u32> = []
+    /// The nodes that stand for the window or the page, which hear what happens to any element.
+    pub outer: Vec<u32> = []
+}
+
+/// The number of the element of a node.
+pub fn Elements.of(e: Elements, node: u32) -> u32 { if node == view.NOWHERE { node } else { e.numbers[node.to_u64()] } }
+/// The node of an element in the tree that is shown now, or [[view.NOWHERE]] when it isn't there any more.
+pub fn Elements.node(e: Elements, element: u32) -> u32 {
+    if element == view.NOWHERE { element } else { e.nodes[element.to_u64()] }
+}
+
+/// What is different since the tree was drawn the last time.
+pub struct News {
+    /// Elements that are new and have a behavior, each after those inside of it.
+    pub begin: Vec<u32> = []
+    /// Elements that have another behavior now, with the one that they had.
+    pub differ: Vec<(u32, view.Behavior)> = []
+    /// Elements that are gone and had a behavior.
+    pub end: Vec<u32> = []
+    /// The element that wants the focus, because it is new or has started to want it.
+    pub focus: u32 = view.NOWHERE
+    /// The numbers of the elements that the nodes of the tree before stood for.
+    pub was: Vec<u32> = []
+}
+
+/// Takes in the next tree. Elements stay when they have the same place among others, or the same key.
+fn Elements.follow(mut e: Elements, old: view.Tree, new: view.Tree) -> News {
+    let w = Work { old, new, was: std.mem.replace(mut e.numbers, Vec.filled(new.nodes.len(), view.NOWHERE)) }
+    e.outer.clear()
+    e.match_children(mut w, 0, old.nodes.len().to_u32(), 0, new.nodes.len().to_u32())
+    w.news.was = std.mem.take(mut w.was)
+    move w.news
+}
+
+priv struct Work {
+    old: view view.Tree
+    new: view view.Tree
+    /// The numbers of the old nodes.
+    was: Vec<u32>
+    news: News = .{}
+}
+
+priv fn alike(a: view.Node, b: view.Node) -> bool { a.tag == b.tag && a.key == b.key }
+
+/// Finds the nodes from `at` up to `end`, which are all in one element, among those from `was` up to `was_end`.
+priv fn Elements.match_children(mut e: Elements, mut w: Work, was: u32, was_end: u32, at: u32, end: u32) {
+    let (i, j) = (was, at)
+    while i < was_end && j < end && alike(w.old.nodes[i.to_u64()], w.new.nodes[j.to_u64()]) {
+        e.keep(mut w, i, j)
+        i = w.old.next(i)
+        j = w.new.next(j)
+    }
+    if i < was_end && j < end { return e.match_moved(mut w, i, was_end, j, end) }
+    while i < was_end {
+        e.leave(mut w, i)
+        i = w.old.next(i)
+    }
+    while j < end {
+        e.come(mut w, j)
+        j = w.new.next(j)
+    }
+}
+
+/// The same for nodes of which some are new, gone or somewhere else.
+priv fn Elements.match_moved(mut e: Elements, mut w: Work, was: u32, was_end: u32, at: u32, end: u32) {
+    let before: Vec<u32> = []
+    let keyed: Map<str, u64> = Map.new()
+    let i = was
+    while i < was_end {
+        let key = w.old.nodes[i.to_u64()].key
+        if !key.is_empty() { let _ = keyed.put(key.clone(), before.len()) }
+        before.push(i)
+        i = w.old.next(i)
+    }
+    let used: Vec<bool> = Vec.filled(before.len(), false)
+    // The first one without a key that nobody has taken yet.
+    let free: u64 = 0
+    let j = at
+    while j < end {
+        while free < before.len() && (used[free] || !w.old.nodes[before[free].to_u64()].key.is_empty()) { free += 1 }
+        let found = w.find_like(before, used, keyed, free, j)
+        if found is .Some(k) {
+            used[k] = true
+            e.keep(mut w, before[k], j)
+        } else { e.come(mut w, j) }
+        j = w.new.next(j)
+    }
+    for k in 0..before.len() { if !used[k] { e.leave(mut w, before[k]) } }
+}
+/// Which of the old nodes a new one is.
+priv fn Work.find_like(w: Work, before: [u32], used: [bool], keyed: Map<str, u64>, free: u64, j: u32) -> Option<u64> {
+    let n = w.new.nodes[j.to_u64()]
+    if !n.key.is_empty() {
+        let k = keyed.lookup(n.key)?
+        return if !used[k] && alike(w.old.nodes[before[k].to_u64()], n) { .Some(k) } else { .None }
+    }
+    for k in free..before.len() { if !used[k] && alike(w.old.nodes[before[k].to_u64()], n) { return .Some(k) } }
+    .None
+}
+
+/// A node stands for the same element as an old one.
+priv fn Elements.keep(mut e: Elements, mut w: Work, was: u32, at: u32) {
+    let element = w.was[was.to_u64()]
+    e.give(w, at, element)
+    let (was_end, end) = (w.old.next(was), w.new.next(at))
+    if end > at + 1 || was_end > was + 1 { e.match_children(mut w, was + 1, was_end, at + 1, end) }
+    if w.new.nodes[at.to_u64()].focus && !w.old.nodes[was.to_u64()].focus { w.news.focus = element }
+    let before = w.old.nodes[was.to_u64()].behavior.clone()
+    if w.new.nodes[at.to_u64()].behavior != before { w.news.differ.push((element, move before)) }
+}
+/// A node stands for a new element, as does everything inside of it.
+priv fn Elements.come(mut e: Elements, mut w: Work, at: u32) {
+    e.nodes.push(view.NOWHERE)
+    let element = (e.nodes.len() - 1).to_u32()
+    e.give(w, at, element)
+    let i = at + 1
+    while i < w.new.next(at) {
+        e.come(mut w, i)
+        i = w.new.next(i)
+    }
+    if w.new.nodes[at.to_u64()].focus { w.news.focus = element }
+    if !(w.new.nodes[at.to_u64()].behavior is .None) { w.news.begin.push(element) }
+}
+priv fn Elements.give(mut e: Elements, w: Work, at: u32, element: u32) {
+    e.numbers[at.to_u64()] = element
+    e.nodes[element.to_u64()] = at
+    if w.new.nodes[at.to_u64()].tag is .Window | .Document { e.outer.push(at) }
+}
+/// An element is gone, with everything inside of it.
+priv fn Elements.leave(mut e: Elements, mut w: Work, was: u32) {
+    for i in was..w.old.nodes[was.to_u64()].end {
+        let element = w.was[i.to_u64()]
+        e.nodes[element.to_u64()] = view.NOWHERE
+        if !(w.old.nodes[i.to_u64()].behavior is .None) { w.news.end.push(element) }
+    }
+}

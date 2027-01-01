@@ -30,9 +30,10 @@ pub fn main() -> () needs { std.sys.Stdio, std.sys.Clock } fails { std.sys.IoErr
 
 /**
  * Takes Blood with a function `answer(question: str) -> str`, and the names of our packages that it uses. Gives a
- * function from a list of questions to the answers. `answer` may need `std.sys.Clock`.
+ * function from a list of questions to the answers. `answer` may need `std.sys.Clock`. `flags` are for the compiler, such as
+ * `--release` for a program that is measured.
  */
-export function native(source, uses = []) {
+export function native(source, uses = [], flags = []) {
   const cwd = mkdtempSync(join(tmpdir(), 'native-'));
   after(() => rmSync(cwd, { recursive: true }));
   const { members, deps } = copyPackages(uses, cwd);
@@ -44,7 +45,7 @@ export function native(source, uses = []) {
     'demo/main.blood': main,
   }))
     writeFileSync(join(cwd, name), text);
-  build('blood', ['build', 'demo.main', '-o', 'demo.out'], { cwd });
+  build('blood', ['build', 'demo.main', ...flags, '-o', 'demo.out'], { cwd });
   return (questions) => {
     // From a file, because on a busy Mac Node can wait forever after writing a lot to a pipe.
     const file = join(cwd, 'questions.txt');

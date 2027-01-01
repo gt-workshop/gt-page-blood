@@ -1,0 +1,187 @@
+/// Steps that read and write variables, and that open scopes.
+namespace script.code
+
+/// Where a variable is for the function that is being written.
+@derive(Copy)
+priv enum Place {
+    Register(u32)
+    /// In a box, which is in a register
+    Box(u32)
+    Fixed(u32)
+    /// A property of the global object, by its key
+    Global(u32)
+}
+priv fn place_of(k: Maker, variable: u32) -> Place {
+    let v = k.plan.variables[variable.to_u64()]
+    if v.cell != NONE { return .Fixed(v.cell) }
+    let register = register_of(k, variable)
+    if v.has_box() { .Box(register) } else { .Register(register) }
+}
+/// The register that holds a variable or its box. What a function takes along comes after its parameters.
+priv fn register_of(k: Maker, variable: u32) -> u32 {
+    let v = k.plan.variables[variable.to_u64()]
+    if v.function == k.function { return v.register }
+    let captures = k.plan.functions[k.function.to_u64()].captures
+    FIRST + k.code.params + (captures.find_index({ c => c == variable }) ?? 0).to_u32()
+}
+/// The variable that a name means, or [[NONE]] for a global one.
+priv fn variable_of(k: Maker, node: u64) -> u32 {
+    let meaning = k.plan.meaning[node]
+    if meaning == 0 { NONE } else { meaning - 1 }
+}
+/// The variable for `this` and its like, which an arrow function has from the function around it. At the top of a
+/// program there is none.
+priv fn special_variable(k: Maker, binding: Binding) -> u32 {
+    let i = special_place(binding) ?? 0
+    let function = k.function.to_u64()
+    while k.plan.functions[function].is_arrow { function = k.plan.functions[function].parent.to_u64() }
+    k.plan.functions[function].special[i]
+}
+
+/// Puts the value of a variable into a register.
+priv fn read_variable(mut k: Maker, variable: u32, target: u32) -> () {
+    let key = k.plan.variables[variable.to_u64()].key
+    let is_checked = k.plan.variables[variable.to_u64()].is_checked
+    match place_of(k, variable) {
+        .Register(r) => {
+            if is_checked { put(mut k, .Check, r, 0, key) }
+            if r != target { put(mut k, .Move, target, r, 0) }
+        }
+        .Box(r) => put(mut k, if is_checked { .GetBoxChecked } else { .GetBox }, target, r, key)
+        .Fixed(box) => put(mut k, if is_checked { .GetFixedChecked } else { .GetFixed }, target, box, key)
+        .Global(key) => put(mut k, .GetGlobal, target, 0, key)
+    }
+}
+/// The register of a variable, when it is there and nobody has to check it. Otherwise [[NONE]].
+priv fn plain_register(k: Maker, variable: u32) -> u32 {
+    if variable == NONE || k.plan.variables[variable.to_u64()].is_checked { return NONE }
+    if place_of(k, variable) is .Register(r) { r } else { NONE }
+}
+/// Gives a variable its first value.
+priv fn start_variable(mut k: Maker, variable: u32, value: u32) -> () {
+    match place_of(k, variable) {
+        .Register(r) => if r != value { put(mut k, .Move, r, value, 0) }
+        .Box(r) => put(mut k, .SetBox, r, value, 0)
+        .Fixed(box) => put(mut k, .SetFixed, box, value, 0)
+        .Global(key) => put(mut k, .SetGlobal, 0, value, key)
+    }
+}
+/// Assigns to a variable. Some of them can't change.
+priv fn write_variable(mut k: Maker, variable: u32, value: u32) -> () {
+    let key = k.plan.variables[variable.to_u64()].key
+    let is_checked = k.plan.variables[variable.to_u64()].is_checked
+    let binding = k.plan.variables[variable.to_u64()].binding
+    if binding is .Const | .Own | .Private {
+        if binding == .Const && is_checked {
+            let unused = take(mut k)
+            read_variable(mut k, variable, unused)
+        }
+        if binding != .Own || k.code.is_strict { put(mut k, .ReadOnly, 0, 0, key) }
+        return
+    }
+    match place_of(k, variable) {
+        .Register(r) => {
+            if is_checked { put(mut k, .Check, r, 0, key) }
+            if r != value { put(mut k, .Move, r, value, 0) }
+        }
+        .Box(r) => put(mut k, if is_checked { .SetBoxChecked } else { .SetBox }, r, value, key)
+        .Fixed(box) => put(mut k, if is_checked { .SetFixedChecked } else { .SetFixed }, box, value, key)
+        .Global(key) => write_global(mut k, key, value)
+    }
+}
+priv fn write_global(mut k: Maker, key: u32, value: u32) -> () {
+    put(mut k, .SetGlobal, if k.code.is_strict { 1 } else { 0 }, value, key)
+}
+/// Assigns to what a name means.
+priv fn write_name(mut k: Maker, t: script.syntax.Tree, node: u64, value: u32) -> () {
+    let variable = variable_of(k, node)
+    if variable != NONE { return write_variable(mut k, variable, value) }
+    write_global(mut k, key_of(mut k, t, node), value)
+}
+/// The key of a name.
+priv fn key_of(mut k: Maker, t: script.syntax.Tree, node: u64) -> u32 { key_of_name(t, mut k.program.names, node) }
+
+/// Whether the current function assigns to a variable between two places of the text.
+priv fn is_written(k: Maker, variable: u32, from: u64, to: u64) -> bool {
+    for at in k.plan.variables[variable.to_u64()].writes { if at >= from && at < to { return true } }
+    false
+}
+
+// Scopes.
+
+/// Gives the variables of a scope their registers.
+priv fn take_scope(mut k: Maker, scope: u64) -> () {
+    for v in script.copied(k.plan.scopes[scope].variables) {
+        let id = v.to_u64()
+        if is_special(k.plan.variables[id].binding) || is_global(k.plan, v) { continue }
+        if is_fixed(k.plan, v) {
+            k.plan.variables[id].cell = (k.offsets.boxes + k.program.declared.len()).to_u32()
+            k.program.declared.push(k.plan.variables[id].key)
+        } else if k.plan.variables[id].register == NONE { k.plan.variables[id].register = take(mut k) }
+    }
+}
+/// Writes what a scope needs when it starts, each time it does: new boxes, and marks for variables without a value.
+priv fn start_scope(mut k: Maker, scope: u64) -> () {
+    let first = NONE
+    let count: u32 = 0
+    for v in script.copied(k.plan.scopes[scope].variables) {
+        let id = v.to_u64()
+        let binding = k.plan.variables[id].binding
+        let register = k.plan.variables[id].register
+        if is_special(binding) || register == NONE || binding is .Own || is_in_place(k, binding, register) { continue }
+        let is_checked = k.plan.variables[id].is_checked
+        if k.plan.variables[id].has_box() {
+            put(mut k, .NewBox, register, if is_checked { 1 } else { 0 }, 0)
+        } else if is_checked {
+            put(mut k, .Unset, register, 0, 0)
+        } else if binding is .Var {
+            if first + count != register {
+                if count > 0 { put(mut k, .Clear, first, count, 0) }
+                first = register
+                count = 0
+            }
+            count += 1
+        }
+    }
+    if count > 0 { put(mut k, .Clear, first, count, 0) }
+}
+/// Whether a parameter stays in the register that its argument comes in.
+priv fn is_in_place(k: Maker, binding: Binding, register: u32) -> bool {
+    binding == .Param && register < FIRST + k.code.params
+}
+/// Makes the functions that a scope declares.
+priv fn start_functions(mut k: Maker, t: script.syntax.Tree, scope: u64) -> () {
+    for node in script.copied(k.plan.scopes[scope].declared) {
+        let .Function(f) = t.nodes[node] else { continue }
+        let name = f.name ?? 0
+        let mark = k.next
+        let variable = variable_of(k, name)
+        let value = plain_register(k, variable)
+        if value == NONE { value = take(mut k) }
+        function_to(mut k, t, node, value)
+        if variable != NONE { start_variable(mut k, variable, value) }
+            else { put(mut k, .DeclareGlobal, 1, value, key_of(mut k, t, name)) }
+        k.next = mark
+    }
+}
+/// Opens the scope of a node. To close it, set `next` back to what it was.
+priv fn open_scope(mut k: Maker, t: script.syntax.Tree, node: u64) -> () {
+    let scope = (k.plan.scope_of[node] - 1).to_u64()
+    take_scope(mut k, scope)
+    start_scope(mut k, scope)
+    start_functions(mut k, t, scope)
+}
+/// Gives each turn of a loop variables of its own, which start with the values they have.
+priv fn renew_scope(mut k: Maker, node: u64) -> () {
+    let scope = (k.plan.scope_of[node] - 1).to_u64()
+    for v in script.copied(k.plan.scopes[scope].variables) {
+        if k.plan.variables[v.to_u64()].has_box() { put(mut k, .Renew, k.plan.variables[v.to_u64()].register, 0, 0) }
+    }
+}
+/// Whether a loop has variables that its head could read too early.
+priv fn has_checked(k: Maker, node: u64) -> bool {
+    for v in k.plan.scopes[(k.plan.scope_of[node] - 1).to_u64()].variables {
+        if k.plan.variables[v.to_u64()].is_checked { return true }
+    }
+    false
+}

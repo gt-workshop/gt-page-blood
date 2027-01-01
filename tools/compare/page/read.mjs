@@ -5,6 +5,7 @@ export function read({ noise, without, within }) {
   const ELEMENT = 1;
   const skipped = [...noise.elements, ...(without ? [without] : [])].join(',');
   const closed = noise.contents.join(',');
+  const wrappers = noise.wrappers.join(',');
   const dropped = new Set(noise.attributes);
   const references = new Set(noise.references);
   const generated = noise.generatedIds.map((pattern) => new RegExp(pattern));
@@ -83,6 +84,13 @@ export function read({ noise, without, within }) {
     return [name, ...classes].join('.');
   }
 
+  const isWrapper = (node) =>
+    node.nodeType === ELEMENT && node.matches(wrappers);
+  const inside = (node) =>
+    [...node.childNodes].flatMap((child) =>
+      isWrapper(child) ? inside(child) : [child]
+    );
+
   const isBetween = (child, parent) =>
     typeof child === 'string' &&
     between.test(child) &&
@@ -100,7 +108,7 @@ export function read({ noise, without, within }) {
       return;
     }
     const all = [];
-    for (const child of node.childNodes) {
+    for (const child of inside(node)) {
       if (child.nodeType === TEXT) {
         // A text may be in several pieces.
         if (!child.data) continue;
@@ -191,7 +199,7 @@ export function read({ noise, without, within }) {
     let at = document.activeElement;
     if (isLeftOut(at)) return LEFT_OUT;
     while (at && at !== document.documentElement) {
-      path.unshift(title(at));
+      if (!isWrapper(at)) path.unshift(title(at));
       at = at.parentElement;
     }
     return path.slice(-4).join(' > ');
@@ -213,10 +221,16 @@ export function read({ noise, without, within }) {
       ['localStorage', localStorage],
       ['sessionStorage', sessionStorage],
     ])
-      for (const key of Object.keys(storage).sort())
+      for (const key of Object.keys(storage).sort()) {
+        const label = `${name} ${key}`;
         // ./store.mjs fills the storage with this, to see what happens when it is full.
-        if (key !== 'filler')
-          list.push([`${name} ${key}`, text(storage.getItem(key))]);
+        if (
+          key !== 'filler' &&
+          !RegExp(noise.accounts).test(key) &&
+          !noise.notes.includes(label)
+        )
+          list.push([label, text(storage.getItem(key))]);
+      }
     if (document.cookie) list.push(['cookie', document.cookie]);
     for (const { name, version } of await indexedDB.databases()) {
       const db = await new Promise((resolve, reject) => {

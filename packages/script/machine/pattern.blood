@@ -1,0 +1,91 @@
+/// Patterns that are ready to search with. Regular expressions with the same text and the same flags share one.
+namespace script.machine
+
+pub struct Prepared {
+    program: script.search.Program
+    /// Its text, as the program gave it
+    source: script.Text
+    /// Its flags and its text, by which the next regular expression finds it
+    name: script.Text
+    /// The groups with names: the number of each, and the key of its name
+    names: Vec<(u32, u32)>
+    is_free: bool = false
+}
+
+/// Gets a pattern ready and answers its place. Fails when the pattern or its flags are wrong.
+fn Machine.prepare(
+    mut m: Machine, move source: script.Text, flags: str
+) -> u32 needs { World } fails { Thrown } {
+    let name = script.Text.from_str("$flags/").plus(source)
+    let known = m.known_patterns.find(name)
+    if known != NOWHERE { return known }
+    let all = script.pattern.read_flags(flags) catch {
+        script.pattern.Error { .. } => fail m.syntax_error("invalid regular expression flags")
+    }
+    m.need_time_for(source.len())?
+    let pattern = script.pattern.read(source, all, .QuickJs) catch {
+        script.pattern.Error { message } => fail m.syntax_error(message)
+    }
+    let program = script.search.prepare(pattern, all)
+    m.spend(program.size() / 100)?
+    m.long_units += program.size()
+    let names = [(n.group, m.key_of_str(n.name)) for n in program.names]
+    let prepared = Prepared { program, source, name: name.clone(), names }
+    let at = m.patterns.len().to_u32()
+    if m.free_patterns.try_pop() is .Some(free) {
+        at = free
+        m.patterns[free.to_u64()] = move prepared
+    } else { m.patterns.push(move prepared) }
+    m.known_patterns.put(move name, at)
+    at
+}
+/// Forgets the patterns that nobody has any more.
+fn Machine.sweep_patterns(mut m: Machine, found: Vec<bool>) -> () {
+    for at in 0..m.patterns.len() {
+        if m.patterns[at].is_free { continue }
+        if found[at] {
+            m.long_units += m.patterns[at].program.size()
+            continue
+        }
+        m.known_patterns.remove(m.patterns[at].name)
+        m.patterns[at] = Prepared {
+            program: script.search.nothing(), source: script.Text.new(), name: script.Text.new(), names: [], is_free: true
+        }
+        m.free_patterns.push(at.to_u32())
+    }
+}
+
+/// Searches a text from `from` on, or only there. Where the groups of what it finds are is in the registers of
+/// `m.search` until the next search.
+fn Machine.search_for(
+    mut m: Machine, pattern: u64, t: Words, from: u64, is_sticky: bool
+) -> bool needs { World } fails { Thrown } {
+    m.settle(t)
+    m.search.left = m.work
+    let may_match = m.search.begin(m.patterns[pattern].program, text_in(m.texts, m.nothing, t), from, is_sticky)
+    let state: script.search.State = if may_match { .Paused } else { .Missed }
+    while state == .Paused {
+        state = m.search.go(mut m.patterns[pattern].program, text_in(m.texts, m.nothing, t))
+        m.work = m.search.left
+        m.spend(1)?
+        m.search.left = m.work
+    }
+    m.work = m.search.left
+    m.spend(1)?
+    if state == .Full { fail m.internal_error("out of memory in regexp execution") }
+    state == .Found
+}
+/// The same as [[Machine.whole]], for when other parts of the machine are in use.
+/// js: #2
+priv fn text_in(texts: Vec<Stored>, nothing: script.Text, t: Words) -> view script.Text from { texts, nothing } {
+    match texts[t.place.to_u64()] {
+        .Whole(text) => text
+        _ => nothing
+    }
+}
+/// What a group matched in the last search, which was in `t`.
+fn Machine.captured(mut m: Machine, t: Words, group: u64) -> Value {
+    let (start, end) = (m.search.registers[2 * group], m.search.registers[2 * group + 1])
+    if start == NOWHERE || end == NOWHERE { return .Undefined }
+    .Text(m.part(t, start.to_u64(), end.to_u64()))
+}

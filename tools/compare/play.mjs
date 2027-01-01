@@ -1,7 +1,7 @@
 // Plays one scene in one version of the app and brings back what there was to see.
 import { readFileSync } from 'node:fs';
 import { GitHub } from './app/github.mjs';
-import { COMPANION, Host, isForHost } from './app/host.mjs';
+import { COMPANION, isForHost } from './app/computer.mjs';
 import { OpenAI } from './app/openai.mjs';
 import { Pangram } from './app/pangram.mjs';
 import { capture } from './capture.mjs';
@@ -9,6 +9,7 @@ import { configure, Google, unset } from './google.mjs';
 import { addInstallers } from './installers.mjs';
 import { isFrom, Outside } from './outside.mjs';
 import { bridge } from './page/app.mjs';
+import { computer } from './page/computer.mjs';
 import { read } from './page/read.mjs';
 import { still } from './page/still.mjs';
 import { store } from './page/store.mjs';
@@ -69,9 +70,10 @@ const UNCHECKED = {
 };
 
 /**
- * `side` is `{ name, url, program }`, and `without` a selector for parts that are left out. If `unchecked`, all writing
- * checks are off, unless the scene has settings of its own. Gives a list of captures, each with
- * a name, a picture and its parts as lines of text, and the error that ended the scene early, if any.
+ * `side` is `{ name, url, computer }`, where `computer` makes what is around the app in scenes that play it. `without` is
+ * a selector for parts that are left out. If `unchecked`, all writing checks are off, unless the scene has settings of
+ * its own. Gives a list of captures, each with a name, a picture and its parts as lines of text, and the error that
+ * ended the scene early, if any.
  */
 export async function play(
   scene,
@@ -115,7 +117,8 @@ export async function play(
     await devtools.send('Animation.enable');
     // ./page/still.mjs moves animations on when time passes.
     await devtools.send('Animation.setPlaybackRate', { playbackRate: 0 });
-    listen({ page, context, log, downloads });
+    const own = scene.app && world.origin;
+    listen({ page, context, log, downloads, own });
     return {
       context,
       page,
@@ -176,8 +179,7 @@ export async function play(
     const { context, page, devtools, outside, time } = app;
     const host =
       scene.app &&
-      new Host({
-        program: side.program,
+      side.computer({
         time,
         outside,
         log,
@@ -192,10 +194,10 @@ export async function play(
     if (scene.installers) await addInstallers(context, origin);
     if (host) {
       await context.addInitScript(bridge, scene.app);
-      // A page that goes away takes its sessions along, as in apps/desktop/src/main.ts.
+      await context.addInitScript(computer);
       page.on('framenavigated', (frame) => {
         const isApp = frame.url().startsWith(origin);
-        if (frame === page.mainFrame() && isApp) host.app.disconnect();
+        if (frame === page.mainFrame() && isApp) host.disconnect();
       });
     }
     if (scene.clipboard === false) {
@@ -208,7 +210,7 @@ export async function play(
           browserContextId: targetInfo.browserContextId,
         });
     }
-    await prepare({ page, devtools, origin, scene, unchecked });
+    await prepare({ page, devtools, origin, scene, unchecked, host });
     if (scene.media?.media)
       await page.emulateMedia({ media: scene.media.media });
 
@@ -265,11 +267,12 @@ function changeFor({ app, google }) {
 }
 
 /** Puts documents and settings into the browser before the app opens. */
-async function prepare({ page, devtools, origin, scene, unchecked }) {
+async function prepare({ page, devtools, origin, scene, unchecked, host }) {
   const { stored: given } = scene;
   // What takes a while to make is only made when its scene is played.
   const stored = typeof given === 'function' ? await given() : given;
-  if (!stored && !scene.theme && !unchecked) return;
+  const own = host?.settings;
+  if (!stored && !scene.theme && !unchecked && !own) return;
   const address = `${origin}/nothing-here-yet`;
   const blank = (route) =>
     route.fulfill({ contentType: 'text/html', body: '<!doctype html>' });
@@ -284,7 +287,7 @@ async function prepare({ page, devtools, origin, scene, unchecked }) {
       ...(unchecked && { settings: UNCHECKED }),
       ...stored?.settings,
     },
-    raw: stored?.raw ?? {},
+    raw: { ...own, ...stored?.raw },
     session: stored?.session ?? {},
     documents: stored?.documents ?? [],
     versions: stored?.versions ?? [],
@@ -296,10 +299,12 @@ async function prepare({ page, devtools, origin, scene, unchecked }) {
   if (stored?.full) await limit(1);
 }
 
-function listen({ page, context, log, downloads }) {
+/** `own` is the address of the app's page, in scenes that play the app. */
+function listen({ page, context, log, downloads, own }) {
   page.on('console', (message) => {
     const from = URL.parse(message.location().url);
-    if (from && isForHost(from)) return;
+    // The original's app asks the internet outside of its page, where no browser says anything about the answers.
+    if (from && (isForHost(from) || (own && from.origin !== own))) return;
     if (['error', 'warning', 'assert'].includes(message.type()))
       log.push(`console ${message.type()}: ${message.text()}`);
   });

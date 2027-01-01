@@ -6,20 +6,29 @@ import { lockWithout } from '../../ui/ui.mjs';
 
 const packages = fileURLToPath(new URL('../../../packages', import.meta.url));
 export const folder = (name) => name.replaceAll('.', '/');
+/** What only the tests of a package use, as its `package.blood` says it in one line. */
+const FOR_TESTS = /^ *test_deps: .*\n/m;
 
 /**
  * Puts these packages of ours and all that they use into the folder of a workspace, with a lock file for those of Blood.
- * Gives the members of the workspace, and the dependencies that a package there writes down to use all of them.
+ * Gives the members of the workspace, and the dependencies that a package there writes down to use all of them. The tests
+ * of the packages stay behind, so that no program is built again because of them.
  */
 export function copyPackages(names, to, caps = '') {
   const deps = withTheirs(names, caps && `, caps: ${caps}`);
   const ours = [...deps.keys()].filter(
     (name) => !deps.get(name).includes('source:')
   );
-  for (const name of ours)
-    cpSync(join(packages, folder(name)), join(to, folder(name)), {
+  for (const name of ours) {
+    const own = join(to, folder(name));
+    cpSync(join(packages, folder(name)), own, {
       recursive: true,
+      filter: (path) => !path.endsWith('_tests.blood'),
     });
+    const manifest = join(own, 'package.blood');
+    const all = readFileSync(manifest, 'utf8');
+    writeFileSync(manifest, all.replace(FOR_TESTS, ''));
+  }
   // Blood's own packages, such as `crypto`, have to be locked. Nothing here draws in a window.
   const lock = readFileSync(join(packages, '../package.lock'), 'utf8');
   writeFileSync(join(to, 'package.lock'), lockWithout(lock));
@@ -34,7 +43,7 @@ function withTheirs(names, caps, all = new Map()) {
     const manifest = readFileSync(
       join(packages, folder(name), 'package.blood'),
       'utf8'
-    ).replace(/^ *test_deps: .*\n/m, '');
+    ).replace(FOR_TESTS, '');
     const ours = [];
     for (const [dep, own] of manifest.matchAll(
       /Dep\s*\{[^}]*?name:\s*"([^"]+)"[^}]*\}/g

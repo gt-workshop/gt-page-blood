@@ -11,9 +11,10 @@ const EVERYTHING =
 const UNIT = /_tests\.blood$/;
 const SCRIPT = /\/(?:test|scripts)\//;
 const TEXT = /\.md$|\/LICENSE$/;
-/** The packages that the websites and the npm packages are built from. */
+/** The packages that the websites, the npm packages, and the folder around the program of the app are built from. */
 const WEB = /^(?:page\.web|site|docs)(?:\.|$)/;
 const NPM = /^npm(?:\.|$)/;
+const APP = /^(?:app|highlight|site)(?:\.|$)/;
 
 /** The files that differ from the last commit that this branch has in common with another one, new ones included. */
 export function changedFiles(root, since) {
@@ -116,6 +117,10 @@ export function affected(files, packages) {
     tools: all || has(/^(?:scripts|tools)\//),
     unit: all || [...new Set([...code, ...units])].sort(),
     web: compiler || has(/^apps\//) || code.some((name) => WEB.test(name)),
+    app:
+      compiler ||
+      has(/^apps\/(?!docs\/)/) ||
+      code.some((name) => APP.test(name)),
     npm: compiler || has(/^npm\//) || code.some((name) => NPM.test(name)),
     js: compiler || withUsers([...code, ...scripts], packages, 'tests'),
   };

@@ -1,0 +1,263 @@
+/// `Map`, `Set`, `WeakMap` and `WeakSet`.
+namespace script.machine
+
+/// What they can do. Which of them has what is in the tables below.
+/// js: numbers
+@derive(Copy, Eq)
+pub enum TableFunction {
+    GroupBy
+    Species
+    Set
+    Add
+    Get
+    GetOrInsert
+    GetOrInsertComputed
+    Has
+    Delete
+    Clear
+    Size
+    ForEach
+    Values
+    Keys
+    Entries
+    // These are for sets, with another one.
+    IsDisjointFrom
+    IsSubsetOf
+    IsSupersetOf
+    Intersection
+    Difference
+    SymmetricDifference
+    Union
+}
+priv const MAP_METHODS: [(str, u32, TableFunction); 12] = [
+    ("set", 2, .Set)
+    ("get", 1, .Get)
+    ("getOrInsert", 2, .GetOrInsert)
+    ("getOrInsertComputed", 2, .GetOrInsertComputed)
+    ("has", 1, .Has)
+    ("delete", 1, .Delete)
+    ("clear", 0, .Clear)
+    ("get size", 0, .Size)
+    ("forEach", 1, .ForEach)
+    ("values", 0, .Values)
+    ("keys", 0, .Keys)
+    ("entries", 0, .Entries)
+]
+priv const SET_METHODS: [(str, u32, TableFunction); 14] = [
+    ("add", 1, .Add)
+    ("has", 1, .Has)
+    ("delete", 1, .Delete)
+    ("clear", 0, .Clear)
+    ("get size", 0, .Size)
+    ("forEach", 1, .ForEach)
+    ("isDisjointFrom", 1, .IsDisjointFrom)
+    ("isSubsetOf", 1, .IsSubsetOf)
+    ("isSupersetOf", 1, .IsSupersetOf)
+    ("intersection", 1, .Intersection)
+    ("difference", 1, .Difference)
+    ("symmetricDifference", 1, .SymmetricDifference)
+    ("union", 1, .Union)
+    ("values", 0, .Values)
+]
+/// How many of the methods weak maps and weak sets have, too
+priv const WEAK_MAP_METHODS: u64 = 6
+priv const WEAK_SET_METHODS: u64 = 3
+
+fn Machine.fill_table(mut m: Machine, o: Handle) -> () {
+    let kind: Kind = if o.id == MAP { .Map } else { .Set }
+    m.give(o, "groupBy", 2, .Table(kind, .GroupBy))
+    m.give(o, "get Symbol.species", 0, .Table(kind, .Species))
+}
+fn Machine.fill_table_prototype(mut m: Machine, o: Handle) -> () {
+    let kind: Kind = match o.id {
+        MAP_PROTOTYPE => .Map, SET_PROTOTYPE => .Set, WEAK_MAP_PROTOTYPE => .WeakMap, _ => .WeakSet
+    }
+    if kind is .Map | .WeakMap {
+        for i in 0..if kind == .Map { MAP_METHODS.len() } else { WEAK_MAP_METHODS } {
+            let (name, length, does) = MAP_METHODS[i]
+            m.give(o, name, length, .Table(kind, does))
+        }
+        if kind == .Map { m.give_again(o, "Symbol.iterator", "entries") }
+    } else {
+        for i in 0..if kind == .Set { SET_METHODS.len() } else { WEAK_SET_METHODS } {
+            let (name, length, does) = SET_METHODS[i]
+            m.give(o, name, length, .Table(kind, does))
+        }
+        if kind == .Set {
+            m.give_again(o, "keys", "values")
+            m.give_again(o, "Symbol.iterator", "values")
+            m.give(o, "entries", 0, .Table(kind, .Entries))
+        }
+    }
+    m.give_tag(o, name_of_table(kind))
+}
+priv fn name_of_table(kind: Kind) -> str {
+    match kind { .Map => "Map", .Set => "Set", .WeakMap => "WeakMap", _ => "WeakSet" }
+}
+
+/// `new Map(entries)` and its like.
+fn Machine.construct_table(mut m: Machine, kind: Kind, args: Args) -> Value needs { World } fails { Thrown } {
+    let .Object(target) = args.target else { fail m.type_error("must be called with new") }
+    let usual = match kind {
+        .Map => MAP_PROTOTYPE
+        .Set => SET_PROTOTYPE
+        .WeakMap => WEAK_MAP_PROTOTYPE
+        _ => WEAK_SET_PROTOTYPE
+    }
+    let wanted = if target.id == usual - 1 { m.known(usual) } else { m.get(target, PROTOTYPE)? }
+    let o = m.new_table(kind, if wanted is .Object { wanted } else { m.known(usual) })
+    let from = m.argument(args, 0)
+    if is_nothing(from) { return .Object(o) }
+    let has_values = kind is .Map | .WeakMap
+    let adder = m.get(o, if has_values { SET } else { ADD })?
+    if !m.is_callable(adder) { fail m.type_error("set/add is not a function") }
+    let is_usual = m.does_table(adder, kind, if has_values { .Set } else { .Add })
+    let w = m.walk(from)?
+    while m.next_of(w)? is .Some(item) {
+        m.spend(1)?
+        m.add_to_table(o, kind, item, if is_usual { .Undefined } else { adder }) catch {
+            Thrown { .. } => fail m.give_up_walk(w)
+        }
+    }
+    m.end_walk(w)
+    .Object(o)
+}
+/// Adds what an iterator gave, with the function that the program has for that, if any.
+priv fn Machine.add_to_table(
+    mut m: Machine, o: Handle, kind: Kind, item: Value, adder: Value
+) -> () needs { World } fails { Thrown } {
+    let (key, value): (Value, Value) = (item, .Undefined)
+    if kind is .Map | .WeakMap {
+        let .Object(entry) = item else { fail m.type_error("not an object") }
+        key = m.get(entry, 0)?
+        value = m.get(entry, 1)?
+    }
+    if adder is .Undefined {
+        m.check_key(kind, key)?
+        return m.put_key(m.table_in(o), key, value)
+    }
+    let _ = m.call(adder, .Object(o), if kind is .Map | .WeakMap { [key, value] } else { [key] })?
+}
+/// Whether a value is the library's function that does this.
+priv fn Machine.does_table(m: Machine, f: Value, kind: Kind, does: TableFunction) -> bool {
+    let .Object(o) = f else { return false }
+    m.kind_of(o) == .Function && m.functions[m.objects[o.id.to_u64()].at.to_u64()].does is .Table(k, d)
+        && k == kind && d == does
+}
+/// Fails for a key that a weak map can't have.
+priv fn Machine.check_key(mut m: Machine, kind: Kind, key: Value) -> () fails { Thrown } {
+    if kind is .WeakMap | .WeakSet && !m.can_be_weak(key) {
+        fail m.type_error("invalid value used as ${name_of_table(kind)} key")
+    }
+}
+/// Whether a value can go away: an object, or a symbol that `Symbol.for` doesn't give.
+fn Machine.can_be_weak(m: Machine, v: Value) -> bool {
+    match v { .Object => true, .Symbol(s) => m.name(s.symbol).kind is .Symbol, _ => false }
+}
+
+fn Machine.do_table(
+    mut m: Machine, kind: Kind, does: TableFunction, args: Args
+) -> Value needs { World } fails { Thrown } {
+    let (this, first) = (m.this_of(args), m.argument(args, 0))
+    if does == .Species { return this }
+    if does == .GroupBy { return m.group_map(first, m.argument(args, 1))? }
+    let is_right = this is .Object(o) && m.objects[o.id.to_u64()].kind == kind
+    if !is_right { fail m.type_error("${name_of_table(kind)} object expected") }
+    let at = if this is .Object(o) { m.table_in(o) } else { 0 }
+    match does {
+        .Get => {
+            let i = m.find_key(at, first)
+            if i < 0 { .Undefined } else { m.tables[at].values[i.to_u64()] }
+        }
+        .Has => .Bool(m.has_key(at, first))
+        .Set | .Add => {
+            m.check_key(kind, first)?
+            m.put_key(at, first, m.argument(args, 1))
+            this
+        }
+        .GetOrInsert | .GetOrInsertComputed => m.get_or_insert(at, kind, args, does == .GetOrInsertComputed)?
+        .Delete => .Bool(m.delete_key(at, first))
+        .Clear => {
+            m.clear_table(at)
+            .Undefined
+        }
+        .Size => .Number(m.tables[at].size.to_f64())
+        .ForEach => m.each_entry(at, this, first, m.argument(args, 1))?
+        .Values => .Object(m.new_steps(if kind == .Map { .Map } else { .Set }, this, .Values))
+        .Keys => .Object(m.new_steps(.Map, this, .Keys))
+        .Entries => .Object(m.new_steps(if kind == .Map { .Map } else { .Set }, this, .Entries))
+        _ => m.do_set(does, this, at, first)?
+    }
+}
+priv fn Machine.get_or_insert(
+    mut m: Machine, at: u64, kind: Kind, args: Args, is_computed: bool
+) -> Value needs { World } fails { Thrown } {
+    let second = m.argument(args, 1)
+    if is_computed && !m.is_callable(second) { fail m.type_error("not a function") }
+    let key = if m.argument(args, 0) is .Number(n) { Value.Number(n + 0.0) } else { m.argument(args, 0) }
+    m.check_key(kind, key)?
+    let i = m.find_key(at, key)
+    if i >= 0 { return m.tables[at].values[i.to_u64()] }
+    let value = second
+    if is_computed {
+        value = m.call(second, .Undefined, [key])?
+        let _ = m.delete_key(at, key)
+    }
+    m.add_key(at, key, value)
+    value
+}
+priv fn Machine.each_entry(
+    mut m: Machine, at: u64, this: Value, f: Value, f_this: Value
+) -> Value needs { World } fails { Thrown } {
+    if !m.is_callable(f) { fail m.type_error("not a function") }
+    let mark = m.fresh.len()
+    let number: f64 = 0.0
+    loop {
+        let found = m.key_from(at, number)?
+        if found < 0 { return .Undefined }
+        let i = found.to_u64()
+        number = m.tables[at].number(i) + 1.0
+        let key = m.tables[at].keys[i]
+        let value = if m.tables[at].has_values { m.tables[at].values[i] } else { key }
+        let _ = m.call(f, f_this, [value, key, this])?
+        m.fresh.truncate(mark)
+    }
+}
+/// What comes next in a map or a set, for what goes through it.
+fn Machine.next_of_table(mut m: Machine, stepper: u64) -> Option<Value> needs { World } fails { Thrown } {
+    let .Object(o) = m.steppers[stepper].source else { return .None }
+    let at = m.table_in(o)
+    let found = m.key_from(at, m.steppers[stepper].next)?
+    if found < 0 { return .None }
+    let i = found.to_u64()
+    m.steppers[stepper].next = m.tables[at].number(i) + 1.0
+    let key = m.tables[at].keys[i]
+    let gives = m.steppers[stepper].gives
+    if gives == .Keys { return .Some(key) }
+    let value = if m.tables[at].has_values { m.tables[at].values[i] } else { key }
+    if gives == .Values { return .Some(value) }
+    .Some(.Object(m.new_list([key, value])))
+}
+
+/// `Map.groupBy(things, f)`
+priv fn Machine.group_map(mut m: Machine, v: Value, f: Value) -> Value needs { World } fails { Thrown } {
+    if !m.is_callable(f) { fail m.type_error("not a function") }
+    let w = m.walk(v)?
+    let out = m.new_table(.Map, m.known(MAP_PROTOTYPE))
+    let at = m.table_in(out)
+    let i: f64 = 0.0
+    while m.next_of(w)? is .Some(item) {
+        let key = m.call(f, m.known(GLOBAL_OBJECT), [item, .Number(i)]) catch { Thrown { .. } => fail m.give_up_walk(w) }
+        i += 1.0
+        let found = m.find_key(at, key)
+        if found >= 0 && m.tables[at].values[found.to_u64()] is .Object(group) {
+            m.room_for(group, 1)?
+            m.push(group, item)
+        } else {
+            let group = m.new_list([item])
+            m.add_key(at, key, .Object(group))
+        }
+    }
+    m.end_walk(w)
+    .Object(out)
+}

@@ -1,0 +1,103 @@
+/// What counts as prose in a document, with the samples of the original.
+namespace grading
+
+priv fn prose_of(source: str) -> str { Author.open(source).text() }
+priv fn prose_of_mdx(source: str) -> str fails { markdown.Mistake } { Author.open_mdx(source)?.text() }
+
+test "blocks and line breaks are lines, and marks don't part a word" {
+    let pool = doc.Pool.new()
+    let first: Vec<doc.Node> = [pool.words("👋 Cafe\u{301} wa"), pool.text_node("s", pool.mark_set([.Strong])), pool.words(" reviewed"), pool.node(.HardBreak, []), pool.words("was")]
+    let inner = pool.node(.Paragraph, [pool.words("reviewed. It was reviewed.")])
+    let blocks: Vec<doc.Node> = [pool.node(.Paragraph, move first), pool.node(.Paragraph, []), pool.node(.Blockquote, [inner])]
+    let document = pool.node(.Doc(.Page), move blocks)
+    let a = Author.open_in(move pool, document, .{})
+    assert a.text() == "👋 Cafe\u{301} was reviewed\nwas\nreviewed. It was reviewed."
+    assert a.found() == "was reviewed | was reviewed" && a.found_by() == "english.passive was reviewed | english.passive was reviewed"
+}
+
+test "code in a known language isn't read, and a block of words is" {
+    for language in ["typescript", "js", "python", "bash", "c++"] { assert prose_of("~~~$language\nWe quickly left.\n~~~") == "" }
+    for language in ["", "text", "txt", "plain", "plaintext", "example", "md", "markdown", "unknown"] {
+        let a = Author.open("~~~$language\nWe quickly left.\n~~~")
+        assert a.text() == "We quickly left." && a.found() == "quickly"
+    }
+    let a = Author.open("Definition:\n\n> ~~~TS title=\"types.ts\"\n> type List = readonly string[]; // 🌳\n> ~~~\n\nWe quickly left.")
+    assert a.text() == "Definition:\nWe quickly left." && a.report().counts.words == 4 && a.found() == "quickly"
+}
+
+test "code in a line is one word, whatever it holds" {
+    let a = Author.open("We `utilize` it.\n\nThen utilize this.")
+    assert a.text() == "We [utilize] it.\nThen utilize this." && a.found() == "utilize"
+    // Typing beside it sends no more than what was typed.
+    a.write_before("utilize this", "we ")
+    a.wait()
+    assert a.orders() == "edit 20 20 “we ”"
+    a.rest()
+    assert a.found() == "utilize"
+    // Bold divides a piece of code, but makes no second word of it.
+    let divided = Author.open("Use `a`**`b`** now.")
+    assert divided.text() == "Use [ab] now." && divided.report().counts.words == 3
+    assert Author.open("`utilize`").found() == "" && Author.open("utilize").found() == "utilize"
+}
+
+test "an expression is one word, and the mark of a task is none" {
+    assert prose_of_mdx("We utilize {props.utilize.name} here.")? == "We utilize [{props.utilize.name}] here."
+    let task = Author.open_mdx("- [ ] We left.")?
+    assert task.text() == "[ ] We left." && task.report().counts.words == 2
+    assert prose_of_mdx("{/* utilize */}\n\nHi {/* utilize */}you.")? == "Hi you."
+    assert prose_of_mdx("Hi {/* a */ name}.")? == "Hi [{/* a */ name}]."
+}
+
+test "tags and comments aren't read, and don't divide a sentence" {
+    let samples: Vec<(str, str)> = [
+        ("We left <span class=\"utilize\">the house</span>.", "We left the house.")
+        ("re<b>mark</b>able", "remarkable")
+        ("<b><i>We</i></b> left.", "We left.")
+        ("One.\n\n<b>Two</b>.\n\n<i></i>Three.", "One.\nTwo.\nThree.")
+        ("A <!-- utilize > this --> b", "A  b")
+        ("A<br>B<BR/>C<br class=\"x\"><b>D</b>", "A\nB\nC\nD")
+        ("<!-- utilize this -->", "")
+        ("<!-- utilize\n\nthis -->\n\nHi.", "Hi.")
+        ("<div title=\"a > b\">Hi <b>you</b></div>", "Hi you")
+        ("<p>One</p><p>Two</p>", "One\nTwo")
+        ("<style-guide>Hi</style-guide>", "Hi")
+        ("<script>\nutilize(\"it\")\n</script>", "")
+        ("<style>\n.utilize { color: red }\n</style>", "")
+        ("<!DOCTYPE html>", "")
+        ("<div>1 < 2 and 3 > 2</div>", "1 < 2 and 3 > 2")
+        // Code on both sides of a tag is still one word.
+        ("Use `a`<b>`b`</b> now.", "Use [ab] now.")
+    ]
+    for (source, text) in samples { assert prose_of(source) == text }
+    assert Author.open("We <a href=\"/utilize\" title=\"x\">left</a> it.").report().score == Author.open("We left it.").report().score
+}
+
+test "a mark around tags covers their source, and one beside a tag doesn't" {
+    let a = Author.open("<b>We</b> uti<i>li</i>ze <u>it</u>.")
+    assert a.found() == "uti<i>li</i>ze" && a.found_by() == "english.complex utilize"
+    assert Author.open("We <b class=\"x\">utilize</b> it.").found() == "utilize"
+    let passive = Author.open("It was <b>quickly</b> <i>reviewed</i>.")
+    assert passive.found().starts_with("was <b>quickly</b> <i>reviewed") && passive.found_by().starts_with("english.passive was quickly reviewed")
+    assert Author.open("<div class=\"utilize\">\nWe <b>utilize</b> it.\n</div>\n\nWe utilize it.").found() == "utilize | utilize"
+}
+
+test "HTML that nobody has closed takes no longer than other text" {
+    // Going back at each of these would take minutes.
+    for part in ["<", "<a ", "<a \"", "<a ' ", "<!x ", "<!--", "<script ", "a", "</", "{/*"] {
+        let pool = doc.Pool.new()
+        let html = pool.words("<div>\n<${part.repeat(100000)}")
+        let expression = pool.words("{/*${part.repeat(100000)}")
+        let blocks: Vec<doc.Node> = [pool.node(.MdxBlock { html: true }, [html]), pool.node(.MdxBlock { html: false }, [expression])]
+        let document = pool.node(.Doc(.Page), move blocks)
+        let known = Known.new()
+        assert !read(pool, document, mut known)?.runs.is_empty()
+    }
+}
+
+test "the smallest edit between two texts keeps characters whole" {
+    for (before, after) in [("🌲 Tree", "🌴 Tree"), ("A 🌲", "A 𐌲"), ("We left.", "We quickly left."), ("🌲", ""), ("Same.", "Same.")] {
+        let edit = text_edit(before, after)
+        assert chars.is_edge(before, edit.from) && chars.is_edge(before, edit.to)
+        assert "${before[0..edit.from]}${edit.insert}${before[edit.to..]}" == after
+    }
+}

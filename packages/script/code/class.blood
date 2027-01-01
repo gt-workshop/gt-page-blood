@@ -1,0 +1,171 @@
+/// Writes classes.
+namespace script.code
+
+priv fn class_statement(mut k: Maker, t: script.syntax.Tree, node: u64) -> () {
+    let made = take(mut k)
+    class_to(mut k, t, node, made)
+    let variable = variable_of(k, node)
+    if variable != NONE { start_variable(mut k, variable, made) }
+}
+priv fn class_to(mut k: Maker, t: script.syntax.Tree, node: u64, target: u32) -> () {
+    let .Class(c) = t.nodes[node] else { return }
+    let mark = k.next
+    let name = if c.name is .Some(own) { key_of(mut k, t, own) } else { take_name(mut k) }
+    open_scope(mut k, t, node)
+    make_private_names(mut k, (k.plan.scope_of[node] - 1).to_u64())
+    // The class, and after it the prototype of its objects
+    let row = take_row(mut k, 2)
+    let parent = if c.parent is .Some(p) { evaluate(mut k, t, p) } else { NONE }
+    let kind: Kind = if c.parent is .Some { .Derived } else { .Class }
+    let code = constructor_code(mut k, t, node, c, kind)
+    describe(mut k, code, kind, name, t.start(node), t.end(node))
+    put(mut k, .MakeClass, row, code, parent)
+    for member in c.members {
+        let before = k.next
+        write_member(mut k, t, member, row)
+        k.next = before
+    }
+    if has_parts(k, t, c, false) {
+        let fields = take(mut k)
+        fields_function(mut k, t, node, .Fields, fields)
+        put(mut k, .SetFields, row, fields, 0)
+    }
+    if c.name is .Some(own) { start_variable(mut k, variable_of(k, own), row) }
+    if has_parts(k, t, c, true) {
+        let call = take_row(mut k, 2)
+        fields_function(mut k, t, node, .Statics, call)
+        put(mut k, .SetFields, row, call, 1)
+        put(mut k, .Move, call + 1, row, 0)
+        put_all(mut k, .CallMethod, call, 0, call, call)
+    }
+    put(mut k, .Move, target, row, 0)
+    k.next = mark
+}
+/// Each time a class is made, its private names are new ones.
+priv fn make_private_names(mut k: Maker, scope: u64) -> () {
+    for v in script.copied(k.plan.scopes[scope].variables) {
+        let key = k.plan.variables[v.to_u64()].key
+        if k.plan.variables[v.to_u64()].binding != .Private || key == NONE { continue }
+        let mark = k.next
+        let own = plain_register(k, v)
+        let made = if own != NONE { own } else { take(mut k) }
+        put(mut k, .MakePrivate, made, 0, key)
+        start_variable(mut k, v, made)
+        k.next = mark
+    }
+}
+priv fn constructor_code(mut k: Maker, t: script.syntax.Tree, node: u64, c: script.syntax.Class, kind: Kind) -> u32 {
+    for member in c.members {
+        if t.nodes[member] is .Method { value, kind: .Constructor, .. } {
+            return add_job(mut k, k.plan.function_of[value] - 1, value, .Function)
+        }
+    }
+    add_job(mut k, 0, node, .Constructor)
+}
+/// The constructor of a class that doesn't say one.
+priv fn write_constructor(mut k: Maker) -> () {
+    if k.code.kind == .Derived {
+        let row = take_row(mut k, 2)
+        let list = take(mut k)
+        k.code.rest = list
+        put(mut k, .GetTarget, row + 1, 0, 0)
+        put_all(mut k, .CallSuperList, row, list, THIS, SELF)
+    }
+    run_fields(mut k, SELF, THIS)
+    let result = take(mut k)
+    load(mut k, result, nothing_constant(k))
+    if k.code.kind == .Derived { put(mut k, .ReturnObject, THIS, result, 0) } else { put(mut k, .Return, result, result, 0) }
+}
+
+/// Whether a class has something to set up for each object, or for itself.
+priv fn has_parts(k: Maker, t: script.syntax.Tree, c: script.syntax.Class, statics: bool) -> bool {
+    for member in c.members {
+        match t.nodes[member] {
+            .Field { is_static, .. } => if is_static == statics { return true }
+            .Method { key, is_static, .. } => if is_static == statics && t.nodes[key] is .PrivateName { return true }
+            .StaticBlock => if statics { return true }
+            _ => {}
+        }
+    }
+    false
+}
+priv fn fields_function(mut k: Maker, t: script.syntax.Tree, node: u64, kind: JobKind, target: u32) -> () {
+    let function = if kind == .Fields { k.plan.function_of[node] - 1 } else { k.plan.statics.lookup(node) ?? 0 }
+    let code = add_job(mut k, function, node, kind)
+    describe(mut k, code, .Method, script.machine.NAMES, t.start(node), t.end(node))
+    put(mut k, .MakeFunction, target, code, 0)
+}
+
+/// Writes what a member does when the class is made.
+priv fn write_member(mut k: Maker, t: script.syntax.Tree, member: u64, row: u32) -> () {
+    match t.nodes[member] {
+        .Method { key, value, kind, computed, is_static } => {
+            if kind == .Constructor { return }
+            let is_private = t.nodes[key] is .PrivateName
+            let name = if is_private { evaluate(mut k, t, key) } else if computed { made_key(mut k, t, key) }
+                else { static_key(mut k, t, key) }
+            let held = take(mut k)
+            method_to(mut k, t, value, member, held, .Method)
+            let what = match kind { .Get => GETTER, .Set => SETTER, _ => PLAIN }
+            let object = if is_static { row } else { row + 1 }
+            put_all(mut k, .DefineMethod, object, held, name, if is_private { what | ONLY_HOME } else { what })
+            if is_private { start_variable(mut k, k.plan.meaning[member] - 1, held) }
+        }
+        .Field { key, computed: true, .. } => {
+            let name = made_key(mut k, t, key)
+            if name >= CONSTANT {
+                let held = take(mut k)
+                load(mut k, held, name)
+                name = held
+            }
+            start_variable(mut k, k.plan.meaning[member] - 1, name)
+        }
+        _ => {}
+    }
+}
+/// Writes the function that sets up an object, or the class itself.
+priv fn write_fields(mut k: Maker, t: script.syntax.Tree, node: u64, statics: bool) -> () {
+    let .Class(c) = t.nodes[node] else { return }
+    take_captures(mut k)
+    start_specials(mut k)
+    // Private methods are there before the first field is made.
+    for member in c.members {
+        let .Method { key, kind, is_static, .. } = t.nodes[member] else { continue }
+        if is_static != statics || !(t.nodes[key] is .PrivateName) { continue }
+        let mark = k.next
+        let held = take(mut k)
+        read_variable(mut k, k.plan.meaning[member] - 1, held)
+        let what = match kind { .Get => GETTER, .Set => SETTER, _ => METHOD }
+        put_all(mut k, .AddPrivate, THIS, held, evaluate(mut k, t, key), what)
+        k.next = mark
+    }
+    for member in c.members {
+        let mark = k.next
+        match t.nodes[member] {
+            .Field { key, value, computed, is_static } => if is_static == statics {
+                write_field(mut k, t, member, key, value, computed)
+            }
+            .StaticBlock(body) => if statics {
+                open_scope(mut k, t, member)
+                statements(mut k, t, body)
+            }
+            _ => {}
+        }
+        k.next = mark
+    }
+    finish_function(mut k)
+}
+priv fn write_field(
+    mut k: Maker, t: script.syntax.Tree, member: u64, key: u64, value: Option<u64>, computed: bool
+) -> () {
+    k.at = t.start(member)
+    let is_private = t.nodes[key] is .PrivateName
+    let name = if is_private { evaluate(mut k, t, key) } else if !computed { static_key(mut k, t, key) } else { NONE }
+    if computed {
+        name = take(mut k)
+        read_variable(mut k, k.plan.meaning[member] - 1, name)
+    }
+    let held = take(mut k)
+    if value is .Some(v) { define_to(mut k, t, v, held, key, name, computed) } else { load(mut k, held, nothing_constant(k)) }
+    if is_private { put_all(mut k, .AddPrivate, THIS, held, name, PLAIN) } else { put(mut k, .Define, THIS, held, name) }
+}

@@ -10,7 +10,8 @@
 ///   one before comes back at the end;
 /// - calls a group, where it stands for all calls that the program is in;
 /// - takes another turn of a loop that counts;
-/// - passes an edge of a group that the pattern looks at later.
+/// - passes an edge of a group that the pattern looks at later, or leaves a part that isn't tried in another way, or one
+///   that was called, with such a group in it.
 ///
 /// A mark on the stack stands for a state. When the program comes back to the mark, it has tried all that the state led to.
 namespace highlight.regex
@@ -19,6 +20,8 @@ namespace highlight.regex
 /// at ten million for each place.
 priv const EAGER: u32 = 4000
 priv const PATIENCE: u32 = 2_000_000
+/// How long the table gets. When it is full, all that it holds is forgotten, which costs time and nothing else.
+priv const LONGEST: u64 = 4_000_000
 
 /// Gets ready to remember. The table has rows of an address, a place, a context and a value, and after them how many there
 /// are. The value is 1 for a state that led nowhere, and a context for what changed into it.
@@ -31,14 +34,18 @@ priv fn known_value(tried: [u32], pc: u32, pos: u32, context: u32) -> u32 { trie
 
 priv fn remember(mut tried: Vec<u32>, pc: u32, pos: u32, context: u32, value: u32) -> () {
     let last = tried.len() - 1
-    if 8 * tried[last].to_u64() > last {
-        let old = std.mem.take(mut tried)
-        tried = Vec.filled(4 * last + 1, 0)
-        for i in 0..last / 4 {
-            if old[4 * i] != 0 { put_row(mut tried, old[4 * i], old[4 * i + 1], old[4 * i + 2], old[4 * i + 3]) }
-        }
-    }
+    if 8 * tried[last].to_u64() > last { if last < LONGEST { add_room(mut tried) } else { forget_tried(mut tried) } }
     put_row(mut tried, pc, pos, context, value)
+}
+/// Makes the table four times as large.
+priv fn add_room(mut tried: Vec<u32>) -> () {
+    let old = tried.clone()
+    let last = old.len() - 1
+    for i in 0..last + 1 { tried[i] = 0 }
+    tried.append_copy(Vec.filled(3 * last, 0))
+    for i in 0..last / 4 {
+        if old[4 * i] != 0 { put_row(mut tried, old[4 * i], old[4 * i + 1], old[4 * i + 2], old[4 * i + 3]) }
+    }
 }
 priv fn put_row(mut tried: Vec<u32>, pc: u32, pos: u32, context: u32, value: u32) -> () {
     let row = row_of(tried, pc, pos, context)
@@ -80,4 +87,12 @@ priv fn next_context(mut tried: Vec<u32>, mut stack: Vec<u32>, mut regs: Vec<u32
     if known != 0 { set_register(mut stack, mut regs, CONTEXT, known); return }
     new_context(mut stack, mut regs)
     remember(mut tried, pc, pos, before, regs[CONTEXT])
+}
+/// Changes to the context that comes of this one and of where the groups are that the pattern looks at later. Their
+/// registers end before `end`, which is 0 when none of them can have changed.
+priv fn add_seen(mut tried: Vec<u32>, mut stack: Vec<u32>, mut regs: Vec<u32>, pc: u32, end: u32) -> () {
+    for r in REGISTERS..end {
+        let place = regs[r.to_u64()]
+        next_context(mut tried, mut stack, mut regs, pc, place)
+    }
 }

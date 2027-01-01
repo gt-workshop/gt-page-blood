@@ -124,15 +124,24 @@ function changed(lines, roll) {
   else if (what === 5) {
     const other = next[roll(next.length)];
     [line.name, other.name] = [other.name, line.name];
-  }
-  else {
+  } else {
     // It goes before another one beside it.
     const moved = next.splice(at, endOf(next, at) - at);
     const beside = next.flatMap((other, i) =>
       other.depth === line.depth && other.key !== line.key ? [i] : []
     );
-    const from = at - 1 - next.slice(0, at).reverse().findIndex((other) => other.depth < line.depth);
-    const own = beside.filter((i) => i > from && !next.slice(from + 1, i).some((other) => other.depth < line.depth));
+    const from =
+      at -
+      1 -
+      next
+        .slice(0, at)
+        .reverse()
+        .findIndex((other) => other.depth < line.depth);
+    const own = beside.filter(
+      (i) =>
+        i > from &&
+        !next.slice(from + 1, i).some((other) => other.depth < line.depth)
+    );
     next.splice(own.length ? own[roll(own.length)] : at, 0, ...moved);
   }
   return next;
@@ -194,7 +203,10 @@ test('only what has changed in an element that is kept is drawn again', () => {
   assert.deepEqual(globalThis.drawn, {});
   show([...second, ...list('first', inner('b', 'B'), inner('a', 'A!')), LOG]);
   assert.deepEqual(globalThis.drawn, { first: 1, a: 1 });
-  assert.deepEqual(['a', 'b', 'c'].map((key) => page.find(key)), nodes);
+  assert.deepEqual(
+    ['a', 'b', 'c'].map((key) => page.find(key)),
+    nodes
+  );
   // Whoever hears something only draws the innermost part that it happened in.
   globalThis.drawn = {};
   nodes[0].dispatchEvent(event('click'));
