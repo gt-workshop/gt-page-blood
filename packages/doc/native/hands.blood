@@ -17,8 +17,8 @@ pub struct Hands {
     pub dragged: Option<Dragged> = .None
     /// The place that the mouse selects right now.
     priv clicked: Option<Hit> = .None
-    /// Whether the last key moves the cursor in a way that a browser knows by itself.
-    is_moving: bool = false
+    /// Where the last key has moved the cursor, if a browser does that by itself. ProseMirror may select something else then.
+    moved_to: Option<Ends> = .None
     /// The text that isn't finished yet, and how often there was one.
     pub composing: Option<Composing> = .None
     priv compositions: u64 = 0
@@ -30,8 +30,9 @@ pub fn Hands.new(p: doc.Pool, s: Shown) -> Hands { Hands { ends: ends_of(p, s.do
 pub fn Hands.follow(mut h: Hands, p: doc.Pool, before: Shown, now: Shown) {
     let next = ends_of(p, now.doc, now.selection)
     if before.doc != now.doc || !h.ends.looks_like(next, p, now.doc) {
+        let x = if stays(p, before, now) { h.ends.x } else { h.kept }
         h.ends = next
-        h.ends.x = h.kept
+        h.ends.x = x
         if h.clicked is .Some(hit) && now.selection.is_empty() && hit.pos == now.selection.head() && hit.side < 0 {
             h.ends.side = .Before
         }
@@ -40,6 +41,14 @@ pub fn Hands.follow(mut h: Hands, p: doc.Pool, before: Shown, now: Shown) {
     h.clicked = .None
     h.follow_composing(p, before, now)
     if before.doc != now.doc { h.follow_dragged(p, before.doc, now.doc) }
+}
+/// Whether the cursor is at the same place of the same text, and only something else has changed. Chrome doesn't notice that.
+priv fn stays(p: doc.Pool, before: Shown, now: Shown) -> bool {
+    if before.doc == now.doc || !before.selection.is_empty() || !now.selection.is_empty() { return false }
+    let (a, b) = (p.resolve(before.doc, before.selection.head()), p.resolve(now.doc, now.selection.head()))
+    if a.parent_offset != b.parent_offset || !p.eq(a.parent(), b.parent()) { return false }
+    // Of two empty blocks ProseMirror deletes the first one, and the cursor goes on from there into the second.
+    p.type_of(a.parent()).is_textblock() && (p.count(a.parent()) > 0 || a.pos != b.pos)
 }
 /// Whether the cursor is at the same places, as far as anybody can see. Otherwise ProseMirror puts it where it has it.
 priv fn Ends.looks_like(a: Ends, b: Ends, p: doc.Pool, d: doc.Node) -> bool {
@@ -53,7 +62,7 @@ priv fn Stop.looks_like(a: Stop, b: Stop, p: doc.Pool, d: doc.Node) -> bool {
 pub fn Hands.press<S: Places>(mut h: Hands, mut s: S, mut p: doc.Pool, now: Shown, k: doc.KeyPress) -> Outcome {
     let before = h.ends
     let has_moved = false
-    h.is_moving = false
+    h.moved_to = .None
     if h.capture(mut s, mut p, now, k) is .Some(outcome) { return outcome }
     let aside = h.ends
     let commands = typing.commands_of(h.system, k.key, .{ shift: k.shift, ctrl: k.ctrl, alt: k.alt, meta: k.meta })
@@ -90,7 +99,7 @@ pub fn Hands.press<S: Places>(mut h: Hands, mut s: S, mut p: doc.Pool, now: Show
     if !has_moved || is_same && aside != before { h.ends = before }
     if commands.is_empty() { return .Nothing }
     if !has_moved || is_same { return .Done }
-    h.is_moving = true
+    h.moved_to = .Some(h.ends)
     h.select(p, now)
 }
 /// Whether a place is at a position between blocks, and not in the text of one.
@@ -101,6 +110,13 @@ pub fn Hands.select(mut h: Hands, p: doc.Pool, now: Shown) -> Outcome {
     let side: doc.Side = if head > now.selection.head() { .After } else { .Before }
     let s = p.selection_between(p.resolve(now.doc, anchor), p.resolve(now.doc, head), side)
     let next = ends_of(p, now.doc, s)
-    if !h.ends.looks_like(next, p, now.doc) { h.ends = next }
+    if !h.ends.looks_like(next, p, now.doc) || h.ends.ends_before_code(p, now.doc) { h.ends = next }
     now.select(s)
+}
+/// Whether what is selected ends at the start of a code block. Chrome has that end in front of the element for the code, and
+/// ProseMirror puts it into that.
+priv fn Ends.ends_before_code(e: Ends, p: doc.Pool, d: doc.Node) -> bool {
+    let .Inside(pos) = e.end() else { return false }
+    let at = p.resolve(d, pos)
+    e.is_range() && pos == at.start(at.depth) && p.type_of(at.parent()) is .CodeBlock | .MdxBlock
 }

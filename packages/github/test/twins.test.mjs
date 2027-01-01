@@ -12,7 +12,6 @@ const play = twins(
 pub fn play(mut r: std.rand.Rng, steps: u64, _given: str) needs { twins.Out, Around, Session, library.Store, Weather } {
     Hub.put(busy_place())
     let l = Life { random: r.clone() }
-    l.world.hear(.Start)
     if r.below(4) > 0 { l.world.begin("example/manual") }
     l.world.held = EVERY_KIND.clone()
     Weather.turn(false)
@@ -28,7 +27,7 @@ pub fn play(mut r: std.rand.Rng, steps: u64, _given: str) needs { twins.Out, Aro
 }`,
   [],
   {
-    layers: `std.sys.Clock.Test, Dice(seed), Board, host.Secrets.Guarded, Tabs, Moody(seed), Session.Brief, library.Store.Brief([]), Picture`,
+    layers: `std.sys.Clock.Test, Dice(seed), Board, Tabs, Moody(seed), Session.Brief, library.Store.Brief([]), Picture`,
     tests: ['github'],
     shown: {},
   }

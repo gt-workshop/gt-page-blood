@@ -15,6 +15,8 @@ pnpm check app            # lint, types and the tests of everything in this fold
 
 They build the packages as they are in this checkout. With `ALONE=app.native` in front, only this package counts as it is now, and the others as they were committed.
 
+People sign in to GitHub with [GT Page's own GitHub App](../page/GITHUB.md#browser-sign-in-for-app-owners). `GT_PAGE_GITHUB_CLIENT_ID` takes another one by its public client ID, from the environment or from `apps/page/.env.local`.
+
 ## Secrets and builds
 
 An app that is packaged without a signature keeps its secrets in the keychain under **GT Page Local**, one from `pnpm dev` under **GT Page Dev**, and a release under **GT Page**. So nobody who works on the app is asked about the secrets of the one they use. Each of the three also has a folder of that name for its documents and settings, so none of them touches what another one keeps. macOS knows an unsigned app by the hash of its program, and asks again about its own secrets after each change of that.
