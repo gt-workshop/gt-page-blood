@@ -1,0 +1,97 @@
+/// Finds things by what they are like. This is how Orca jumps from heading to heading and lists the links of a page.
+namespace access.linux
+
+/// What somebody looks for. Everything is right where they say nothing.
+priv struct Rule {
+    /// A bit for each state, and how many of these something has to have.
+    states: u64 = 0
+    states_by: How = .All
+    facts: Facts = .{}
+    facts_by: How = .All
+    roles: Vec<u32> = []
+    roles_by: How = .All
+    faces: Vec<str> = []
+    faces_by: How = .All
+}
+@derive(Copy, Eq)
+priv enum How { All, Any, Nothing }
+priv fn how(number: i32) -> How { match number { 2 => .Any, 3 => .Nothing, _ => .All } }
+priv fn How.fits(how: How, wanted: u64, found: u64) -> bool {
+    match how {
+        .All => found == wanted
+        .Any => wanted == 0 || found > 0
+        .Nothing => found == 0
+    }
+}
+
+priv fn rule(mut m: Message) -> Rule {
+    let r = Rule {}
+    m.skip_to(8)
+    for bit in m.bits() { if bit < 64 { r.states = r.states | 1u64 << bit.to_u64() } }
+    r.states_by = how(m.whole())
+    let end = m.list(8)
+    while m.has_more(end) {
+        m.skip_to(8)
+        let name = m.words()
+        // There can be several values, with a colon between them.
+        for value in std.text.replace(m.words(), "\\:", "\n").split(":") { r.facts.add(name, std.text.replace(value, "\n", ":")) }
+    }
+    r.facts_by = how(m.whole())
+    r.roles = m.bits()
+    r.roles_by = how(m.whole())
+    let end = m.list(4)
+    while m.has_more(end) { r.faces.push(m.words()) }
+    r.faces_by = how(m.whole())
+    // Whether all of this is meant the other way round. Nobody ever looked at that.
+    let _ = m.flag()
+    r
+}
+/// The numbers of the bits that are set in a list.
+priv fn Message.bits(mut m: Message) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let (end, start) = (m.list(4), 0u32)
+    while m.has_more(end) {
+        let all = m.count()
+        for bit in 0u32..32 { if all >> bit & 1 == 1 { out.push(start + bit) } }
+        start += 32
+    }
+    out
+}
+
+priv fn Window.fits(w: Window, of: Item, r: Rule) -> bool {
+    if !r.roles_by.fits(r.roles.len(), if r.roles.contains(w.kind_of(of).number) { 1 } else { 0 }) { return false }
+    if r.states != 0 && !r.states_by.fits(r.states.popcount(), (r.states & w.states(of).bits).popcount()) { return false }
+    if !r.faces.is_empty() {
+        let faces = w.faces(of)
+        let found: u64 = 0
+        for one in r.faces { if faces.any({ it => it.lower().ends_with(one.lower()) }) { found += 1 } }
+        if !r.faces_by.fits(r.faces.len(), found) { return false }
+    }
+    if r.facts.all.is_empty() { return true }
+    let facts = w.attributes(of)
+    let found: u64 = 0
+    for one in r.facts.all { if facts.all.contains(one) { found += 1 } }
+    r.facts_by.fits(r.facts.all.len(), found)
+}
+
+fn Window.about_all(w: Window, of: Item, member: str, mut m: Message) -> Option<Reply> {
+    if member != "GetMatches" { return .None }
+    let rule = rule(mut m)
+    let is_backwards = m.count() == BACKWARDS
+    let most = m.whole()
+    let goes_deep = m.flag()
+    let out: Vec<Item> = []
+    w.add_fitting(of, rule, if most > 0 { most.to_u64() } else { std.u64.MAX }, goes_deep, mut out)
+    if is_backwards { out.reverse() }
+    .Some(says([.Items(move out)]))
+}
+/// How AT-SPI says that the last one should be the first.
+priv const BACKWARDS: u32 = 4
+/// Adds everything inside of something that fits, in the order of the window.
+priv fn Window.add_fitting(w: Window, of: Item, rule: Rule, most: u64, goes_deep: bool, mut out: Vec<Item>) {
+    for one in w.children(of) {
+        if out.len() >= most { return }
+        if w.fits(one, rule) { out.push(one) }
+        if goes_deep { w.add_fitting(one, rule, most, goes_deep, mut out) }
+    }
+}

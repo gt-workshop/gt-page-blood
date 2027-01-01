@@ -30,8 +30,10 @@ const cache = join(
   'built'
 );
 const UNUSED_MS = 3 * 60 * 60 * 1000;
+/** A container can have less than its computer. Node says 0 where nothing is set. */
+const MEMORY = Math.min(totalmem(), process.constrainedMemory() || Infinity);
 /** How many builds may run at the same time. */
-const AT_ONCE = Math.max(1, Math.min(4, Math.floor(totalmem() / 2 ** 32)));
+const AT_ONCE = Math.max(1, Math.min(4, Math.floor(MEMORY / 2 ** 32)));
 /** Longer than any build takes. */
 const STUCK_MS = 20 * 60 * 1000;
 /** How often what ours has checked is trimmed, and how many GB of it may stay. */

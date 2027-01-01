@@ -10,13 +10,14 @@ import {
   rmSync,
 } from 'node:fs';
 import { createRequire } from 'node:module';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { dist, root } from '../build/folders.ts';
 
 const highlight = join(root, 'packages/highlight');
-/** Where Shiki keeps its grammars, in a folder that has its version in the name. */
-const installed = createRequire(join(root, 'apps/page/package.json')).resolve(
-  'shiki/langs'
+/** Where Shiki keeps its grammars, in a folder that has its version in the name. It is the same on every computer. */
+const installed = relative(
+  root,
+  createRequire(join(root, 'apps/page/package.json')).resolve('shiki/langs')
 );
 
 /** Everything that the files are made of. */
