@@ -77,7 +77,9 @@ export function dresses(c, doc) {
   const all = [];
   doc.descendants((node, at) => {
     if (!/^mdx_(component|span)$/.test(node.type.name)) return;
-    const size = c.is(0.8) && [10 + c.below(60), 8 + c.below(50)];
+    // In a line there is always something in them.
+    const hasSize = node.isInline || c.is(0.8);
+    const size = hasSize && [10 + c.below(60), 8 + c.below(50)];
     all.push({ at, ...facts(c, node), ...(size && { size }) });
   });
   return all;
