@@ -11,6 +11,7 @@ import {
 } from '../../../../test/random.mjs';
 import { longer } from '../../../test/page/longer.mjs';
 import { barOf, dresses, wear, withGroups } from './groups.mjs';
+import { withoutLater } from './later.mjs';
 
 export { tables } from './tables.mjs';
 
@@ -23,21 +24,10 @@ const FONTS = [
 export const ready = () =>
   Promise.all(FONTS.map((font) => document.fonts.load(font)));
 
-/** What isn't laid out as in Chrome yet, and letters that other fonts have: small ones are half a pixel wider in ours. */
-const LATER = new Set(['google_image', 'google_table', 'image']);
-const ELSEWHERE = /[\u3000-\u9fff\u{1f000}-\u{1ffff}]/u;
-/** A document that has nothing of that, unless everything is wanted. */
 function documentOf(c, hasAll) {
-  for (;;) {
-    const plain = longer(c, randomDocument(c), c.is(0.3));
-    const doc = c.is(0.4) ? withGroups(c, plain) : plain;
-    let isDone = !ELSEWHERE.test(doc.textContent);
-    doc.descendants((node) => {
-      isDone &&= !LATER.has(node.type.name);
-      return isDone;
-    });
-    if (hasAll || isDone) return doc;
-  }
+  const plain = longer(c, randomDocument(c), c.is(0.3));
+  const doc = c.is(0.4) ? withGroups(c, plain) : plain;
+  return hasAll ? doc : withoutLater(doc);
 }
 
 /** A document for a seed, with decorations, and how a window shows it. */
@@ -288,6 +278,7 @@ export function places() {
   return {
     left: area.x,
     top: area.y,
+    width: view.dom.getBoundingClientRect().width,
     height: area.height,
     blocks,
     bars,
