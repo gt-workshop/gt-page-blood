@@ -5,9 +5,10 @@ import { globSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { seedOr } from './seeds.mts';
 import { packageOf, twins } from './twins.mjs';
 
-const seed = Number(process.env.SEED ?? Date.now() % 1e6);
+const seed = seedOr(1);
 const packages = fileURLToPath(new URL('../../../packages', import.meta.url));
 
 /** They have tests of their own that ask native code, with what each function is for. */
