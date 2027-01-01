@@ -192,22 +192,21 @@ async function act(page, devtools, step, mouse) {
           modifiers,
           ...(mouse.isDown ? { button: 'left', buttons: 1, timestamp } : {}),
         });
-      if (step.what === 'down') mouse.clicks = step.clicks;
+      const goesDown = step.what !== 'up';
+      if (goesDown) mouse.clicks = step.clicks;
       mouse.isDown = step.what === 'down';
-      if (mouse.isDown && !isThere)
+      if (goesDown && !isThere)
         await point(devtools, 'mouseMoved', mouse, { modifiers });
-      return point(
-        devtools,
-        mouse.isDown ? 'mousePressed' : 'mouseReleased',
-        mouse,
-        {
-          button,
-          buttons: mouse.isDown ? [1, 4, 2][step.button] : 0,
+      const turn = (type, buttons) =>
+        point(devtools, type, mouse, {
+          ...{ button, buttons, modifiers, timestamp },
           clickCount: mouse.clicks,
-          modifiers,
-          timestamp,
-        }
-      );
+        });
+      // With both, neither waits for the other.
+      return Promise.all([
+        goesDown && turn('mousePressed', [1, 4, 2][step.button]),
+        !mouse.isDown && turn('mouseReleased', 0),
+      ]);
     }
     case 'wheel':
       return point(devtools, 'mouseWheel', mouse, {

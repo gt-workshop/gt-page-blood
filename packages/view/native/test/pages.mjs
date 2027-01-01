@@ -43,7 +43,10 @@ export function key(name, phase = 'press') {
       true;
   return step;
 }
-/** What the mouse does at a point, counted from an element or, without one, from the window. */
+/**
+ * What the mouse does at a point, counted from an element or, without one, from the window. A `press` is `down` and `up` at once,
+ * for what goes on while a button is held: Chrome counts that time, and a busy computer takes too much of it between two steps.
+ */
 export const mouse = (what, at, x, y, more = {}) => ({
   kind: 'mouse',
   what,

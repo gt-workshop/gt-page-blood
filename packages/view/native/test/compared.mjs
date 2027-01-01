@@ -8,11 +8,6 @@ import { player } from './ours.mjs';
 const NEAR = 0.51;
 /** Round edges are smoothed in another way in Chrome, by so much of 255 at most. */
 const SMOOTHED = 24;
-/**
- * How often a session with bars is played before it counts as different. Chrome turns another page when a bar is held for a
- * quarter of a second, and a busy computer can take that long to look at the page before the button is released.
- */
-const TRIES = 3;
 
 /** What is different between two looks at the same step, as a list of sentences. */
 export function differences(theirs, ours, step) {
@@ -116,11 +111,7 @@ export async function compare(
   { atOnce = 4, isKnown = () => false, ours = player()(sessions) } = {}
 ) {
   const found = { sessions: 0, steps: 0, differences: [] };
-  const waiting = sessions.map((session, n) => ({
-    n,
-    session,
-    tries: session.bars ? TRIES : 1,
-  }));
+  const waiting = [...sessions.entries()];
   const chrome = await openChrome({
     bars: sessions.some((one) => one.bars),
     fingers: sessions.some((one) => one.fingers),
@@ -128,7 +119,7 @@ export async function compare(
   const work = async () => {
     const page = await chrome.open();
     while (waiting.length > 0) {
-      const { n, session, tries } = waiting.shift();
+      const [n, session] = waiting.shift();
       let different = [];
       let before;
       const theirs = await page.play(session, async (seen, i) => {
@@ -144,10 +135,6 @@ export async function compare(
         before = seen;
         return all.length === 0;
       });
-      if (different.length > 0 && tries > 1) {
-        waiting.push({ n, session, tries: tries - 1 });
-        continue;
-      }
       found.sessions++;
       found.steps += theirs.length;
       if (different.length === 0) continue;
