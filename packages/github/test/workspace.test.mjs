@@ -136,7 +136,7 @@ fn act(move s: Step) -> json.Value needs { host.Net, host.Browser, host.Secrets,
         "attach" => library.Document.to_json(w.attach(read(s.doc ?? nothing), s.path)?)
         "push" => {
             let edits = [github.Edit { id: e.id, path: e.path, original: e.original, text: e.text, content: json.null() } for e in move s.edits]
-            json.text(github.push_edits(w, edits, s.text, s.automatic)?)
+            json.text(match github.push_edits(w, edits, s.text, s.automatic)? { .Commit(sha) => sha, .UpToDate => "" })
         }
         "open" => {
             let .Some(l) = github.link(s.text) else { return nothing }
