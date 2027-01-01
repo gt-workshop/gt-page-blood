@@ -1,0 +1,336 @@
+/// Fitting a slice into a place where it doesn't fit as it is.
+///
+/// What is in an open node at the start of a slice can be placed without that node: of `p("foo"), p("bar")`, when the
+/// first paragraph is open, "foo" can go into the paragraph that is there already. So the nodes of the slice are taken
+/// from its start and go into the deepest open node that holds them, with others around them if need be, and nodes that
+/// fit nowhere are opened or left out.
+namespace doc
+
+/// What is placed so far, and what is left.
+priv struct Fitter {
+    doc: Node
+    from: ResolvedPos
+    to: ResolvedPos
+    /// The nodes that are open at the end of what is placed, from the document down. These are the ones around `from`
+    /// at first, and in the end what is open has to go together with the nodes around `to`.
+    open: Vec<Open>
+    placed: Fragment
+    rest: Slice
+}
+/// A node that is open, and what may come next in it.
+@derive(Copy)
+priv struct Open { t: Type, next: ContentMatch }
+
+priv fn open_at(p: Pool, n: Node, index: u64) -> Open {
+    Open { t: p.type_of(n), next: p.match_at(n, index) ?? .Nothing }
+}
+
+/// The step that puts a slice in the place of a range, or nothing when nothing would change or the sides can't go
+/// together.
+pub fn Pool.replace_step(mut p: Pool, doc: Node, from: u64, to: u64, slice: Slice) -> Option<Step> {
+    if from == to && slice.size() == 0 { return .None }
+    let start = p.resolve(doc, from)
+    let end = p.resolve(doc, to)
+    if fits_as_is(p, start, end, slice) { return .Some(.Replace { from, to, slice, structure: false }) }
+    let open = [open_at(p, start.node(d), start.index_after(d)) for d in 0..=start.depth]
+    let placed = p.empty()
+    for up in 0..start.depth { placed = p.fragment([p.with_content(start.node(start.depth - up), placed)]) }
+    let f = Fitter { doc, from: start, to: end, open, placed, rest: slice }
+    f.fit(mut p)
+}
+/// Whether whole nodes can simply take the place of others in the same node.
+priv fn fits_as_is(p: Pool, from: ResolvedPos, to: ResolvedPos, slice: Slice) -> bool {
+    slice.open_start == 0 && slice.open_end == 0 && from.same_parent(to)
+        && p.can_replace(from.parent(), from.index(from.depth), to.index(to.depth), slice.content)
+}
+
+priv fn Fitter.depth(f: Fitter) -> u64 { f.open.len() - 1 }
+
+priv fn Fitter.fit(mut f: Fitter, mut p: Pool) -> Option<Step> {
+    while f.rest.size() > 0 {
+        if f.find_place(mut p) is .Some(place) {
+            f.place(mut p, move place)
+        } else if !f.open_more(p) {
+            f.drop_node(mut p)
+        }
+    }
+    // Text after `to` that goes into an open textblock has to be moved there, with a step that goes around it.
+    let inline_end = f.inline_to_move(mut p)
+    let insert = f.placed.size() - f.depth() - f.from.depth
+    let end = f.close(mut p, inline_end ?? f.to.pos)?
+    let content = f.placed
+    let open_start = f.from.depth
+    let open_end = end.depth
+    // Nodes that are open on both sides are there already.
+    while open_start > 0 && open_end > 0 && content.count() == 1 {
+        content = p.content(p.at(content, 0))
+        open_start -= 1
+        open_end -= 1
+    }
+    let slice = Slice { content, open_start, open_end }
+    let from = f.from.pos
+    if inline_end is .Some(after) {
+        let gap_to = f.to.end(f.to.depth)
+        return .Some(.ReplaceAround { from, to: after, gap_from: f.to.pos, gap_to, slice, insert, structure: false })
+    }
+    if slice.size() == 0 && from == f.to.pos {
+        .None
+    } else {
+        .Some(.Replace { from, to: end.pos, slice, structure: false })
+    }
+}
+
+/// A place for the next nodes.
+priv struct NodePlace {
+    /// How deep these nodes are in the rest of the slice, and the node they are in.
+    depth: u64
+    parent: Option<Node>
+    /// How deep the open node is that they go into.
+    into: u64
+    /// What has to come before them, and the types of nodes to put around them.
+    before: Fragment
+    around: Vec<Type>
+}
+/// Looks for a place for the nodes at the start of the rest, deep ones first. Only when there is none are nodes put
+/// around them.
+priv fn Fitter.find_place(f: Fitter, mut p: Pool) -> Option<NodePlace> {
+    let start = f.isolated_depth(p)
+    for up in 0..=start { if f.place_at(mut p, start - up, false) is .Some(place) { return .Some(move place) } }
+    let deepest = f.rest.open_start
+    for up in 0..=deepest { if f.place_at(mut p, deepest - up, true) is .Some(place) { return .Some(move place) } }
+    .None
+}
+/// How deep the first nodes of the rest can be taken out, which is not out of a component or a cell that is there as a
+/// whole.
+priv fn Fitter.isolated_depth(f: Fitter, p: Pool) -> u64 {
+    let nodes = f.rest.content
+    let open_end = f.rest.open_end
+    for d in 0..f.rest.open_start {
+        let .Some(n) = p.first(nodes) else { return d }
+        if nodes.count() > 1 { open_end = 0 }
+        if p.type_of(n).is_isolating() && open_end <= d { return d }
+        nodes = p.content(n)
+    }
+    f.rest.open_start
+}
+priv fn Fitter.place_at(f: Fitter, mut p: Pool, depth: u64, wrap: bool) -> Option<NodePlace> {
+    let parent: Option<Node> = if depth > 0 { p.first(inside_first(p, f.rest.content, depth - 1)) } else { .None }
+    let nodes = if parent is .Some(n) { p.content(n) } else { f.rest.content }
+    for up in 0..f.open.len() {
+        let into = f.depth() - up
+        let open = f.open[into]
+        if p.first(nodes) is .Some(first) {
+            let t = p.type_of(first)
+            if wrap {
+                if open.next.find_wrapping(t) is .Some(around) {
+                    return .Some(NodePlace { depth, parent, into, before: p.empty(), around })
+                }
+            } else if p.fill_before(open.next, p.fragment([first]), false, 0) is .Some(before) {
+                return .Some(NodePlace { depth, parent, into, before, around: [] })
+            }
+        } else if !wrap && parent is .Some(n) && open.t.compatible_content(p.type_of(n)) {
+            return .Some(NodePlace { depth, parent, into, before: p.empty(), around: [] })
+        }
+        // Don't go further up when the node around these would fit here.
+        if parent is .Some(n) && open.next.match_type(p.type_of(n)) is .Some(_) { return .None }
+    }
+    .None
+}
+
+/// Opens the rest of the slice by one more node. That is not possible when its first node is a leaf.
+priv fn Fitter.open_more(mut f: Fitter, p: Pool) -> bool {
+    let most = p.max_open(f.rest.content, true)
+    if most.open_start <= f.rest.open_start { return false }
+    let open_end = if f.rest.size() > 1 && most.open_end > f.rest.open_end {
+        f.rest.open_end + 1
+    } else {
+        f.rest.open_end
+    }
+    f.rest = Slice { content: f.rest.content, open_start: f.rest.open_start + 1, open_end }
+    true
+}
+/// Leaves out the first node of the rest.
+priv fn Fitter.drop_node(mut f: Fitter, mut p: Pool) {
+    let Slice { content, open_start, open_end } = f.rest
+    let inner = inside_first(p, content, open_start)
+    if inner.count() > 1 || open_start == 0 {
+        f.rest = Slice { content: drop_first(mut p, content, open_start, 1), open_start, open_end }
+        return
+    }
+    // It is alone in its node, which goes with it.
+    let depth = open_start - 1
+    let at_end = content.size() - open_start <= open_start + inner.size()
+    f.rest = Slice {
+        content: drop_first(mut p, content, depth, 1), open_start: depth, open_end: if at_end {
+            depth
+        } else {
+            open_end
+        }
+    }
+}
+
+/// Moves nodes from the rest to their place, as many as fit there.
+priv fn Fitter.place(mut f: Fitter, mut p: Pool, move place: NodePlace) {
+    while f.depth() > place.into { f.close_node(mut p) }
+    for t in place.around { if t.default_kind() is .Some(kind) { f.open_node(mut p, move kind, p.empty()) } }
+    let rest = f.rest
+    let nodes = if place.parent is .Some(n) { p.content(n) } else { rest.content }
+    let open_start = rest.open_start - place.depth
+    // How many nodes stay open at the end of these. With 0 only the one around them does, and below that not even it.
+    let open_end = (nodes.size() + place.depth).to_i64() - (rest.content.size() - rest.open_end).to_i64()
+    let open = f.open[place.into]
+    let next = p.match_fragment(open.next, place.before, 0, place.before.count()) ?? open.next
+    let out = p.nodes(place.before)
+    let taken: u64 = 0
+    while taken < nodes.count() {
+        let n = p.at(nodes, taken)
+        let .Some(after) = next.match_type(p.type_of(n)) else { break }
+        taken += 1
+        // An open node with nothing in it is left out.
+        if taken > 1 || open_start == 0 || !p.content(n).is_empty() {
+            next = after
+            let marked = if open.t.allows_marks() { n } else { p.with_marks(n, p.no_marks()) }
+            let open_here = if taken == 1 { open_start } else { 0 }
+            out.push(close_start(mut p, marked, open_here, if taken == nodes.count() { open_end } else { -1 }))
+        }
+    }
+    let all = taken == nodes.count()
+    if !all { open_end = -1 }
+    let last: Option<Node> = if out.is_empty() { .None } else { .Some(out[out.len() - 1]) }
+    f.placed = add_inside(mut p, f.placed, place.into, p.fragment(move out))
+    f.open[place.into].next = next
+    // When all of a node went into one of the same type, and it isn't open at its end, that one is complete.
+    if all && open_end < 0 && place.parent is .Some(n) && p.type_of(n) == f.open[f.depth()].t && f.depth() > 0 {
+        f.close_node(mut p)
+    }
+    for _ in 0..std.num.max(open_end, 0).to_u64() {
+        let .Some(n) = last else { break }
+        f.open.push(open_at(p, n, p.count(n)))
+        last = p.last_child(n)
+    }
+    f.rest = if !all {
+        Slice {
+            content: drop_first(mut p, rest.content, place.depth, taken)
+            open_start: place.depth
+            open_end: rest.open_end
+        }
+    } else if place.depth == 0 {
+        p.no_slice()
+    } else {
+        let depth = place.depth - 1
+        let end = if open_end < 0 { rest.open_end } else { depth }
+        Slice { content: drop_first(mut p, rest.content, depth, 1), open_start: depth, open_end: end }
+    }
+}
+
+// Closing.
+
+/// The end of the textblock after `to`, as far out as others end with it, when its text goes into an open textblock.
+priv fn Fitter.inline_to_move(f: Fitter, mut p: Pool) -> Option<u64> {
+    let depth = f.to.depth
+    let open = f.open[f.depth()]
+    if !p.type_of(f.to.parent()).is_textblock() || !open.t.is_textblock() { return .None }
+    if rest_fits(mut p, f.to, depth, open, false) is .None { return .None }
+    if depth == f.depth() && f.find_close(mut p, f.to) is .Some(close) && close.depth == depth { return .None }
+    let after = f.to.after(depth)
+    while depth > 1 {
+        depth -= 1
+        if after != f.to.end(depth) { break }
+        after += 1
+    }
+    .Some(after)
+}
+/// How deep the placed nodes go together with those around a position, and what has to come between them.
+@derive(Copy)
+priv struct Close { depth: u64, fit: Fragment, skips: bool }
+
+priv fn Fitter.find_close(f: Fitter, mut p: Pool, to: ResolvedPos) -> Option<Close> {
+    let most = std.num.min(f.depth(), to.depth)
+    for up in 0..=most {
+        let depth = most - up
+        // The position is at the end of the node in this one, which can be left out.
+        let skips = depth < to.depth && to.end(depth + 1) == to.pos + to.depth - depth - 1
+        let .Some(fit) = rest_fits(mut p, to, depth, f.open[depth], skips) else { continue }
+        let fits = for d in 0..depth {
+            if !(rest_fits(mut p, to, d, f.open[d], true) is .Some(more) && more.count() == 0) { break false }
+        } else { true }
+        if fits { return .Some(Close { depth, fit, skips }) }
+    }
+    .None
+}
+/// What has to come before the nodes after a position, at a depth, so that they fit into an open node.
+priv fn rest_fits(mut p: Pool, to: ResolvedPos, depth: u64, open: Open, after: bool) -> Option<Fragment> {
+    let n = to.node(depth)
+    let index = if after { to.index_after(depth) } else { to.index(depth) }
+    if index == p.count(n) && !open.t.compatible_content(p.type_of(n)) { return .None }
+    let fit = p.fill_before(open.next, p.content(n), true, index)?
+    if !open.t.allows_marks() { for i in index..p.count(n) { if p.marks(p.child(n, i)).count() > 0 { return .None } } }
+    .Some(fit)
+}
+/// Makes the open nodes go together with those around a position, and gives the position where that is so.
+priv fn Fitter.close(mut f: Fitter, mut p: Pool, pos: u64) -> Option<ResolvedPos> {
+    let to = p.resolve(f.doc, pos)
+    let close = f.find_close(mut p, to)?
+    while f.depth() > close.depth { f.close_node(mut p) }
+    f.placed = add_inside(mut p, f.placed, close.depth, close.fit)
+    let end = if close.skips { p.resolve(f.doc, to.after(close.depth + 1)) } else { move to }
+    for d in close.depth + 1..=end.depth {
+        let n = end.node(d)
+        let before = p.fill_before(p.type_of(n).content_match(), p.content(n), true, end.index(d)) ?? p.empty()
+        f.open_node(mut p, same_kind(p.kind(n)), before)
+    }
+    .Some(end)
+}
+/// Adds a node at the end and leaves it open.
+priv fn Fitter.open_node(mut f: Fitter, mut p: Pool, move kind: Kind, content: Fragment) {
+    let t = kind.r#type()
+    let depth = f.depth()
+    f.open[depth].next = f.open[depth].next.match_type(t) ?? f.open[depth].next
+    f.placed = add_inside(mut p, f.placed, depth, p.fragment([p.node_with(move kind, content)]))
+    f.open.push(Open { t, next: t.content_match() })
+}
+/// Completes the deepest open node.
+priv fn Fitter.close_node(mut f: Fitter, mut p: Pool) {
+    let .Some(open) = f.open.try_pop() else { return }
+    f.placed = add_inside(mut p, f.placed, f.open.len(), p.fill_before(open.next, p.empty(), true, 0) ?? p.empty())
+}
+
+// Nodes along the two sides of a fragment.
+
+/// What is in the first node, and in the first one in that, as many times as `depth` says.
+priv fn inside_first(p: Pool, f: Fragment, depth: u64) -> Fragment {
+    let out = f
+    for _ in 0..depth { out = if p.first(out) is .Some(n) { p.content(n) } else { p.empty() } }
+    out
+}
+/// Takes away nodes from the start of what is that deep in the first node.
+priv fn drop_first(mut p: Pool, f: Fragment, depth: u64, count: u64) -> Fragment {
+    if depth == 0 { return between(mut p, f, std.num.min(count, f.count()), f.count()) }
+    let .Some(n) = p.first(f) else { return f }
+    p.replace_child(f, 0, p.with_content(n, drop_first(mut p, p.content(n), depth - 1, count)))
+}
+/// Adds nodes at the end of what is that deep in the last node.
+priv fn add_inside(mut p: Pool, f: Fragment, depth: u64, more: Fragment) -> Fragment {
+    if more.is_empty() { return f }
+    if depth == 0 { return p.append(f, more) }
+    let .Some(n) = p.last(f) else { return f }
+    p.replace_child(f, f.count() - 1, p.with_content(n, add_inside(mut p, p.content(n), depth - 1, more)))
+}
+/// Completes nodes that are open at the start of a node, and at its end too unless it stays open there.
+priv fn close_start(mut p: Pool, n: Node, open_start: u64, open_end: i64) -> Node {
+    if open_start == 0 { return n }
+    let nodes = p.content(n)
+    if open_start > 1 && p.first(nodes) is .Some(first) {
+        let end = if nodes.count() == 1 { open_end - 1 } else { 0 }
+        nodes = p.replace_child(nodes, 0, close_start(mut p, first, open_start - 1, end))
+    }
+    p.with_content(n, complete(mut p, p.type_of(n), nodes, open_end <= 0))
+}
+/// The content for a node of a type with what is missing before it, and after it too when that is its end.
+priv fn complete(mut p: Pool, t: Type, nodes: Fragment, to_end: bool) -> Fragment {
+    let start = t.content_match()
+    let out = p.append(p.fill_before(start, nodes, false, 0) ?? p.empty(), nodes)
+    if !to_end { return out }
+    let end = p.match_fragment(start, out, 0, out.count()) ?? start
+    p.append(out, p.fill_before(end, p.empty(), true, 0) ?? p.empty())
+}

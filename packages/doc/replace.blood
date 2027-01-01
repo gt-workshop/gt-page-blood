@@ -1,11 +1,13 @@
 /// Putting a slice in the place of a part of a document.
 namespace doc
 
-/// Why a slice can't go somewhere.
+/// Why a change to a document is refused.
 @derive(Copy, Eq, Show)
 pub enum ReplaceError {
     /// The document has no such positions.
     Position
+    /// There is no node at the position, or one of another type.
+    NoNode
     /// The slice is open deeper than the place where it should go.
     TooDeep
     /// The sides of the slice and of the place are open to different depths.
@@ -14,6 +16,10 @@ pub enum ReplaceError {
     Join { node: Type, onto: Type }
     /// A node of this type would hold what it can't.
     Content(Type)
+    /// It should only change which nodes are around something, but would delete some of it.
+    Overwrites
+    /// What should stay isn't made of whole nodes, or doesn't fit into the new ones.
+    Gap
 }
 
 /// The document with a slice in the place of what is between two positions. The open nodes of the slice become one with
@@ -28,15 +34,19 @@ pub fn Pool.replace(mut p: Pool, doc: Node, from: u64, to: u64, slice: Slice) ->
 }
 
 /// Goes down to the node where something changes, and makes those around it again.
-priv fn replace_outer(mut p: Pool, from: ResolvedPos, to: ResolvedPos, slice: Slice, depth: u64) -> Node fails { ReplaceError } {
+priv fn replace_outer(
+    mut p: Pool, from: ResolvedPos, to: ResolvedPos, slice: Slice, depth: u64
+) -> Node fails { ReplaceError } {
     let node = from.node(depth)
     let index = from.index(depth)
     if index == to.index(depth) && depth + slice.open_start < from.depth {
         let inner = replace_outer(mut p, from, to, slice, depth + 1)?
         return p.with_content(node, p.replace_child(p.content(node), index, inner))
     }
-    let content = if slice.content.is_empty() { join_two(mut p, from, to, depth)? } else if slice.open_start == 0 && slice.open_end == 0 && from.depth == depth && to.depth == depth {
-        // Whole nodes between two others.
+    let whole = slice.open_start == 0 && slice.open_end == 0 && from.depth == depth && to.depth == depth
+    let content = if slice.content.is_empty() {
+        join_two(mut p, from, to, depth)?
+    } else if whole {
         let all = p.content(node)
         let before = p.append(p.cut(all, 0, from.parent_offset), slice.content)
         p.append(before, p.cut(all, to.parent_offset, all.size()))
@@ -58,7 +68,9 @@ priv fn joinable(p: Pool, before: ResolvedPos, after: ResolvedPos, depth: u64) -
     node
 }
 priv fn check_join(p: Pool, node: Node, more: Node) -> () fails { ReplaceError } {
-    if !p.type_of(more).compatible_content(p.type_of(node)) { fail .Join { node: p.type_of(more), onto: p.type_of(node) } }
+    if !p.type_of(more).compatible_content(p.type_of(node)) {
+        fail .Join { node: p.type_of(more), onto: p.type_of(node) }
+    }
 }
 
 /// The children at a depth before one position and after another, with the nodes between them joined.
@@ -73,8 +85,11 @@ priv fn join_two(mut p: Pool, from: ResolvedPos, to: ResolvedPos, depth: u64) ->
     add_after(mut p, mut out, to, depth)
     p.fragment(move out)
 }
-/// The children at a depth before `from`, then those between `start` and `end`, which are in a slice, and those after `to`.
-priv fn join_three(mut p: Pool, from: ResolvedPos, start: ResolvedPos, end: ResolvedPos, to: ResolvedPos, depth: u64) -> Fragment fails { ReplaceError } {
+/// The children at a depth before `from`, then those between `start` and `end`, which are in a slice, and those after
+/// `to`.
+priv fn join_three(
+    mut p: Pool, from: ResolvedPos, start: ResolvedPos, end: ResolvedPos, to: ResolvedPos, depth: u64
+) -> Fragment fails { ReplaceError } {
     let opens_start = from.depth > depth
     let opens_end = to.depth > depth
     let out: Vec<Node> = []

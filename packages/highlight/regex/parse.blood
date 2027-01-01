@@ -1,0 +1,187 @@
+/// Reads a pattern, in the syntax of Oniguruma, into a [[Tree]].
+namespace highlight.regex
+
+/// What `(?imx)` turns on: to ignore case, to let `.` match a newline, and to skip blanks and comments.
+priv const CASE: u32 = 1
+priv const DOT: u32 = 2
+priv const BLANK: u32 = 4
+
+struct Reader {
+    source: view str
+    at: u64
+    tree: Tree
+    /// The groups that have a name.
+    named: Vec<Named>
+    /// The calls by name, whose groups may come later.
+    calls: Vec<Named>
+}
+struct Named {
+    name: str
+    /// The number of a group, or the node of a call.
+    id: u32
+}
+
+/// Reads a pattern. Oniguruma refuses some that this takes, since no grammar has one.
+pub fn parse(source: str, mut sets: Sets) -> Tree {
+    let r = Reader { source, at: 0, tree: Tree.new(), named: [], calls: [] }
+    let root = r.either(mut sets, 0)
+    r.tree.members[0] = root
+    for call in r.calls {
+        for group in r.named {
+            if group.name == call.name { r.tree.nodes[call.id.to_u64()].value = group.id }
+        }
+    }
+    for node in r.tree.nodes {
+        if node.kind == .Call && node.value.to_u64() < r.tree.called.len() { r.tree.called[node.value.to_u64()] = true }
+    }
+    let Reader { tree, .. } = move r
+    tree
+}
+
+@inline
+fn Reader.peek(r: Reader) -> u32 { chars.at(r.source, r.at) }
+@inline
+fn Reader.take(mut r: Reader) -> u32 {
+    let c = chars.at(r.source, r.at)
+    r.at += chars.width(c)
+    c
+}
+/// Steps over `text` if it is next.
+fn Reader.skip(mut r: Reader, text: str) -> bool {
+    let found = chars.has_at(r.source, r.at, text)
+    if found { r.at += text.len() }
+    found
+}
+
+/// Reads alternatives up to the end of their group.
+priv fn Reader.either(mut r: Reader, mut sets: Sets, options: u32) -> u32 {
+    let branches: Vec<u32> = [r.branch(mut sets, options)]
+    while r.peek() == '|' {
+        r.at += 1
+        branches.push(r.branch(mut sets, options))
+    }
+    r.tree.several(.Either, branches)
+}
+
+priv fn Reader.branch(mut r: Reader, mut sets: Sets, options: u32) -> u32 {
+    let parts: Vec<u32> = []
+    // Whether the last part is text that a character can be added to.
+    let open = false
+    loop {
+        let c = r.peek()
+        if c == chars.END || c == '|' || c == ')' { break }
+        if r.comment(options) { continue }
+        r.at += chars.width(c)
+        let literal = if c == '\\' { r.escaped_literal() } else if is_special(c) { NONE } else { c }
+        let part = if literal != NONE {
+            r.literal(literal, options, mut sets)
+        } else {
+            match c {
+                '(' => r.group(mut sets, options)
+                '[' => r.brackets(mut sets, options)
+                '.' => r.tree.add(Node { kind: .Set, value: if options & DOT == 0 { ANY } else { EVERYTHING }, low: 1 })
+                '^' => r.tree.simple(.LineStart, 0)
+                '$' => r.tree.simple(.LineEnd, 0)
+                _ => r.escape(mut sets, options)
+            }
+        }
+        let whole = r.repeated(part)
+        let text = whole == part && r.tree.at(part).kind == .Text
+        if open && text && r.tree.extend(parts[parts.len() - 1], part) { continue }
+        parts.push(whole)
+        open = text
+    }
+    r.tree.several(.List, parts)
+}
+priv fn is_special(c: u32) -> bool { c == '(' || c == '[' || c == '.' || c == '^' || c == '$' }
+
+/// Steps over `(?#..)`, and over what the option `x` lets one write between the parts.
+priv fn Reader.comment(mut r: Reader, options: u32) -> bool {
+    let c = r.peek()
+    if c == '(' && r.skip("(?#") {
+        while r.at < r.source.len() && r.take() != ')' {}
+        return true
+    }
+    if options & BLANK == 0 { return false }
+    if c == '#' {
+        while r.at < r.source.len() && r.take() != '\n' {}
+        return true
+    }
+    let blank = c == ' ' || c >= '\t' && c <= '\r'
+    if blank { r.at += 1 }
+    blank
+}
+
+/// A character that stands for itself.
+priv fn Reader.literal(mut r: Reader, c: u32, options: u32, mut sets: Sets) -> u32 {
+    if options & CASE != 0 && c >= WIDE { return r.tree.simple(.Set, sets.of(c, true)) }
+    let letter = options & CASE != 0 && (c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z')
+    let from = r.tree.text.len().to_u32()
+    r.tree.text.push(if letter { c | 32 } else { c })
+    r.tree.add(Node { kind: .Text, value: options & CASE, from, to: from + 1 })
+}
+
+/// What starts with `(`, which is read already.
+priv fn Reader.group(mut r: Reader, mut sets: Sets, options: u32) -> u32 {
+    if r.peek() != '?' { return r.capture("", mut sets, options) }
+    r.at += 1
+    let c = r.take()
+    match c {
+        ':' => r.inside(mut sets, options)
+        '=' => r.wrapped(.Ahead, mut sets, options)
+        '!' => r.wrapped(.NotAhead, mut sets, options)
+        '>' => r.wrapped(.Atomic, mut sets, options)
+        '~' => r.wrapped(.Absent, mut sets, options)
+        '\'' => { let name = r.name('\''); r.capture(name, mut sets, options) }
+        '<' => if r.skip("=") {
+            r.wrapped(.Behind, mut sets, options)
+        } else if r.skip("!") {
+            r.wrapped(.NotBehind, mut sets, options)
+        } else {
+            let name = r.name('>')
+            r.capture(name, mut sets, options)
+        }
+        _ => { r.at -= chars.width(c); r.options(mut sets, options) }
+    }
+}
+/// The rest of a group, with its end.
+priv fn Reader.inside(mut r: Reader, mut sets: Sets, options: u32) -> u32 {
+    let inside = r.either(mut sets, options)
+    r.skip(")")
+    inside
+}
+priv fn Reader.wrapped(mut r: Reader, kind: Kind, mut sets: Sets, options: u32) -> u32 {
+    let inside = r.inside(mut sets, options)
+    r.tree.around(kind, inside, 0)
+}
+priv fn Reader.capture(mut r: Reader, name: str, mut sets: Sets, options: u32) -> u32 {
+    let number = r.tree.members.len().to_u32()
+    r.tree.members.push(NONE)
+    r.tree.called.push(false)
+    if name != "" { r.named.push(Named { name: name.clone(), id: number }) }
+    let inside = r.inside(mut sets, options)
+    let group = r.tree.around(.Group, inside, number)
+    r.tree.members[number.to_u64()] = group
+    group
+}
+/// The name of a group, up to the character that ends it.
+fn Reader.name(mut r: Reader, end: u32) -> str {
+    let from = r.at
+    while r.at < r.source.len() && r.peek() != end { r.at += chars.width(r.peek()) }
+    let name = r.source[from..r.at].clone()
+    r.at += 1
+    name
+}
+
+/// `(?i-m:..)`, or `(?i)`, which holds for the rest of the group with all its later alternatives.
+priv fn Reader.options(mut r: Reader, mut sets: Sets, options: u32) -> u32 {
+    let now = options
+    let off = false
+    loop {
+        let c = r.take()
+        if c == ':' { return r.inside(mut sets, now) }
+        if c == ')' || c == chars.END { return r.either(mut sets, now) }
+        let bit = match c { 'i' => CASE, 'm' => DOT, 'x' => BLANK, _ => 0 }
+        if c == '-' { off = true } else if off { now = now & ~bit } else { now = now | bit }
+    }
+}

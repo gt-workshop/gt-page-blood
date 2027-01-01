@@ -1,0 +1,201 @@
+/// What is known about the places where a part can match, before it is tried.
+namespace highlight.regex
+
+/// The characters that a part can meet, as numbers of [[Sets]]. They may hold too much, never too little.
+@derive(Copy)
+pub struct Start {
+    /// What can be right before the part.
+    before: u32 = ALL
+    /// What it can take first, and second.
+    first: u32 = NOTHING
+    second: u32 = NOTHING
+    /// What can follow when it takes only one character.
+    single: u32 = NOTHING
+    /// What can follow when it takes none, and what can come after that.
+    next: u32 = ALL
+    later: u32 = ALL
+    /// Whether an edge of a word is right where it starts.
+    edge: bool = false
+    /// Whether it only matches where a search starts.
+    anchored: bool = false
+}
+
+/// A part that always takes something.
+priv fn taking(first: u32, second: u32, single: u32) -> Start { Start { first, second, single, next: NOTHING, later: NOTHING } }
+/// A part that nothing is known about.
+priv fn unknown() -> Start { Start { first: EVERYTHING, second: EVERYTHING, single: ALL } }
+
+/// A pattern while its program is written.
+pub struct Pattern {
+    tree: Tree
+    /// What was found out about the nodes so far.
+    starts: Vec<Option<Start>>
+    /// Whether someone asks for the place of each group.
+    kept: Vec<bool>
+    /// How many registers the program needs so far. The first ones belong to the machine.
+    registers: u32
+    /// The address of each group that is called, and the calls: where one is in the program, and its group.
+    addresses: Vec<u32>
+    calls: Vec<u32>
+}
+
+pub fn Pattern.new(move tree: Tree, move kept: Vec<bool>) -> Pattern {
+    while kept.len() < tree.members.len() { kept.push(false) }
+    let addresses: Vec<u32> = Vec.filled(tree.members.len(), 0)
+    Pattern { tree, starts: [], kept, registers: REGISTERS, addresses, calls: [] }
+}
+
+/// What a part can start with.
+pub fn Pattern.start(mut p: Pattern, id: u32, mut sets: Sets) -> Start {
+    let at = id.to_u64()
+    if p.starts.len() <= at {
+        p.starts.reserve(at + 1 - p.starts.len())
+        while p.starts.len() <= at { p.starts.push(.None) }
+    }
+    if p.starts[at] is .Some(known) { return known }
+    // A group that calls itself meets this.
+    p.starts[at] = .Some(unknown())
+    let start = p.start_of(p.tree.at(id), mut sets)
+    p.starts[at] = .Some(start)
+    start
+}
+
+priv fn Pattern.start_of(mut p: Pattern, n: Node, mut sets: Sets) -> Start {
+    match n.kind {
+        .Empty | .NotWordEdge => Start {}
+        .Text => {
+            let first = sets.of(p.tree.letter(n.from), n.value == 1)
+            if n.to - n.from == 1 { return taking(first, NOTHING, ALL) }
+            taking(first, sets.of(p.tree.letter(n.from + 1), n.value == 1), NOTHING)
+        }
+        .Set => taking(n.value, NOTHING, ALL)
+        .List => {
+            let all = Start {}
+            for i in n.from..n.to {
+                if all.next == NOTHING && all.single == NOTHING { break }
+                all = all.then(p.start(p.tree.part(i), mut sets), mut sets)
+            }
+            if all.next == NOTHING { all.settled(mut sets) } else { all }
+        }
+        .Either => {
+            let any = p.start(p.tree.part(n.from), mut sets)
+            for i in n.from + 1..n.to { any = any.or(p.start(p.tree.part(i), mut sets), mut sets) }
+            any
+        }
+        .Repeat | .Lazy => {
+            if n.high == 0 { return Start {} }
+            let one = p.start(p.tree.only(n), mut sets)
+            let more = if n.low > 1 {
+                one.then(one, mut sets)
+            } else if n.high > 1 {
+                one.then(one.or(Start {}, mut sets), mut sets)
+            } else {
+                one
+            }
+            if n.low == 0 { more.or(Start {}, mut sets) } else { more }
+        }
+        .Group | .Atomic => p.start(p.tree.only(n), mut sets)
+        .Ahead => {
+            let inside = p.start(p.tree.only(n), mut sets)
+            let (next, later) = inside.met(mut sets)
+            Start { first: NOTHING, second: NOTHING, single: NOTHING, next, later, ..inside }
+        }
+        .NotAhead => {
+            let tested = p.decided(p.tree.only(n), mut sets)
+            if tested == NONE { Start {} } else { Start { next: sets.others(tested) } }
+        }
+        .Behind => Start { before: p.last(p.tree.only(n), mut sets) }
+        .NotBehind => Start { before: p.not_before(p.tree.only(n), mut sets) }
+        .LineStart | .TextStart => Start { before: OUTSIDE }
+        .LineEnd => Start { next: LINE_END }
+        .TextEnd => Start { next: OUTSIDE }
+        .SearchStart => Start { anchored: true }
+        .WordEdge => Start { edge: true }
+        .Back | .Absent => unknown()
+        .Call => p.start(p.tree.members[n.value.to_u64()], mut sets)
+    }
+}
+
+/// Two parts, one after the other.
+priv fn Start.then(a: Start, b: Start, mut sets: Sets) -> Start {
+    // What the first takes none of is taken by the second.
+    let empty = a.next != NOTHING
+    let first = if empty { sets.join(a.first, sets.meet(a.next, b.first)) } else { a.first }
+    let second = sets.join(a.second, sets.meet(a.single, b.first))
+    let single = sets.meet(a.single, b.next)
+    if empty {
+        second = sets.join(second, sets.meet(a.later, b.second))
+        single = sets.join(single, sets.meet(a.later, b.single))
+    }
+    let next = sets.meet(a.next, b.next)
+    // The second is only known to be at the start if the first never takes anything.
+    let still = a.first == NOTHING
+    Start {
+        before: if still { sets.meet(a.before, b.before) } else { a.before }
+        first
+        second
+        single
+        next
+        later: if next == NOTHING { NOTHING } else { sets.meet(a.later, b.later) }
+        edge: a.edge || still && b.edge
+        anchored: a.anchored || still && b.anchored
+    }
+}
+
+/// One of two parts.
+priv fn Start.or(a: Start, b: Start, mut sets: Sets) -> Start {
+    Start {
+        before: sets.join(a.before, b.before)
+        first: sets.join(a.first, b.first)
+        second: sets.join(a.second, b.second)
+        single: sets.join(a.single, b.single)
+        next: sets.join(a.next, b.next)
+        later: sets.join(a.later, b.later)
+        edge: a.edge && b.edge
+        anchored: a.anchored && b.anchored
+    }
+}
+
+/// What the first two characters from here on can be.
+fn Start.met(s: Start, mut sets: Sets) -> (u32, u32) {
+    (sets.join(s.first, s.next), sets.join(sets.join(s.second, s.single), s.later))
+}
+
+/// Turns an edge of a word into what has to be before it, which what comes after it tells.
+pub fn Start.settled(s: Start, mut sets: Sets) -> Start {
+    if !s.edge { return s }
+    let after = sets.join(s.first, s.next)
+    let side = if sets.holds(WORD, after) { NOT_WORD } else if sets.holds(NOT_WORD, after) { WORD } else { ALL }
+    Start { before: sets.meet(s.before, side), edge: false, ..s }
+}
+
+/// The characters that can be the last ones of a part, or before it if it takes none.
+pub fn Pattern.last(mut p: Pattern, id: u32, mut sets: Sets) -> u32 {
+    let n = p.tree.at(id)
+    match n.kind {
+        .Text => sets.of(p.tree.letter(n.to - 1), n.value == 1)
+        .Set => n.value
+        .List => p.last(p.tree.part(n.to - 1), mut sets)
+        .Either => {
+            let any = NOTHING
+            for i in n.from..n.to { any = sets.join(any, p.last(p.tree.part(i), mut sets)) }
+            any
+        }
+        .Group | .Atomic => p.last(p.tree.only(n), mut sets)
+        .Repeat | .Lazy => if n.low == 0 { ALL } else { p.last(p.tree.only(n), mut sets) }
+        .LineStart | .TextStart => OUTSIDE
+        _ => ALL
+    }
+}
+
+/// What can be before a place up to which a part must not match.
+priv fn Pattern.not_before(mut p: Pattern, id: u32, mut sets: Sets) -> u32 {
+    let n = p.tree.at(id)
+    if n.kind != .Either {
+        let tested = p.decided_before(id, mut sets)
+        return if tested == NONE { ALL } else { sets.others(tested) }
+    }
+    let all = ALL
+    for i in n.from..n.to { all = sets.meet(all, p.not_before(p.tree.part(i), mut sets)) }
+    all
+}

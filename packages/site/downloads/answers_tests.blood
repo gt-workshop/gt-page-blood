@@ -1,0 +1,109 @@
+namespace site
+
+const ASSETS: str = "https://downloads.gt.page/"
+const RELEASES: str = "https://github.com/generaltranslation/gt.page/releases/"
+const HERE: str = "http://localhost:9463"
+
+/// A server with these addresses in its settings, by the part of the name that differs, and with files that were built there.
+layer Told(move settings: Vec<(str, str)>, move built: Vec<str>): Depot {
+    fn setting(name: str) -> Option<str> { for (own, value) in settings { if name == "GT_PAGE_${own}_DOWNLOAD_URL" { return .Some(value.clone()) } }; .None }
+    fn size(file: str) -> u64 { if built.contains(file) { 4 } else { 0 } }
+}
+
+/// The setting for each installer, and a browser that gets it.
+priv fn builds() -> Vec<(Installer, str, str)> {
+    [
+        (.Macos, "MACOS", MAC), (.Windows, "WINDOWS", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
+        (.LinuxX64, "LINUX_X64", "Mozilla/5.0 (X11; Linux x86_64)"), (.LinuxArm64, "LINUX_ARM64", "X11; Linux aarch64")
+        (.LinuxX64Deb, "LINUX_X64_DEB", "Ubuntu; Linux x86_64"), (.LinuxArm64Deb, "LINUX_ARM64_DEB", "Debian; Linux arm64")
+    ]
+}
+priv fn asked(url: str, agent: str) -> Request { Request { url: url.clone(), headers: [("user-agent", agent.clone())] } }
+
+/// Where an answer that nobody may keep sends a browser, or its status, or the name of the file that it is.
+priv fn place(a: Answer) -> str {
+    match a {
+        .Page { page } => place_of(page)
+        .Installer { file, .. } => file.clone()
+    }
+}
+priv fn place_of(page: host.Page) -> str {
+    if value_of(page.headers, "cache-control") != "no-store" { return "kept" }
+    if page.status == 302 { value_of(page.headers, "location") } else { "${page.status}" }
+}
+priv fn value_of(headers: Vec<(str, str)>, name: str) -> str {
+    for (own, value) in headers { if own == name { return value.clone() } }
+    ""
+}
+
+test "explicit and automatic downloads go to the release of that installer" {
+    let settings = [(name.clone(), "$ASSETS${installer.file()}") for (installer, name, _) in builds()]
+    provide { Told(settings.clone(), []) } {
+        for (installer, name, agent) in builds() {
+            std.test.assert_eq(agent, place(answer_download(asked("https://gt.page/download", agent))), "$ASSETS${installer.file()}")
+            std.test.assert_eq(name, place(answer_download(asked("https://gt.page${download_address(.Some(installer))}", MAC))), "$ASSETS${installer.file()}")
+        }
+        assert(installers_there() == INSTALLERS.to_vec())
+        for query in ["", "?platform=__proto__", "?platform=constructor", "?platform=../../app.exe", "?platform=other", "?platform="] {
+            std.test.assert_eq(query, place(answer_download(Request { url: "https://gt.page/download$query" })), "/downloads")
+        }
+    }
+    let wrong: Vec<(str, str)> = [("WINDOWS", "${ASSETS}wrong.zip"), ("LINUX_X64", "${ASSETS}wrong.deb"), ("LINUX_ARM64_DEB", "${ASSETS}wrong.AppImage")]
+    provide { Told([(name.clone(), for (other, bad) in wrong { if other == name { break bad.clone() } } else { address.clone() }) for (name, address) in settings], []) } {
+        assert(installers_there() == [.Macos, .LinuxArm64, .LinuxX64Deb])
+    }
+}
+
+test "only our own releases count" {
+    let request = Request { url: "https://gt.page/download?platform=macos&url=https://example.org/other.dmg" }
+    for release in ["https://downloads.gt.page/GT-Page.dmg", "https://gt.page/apps/GT-Page.DMG", "${RELEASES}latest/download/app.dmg", "${RELEASES}download/v1.0/app.dmg"] {
+        provide { Told([("MACOS", release.clone())], []) } { std.test.assert_eq(release, place(answer_download(request)), release.clone()) }
+    }
+    let others: Vec<str> = [
+        "", "/etc/passwd", "http://gt.page/app.dmg", "https://gt.page.example.org/app.dmg", "https://github.com/elsewhere/gt.page/releases/latest/download/app.dmg"
+        "https://name@downloads.gt.page/app.dmg", "https://gt.page:444/app.dmg", "https://gt.page/download", "https://gt.page/app.exe", "https://gt.page/app.zip"
+        "https://gt.page/app.dmg?next=other", "https://gt.page/app.dmg#other", "${RELEASES}download/app.dmg", "${RELEASES}latest/other/app.dmg", "${RELEASES}download//app.dmg"
+    ]
+    for release in others {
+        provide { Told([("MACOS", release.clone())], []) } { std.test.assert_eq(release, place(answer_download(request)), "/downloads") }
+    }
+}
+
+test "the app finds its updates beside the installers" {
+    let release = "${RELEASES}download/desktop-1.2.3/"
+    let settings: Vec<(str, str)> = [
+        ("MACOS", "${release}GT-Page-macOS.dmg"), ("WINDOWS", "${ASSETS}installer.exe"), ("LINUX_X64_DEB", "${release}GT-Page-Linux-x64.deb"), ("LINUX_ARM64", "${ASSETS}GT-Page-Linux-arm64.AppImage")
+    ]
+    let places: Vec<(str, str)> = [
+        ("latest-mac.yml", "${release}latest-mac.yml"), ("GT-Page-macOS-universal.zip", "${release}GT-Page-macOS-universal.zip")
+        ("latest.yml", "${ASSETS}latest.yml"), ("GT-Page-Windows.exe", "${ASSETS}installer.exe")
+        ("latest-linux.yml", "${release}latest-linux.yml"), ("GT-Page-Linux-x64.deb", "${release}GT-Page-Linux-x64.deb")
+        ("latest-linux-arm64.yml", "${ASSETS}latest-linux-arm64.yml"), ("GT-Page-Linux-arm64.AppImage", "${ASSETS}GT-Page-Linux-arm64.AppImage")
+    ]
+    provide { Told(move settings, []) } { for (name, address) in places { std.test.assert_eq(name, place_of(answer_update(name)), address.clone()) } }
+    let gone: Vec<str> = ["latest.yml", "GT-Page-Windows.exe", "latest-mac.yml", "GT-Page-Linux-x64.AppImage", "../latest-mac.yml", "GT-Page-macOS.dmg", "https://example.org/other.zip", "__proto__", ""]
+    // What was built on this machine is no update for anyone.
+    provide { Told([("WINDOWS", "https://example.org/setup.exe")], [installer.file() for installer in INSTALLERS]) } {
+        for name in gone { std.test.assert_eq(name, place_of(answer_update(name)), "404") }
+    }
+}
+
+test "only browsers on the same machine get what was built there" {
+    provide { Told([("WINDOWS", "https://example.org/setup.exe")], [installer.file() for installer in INSTALLERS]) } {
+        for installer in INSTALLERS {
+            let path = "${download_address(.Some(installer))}&file=other&url=https://example.org"
+            let own = if installer == .Windows { "/downloads" } else { installer.file() }
+            for here in [HERE, "http://127.0.0.1:9463", "http://[::1]:9463"] { assert(place(answer_download(Request { url: "$here$path" })) == own) }
+            std.test.assert_eq("another machine", place(answer_download(Request { url: "https://gt.page$path" })), "/downloads")
+            for name in ["forwarded", "x-forwarded-host", "x-forwarded-for"] {
+                std.test.assert_eq(name, place(answer_download(Request { url: "$HERE$path", headers: [(name.clone(), "203.0.113.1")] })), "/downloads")
+            }
+        }
+        assert(!installers_there().contains(.Windows) && installers_there().len() == 5)
+        let headers: Vec<(str, str)> = [
+            ("content-type", "application/x-apple-diskimage"), ("content-length", "4"), ("content-disposition", "attachment; filename=\"GT-Page-macOS.dmg\"")
+            ("cache-control", "no-store"), ("x-content-type-options", "nosniff")
+        ]
+        assert(answer_download(Request { url: "$HERE/download?platform=macos" }) is .Installer { file: _, headers: given } && given == headers)
+    }
+}

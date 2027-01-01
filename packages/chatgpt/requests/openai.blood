@@ -1,0 +1,51 @@
+/// Asking OpenAI for something in the name of an account.
+namespace chatgpt
+
+/// The most bytes of a list of models, or of an answer that says what is wrong.
+priv const MOST_JSON: u32 = 1048576
+/// The most bytes of an answer that a model writes, with all that OpenAI says about it.
+priv const MOST_EVENTS: u32 = 12582912
+/// How long a request may take. Most are stopped earlier, when nobody waits for them any more.
+priv const WAIT_MS: u32 = 120000
+
+/// What OpenAI has at an address.
+priv fn get_openai(c: Credentials, path: str) -> str needs { host.Net } fails { Trouble } {
+    let r = host.Request { most: MOST_JSON, ..host.Request.get("$RESOURCE/$path") }
+    let fresh = signed(c, move r)?
+    body_of(host.Net.send(move fresh) catch { why => fail silence(why) })?
+}
+/// The events that come of a request.
+priv fn post_openai(c: Credentials, path: str, move body: str) -> str needs { host.Net } fails { Trouble } {
+    let r = host.Request { most: MOST_EVENTS, ..host.Request.post("$RESOURCE/$path", body) }
+    let fresh = signed(c, r.header("Content-Type", "application/json"))?
+    body_of(host.Net.send_until(move fresh, is_last) catch { why => fail silence(why) })?
+}
+
+/// The same request in the name of an account, which no cache answers and no other address gets.
+priv fn signed(c: Credentials, move r: host.Request) -> host.Request fails { Trouble } {
+    if !is_token(c.access_token) { fail .Disconnected }
+    let fresh = r.header("Pragma", "no-cache").header("Cache-Control", "no-cache")
+    host.Request { wait_ms: WAIT_MS, redirects: .Refuse, ..fresh.header("Authorization", "Bearer ${c.access_token}") }
+}
+
+priv fn body_of(move r: host.Response) -> str fails { Trouble } {
+    if r.is_ok() { return r.body }
+    let is_short = r.body.len() <= MOST_JSON.to_u64()
+    fail refusal(r.status, if is_short { json.parse(r.body) ?? json.null() } else { json.null() })
+}
+priv fn silence(why: host.NoAnswer) -> Trouble {
+    match why { .Unreachable { .. } => .Connection, .Late => .Stopped, .TooLong => .Size }
+}
+
+/// Why OpenAI didn't do what it was asked, from the status of its answer and the code in it. What it says in words stays
+/// here, because it can have anything in it.
+priv fn refusal(status: u32, problem: json.Value) -> Trouble {
+    let inner = problem.get("error") ?? json.null()
+    let code = text_at(if inner.is_object() { inner } else { problem.clone() }, "code") ?? ""
+    if code == "subscription_sharing_usage_limit_exceeded" || status == 429 { return .Limit }
+    if code == "subscription_sharing_usage_unavailable" || status == 503 { return .Busy }
+    if code == "subscription_sharing_invalid_user" || status == 401 { return .Disconnected }
+    if code == "subscription_sharing_user_not_eligible" || status == 403 { return .Denied }
+    if code == "subscription_sharing_unsupported_capability" || status == 400 { return .Unsupported }
+    .Failed
+}

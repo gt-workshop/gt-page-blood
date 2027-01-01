@@ -1,9 +1,16 @@
 // Documents for scenes, in the form in which the original saves them: see apps/page/src/library/storage.ts.
+import { encode } from './picture.mjs';
 import { START } from './time.mjs';
 
 const block =
   (type) =>
-  (...content) => ({ type, content: content.flat().map(inline) });
+  (...content) => ({
+    type,
+    content: content
+      .flat()
+      .filter((item) => item !== '')
+      .map(inline),
+  });
 /** A text on its own is a text without marks. */
 const inline = (item) =>
   typeof item === 'string' ? { type: 'text', text: item } : item;
@@ -72,6 +79,24 @@ export const image = (src, alt = '', more = {}) => ({
   type: 'image',
   attrs: { src, alt, ...more },
 });
+
+/** The file of a PNG with a darker frame, so that its edges can be seen. */
+export function png(width, height, color = [70, 130, 220]) {
+  const pixels = Buffer.alloc(width * height * 4, 255);
+  for (let y = 0; y < height; y++)
+    for (let x = 0; x < width; x++) {
+      const edge = Math.min(x, y, width - 1 - x, height - 1 - y) < 8;
+      const shade = edge ? 0.6 : 1;
+      pixels.set(
+        color.map((part) => part * shade),
+        (y * width + x) * 4
+      );
+    }
+  return encode({ width, height, pixels });
+}
+/** The address of such a picture, as a document keeps it. */
+export const picture = (...size) =>
+  `data:image/png;base64,${png(...size).toString('base64')}`;
 
 /** A text with marks: marked('word', 'strong', 'em') or marked('word', { type: 'link', attrs: { href } }). */
 export const marked = (text, ...marks) => ({

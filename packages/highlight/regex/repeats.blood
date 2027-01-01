@@ -1,0 +1,98 @@
+/// Reads how often a part is repeated.
+namespace highlight.regex
+
+@derive(Copy)
+struct Times {
+    low: u32
+    high: u32
+    greedy: bool = true
+    /// Whether it gives nothing back, as in `a*+`.
+    possessive: bool = false
+}
+
+/// The part that was just read with everything that says how often to repeat it, as in `a+`, `a{2,3}` and `(?:a+)?`.
+fn Reader.repeated(mut r: Reader, part: u32) -> u32 {
+    let whole = part
+    while r.times() is .Some(t) {
+        whole = r.tree.times(whole, t)
+        if t.possessive { whole = r.tree.around(.Atomic, whole, 0) }
+    }
+    whole
+}
+
+priv fn Reader.times(mut r: Reader) -> Option<Times> {
+    let t = match r.peek() {
+        '?' => Times { low: 0, high: 1 }
+        '*' => Times { low: 0, high: NONE }
+        '+' => Times { low: 1, high: NONE }
+        '{' => return r.interval()
+        _ => return .None
+    }
+    r.at += 1
+    if r.skip("?") { return .Some(Times { greedy: false, ..t }) }
+    .Some(Times { possessive: r.skip("+"), ..t })
+}
+
+/// `{2}`, `{2,}`, `{,3}` or `{2,3}`. Anything else in braces is text.
+priv fn Reader.interval(mut r: Reader) -> Option<Times> {
+    let start = r.at
+    r.at += 1
+    let low = r.number()
+    let one = !r.skip(",")
+    let high = if one { low } else { r.number() }
+    if low == NONE && high == NONE || !r.skip("}") { r.at = start; return .None }
+    if low == NONE { low = 0 }
+    if high != NONE && low > high { return .Some(Times { low: high, high: low, possessive: true }) }
+    // After `{2}` a question mark is a repetition of its own.
+    .Some(Times { low, high, greedy: one || !r.skip("?") })
+}
+/// The number that is next, or [[NONE]].
+fn Reader.number(mut r: Reader) -> u32 {
+    let n = NONE
+    while is_digit(r.peek()) {
+        let digit = r.take() - '0'
+        n = if n == NONE { digit } else { std.num.min(n * 10 + digit, 100_000) }
+    }
+    n
+}
+priv fn is_digit(c: u32) -> bool { c >= '0' && c <= '9' }
+
+/// Repeats a part. Where that part repeats another one and has no limits of its own, the two become one.
+priv fn Tree.times(mut t: Tree, part: u32, times: Times) -> u32 {
+    let (low, high) = (times.low, times.high)
+    if low == 1 && high == 1 { return part }
+    let inner = t.at(part)
+    if inner.kind != .Repeat && inner.kind != .Lazy { return t.repeat(part, low, high, times.greedy) }
+    let greedy = inner.kind == .Repeat
+    let (outer, old) = (sign(low, high, times.greedy), sign(inner.low, inner.high, greedy))
+    if outer == NONE && (old == 1 || old == 2) && high != NONE && high > 1 && times.greedy {
+        high = if low == 0 { 1 } else { low }
+    }
+    let only = t.only(inner)
+    if outer == NONE || old == NONE {
+        if low == high && inner.low == inner.high { return t.repeat(only, low * inner.low, low * inner.low, times.greedy) }
+        return t.repeat(part, low, high, times.greedy)
+    }
+    match JOINED[old.to_u64()].byte(outer.to_u64()) {
+        '=' => part
+        '*' => t.repeat(only, 0, NONE, true)
+        '+' => t.repeat(only, 1, NONE, true)
+        'l' => t.repeat(only, 0, NONE, false)
+        'o' => t.repeat(only, 0, 1, false)
+        'p' => { let plus = t.repeat(only, 1, NONE, true); t.repeat(plus, 0, 1, false) }
+        _ => t.repeat(part, low, high, times.greedy)
+    }
+}
+
+/// What a repetition of a repetition becomes. A line for each of `? * + ?? *? +?` inside, and in it a character for
+/// each of them outside: `=` the inner one, `*` and `+` themselves, `l` for `*?`, `o` for `??`, `p` for `(?:a+)??`, and
+/// `-` when both stay.
+priv const JOINED: [str; 6] = ["=**ol-", "===pp=", "**=-p=", "=ll=ll", "======", "-*+ll="]
+
+/// Which of `? * + ?? *? +?` this is, or [[NONE]].
+priv fn sign(low: u32, high: u32, greedy: bool) -> u32 {
+    let first: u32 = if greedy { 0 } else { 3 }
+    if low == 0 && high == 1 { return first }
+    if high != NONE || low > 1 { return NONE }
+    first + 1 + low
+}

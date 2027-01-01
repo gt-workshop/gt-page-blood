@@ -1,0 +1,226 @@
+/// Runs a program at one place of a text.
+namespace highlight.regex
+
+/// The registers that belong to the machine, before those of a program: how high the stack is, where `\G` and `\A` match,
+/// where the line starts, whether it gave up, how many calls it is in, and how many registers there are.
+priv const TOP: u64 = 0
+priv const SEARCHED_FROM: u64 = 1
+priv const FIRST: u64 = 2
+priv const LINE: u64 = 3
+priv const GAVE_UP: u64 = 4
+priv const FRAME: u64 = 5
+priv const USED: u64 = 6
+/// The address and the place in the text, which [[run]] and [[run_rare]] tell each other.
+priv const AT: u64 = 7
+priv const PLACE: u64 = 8
+priv const REGISTERS: u32 = 9
+
+/// The stack holds pairs. The second number of a pair tells what the first is. Below [[SAVES]] it is the address where to
+/// go on, and the first is the place in the text. From [[SAVES]] on it is the place of a group, and from [[UNDOS]] on what a
+/// register held before. [[GREEDY]] is how far a run of characters got. The pair below that one has where it started, and
+/// the address of its instruction.
+priv const SAVES: u32 = 0x1000_0000
+priv const UNDOS: u32 = 0x2000_0000
+priv const GREEDY: u32 = 0x3fff_ffff
+
+/// So often a program can go back to an earlier choice before it gives up. Oniguruma stops at ten million.
+priv const PATIENCE: u32 = 2_000_000
+
+/// Tries the program at `at` from `from` on, and gives where the match ends, or 0 if there is none. Choices are put on the
+/// stack from `base` on.
+pub fn run(
+    code: [u32], sets: [u32], codes: [u32], kinds: [u32], mut stack: Vec<u32>, mut regs: Vec<u32>, at: u64, from: u64,
+    base: u64,
+) -> u64 {
+    let (pc, pos, sp) = (at, from, base)
+    let patience = PATIENCE
+    loop {
+        // Every `break` of this loop means that something didn't match.
+        loop {
+            let op = code[pc]
+            if op == CHAR {
+                if codes[pos] != code[pc + 1] { break }
+                pos += 1
+                pc += 2
+            } else if op == SET {
+                if !has(sets, code[pc + 1], codes[pos], kinds[pos]) { break }
+                pos += 1
+                pc += 2
+            } else if op == UNLESS {
+                pc = if has(sets, code[pc + 1], codes[pos], kinds[pos]) { pc + 3 } else { code[pc + 2].to_u64() }
+            } else if op == PREV {
+                if !has(sets, code[pc + 1], codes[pos - 1], kinds[pos - 1]) { break }
+                pc += 2
+            } else if op == MATCH {
+                regs[TOP] = sp.to_u32()
+                return pos
+            } else if op == SPAN {
+                let set = code[pc + 1]
+                while has(sets, set, codes[pos], kinds[pos]) { pos += 1 }
+                pc += 2
+            } else if op == CHOICE {
+                if !has(sets, code[pc + 1], codes[pos], kinds[pos]) { pc = code[pc + 3].to_u64(); continue }
+                if has(sets, code[pc + 2], codes[pos], kinds[pos]) {
+                    if sp + 4 > stack.len() { grow(mut stack) }
+                    stack[sp] = pos.to_u32()
+                    stack[sp + 1] = code[pc + 3]
+                    sp += 2
+                }
+                pc += 4
+            } else if op == TEXT {
+                let end = pc + 2 + code[pc + 1].to_u64()
+                pc += 2
+                while pc < end && codes[pos] == code[pc] { pos += 1; pc += 1 }
+                if pc < end { break }
+            } else if op == JUMP {
+                pc = code[pc + 1].to_u64()
+            } else if op == WHILE {
+                pc = if has(sets, code[pc + 1], codes[pos], kinds[pos]) { code[pc + 2].to_u64() } else { pc + 3 }
+            } else if op == NEXT {
+                if !has(sets, code[pc + 1], codes[pos], kinds[pos]) { break }
+                pc += 2
+            } else if op == IF_PREV {
+                pc = if has(sets, code[pc + 1], codes[pos - 1], kinds[pos - 1]) { code[pc + 2].to_u64() } else { pc + 3 }
+            } else if op == SAVE {
+                if sp + 4 > stack.len() { grow(mut stack) }
+                stack[sp] = pos.to_u32()
+                stack[sp + 1] = SAVES + code[pc + 1]
+                sp += 2
+                pc += 2
+            } else if op == KEEP {
+                let r = code[pc + 1].to_u64()
+                regs[r] = pos.to_u32()
+                regs[r + 1] = sp.to_u32()
+                pc += 2
+            } else if op == PUSH {
+                if sp + 4 > stack.len() { grow(mut stack) }
+                stack[sp] = pos.to_u32()
+                stack[sp + 1] = code[pc + 1]
+                sp += 2
+                pc += 2
+            } else if op == RESET || op == CUT {
+                let r = code[pc + 1].to_u64()
+                if op == RESET { pos = regs[r].to_u64() }
+                let height = regs[r + 1].to_u64()
+                sp = if code[pc + 2] == 0 { height } else { forget_choices(mut stack, height, sp) }
+                pc += 3
+            } else if op == CASES {
+                let end = pc + 2 + 2 * code[pc + 1].to_u64()
+                let c = codes[pos]
+                pc += 2
+                while pc < end && !is_letter(code[pc], c) { pc += 2 }
+                if pc < end { pos += 1; pc = code[pc + 1].to_u64() }
+            } else if op == AGAIN {
+                if !has(sets, code[pc + 1], codes[pos], kinds[pos]) { pc += 4; continue }
+                if has(sets, code[pc + 2], codes[pos], kinds[pos]) {
+                    if sp + 4 > stack.len() { grow(mut stack) }
+                    stack[sp] = pos.to_u32()
+                    stack[sp + 1] = pc.to_u32() + 4
+                    sp += 2
+                }
+                pc = code[pc + 3].to_u64()
+            } else if op == BACK_SPAN {
+                let low = pos
+                let limit = code[pc + 3].to_u64() + pos
+                let set = code[pc + 1]
+                while pos < limit && has(sets, set, codes[pos], kinds[pos]) { pos += 1 }
+                let after = code[pc + 2]
+                while pos > low && !has(sets, after, codes[pos], kinds[pos]) { pos -= 1 }
+                if pos > low {
+                    if sp + 4 > stack.len() { grow(mut stack) }
+                    stack[sp] = low.to_u32()
+                    stack[sp + 1] = pc.to_u32()
+                    stack[sp + 2] = pos.to_u32()
+                    stack[sp + 3] = GREEDY
+                    sp += 4
+                }
+                pc += 4
+            } else if op == REFUSED {
+                let height = regs[code[pc + 1].to_u64() + 1].to_u64()
+                while sp > height {
+                    sp -= 2
+                    let tag = stack[sp + 1]
+                    if tag >= UNDOS && tag != GREEDY { regs[(tag - UNDOS).to_u64()] = stack[sp] }
+                }
+                break
+            } else if op == LAZY {
+                let (set, after) = (code[pc + 1], code[pc + 2])
+                while !has(sets, after, codes[pos], kinds[pos]) && has(sets, set, codes[pos], kinds[pos]) { pos += 1 }
+                if !has(sets, after, codes[pos], kinds[pos]) { break }
+                if has(sets, set, codes[pos], kinds[pos]) {
+                    if sp + 4 > stack.len() { grow(mut stack) }
+                    stack[sp] = pos.to_u32()
+                    stack[sp + 1] = code[pc + 3]
+                    sp += 2
+                }
+                pc += 4
+            } else {
+                regs[AT] = pc.to_u32()
+                regs[PLACE] = pos.to_u32()
+                regs[TOP] = sp.to_u32()
+                if !run_rare(code, sets, codes, kinds, mut stack, mut regs) { break }
+                pc = regs[AT].to_u64()
+                pos = regs[PLACE].to_u64()
+                sp = regs[TOP].to_u64()
+            }
+        }
+        // Back to the last choice.
+        if patience == 0 { regs[GAVE_UP] = 1; return 0 }
+        patience -= 1
+        loop {
+            if sp == base { return 0 }
+            sp -= 2
+            let tag = stack[sp + 1]
+            if tag < SAVES {
+                pos = stack[sp].to_u64()
+                pc = tag.to_u64()
+                break
+            }
+            if tag == GREEDY {
+                let low = stack[sp - 2].to_u64()
+                let start = stack[sp - 1].to_u64()
+                let after = code[start + 2]
+                pos = stack[sp].to_u64() - 1
+                while pos > low && !has(sets, after, codes[pos], kinds[pos]) { pos -= 1 }
+                if pos > low {
+                    stack[sp] = pos.to_u32()
+                    sp += 2
+                } else {
+                    sp -= 2
+                }
+                pc = start + 4
+                break
+            }
+            if tag >= UNDOS { regs[(tag - UNDOS).to_u64()] = stack[sp] }
+        }
+    }
+}
+
+/// Whether a character is the one that a program names.
+@inline
+priv fn is_letter(named: u32, c: u32) -> bool {
+    if named < LETTER { c == named } else { c | 32 == named - LETTER || c >= WIDE && is_odd_letter(named - LETTER, c) }
+}
+/// The two characters beyond ASCII that are a letter in another case: the long s and the Kelvin sign.
+priv fn is_odd_letter(letter: u32, c: u32) -> bool { letter == 's' && c == 0x17f || letter == 'k' && c == 0x212a }
+
+/// Makes room for more choices.
+priv fn grow(mut stack: Vec<u32>) -> () {
+    for _ in 0..stack.len() + 256 { stack.push(0) }
+}
+
+/// Takes the choices out of the stack from `from` on, and leaves the places of groups and what has to be undone.
+priv fn forget_choices(mut stack: Vec<u32>, from: u64, to: u64) -> u64 {
+    let out = from
+    let i = from
+    while i < to {
+        let tag = stack[i + 1]
+        if tag >= SAVES && tag != GREEDY {
+            stack[out] = stack[i]
+            stack[out + 1] = tag
+            out += 2
+        }
+        i += 2
+    }
+    out
+}
