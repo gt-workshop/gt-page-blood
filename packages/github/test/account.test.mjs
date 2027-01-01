@@ -33,7 +33,7 @@ struct Step {
 struct File { path: str, sha: Option<str>, text: str }
 
 /// Does what \`next\` says, and tells it each time what came of it.
-pub fn play(next: fn(move str) -> str, reply: fn(move str) -> str) {
+pub fn play(next: fn(move str) -> str, reply: js.Fn<fn(str) -> str>) {
     provide { Served(reply), host.Secrets.Brief, host.Browser.Told({ move _page => host.Visit { id: 0, path: "", query: "" } }), github.Session.Of(github.APP), At } {
         let last = ""
         while true {
@@ -59,10 +59,10 @@ struct Asked { method: str, url: str, headers: Vec<Vec<str>>, body: str, redirec
 @derive(json.Json)
 struct Answer { status: u32, headers: Vec<Vec<str>>, body: str }
 /// The server of the test.
-priv layer Served(reply: fn(move str) -> str): host.Net {
+priv layer Served(reply: js.Fn<fn(str) -> str>): host.Net {
     fn send(move r: host.Request) -> host.Response fails { host.NoAnswer } {
         let asked = Asked { method: "\${r.method}".replace("Method.", "").upper(), url: r.url, headers: [[a.clone(), b.clone()] for (a, b) in r.headers], body: r.body, redirect: if r.redirects == .Refuse { "error" } else { "follow" } }
-        let answer = reply(json.encode(asked))
+        let answer = reply.call1(json.encode(asked))
         if answer.is_empty() { fail .Unreachable { detail: "gone" } }
         let got = json.try_decode<Answer>(answer) ?? fail .Late
         host.Response { status: got.status, headers: [(pair[0].clone(), pair[1].clone()) for pair in got.headers], body: got.body }
