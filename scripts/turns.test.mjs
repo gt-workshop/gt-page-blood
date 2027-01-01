@@ -5,6 +5,7 @@ import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { needsTurn } from './turns.mjs';
 
 const turns = new URL('./turns.mjs', import.meta.url);
 /** A process that says when it has its turn, and keeps it until somebody writes to it. */
@@ -44,4 +45,25 @@ test('one comes after the other, and who is gone holds nobody up', async (t) => 
   const third = start();
   await once(third.stdout, 'data');
   assert.equal(readdirSync(line).length, 1);
+});
+
+test('what builds natively needs a turn, also in a line for a shell', () => {
+  const builds = [
+    ['blood', 'test', 'json.*'],
+    ['blood', 'map', 'json'],
+    ['/usr/local/bin/blood', 'lint', 'json'],
+    ['node', 'scripts/check-blood.mjs', 'js', 'json'],
+    ['node', '--test', 'packages/json/test/json.test.mjs'],
+    ['sh', '-c', "cd packages; blood test 'json.*' && echo done"],
+    ['zsh', '-c', 'node scripts/check-blood.mjs check json'],
+  ];
+  for (const command of builds)
+    assert.ok(needsTurn(command), command.join(' '));
+  const others = [
+    ['bloodjs', 'build', 'json', '--emit', 'js'],
+    ['grep', '-r', 'blood', 'packages'],
+    ['node', '-p', "fs.readdirSync('packages').join()"],
+  ];
+  for (const command of others)
+    assert.ok(!needsTurn(command), command.join(' '));
 });
