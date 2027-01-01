@@ -1,0 +1,172 @@
+// The panels for files that a desktop shows for its apps: xdg-desktop-portal, which GNOME, KDE and the others have, asked
+// through GIO. Like libsecret it is loaded when it is first needed.
+#include <dlfcn.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+// What is used of gio.h and glib.h, as they have been since GLib 2.34.
+typedef void (*signal_call)(void *, const char *, const char *, const char *, const char *, void *, void *);
+#define EACH_FUNCTION(f) \
+  f(g_bus_get_sync, void *, (int, void *, void **)) f(g_dbus_connection_get_unique_name, const char *, (void *)) \
+  f(g_dbus_connection_signal_subscribe, unsigned, (void *, const char *, const char *, const char *, const char *, const char *, int, signal_call, void *, void *)) \
+  f(g_dbus_connection_signal_unsubscribe, void, (void *, unsigned)) \
+  f(g_dbus_connection_call_sync, void *, (void *, const char *, const char *, const char *, const char *, void *, const char *, int, int, void *, void **)) \
+  f(g_main_context_new, void *, (void)) f(g_main_context_unref, void, (void *)) f(g_main_context_wakeup, void, (void *)) \
+  f(g_main_context_push_thread_default, void, (void *)) f(g_main_context_pop_thread_default, void, (void *)) \
+  f(g_main_context_iteration, int, (void *, int)) f(g_object_unref, void, (void *)) f(g_free, void, (void *)) \
+  f(g_variant_parse, void *, (const char *, const char *, const char *, const char **, void **)) \
+  f(g_variant_new_string, void *, (const char *)) f(g_variant_print, char *, (void *, int)) f(g_variant_unref, void, (void *)) \
+  f(g_variant_get_child_value, void *, (void *, size_t)) f(g_variant_get_uint32, uint32_t, (void *)) \
+  f(g_variant_lookup, int, (void *, const char *, const char *, ...)) f(g_filename_from_uri, char *, (const char *, char **, void **))
+#define DECLARE(name, result, arguments) static result (*name) arguments;
+EACH_FUNCTION(DECLARE)
+
+static bool is_loaded;
+static void load(void) {
+  void *library = dlopen("libgio-2.0.so.0", RTLD_NOW);
+  if (!library) return;
+#define LOAD(name, result, arguments) if (!(*(void **)&name = dlsym(library, #name))) return;
+  EACH_FUNCTION(LOAD)
+  is_loaded = true;
+}
+
+static const char PORTAL[] = "org.freedesktop.portal.Desktop", PLACE[] = "/org/freedesktop/portal/desktop";
+
+struct panel {
+  bool is_save;
+  // What the portal is asked, as GLib writes values.
+  char *question;
+  char token[32];
+  // Where whoever shows it waits for the answer.
+  void *context;
+  // The paths, each with a zero byte at its end.
+  char *paths;
+  size_t size;
+  atomic_bool is_done;
+};
+
+// A text as GLib writes values, in quotation marks.
+static void quote(FILE *out, const uint8_t *text, size_t size) {
+  char *copy = strndup((const char *)text, size);
+  void *value = copy ? g_variant_new_string(copy) : NULL;
+  char *quoted = value ? g_variant_print(value, 0) : NULL;
+  fputs(quoted ? quoted : "''", out);
+  if (quoted) g_free(quoted);
+  if (value) g_variant_unref(value);
+  free(copy);
+}
+static void write_filters(FILE *out, const uint8_t *name, size_t name_size, const uint8_t *endings, size_t size) {
+  fputs(", 'filters': <[(", out);
+  quote(out, name, name_size);
+  fputs(", [", out);
+  for (size_t from = 0, to; from < size; from = to + 1) {
+    for (to = from; to < size && endings[to] != '\n'; to++) {}
+    char pattern[64];
+    int length = snprintf(pattern, sizeof pattern, "*.%.*s", (int)(to - from), (const char *)endings + from);
+    fputs(from ? ", (uint32 0, " : "(uint32 0, ", out);
+    quote(out, (const uint8_t *)pattern, (size_t)length);
+    fputc(')', out);
+  }
+  fputs("])]>", out);
+}
+
+uint64_t gt_panel_open(bool is_save, const uint8_t *title, size_t title_size, const uint8_t *name, size_t name_size,
+                       const uint8_t *endings, size_t endings_size, bool is_many) {
+  static pthread_once_t once = PTHREAD_ONCE_INIT;
+  static atomic_uint count;
+  pthread_once(&once, load);
+  struct panel *p = is_loaded ? calloc(1, sizeof *p) : NULL;
+  if (!p) return 0;
+  p->is_save = is_save;
+  p->context = g_main_context_new();
+  snprintf(p->token, sizeof p->token, "gtpage%u", atomic_fetch_add(&count, 1));
+  size_t size = 0;
+  FILE *out = open_memstream(&p->question, &size);
+  if (!out) return (uint64_t)(uintptr_t)p;
+  fputs("('', ", out);
+  quote(out, title, title_size);
+  fprintf(out, ", {'handle_token': <'%s'>, 'modal': <true>", p->token);
+  if (is_save) {
+    fputs(", 'current_name': <", out);
+    quote(out, name, name_size);
+    fputc('>', out);
+  } else {
+    fprintf(out, ", 'multiple': <%s>", is_many ? "true" : "false");
+    if (endings_size) write_filters(out, name, name_size, endings, endings_size);
+  }
+  fputs("})", out);
+  fclose(out);
+  return (uint64_t)(uintptr_t)p;
+}
+
+static void hear(void *bus, const char *from, const char *path, const char *kind, const char *name, void *answer, void *data) {
+  (void)bus, (void)from, (void)path, (void)kind, (void)name;
+  struct panel *p = data;
+  void *code = g_variant_get_child_value(answer, 0), *results = g_variant_get_child_value(answer, 1);
+  const char **uris = NULL;
+  if (!g_variant_get_uint32(code) && g_variant_lookup(results, "uris", "^a&s", &uris)) {
+    for (size_t i = 0; uris[i]; i++) {
+      char *file = g_filename_from_uri(uris[i], NULL, NULL);
+      size_t length = file ? strlen(file) + 1 : 0;
+      char *more = length ? realloc(p->paths, p->size + length) : NULL;
+      if (more) {
+        memcpy(more + p->size, file, length);
+        p->paths = more;
+        p->size += length;
+      }
+      if (file) g_free(file);
+    }
+    g_free(uris);
+  }
+  g_variant_unref(code);
+  g_variant_unref(results);
+  atomic_store(&p->is_done, true);
+}
+
+// The name under which the portal answers: our own on the bus, and the token.
+static void path_of(struct panel *p, void *bus, char *out, size_t size) {
+  const char *own = g_dbus_connection_get_unique_name(bus);
+  int length = snprintf(out, size, "%s/request/", PLACE);
+  for (own = own && *own == ':' ? own + 1 : ""; *own && (size_t)length + 1 < size; own++) out[length++] = *own == '.' ? '_' : *own;
+  snprintf(out + length, size - (size_t)length, "/%s", p->token);
+}
+static void ask(struct panel *p, void *bus) {
+  char path[256];
+  path_of(p, bus, path, sizeof path);
+  unsigned number = g_dbus_connection_signal_subscribe(bus, PORTAL, "org.freedesktop.portal.Request", "Response", path, NULL, 0, hear, p, NULL);
+  void *question = p->question ? g_variant_parse("(ssa{sv})", p->question, NULL, NULL, NULL) : NULL;
+  void *began = question ? g_dbus_connection_call_sync(bus, PORTAL, PLACE, "org.freedesktop.portal.FileChooser", p->is_save ? "SaveFile" : "OpenFile", question, NULL, 0, -1, NULL, NULL) : NULL;
+  while (began && !atomic_load(&p->is_done)) g_main_context_iteration(p->context, 1);
+  // Somebody may have stopped waiting. A request that is answered is gone, and this does nothing.
+  void *ended = began ? g_dbus_connection_call_sync(bus, PORTAL, path, "org.freedesktop.portal.Request", "Close", NULL, NULL, 0, 1000, NULL, NULL) : NULL;
+  if (ended) g_variant_unref(ended);
+  if (began) g_variant_unref(began);
+  g_dbus_connection_signal_unsubscribe(bus, number);
+}
+void gt_panel_wait(uint64_t panel) {
+  struct panel *p = (struct panel *)(uintptr_t)panel;
+  g_main_context_push_thread_default(p->context);
+  void *bus = g_bus_get_sync(2, NULL, NULL);
+  if (bus && !atomic_load(&p->is_done)) ask(p, bus);
+  if (bus) g_object_unref(bus);
+  g_main_context_pop_thread_default(p->context);
+  atomic_store(&p->is_done, true);
+}
+bool gt_panel_is_done(uint64_t panel) { return atomic_load(&((struct panel *)(uintptr_t)panel)->is_done); }
+void gt_panel_close(uint64_t panel) {
+  struct panel *p = (struct panel *)(uintptr_t)panel;
+  atomic_store(&p->is_done, true);
+  g_main_context_wakeup(p->context);
+}
+uint64_t gt_panel_size(uint64_t panel) { return ((struct panel *)(uintptr_t)panel)->size; }
+void gt_panel_read(uint64_t panel, uint8_t *out, size_t size) { if (size) memcpy(out, ((struct panel *)(uintptr_t)panel)->paths, size); }
+void gt_panel_free(uint64_t panel) {
+  struct panel *p = (struct panel *)(uintptr_t)panel;
+  g_main_context_unref(p->context);
+  free(p->question), free(p->paths), free(p);
+}

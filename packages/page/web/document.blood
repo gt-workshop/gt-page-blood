@@ -9,6 +9,8 @@ priv struct Paper {
     /// The document that the view was made for. One that gets other content gets another view.
     id: str = ""
     generation: u32 = 0
+    /// How much room there was for it when the page was last drawn.
+    room: f64 = 0.0
     /// Ends the wait for the first key on a blank page.
     stop_waiting: Option<js.Fn<fn() -> ()>> = .None
     /// Ends what listens beside the view.
@@ -17,6 +19,8 @@ priv struct Paper {
     stop_carrying: Option<js.Fn<fn() -> ()>> = .None
     components: Components
     writing: Writing = .{}
+    /// Does the work for rules and editors of somebody's own, once it is loaded.
+    own: Option<js.Fn<fn(js.Ref<page.own.Job>) -> ()>> = .None
 }
 priv fn view_of(paper: js.Ref<Paper>) -> Option<doc.web.View> { paper.use { mut p => p.view } }
 
@@ -31,11 +35,22 @@ priv fn show_documents(paper: js.Ref<Paper>) -> view.dom.Guest<page.State, page.
         drawn: js.on { program =>
             // The element for the first view wasn't there before. The toolbar still has to say how large its text is.
             if !is_current(paper, program) && replace(paper, program) { program.send(.Nothing) }
+            follow_room(paper, program)
             show_open_tabs(paper, program)
             follow_writing(paper, program)
         }
         find: .Some(js.answer2 { from, to => find_text(paper, from, to) })
     }
+}
+
+/// Lets the toolbar say how large the text is now that there is more or less room for it.
+priv fn follow_room(paper: js.Ref<Paper>, program: view.dom.Running<page.State, page.Msg, page.Job>) {
+    let room = program.look { s => s.frame.room() }
+    let was = paper.use { mut p => std.mem.replace(mut p.room, room) }
+    if was == room { return }
+    let .Some(v) = view_of(paper) else { return }
+    let is_other = program.reach { mut s => page.editor.measure_again(mut s) { pos => usual_size(v, pos) } }
+    if is_other { program.send(.Nothing) }
 }
 
 /// Whether the view is for the document that is open.
@@ -50,7 +65,7 @@ priv fn update(paper: js.Ref<Paper>, program: view.dom.Running<page.State, page.
     let shown: Option<doc.web.Shown> = program.look { s => if s.editor.open is .Some(o) { .Some(shown_of(s.editor, o)) } else { .None } }
     let .Some(shown) = move shown else { return }
     let before = v.doc()
-    v.show(move shown)
+    v.follow(move shown)
     // The picture belongs to the document in which somebody picked it up.
     if v.doc() != before { stop_carrying(paper) }
 }
@@ -78,6 +93,9 @@ priv fn replace(paper: js.Ref<Paper>, program: view.dom.Running<page.State, page
     let v = doc.web.View.new(around, asks(paper, program), move shown)
     hear_menu(program, v)
     let stop = hear_select_all(program, v)
+    // A browser lets the view read what was typed after each listener for this. Without one it scrolls to the cursor by
+    // itself before that, and leaves less room below it.
+    let _ = v.dom().listen("input", false) { _ => () }
     paper.use { mut p =>
         p.view = .Some(v)
         p.stop_hearing = .Some(stop)
@@ -89,12 +107,15 @@ priv fn replace(paper: js.Ref<Paper>, program: view.dom.Running<page.State, page
 priv fn shown_of(s: page.editor.State, o: page.editor.Open) -> doc.web.Shown {
     let attributes: Vec<doc.html.Attribute> = [
         .{ name: "aria-label", value: page.editor.DOCUMENT_BODY }
-        .{ name: "aria-readonly", value: "false" }
+        .{ name: "aria-readonly", value: if s.can_edit { "false" } else { "true" } }
         .{ name: "role", value: "textbox" }
         .{ name: "aria-multiline", value: "true" }
         .{ name: "spellcheck", value: "true" }
     ]
-    doc.web.Shown { doc: o.now.doc, selection: o.now.selection, stored_marks: o.now.stored_marks, sets: s.decorations(o), attributes, scrolls: o.scrolls }
+    doc.web.Shown {
+        doc: o.now.doc, selection: o.now.selection, stored_marks: o.now.stored_marks, sets: s.decorations(o), attributes, editable: s.can_edit
+        scrolls: o.scrolls
+    }
 }
 
 /// How large the text at a position is without a size of its own, in whole points.

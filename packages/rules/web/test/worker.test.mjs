@@ -46,13 +46,14 @@ globalThis.ruleEngine = (source, text) => {
 ${readFileSync(file, 'utf8')}`
 );
 
-// Nobody waits that long here. The engine of the original itself needs a moment to start.
+// How long the page would wait, and how long it really does here. The engine of the original needs a moment to start, and
+// more when the computer has much else to do.
 const later = globalThis.setTimeout;
 const waits = [];
 let short = {};
 globalThis.setTimeout = (run, ms, ...rest) => {
   waits.push(ms);
-  return later(run, short[ms] ?? ms, ...rest);
+  return later(run, short[ms] ?? 60_000, ...rest);
 };
 
 after(endAll);

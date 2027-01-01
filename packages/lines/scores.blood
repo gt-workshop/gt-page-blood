@@ -1,0 +1,82 @@
+/// The best places to end the lines of a text. This follows Blink's `score_line_breaker.cc`, which has it from Android.
+namespace lines
+
+/// The least that the way to a candidate costs.
+@derive(Copy)
+priv struct Score {
+    sum: f32
+    /// The number of the candidate where the line before starts, and how many lines there are until here.
+    before: u64
+    lines: u64
+}
+/// What a line costs that is too long.
+const TOO_LONG: f32 = 1.0e12
+
+/// Chooses where some lines end so that all are about equally long, or so that the last one isn't too short. Gives nothing
+/// if the best way needs another number of lines.
+fn Content.best_stops(c: Content, lines: [Filled], room: i64, is_balanced: bool) -> Vec<Stop> needs { Measure } {
+    let scale = c.rules.scale.to_f32()
+    let size = (c.look(0).size * c.rules.scale).to_f32()
+    let start = Candidate { stop: Stop { item: 0, at: 0, last_item: 0, end: 0 } }
+    let w = Weigher { all: [start], hyphen_cost: in_pixels(std.num.max(room, 0)) * size / scale * 2.0f32 }
+    for line in lines { if !w.add_line(c, line) { return [] } }
+    if w.all.len() < 5 { return [] }
+    // The last line should have more than one word.
+    let n = w.all.len() - 1
+    while n > 0 {
+        n -= 1
+        let one = w.all[n]
+        w.all[n] = Candidate { cost: one.cost + 10000.0f32 * scale, ..one }
+        if !one.stop.has_hyphen { break }
+    }
+    let rooms = Rooms { first: in_pixels(std.num.max(room - lines[0].indent, 0) + 1), other: in_pixels(std.num.max(room, 0) + 1) }
+    let scores = w.scores(scale, rooms, is_balanced)
+    if scores[scores.len() - 1].lines != lines.len() { return [] }
+    let out: Vec<Stop> = []
+    let i = scores.len() - 1
+    while i > 0 {
+        out.push(w.all[i].stop)
+        i = scores[i].before
+    }
+    out.reverse()
+    out
+}
+
+/// How much room the lines have. The first one may start further in.
+@derive(Copy)
+priv struct Rooms { first: f32, other: f32 }
+priv fn Rooms.of(r: Rooms, line: u64) -> f32 { if line == 0 { r.first } else { r.other } }
+
+/// Finds the best way to each candidate.
+priv fn Weigher.scores(w: Weigher, scale: f32, rooms: Rooms, is_balanced: bool) -> Vec<Score> {
+    let scores: Vec<Score> = [Score { sum: 0.0, before: 0, lines: 0 }]
+    let first: u64 = 0
+    for end in 1..w.all.len() {
+        let to = w.all[end]
+        let is_last = end + 1 == w.all.len()
+        let best = std.f32.MAX
+        let before: u64 = 0
+        let room = rooms.of(scores[first].lines)
+        let hope = 0.0f32
+        for start in first..end {
+            let s = scores[start]
+            if rooms.of(s.lines) != room {
+                room = rooms.of(s.lines)
+                hope = 0.0
+            }
+            if s.sum + hope >= best { continue }
+            let left = w.all[start].on - (to.off - room)
+            let cost = if left < 0.0f32 { TOO_LONG } else if is_last && !is_balanced { 0.0 } else { left * left / scale }
+            // A short last line costs nothing by itself.
+            let more = if left >= 0.0f32 && is_last && !is_balanced { 4.0f32 * w.all[start].cost } else { 0.0 }
+            if left < 0.0f32 { first = start + 1 } else { hope = cost }
+            let sum = s.sum + cost + more
+            if sum <= best {
+                best = sum
+                before = start
+            }
+        }
+        scores.push(Score { sum: best + to.cost + w.hyphen_cost * 2.0f32, before, lines: scores[before].lines + 1 })
+    }
+    scores
+}

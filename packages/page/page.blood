@@ -3,11 +3,13 @@
 /// ask another to do something.
 namespace page
 
+@derive(doc.Holder)
 pub struct State {
     pub frame: page.frame.State
     pub files: page.files.State = .{}
     pub editor: page.editor.State = .{}
     pub links: page.links.State = .{}
+    pub google: page.google.State = .{}
     pub installer: page.installer.State = .{}
     /// The accounts that only the app has. [[page.connections.add]] makes them.
     pub github: Option<github.State> = .None
@@ -15,6 +17,8 @@ pub struct State {
     pub pangram: Option<pangram.State> = .None
     /// What the app knows about new versions, unless it is one that can't update itself.
     pub updates: Option<updates.State> = .None
+    /// The rules and the editor that somebody made with an older GT Page.
+    pub own: page.own.State = .{}
     pub ui: page.ui.State = .{}
     pub rest: Rest
     /// The time in milliseconds since 1970. Each platform sets it before something happens.
@@ -31,6 +35,7 @@ pub struct State {
     pub is_framed: bool = false
 }
 
+@derive(doc.Holder)
 pub enum Msg {
     /// Nothing has to happen.
     Nothing
@@ -41,12 +46,14 @@ pub enum Msg {
     Files(page.files.Msg)
     Editor(page.editor.Msg)
     Link(library.LinkMsg)
+    Google(page.google.Msg)
     Installer(page.installer.Msg)
     Rest(RestMsg)
     Github(github.Msg)
     Chatgpt(chatgpt.Msg)
     Pangram(pangram.Msg)
     Update(page.update.Msg)
+    Own(page.own.Msg)
     /// Says what went wrong.
     Warn(str)
     DismissWarning
@@ -58,6 +65,8 @@ pub enum Job {
     Keep { name: str, text: str, problem: str }
     Files(page.files.Job)
     Link(page.links.Job)
+    /// What Google Docs waits for. Each platform does it with [[page.google.perform]] and its own way to sign in.
+    Google(page.google.Job)
     /// Finds the colors of code.
     Color(Vec<highlight.Block>)
     /// What only the view of the document can do, which isn't done here.
@@ -73,6 +82,8 @@ pub enum Job {
     LoadRest
     /// What somebody wants to do about a new version. The app's shell tells its `updates.Updater`.
     Update(updates.Msg)
+    /// Work for the rules and the editor of somebody's own. Their shell does it with [[page.own.perform]].
+    Own(page.own.Job)
     /// Starts over, as if someone had just opened GT Page.
     Reload
 }
@@ -87,7 +98,7 @@ pub fn perform(move job: Job) -> Msg
         .Clipboard(own) => page.editor.clipboard.perform(move own)
         .Color(blocks) => .Editor(.Code(.Found(highlight.Painter.colors(move blocks))))
         .LinkAddress(own) => page.editor.links.perform(move own)
-        .Document(_) | .Grade(_) | .Account(_) | .Update(_) | .LoadRest => .Nothing
+        .Document(_) | .Grade(_) | .Account(_) | .Google(_) | .Update(_) | .Own(_) | .LoadRest => .Nothing
         .Reload => { host.Window.reload(); .Nothing }
     }
 }
@@ -119,15 +130,20 @@ pub fn on(mut s: State, move msg: Msg, mut c: view.Commands<Msg, Job>) {
         .Frame(own) => page.frame.on(mut s, move own, mut c)
         .Files(own) => page.files.on(mut s, move own, mut c)
         .Editor(own) => page.editor.on(mut s, move own, mut c)
+        .Google(own) => page.google.on(mut s, move own, mut c)
+        .Own(own) => page.own.on(mut s, move own, mut c)
         .Installer(own) => if own is .Found(installer) { s.installer.own = installer } else { leave(mut s, .Installer(own), mut c) }
         .Rest(own) => on_loading(mut s, own, mut c)
         .Warn(problem) => s.problem = problem
-        .DismissWarning => s.problem = ""
+        .DismissWarning => if s.problem.is_empty() { s.own.close_notice() } else { s.problem = "" }
         other => leave(mut s, move other, mut c)
     }
     if !is_edit { follow_rest(mut s, .Before, mut c) }
     page.files.follow(mut s)
-    if !s.is_opening() { page.editor.follow(mut s, mut c) }
+    if !s.is_opening() {
+        page.own.follow(mut s, mut c)
+        if !s.own.has_page() { page.editor.follow(mut s, mut c) }
+    }
     follow_rest(mut s, .After, mut c)
 }
 
@@ -135,7 +151,9 @@ pub fn on(mut s: State, move msg: Msg, mut c: view.Commands<Msg, Job>) {
 pub fn State.is_opening(s: State) -> bool { !s.files.is_ready || s.links.now.is_starting() }
 
 /// Whether a dialog is in front of everything else.
-pub fn State.has_dialog(s: State) -> bool {
+pub fn State.has_dialog(s: State) -> bool { s.has_own_dialog() || s.google.docs.has_dialog() }
+/// The same without the dialogs of Google Docs.
+pub fn State.has_own_dialog(s: State) -> bool {
     if s.files.dialog is .Some(_) || s.frame.settings.is_open || s.installer.guide is .Some(_) { return true }
     s.links.now.prompt() is .Some(_) || page.connections.has_dialog(s) || page.github.has_dialog(s) || s.editor.mdx.has_dialog()
 }

@@ -1,0 +1,170 @@
+/// The places where lines may end, with what Blink wants to know about each before it chooses. This follows its
+/// `line_break_candidate.cc` and `LineBreaker::AppendCandidates`, which count in numbers of 32 bits.
+namespace lines
+
+/// A line while other ways to end it are weighed.
+@derive(Eq)
+struct Filled {
+    taken: Vec<Taken>
+    /// The number of the text with a hyphen in it, or -1.
+    hyphen: i64
+    next: Place
+    width: i64
+    indent: i64
+}
+fn Breaker.filled(b: Breaker) -> Filled {
+    Filled { taken: b.taken.clone(), hyphen: b.hyphen, next: b.now, width: b.x, indent: b.indent }
+}
+
+/// A place where a line may end.
+@derive(Copy, Eq, Show)
+struct Candidate {
+    stop: Stop
+    /// How far the text goes until there when the line goes on, and when it ends there.
+    on: f32 = 0.0
+    off: f32 = 0.0
+    /// What ending there costs beside the room that is left.
+    cost: f32 = 0.0
+}
+
+/// Collects the candidates of some lines.
+struct Weigher {
+    all: Vec<Candidate>
+    x: f32 = 0.0
+    /// Whether a line may end after what came last. If not, the last candidate isn't finished.
+    may_end: bool = true
+    /// Where the text ends that was looked at, or -1.
+    last: i64 = -1
+    hyphen_cost: f32
+}
+
+/// Adds the places in a line. Says no if something in it moves back, which Blink doesn't weigh.
+fn Weigher.add_line(mut w: Weigher, c: Content, line: Filled) -> bool needs { Measure } {
+    for n in 0..line.taken.len() {
+        let t = line.taken[n]
+        if t.size < 0 { return false }
+        let item = c.items[t.item]
+        let may_end = t.may_end_after || n + 1 == line.taken.len()
+        let after = Stop { item: t.item + 1, at: t.to, last_item: t.item + 1, end: t.to }
+        match item.kind {
+            .Text => w.add_text(c, Taken { may_end_after: may_end, had_hyphen: line.hyphen == n.to_i64(), ..t }, line.next.at)
+            .Break | .Gap | .Nothing | .Tabs => {
+                w.add_spaces(may_end, Stop { is_after_text: true, ..after }, w.edge() + in_pixels(t.size))
+                w.last = t.to.to_i64()
+            }
+            .Open | .Close => {
+                let before = w.all[w.all.len() - 1]
+                let stop = Stop { last_item: before.stop.last_item, end: before.stop.end, ..after }
+                w.add(may_end || !w.may_end, Candidate { stop, on: w.edge() + in_pixels(t.size), off: before.off })
+                if !may_end { w.may_end = false }
+                w.last = t.to.to_i64()
+            }
+            .Box => {
+                let x = w.edge() + in_pixels(t.size)
+                w.add(may_end, Candidate { stop: after, on: x, off: x })
+                w.last = t.to.to_i64()
+            }
+        }
+    }
+    true
+}
+
+/// Adds the places in a text, from where the last one ended to the end of its line at `line_end`.
+priv fn Weigher.add_text(mut w: Weigher, c: Content, t: Taken, line_end: u64) needs { Measure } {
+    let item = c.items[t.item]
+    let stop = Stop { item: t.item, at: item.to, last_item: t.item, end: item.to, is_after_text: true }
+    if item.from == item.to {
+        w.add_spaces(t.may_end_after || w.may_end, stop, w.x)
+        w.last = item.to.to_i64()
+        return
+    }
+    let to = std.num.max(t.to, std.num.min(item.to, line_end))
+    let from = t.from
+    let wraps = c.look(item.span).wraps
+    if w.last >= 0 {
+        if w.last >= to.to_i64() { return }
+        from = w.last.to_u64()
+    }
+    let r = Ruler.at(c, item, from, w.x)
+    if w.last >= 0 && is_tab_or_space(chars.at(c.text, from)) {
+        while from < to && is_tab_or_space(chars.at(c.text, from)) { from += 1 }
+        let is_end = from == to
+        w.add_spaces(if is_end { t.may_end_after } else { wraps }, stop.moved(item, from), r.x(c, from))
+        if is_end {
+            w.last = to.to_i64()
+            return
+        }
+    }
+    w.last = to.to_i64()
+    loop {
+        let next = from + chars.width(chars.at(c.text, from))
+        next = if wraps { c.end_after(next, to + 1) } else { to + 1 }
+        if next > to && t.may_end_after { next = to }
+        if next > to {
+            let x = r.x(c, to)
+            w.add(false, Candidate { stop: stop.moved(item, to), on: x, off: x })
+            return
+        }
+        w.add_word(c, t, r, stop.moved(item, next), from, next < to || t.may_end_after)
+        if next >= to { return }
+        from = next
+    }
+}
+/// Adds the place after the word that starts at `from`.
+priv fn Weigher.add_word(mut w: Weigher, c: Content, t: Taken, r: Ruler, s: Stop, from: u64, may_end: bool) needs { Measure } {
+    let item = c.items[t.item]
+    let next = s.end
+    let end = std.num.max(chars.skip_back(c.text, next, { ch => is_tab_or_space(ch) }), from)
+    let safe = if may_end { std.num.max(c.safe_before(item, end), from) } else { end }
+    let off = r.x(c, safe)
+    if safe < end { off += steps_in_pixels(c.part_width(item, safe, end)) }
+    let has_hyphen = if end == t.to { t.had_hyphen } else { may_end && end > from && chars.before(c.text, end) == 0xad }
+    if has_hyphen { off += in_pixels(c.own_width(HYPHEN, item.span, item.is_leftward())) }
+    let cost = if has_hyphen { w.hyphen_cost } else { 0.0f32 }
+    w.add(may_end, Candidate { stop: Stop { end, has_hyphen, ..s }, on: r.x(c, next), off, cost })
+}
+
+/// Adds a place, or moves the last one on if no line may end there.
+priv fn Weigher.add(mut w: Weigher, may_end: bool, one: Candidate) {
+    if w.may_end {
+        w.all.push(one)
+    } else {
+        let n = w.all.len() - 1
+        w.all[n] = one
+    }
+    w.x = one.on
+    w.may_end = may_end
+}
+/// Moves the last place on over spaces, which take no room at the end of a line.
+priv fn Weigher.add_spaces(mut w: Weigher, may_end: bool, s: Stop, x: f32) {
+    let n = w.all.len() - 1
+    let was = w.all[n]
+    w.all[n] = Candidate { stop: Stop { last_item: was.stop.last_item, end: was.stop.end, has_hyphen: was.stop.has_hyphen, ..s }, on: x, ..was }
+    w.x = x
+    w.may_end = may_end
+}
+/// How far the text goes, rounded up to a 64th of a pixel.
+priv fn Weigher.edge(w: Weigher) -> f32 { std.f64.ceil(w.x.to_f64() * 64.0).to_f32() / 64.0f32 }
+
+/// The same stop at another place in its text.
+priv fn Stop.moved(s: Stop, item: Item, at: u64) -> Stop { Stop { at, end: at, is_after_text: at == item.to, ..s } }
+
+/// Where the letters of a text are, when one of them is at a place that is known.
+@derive(Copy)
+priv struct Ruler { item: Item, zero: f32 }
+priv fn Ruler.at(c: Content, item: Item, from: u64, x: f32) -> Ruler {
+    let place = in_pixels(c.place_in(item, from))
+    Ruler { item, zero: if item.is_leftward() { x + place } else { x - place } }
+}
+priv fn Ruler.x(r: Ruler, c: Content, at: u64) -> f32 {
+    let place = in_pixels(c.place_in(r.item, at))
+    if r.item.is_leftward() { r.zero - place } else { r.zero + place }
+}
+/// How far from its left side a place in a text is, in 64ths of a pixel.
+fn Content.place_in(c: Content, item: Item, at: u64) -> i64 {
+    let before = c.width_of(item.from, at)
+    up(if item.is_leftward() { item.width - before } else { before })
+}
+
+priv fn steps_in_pixels(width: i64) -> f32 { (width.to_f64() / 65536.0).to_f32() }
+fn in_pixels(x: i64) -> f32 { (x.to_f64() / 64.0).to_f32() }

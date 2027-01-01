@@ -15,11 +15,11 @@ import {
 } from '../documents.mjs';
 
 export const covers = [
-  'src/editor/clipboard.ts',
-  'src/editor/markdown.ts',
-  'src/editor/schema.ts',
-  'src/editor/autolink.ts',
-  'src/workspace/Workspace.tsx',
+  'editor/clipboard.ts',
+  'editor/markdown.ts',
+  'editor/schema.ts',
+  'editor/autolink.ts',
+  'workspace/Workspace.tsx',
 ];
 
 const text = () =>
