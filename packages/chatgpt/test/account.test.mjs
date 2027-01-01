@@ -26,16 +26,17 @@ const { fast, folder } = await build(
   `
 pub fn start() -> chatgpt.State needs { host.Settings } { chatgpt.State.new() }
 pub fn on(mut s: chatgpt.State, move msg: chatgpt.Msg, mut asks: Vec<chatgpt.Ask>) needs { std.sys.Clock } { s.on(move msg, mut asks) }
-pub fn perform(move job: chatgpt.Job, endings: chatgpt.Endings) -> chatgpt.Msg
+pub fn perform(move job: chatgpt.Job) -> chatgpt.Msg
     needs { host.Net, host.Secrets, host.Settings, host.Files, host.Browser, host.Visits, crypto.Crypto, chatgpt.Signatures, std.sys.Clock, std.sys.Random } {
-    chatgpt.perform(move job, endings)
+    chatgpt.perform(move job) { is_connected => site.answer_signin(.Chatgpt, is_connected) }
 }
 pub fn button(s: chatgpt.State) -> chatgpt.Button { s.button() }
 pub fn setup_window(s: chatgpt.State) -> Option<bool> { s.setup_window() }
 pub fn settings_window(s: chatgpt.State) -> Option<chatgpt.SettingsWindow> { s.settings_window() }
+pub fn email(s: chatgpt.State) -> str { s.email() }
 pub fn card(s: chatgpt.State, mark: u32) -> Option<chatgpt.Card> { s.card(mark) }
 pub fn text_of(why: chatgpt.Trouble) -> str { why.problem().text() }`,
-  ['chatgpt'],
+  ['chatgpt', 'site'],
   { onlyFast: true }
 );
 const { BloodError } = await import(
@@ -174,6 +175,7 @@ class Computer {
       clock: {
         now: () => (Date.now() - START) * 1e6,
         wall: () => ({ ns: Date.now() * 1e6 }),
+        zoneOffset: () => 0,
         sleep() {},
       },
       random: {
@@ -351,13 +353,14 @@ class Journey {
     await this.compare();
   }
 
-  press = () =>
-    this.theirs.button().isBusy
-      ? undefined
-      : this.both(
-          (t) => t.press(),
-          (o) => o.tell('Press')
-        );
+  press() {
+    const { isBusy, isSigningIn } = this.theirs.button();
+    if (isBusy || isSigningIn) return;
+    return this.both(
+      (t) => t.press(),
+      (o) => o.tell('Press')
+    );
+  }
   pressOther = () =>
     this.theirs.button().lastAccount
       ? this.both(
@@ -601,6 +604,7 @@ class Journey {
         button: theirs.button(),
         setup: theirs.setupWindow(),
         settings: theirs.settingsWindow(),
+        email: theirs.email(),
         cards: marks.map((id) => cardOf(theirs.cards.get(issues[id])?.fix)),
         waiting: Object.values(PATHS).map((path) => sent(path).length),
         opened: computer.opened.theirs,
@@ -613,6 +617,7 @@ class Journey {
         button: fast.button(ours.state),
         setup: fast.setupWindow(ours.state),
         settings: fast.settingsWindow(ours.state),
+        email: fast.email(ours.state),
         cards: marks.map((id) => cardFor(fast.card(ours.state, id))),
         waiting: Object.keys(PATHS).map((name) => started(name).length),
         opened: computer.opened.ours,

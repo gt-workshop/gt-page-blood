@@ -229,7 +229,7 @@ export class Theirs {
   }
   choose = (next) => this.change({ choice: { ...this.choice, ...next } });
   save() {
-    if (this.settingsWindow().canSave)
+    if (this.settingsWindow().isChanged)
       this.#run({ action: 'settings', ...this.choice });
   }
   disconnect = () => this.#run({ action: 'logout' });
@@ -265,26 +265,23 @@ export class Theirs {
 
   button() {
     const { status } = this;
-    const isLoading = this.settings === 'loading';
+    const isOpening = this.settings === 'loading';
     const isSigningIn = !!status?.pending;
-    const isBusy = isLoading || this.isRunning || this.isBusy;
-    const email = status?.email ?? status?.savedEmail ?? '';
-    const isProgress = isSigningIn || (isBusy && !status?.connected);
+    const isBusy = isOpening || this.isRunning || this.isBusy;
     const isOpen = this.settings || typeof this.setup === 'object';
-    let label = status?.connected ? t.settings : workspace.connectChatGPT;
-    if (isSigningIn) label = workspace.finishSignIn;
     return {
-      label,
-      title: isLoading ? t.loading : email,
-      isBusy: isBusy || isSigningIn,
-      isProgress,
+      label: status?.connected ? t.settings : workspace.connectChatGPT,
+      title: isOpening ? t.loading : this.email(),
+      isBusy,
+      isProgress: isBusy && !status?.connected,
       isSigningIn,
-      canCancel: isSigningIn && !isBusy,
+      isOpening,
       lastAccount:
         isSigningIn || status?.connected ? '' : (status?.savedEmail ?? ''),
       error: isOpen ? '' : this.problem || this.error || status?.notice || '',
     };
   }
+  email = () => this.status?.email ?? this.status?.savedEmail ?? '';
   setupWindow = () =>
     typeof this.setup === 'object' ? this.setup.on : undefined;
   /** As in `ChatGPTSettings`. */
@@ -318,14 +315,13 @@ export class Theirs {
       catalog && status.model && !models.some(({ id }) => id === status.model);
     const saved = find(status.model);
     return {
-      subtitle: status.email ?? workspace.connected,
       isOn: choice.enabled,
       models: catalog && models,
       model: choice.model,
       savedModel: isPinned
         ? name(saved ? t.pinned : t.unavailable, saved?.name ?? status.model)
         : '',
-      canSave:
+      isChanged:
         choice.enabled !== status.enabled || choice.model !== status.model,
       isBusy: this.isRunning,
       error: this.problem || settings.error || status.notice || '',

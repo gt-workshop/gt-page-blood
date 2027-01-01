@@ -1,12 +1,6 @@
 // Ours as the tests run it: its state, and a small app around it that does what it asks for. Each object is one run of
 // the app.
 
-/** What both pages say. A browser gets one of them at the end of a sign-in. */
-export const ENDINGS = {
-  connected: 'ChatGPT connected {nonce}',
-  stopped: 'ChatGPT didn’t connect {nonce}',
-};
-
 /** Calls a function of Blood with the services that it needs. In which order it takes them is up to the compiler. */
 export function call(f, given, services) {
   const names = /\(([^)]*)\)/.exec(String(f))[1].split(', ');
@@ -42,7 +36,7 @@ export class Ours {
   }
   #perform(one) {
     const isHeld = this.isHeld(one);
-    const msg = call(this.blood.perform, [one.job, ENDINGS], this.services);
+    const msg = call(this.blood.perform, [one.job], this.services);
     if (isHeld) return void (one.lateAt = Date.now() + this.patience());
     this.jobs = this.jobs.filter((other) => other !== one);
     this.tell(msg);
