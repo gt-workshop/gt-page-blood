@@ -22,12 +22,27 @@ The original has to answer at http://localhost:9464 (`pnpm original:build:web &&
 | `--without ".real-page, nav"` | Leaves parts of the page out, such as those that aren't written yet      |
 | `--unchecked`                 | Turns all writing checks off, as long as those aren't written yet        |
 | `--fresh`                     | Plays everything in the original again, also what was kept               |
+| `--random 50`                 | Plays that many scenes that chance makes up, see below                   |
 
 For each moment that differs you get a few lines, the paths of both pictures and a picture of the difference, in which every pixel that isn't the same is red. If a scene can't go on, because a button isn't there for example, you get a picture of that moment. The command fails if anything differs.
 
 The original doesn't change, so what it shows is kept in `~/.cache/gt-page/compare-original` and the next run only plays the new version. It's played again after a change of this tool, of the scene's file or of the original, and always before a difference is reported.
 
 `node apps/web/build.ts page && node apps/web/serve.ts page --port 9471` and `--new http://localhost:9471` compare a build of your own, which doesn't change while you look at it.
+
+## Scenes that chance makes up
+
+`pnpm compare:app --random 50` makes up fifty documents and what somebody does with each, and compares every moment. It finds what nobody has thought of. When something differs, the tool leaves out every step and every block that isn't needed to see it, and shows what remains:
+
+```
+random › 4711 › press Enter
+  a block     {"type":"paragraph","content":[…]}
+  a step      click at 12 % of the blocks, 99 % of its text
+  a step      press Enter
+  …
+```
+
+`pnpm compare:app "random 4711"` plays that scene again. What it finds deserves a scene of its own in [scenes](scenes) or a test of the package. The documents and steps are made in [random.mjs](random.mjs).
 
 ## What is compared
 

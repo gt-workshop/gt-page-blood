@@ -16,6 +16,7 @@ import { openBrowser } from './browser.mjs';
 import { compare } from './difference.mjs';
 import { openKept } from './kept.mjs';
 import { play } from './play.mjs';
+import { explore, randomScene, randomScenes, recipe } from './random.mjs';
 import { loadScenes } from './scenes.mjs';
 
 const root = fileURLToPath(new URL('../..', import.meta.url));
@@ -34,6 +35,7 @@ const { values: options, positionals: words } = parseArgs({
     without: { type: 'string', multiple: true },
     unchecked: { type: 'boolean' },
     fresh: { type: 'boolean' },
+    random: { type: 'string' },
   },
 });
 const { unchecked } = options;
@@ -47,11 +49,16 @@ const plain = (text) =>
     .toLowerCase()
     .replaceAll(/-| ›/g, ' ')
     .replaceAll(/ +/g, ' ');
-let scenes = (await loadScenes()).filter(
-  ({ name, group }) =>
-    !words.length ||
-    words.some((word) => plain(`${group} ${name}`).includes(plain(word)))
+let scenes = (await loadScenes()).filter(({ name, group }) =>
+  words.length
+    ? words.some((word) => plain(`${group} ${name}`).includes(plain(word)))
+    : !options.random
 );
+for (const word of words) {
+  const number = /^random (\d+)$/.exec(plain(word))?.[1];
+  if (number) scenes.push(randomScene(Number(number)));
+}
+if (options.random) scenes.push(...randomScenes(Number(options.random)));
 if (!scenes.length) {
   console.error(
     `No scene is called “${words.join('” or “')}”. --list shows all.`
@@ -159,6 +166,7 @@ function report(scene, [original, other]) {
     different++;
     mkdirSync(folder, { recursive: true });
     said.push('', `${scene.group} › ${scene.name} › ${name}`);
+    if (scene.isRandom) said.push(...recipe(scene).map((one) => `  ${one}`));
     if (difference) {
       said.push(...difference.said.map((line) => `  ${line}`));
       writeFileSync(`${path}.differences.txt`, difference.full.join('\n'));
@@ -210,7 +218,7 @@ function report(scene, [original, other]) {
 
 const started = performance.now();
 const tasks = scenes.flatMap((scene) =>
-  sides.map((_, index) => ({ scene, index }))
+  scene.isRandom ? [{ scene }] : sides.map((_, index) => ({ scene, index }))
 );
 const plays = new Map(scenes.map((scene) => [scene, []]));
 const totals = { scenes: 0, captures: 0, different: 0, failed: 0, kept: 0 };
@@ -220,6 +228,14 @@ const isSame = ([a, b]) =>
   !b.failure &&
   a.captures.length === b.captures.length &&
   a.captures.every((capture, i) => !compare(capture, b.captures[i]));
+
+function count({ said, different, captures, failed }) {
+  totals.captures += captures;
+  if (failed) totals.failed++;
+  else if (different) totals.different++;
+  else totals.scenes++;
+  if (said.length) console.log(said.join('\n'));
+}
 
 const hosts = ['localhost', ...sides.map(({ url }) => new URL(url).hostname)];
 async function lane() {
@@ -235,7 +251,20 @@ async function lane() {
     kept?.keep(scene, shown);
     return shown;
   }
+  /** Both versions of a scene, and the first moment that differs. */
+  async function playBoth(scene) {
+    const both = [await playIn(scene, 0), await playIn(scene, 1)];
+    if (isSame(both)) return { both };
+    const [a, b] = both.map(({ captures }) => captures);
+    const at = a.findIndex((one, i) => !b[i] || compare(one, b[i]));
+    return { both, at: at < 0 ? a.length : at };
+  }
   for (let task; (task = tasks.shift()); ) {
+    if (task.scene.isRandom) {
+      const found = await explore(task.scene, playBoth);
+      count(report(found.scene, found.both));
+      continue;
+    }
     const { scene, index } = task;
     const both = plays.get(scene);
     both[index] = index
@@ -246,12 +275,7 @@ async function lane() {
     // Only what the original shows now can say that something differs.
     if (both[0].isKept && !isSame(both)) both[0] = await playOriginal(scene);
     if (both[0].isKept) totals.kept++;
-    const { said, different, captures, failed } = report(scene, both);
-    totals.captures += captures;
-    if (failed) totals.failed++;
-    else if (different) totals.different++;
-    else totals.scenes++;
-    if (said.length) console.log(said.join('\n'));
+    count(report(scene, both));
   }
   await own.browser.close();
 }

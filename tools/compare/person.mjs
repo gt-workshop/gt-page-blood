@@ -300,11 +300,15 @@ export function person({
       await steps.type(text, options);
     },
 
-    /** Pastes what another program copied: `{ text, html }` and so on, or a text. */
+    /**
+     * Pastes what another program copied: `{ text, html }` and so on, or a text. Without any, pastes what was copied
+     * before.
+     */
     async paste(content, options = {}) {
-      await clipboard.write(
-        typeof content === 'string' ? { text: content } : content
-      );
+      if (content)
+        await clipboard.write(
+          typeof content === 'string' ? { text: content } : content
+        );
       await page.bringToFront();
       const held = ['Mod', ...(options.plain ? ['Shift'] : [])];
       // Which command a key stands for depends on the system that runs the browser, so name it.
