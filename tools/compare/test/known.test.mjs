@@ -74,3 +74,17 @@ test('an error of the original with Android’s keyboard is known, and one of ou
   // A version that stopped has no lines with a sign.
   assert.ok(!isKnown('The new version stopped: no button'));
 });
+
+test('a size from before there was less room for the text is known, if nothing else differs', () => {
+  const size = (sign, points) => [
+    `  ${sign} input … value="${points}"`,
+    `  ${sign} combobox "Font size" value="${points}" description="Enter a size from 1 to 400 points."`,
+    `  ${sign} StaticText "${points}"`,
+  ];
+  const isKnown = (...said) =>
+    Boolean(known(on('ipad'), [{ said: [picture, ...said] }]));
+  assert.ok(isKnown(...size('-', 24), ...size('+', 23)));
+  assert.ok(!isKnown(...size('-', 24), ...size('+', '')));
+  assert.ok(!isKnown('  - input … value="24"', '  + input … value="23"'));
+  assert.ok(!isKnown(...size('-', 24), ...size('+', 23), '  - p "Text"'));
+});
