@@ -1,22 +1,11 @@
 // The fixes of a document, compared with the original's: random texts, edits, reports, clicks, answers and times.
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
 import { test } from 'node:test';
+import { UserError } from '../../../apps/page/src/editor/locale.ts';
 import { build } from '../../../tools/bloodjs/test/build.mjs';
-import {
-  analyze,
-  fixPassage,
-  fixSession,
-  projectWith,
-  reviewProblems,
-  schema,
-  textChanges,
-} from './original.mjs';
-import { below, pick, rarely, seed } from './random.mjs';
-
-const { EditorState } = createRequire(
-  new URL('../../../apps/page/package.json', import.meta.url)
-)('prosemirror-state');
+import { Screen, Writing, cardOf, rulesOf, someDraft } from './documents.mjs';
+import { fixSession } from './original.mjs';
+import { below, pick, seed } from './random.mjs';
 
 const built = await build(
   `
@@ -44,63 +33,6 @@ pub fn card(q: chatgpt.Queue, mark: u32) -> Option<chatgpt.Card> { q.card(mark) 
   ['chatgpt']
 );
 
-const sentences = [
-  'We quickly left.',
-  'They quickly left.',
-  'It is a very small bridge.',
-  'The bridge was built by the town.',
-  'We utilize a pencil.',
-  'I think we can perhaps leave.',
-  'She really liked the quiet walk.',
-  'The team met on Friday.',
-  'He carefully read the long letter.',
-  'When the village council met on Friday to discuss the construction of a very small bridge over the river that divides the village into two separate neighborhoods, the members decided to ask the county for additional funding.',
-];
-const paragraph = (text) =>
-  text
-    ? schema.node('paragraph', null, schema.text(text))
-    : schema.node('paragraph');
-const someText = (most) =>
-  Array.from({ length: 1 + below(most) }, () => pick(sentences)).join(' ');
-const filler = (size) =>
-  schema.node('code_block', null, schema.text('x'.repeat(size)));
-
-/** The blocks of another version of a text. Those that stay the same are the same nodes. */
-function edited(blocks) {
-  const next = [...blocks];
-  const at = below(next.length);
-  const text = next[at].textContent;
-  const kind = below(8);
-  if (kind === 0) next.splice(at, 0, paragraph(someText(2)));
-  else if (kind === 1 && next.length > 1) next.splice(at, 1);
-  else if (kind === 2) next.push(next.splice(at, 1)[0]);
-  else if (kind === 3) next[at] = paragraph(pick(sentences) + ' ' + text);
-  else if (kind === 4) next[at] = paragraph(text + ' ' + pick(sentences));
-  else if (kind === 5) next[at] = paragraph(text.replace(/\w+/, 'Perhaps'));
-  else if (kind === 6) next[at] = paragraph(text.replace(/ \S+$/, ''));
-  else next[at] = paragraph(text + 's');
-  return next;
-}
-
-const defaults = { target: { hard: 10, veryHard: 14 }, disabled: [] };
-const someSettings = () =>
-  pick([
-    defaults,
-    { ...defaults, disabled: ['english.adverb'] },
-    { target: { hard: 1, veryHard: 2 }, disabled: [] },
-  ]);
-
-/** A draft that ChatGPT could write for a passage, or a quote that doesn't fit. */
-function someDraft({ text, before, after }) {
-  const word = pick(['', '', 'slowly', 'now', 'small', 'We left', 'was made']);
-  const source = before + text + after;
-  const from = before.length - (before.match(/\S* ?$/)?.[0].length ?? 0);
-  const to = before.length + text.length + after.match(/^ ?\S*/)[0].length;
-  const quote = rarely(8, source.slice(from, to), [source, before, 'nowhere']);
-  if (below(3) && word !== text) return { replacement: word };
-  return { replacement: word || 'so', original: quote || text };
-}
-
 /** What the original's app answers for a question, and what ours does. */
 function someReply({ passage, review }, isClean) {
   const nothing = { replacement: null, approved: false };
@@ -125,37 +57,12 @@ function someReply({ passage, review }, isClean) {
 
 /** Both versions with the same document in front of them. */
 function bothQueues(version, clock, session) {
-  const numbers = new WeakMap();
-  let paragraphs = 0;
-  const numberOf = (node) => {
-    if (!numbers.has(node)) numbers.set(node, (paragraphs += 1));
-    return numbers.get(node);
-  };
-  let [doc, issues, settings, versions] = [undefined, [], defaults, 0];
+  const screen = new Screen();
   let cards = new Map();
   let theirs = session((next) => (cards = next));
-  let ours = version.start();
+  const ours = version.start();
   let timer;
 
-  function tryIt({ mark, edit }) {
-    const issue = issues[mark];
-    const from = issue.from - edit.before;
-    const to = issue.to + edit.after;
-    const { tr } = EditorState.create({ doc });
-    const text = doc.textBetween(from, to);
-    if (!edit.replacement) tr.delete(from, to);
-    else
-      for (const { at, end, ...old } of textChanges(
-        text,
-        edit.replacement
-      ).reverse())
-        tr.insertText(
-          edit.replacement.slice(at, end),
-          from + old.from,
-          from + old.to
-        );
-    return reviewProblems(tr, issue, settings);
-  }
   function tell(name, ...input) {
     const asks = [];
     const needsClock = name !== 'pause';
@@ -163,39 +70,23 @@ function bothQueues(version, clock, session) {
     for (const ask of asks) {
       if (ask.$ === 'After') timer = clock.ms + ask.ms;
       else if (ask.$ === 'Forget') timer = undefined;
-      else if (ask.$ === 'Try') tell('tried', ask.id, ask.trials.map(tryIt));
+      else if (ask.$ === 'Try')
+        tell('tried', ask.id, screen.tryOut(ask.trials));
       else assert.fail(ask.$);
     }
   }
   return {
-    report(saved, next) {
-      if (next.doc !== doc) versions += 1;
-      ({ doc, issues, settings } = next);
+    report(saved, { doc, issues, settings }) {
+      screen.show({ doc, issues, settings });
       theirs.update(doc, issues, settings);
-      const marks = issues.flatMap((issue, id) => {
-        const found = fixPassage(doc, issue);
-        if (!found) return [];
-        const { type: check, sentenceKey: sentence, ...passage } = found;
-        const start = doc.resolve(issue.from);
-        const place = {
-          paragraph: numberOf(start.parent),
-          at: start.parentOffset,
-        };
-        return [{ id, passage: { ...passage, check, sentence }, ...place }];
-      });
-      const size = doc.content.size;
-      tell(
-        'report',
-        { version: versions, size, rules: rulesOf(settings), marks },
-        saved
-      );
+      tell('report', screen.report(), saved);
     },
     pause() {
       theirs.pause();
       tell('pause');
     },
     want(mark) {
-      cards.get(issues[mark])?.retry();
+      cards.get(screen.issues[mark])?.retry();
       tell('want', mark);
     },
     answered: (id, replies) => tell('answered', id, replies),
@@ -210,28 +101,20 @@ function bothQueues(version, clock, session) {
       theirs.stop();
       theirs = session((next) => (cards = next));
       version.turnToAnother(ours);
-      [timer, doc] = [undefined, undefined];
+      timer = undefined;
+      screen.close();
     },
     close: () => theirs.stop(),
     batch: () => version.batch(ours),
     cards: () => [
-      issues.map((issue) => cardOf(cards.get(issue)?.fix)),
-      issues.map((_, id) => {
+      screen.issues.map((issue) => cardOf(cards.get(issue)?.fix)),
+      screen.issues.map((_, id) => {
         const card = version.card(ours, id);
-        return card?.$ === 'Fix' ? card.draft : (card?.$ ?? card);
+        if (card?.$ === 'Failed') return { error: 'Offline' };
+        return card?.$ === 'Fix' ? card.draft : card;
       }),
     ],
   };
-}
-const rulesOf = ({ target, disabled }) => ({ ...target, disabled });
-function cardOf(fix) {
-  if (!fix) return undefined;
-  if ('manual' in fix) return 'Manual';
-  if ('queued' in fix) return 'Queued';
-  if ('error' in fix) return 'Failed';
-  if ('replacement' in fix) return fix.replacement === null ? 'Nothing' : fix;
-  assert.ok(!fix.saved);
-  return fix.waiting ? 'Waiting' : fix.reviewing ? 'Reviewing' : 'Drafting';
 }
 
 const plain = (value) => JSON.parse(JSON.stringify(value));
@@ -276,30 +159,12 @@ for (const name of ['fast', 'checked'])
         }
       );
       const queues = bothQueues(version, clock, session);
-      const isLarge = below(6) === 0;
-      let blocks = Array.from({ length: 1 + below(4) }, () =>
-        paragraph(someText(3))
-      );
-      if (isLarge)
-        blocks.push(
-          pick([
-            filler(40_000),
-            paragraph(Array(45).fill('We quickly left.').join(' ')),
-          ])
-        );
-      let settings = defaults;
-      let [doc, all, isPaused] = [undefined, [], true];
+      const writing = new Writing(below(6) === 0);
+      let isPaused = true;
       let note;
-      const grade = () => {
-        doc = schema.node('doc', null, blocks);
-        all = analyze({
-          snapshot: projectWith(doc, () => []),
-          settings,
-        }).issues;
-      };
-      const report = (issues) => {
+      const report = (issues = writing.issues) => {
         isPaused = false;
-        queues.report(saved, { doc, issues, settings });
+        queues.report(saved, { ...writing, issues });
       };
       /** Compares what both want to know now, and what they show. */
       const compare = async () => {
@@ -330,7 +195,7 @@ for (const name of ['fast', 'checked'])
         if (isPaused) return;
         const [theirs, ours] = queues.cards();
         assert.deepEqual(plain(ours), plain(theirs), note);
-        seen.fixes += theirs.filter((card) => typeof card === 'object').length;
+        seen.fixes += theirs.filter((card) => card?.replacement).length;
       };
       /** Lets time pass. Ours says when it wants to do something, and the original has to agree. */
       const pass = async (ms) => {
@@ -352,7 +217,7 @@ for (const name of ['fast', 'checked'])
         const { id, questions } = queues.batch();
         request = undefined;
         if (!below(8)) {
-          reject(new Error('Offline'));
+          reject(new UserError('Offline'));
           queues.failed(id);
           return compare();
         }
@@ -372,7 +237,7 @@ for (const name of ['fast', 'checked'])
               version.keep(
                 saved,
                 question.passage,
-                rulesOf(settings),
+                rulesOf(writing.settings),
                 draft,
                 clock
               );
@@ -390,8 +255,7 @@ for (const name of ['fast', 'checked'])
         await compare();
       };
 
-      grade();
-      report(all);
+      report();
       for (let step = 0; step < 80; step += 1) {
         note = `seed ${seed}, run ${run}, step ${step}`;
         await compare();
@@ -401,38 +265,38 @@ for (const name of ['fast', 'checked'])
         else if (kind < 14) {
           queues.pause();
           isPaused = true;
-          blocks = edited(blocks);
+          writing.edit();
           if (below(3)) await pass(pick([0, 1, 40, 700]));
           if (request && !below(3)) await answer();
-          grade();
+          writing.check();
           if (!below(4)) {
             // The findings of a long text come in parts. The original tries
             // drafts again right away only when it has time between them.
-            report(all.slice(0, below(all.length + 1)));
+            const { issues } = writing;
+            report(issues.slice(0, below(issues.length + 1)));
             await compare();
           }
-          report(all);
+          report();
         } else if (kind < 16) {
-          const marks = [...all.keys()];
+          const marks = [...writing.issues.keys()];
           if (marks.length && !isPaused) {
             queues.want(pick(marks));
             seen.clicks += 1;
           }
         } else if (kind === 16) {
-          // Somebody dismisses a comment.
-          all = all.filter(() => below(6));
-          report(all);
+          writing.dismiss();
+          report();
         } else if (kind === 17 && !below(3)) {
-          settings = someSettings();
+          writing.adjust();
           queues.pause();
-          grade();
-          report(all);
+          writing.check();
+          report();
         } else if (kind === 18 && !below(3)) {
           queues.reopen();
           request = undefined;
-          if (below(2)) blocks = edited(blocks);
-          grade();
-          report(all);
+          if (below(2)) writing.edit();
+          writing.check();
+          report();
         }
         await compare();
       }

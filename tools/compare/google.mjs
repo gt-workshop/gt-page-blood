@@ -311,6 +311,21 @@ export const link = (id, tabId) =>
 export const connect = ({ click }, options) =>
   click('button', 'Connect Google Docs', { in: ['dialog'], ...options });
 
+/** Makes scenes that begin with the first of some documents open: `scene(name, play, { files, … })`. */
+export const begin =
+  (usual, stored) =>
+  (name, play, { files = usual, ...more } = {}) => ({
+    name,
+    stored,
+    google: { files },
+    address: link(files[0].id),
+    async play(person) {
+      await connect(person);
+      await play(person);
+    },
+    ...more,
+  });
+
 /** Where Google is, for scenes in which a part of it answers something else or nothing. */
 export const AT = {
   signIn: 'https://accounts.google.com/gsi/client',
