@@ -69,7 +69,7 @@ test('one that takes what is in it along is named once', () => {
 test('a thing that somebody can see is named with its place', () => {
   const { said, moved } = compare(
     [box([0, 0, 100, 60], card([0, 0, 100, 20], hill(0)), lake(30))],
-    [box([0, 0, 100, 60], card([0, 0, 100, 24], hill(2)), lake(30.05))]
+    [box([0, 0, 100, 60], card([0, 0, 100, 24], hill(2)), lake(30.003))]
   );
   assert.deepEqual(said, [
     '“Hill” is at 0 2 30 20 and should be at 0 0 30 20',
