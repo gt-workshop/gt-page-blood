@@ -34,6 +34,24 @@ export const scenes = [
     stored: { documents: text() },
   },
   {
+    name: 'the size follows the width of the window',
+    size: [1280, 800],
+    stored: {
+      documents: library({
+        content: [title('Rivers'), p('The river runs past the old mill.')],
+      }),
+    },
+    async play({ resize, clickText, capture }) {
+      await capture('a title');
+      await resize(600, 700);
+      await capture('a title in a narrow window');
+      await clickText('mill.', { side: 'end' });
+      await capture('text in a narrow window');
+      await resize(1280, 800);
+      await capture('text in a wide window');
+    },
+  },
+  {
     name: 'bold turns on and off for a selection',
     stored: { documents: text() },
     async play({ select, click, capture }) {
