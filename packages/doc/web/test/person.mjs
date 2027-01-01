@@ -1,4 +1,5 @@
 // A person who does the same in our view and in the original's, with real keys and a real mouse.
+import { setTimeout as pause } from 'node:timers/promises';
 
 /** The part of two texts in which they differ, with a bit around it. */
 function onlyOther(a, b) {
@@ -115,7 +116,7 @@ export class Both {
       const isClose = Math.abs(ours - theirs) === 1;
       if (isClose && isStill)
         await this.pages[0].evaluate((top) => window.tests.scroll(top), theirs);
-      else await new Promise((done) => setTimeout(done, 50));
+      else await pause(50);
     }
   }
   /** Says what is different, and what came before it. */
@@ -136,8 +137,10 @@ export class Both {
       ],
     ].join('\n');
   }
+  /** Closes both pages. WebKit sometimes never says that it did, so nobody waits for that longer than a few seconds. */
   close() {
-    return Promise.all(this.pages.map((page) => page.close()));
+    const closing = Promise.all(this.pages.map((page) => page.close()));
+    return Promise.race([closing, pause(5000, undefined, { ref: false })]);
   }
 }
 
