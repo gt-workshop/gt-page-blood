@@ -1,13 +1,19 @@
 import {
+  bullets,
   code,
+  component,
   few,
   h,
   image,
   library,
   link,
   marked,
+  mdx,
   p,
   rule,
+  source,
+  span,
+  title,
 } from '../documents.mjs';
 
 export const covers = [
@@ -247,6 +253,89 @@ export const scenes = [
       await press('Shift+F10');
       await click('menuitem', 'Paste without formatting');
       await capture('pasted without formatting');
+    },
+  },
+  {
+    name: 'other formats are pasted',
+    stored: { documents: text() },
+    async play({ clickText, press, paste, click, capture }) {
+      const pasteFromMenu = async (item = 'Paste') => {
+        await press('Shift+F10');
+        await click('menuitem', item);
+      };
+      await clickText('years.', { side: 'end' });
+      await paste({
+        html: '<p>A <b>bold</b> word</p><ul><li>and a list</li></ul>',
+        text: 'A bold word\nand a list',
+      });
+      await pasteFromMenu();
+      await capture('with formatting');
+      await pasteFromMenu('Paste without formatting');
+      await capture('without formatting');
+      await paste('\n\n## A *heading*\n\nand text');
+      await pasteFromMenu();
+      await capture('Markdown');
+      await pasteFromMenu('Paste without formatting');
+      await capture('Markdown as it is');
+      await paste('https://example.com/mill');
+      await clickText('lived', right);
+      await click('menuitem', 'Paste');
+      await capture('an address over a word');
+    },
+  },
+  {
+    name: 'on several blocks',
+    stored: {
+      documents: library({
+        content: [
+          title('Rivers'),
+          p('Some text about them.'),
+          bullets('First', 'Second', 'Third'),
+          code('js', 'let river;'),
+        ],
+      }),
+    },
+    async play({ select, clickText, click, press, capture }) {
+      await select('text', 'Second');
+      await clickText('about', right);
+      await capture('keeps the selection');
+      await click('menuitem', 'Cut');
+      await capture('cut');
+      await clickText('Rivers', right);
+      await capture('on the title');
+      await click('menuitem', 'Paste');
+      await capture('pasted over its word');
+      await press('Mod+a');
+      await clickText('Third', right);
+      await capture('everything is selected');
+      await click('menuitem', 'Delete');
+      await capture('and deleted');
+    },
+  },
+  {
+    name: 'on components',
+    stored: {
+      documents: library({
+        title: 'guide.mdx',
+        importFormat: 'mdx',
+        content: mdx(
+          source('import { River } from "./river"'),
+          component('Callout', 'type="tip"', p('Mind the gap.')),
+          p('Press ', span('Kbd', '', 'Esc'), ' to leave.'),
+          p('After.')
+        ),
+      }),
+    },
+    async play({ clickText, click, capture }) {
+      await clickText('gap', right);
+      await capture('a word in one');
+      await click('menuitem', 'Cut');
+      await clickText('Esc', right);
+      await capture('one within a line');
+      await click('menuitem', 'Paste');
+      await capture('pasted there');
+      await clickText('import', right);
+      await capture('source');
     },
   },
   {
