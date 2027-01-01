@@ -1,0 +1,100 @@
+/// The spelling of a field, and when somebody looks for wrong words there. That is as in Blink's `idle_spell_check_controller.cc`:
+/// at once when people come into the field or have changed something, but not for a word that they are still writing, and for
+/// that one too as soon as they pause.
+namespace spelling
+
+/// How long a pause is, in milliseconds.
+priv const PAUSE: f64 = 1000.0
+/// How much is looked at after a pause, before the cursor and behind it.
+priv const NEAR: u64 = 64
+/// All of a text is looked at again after a pause when this much has come or gone.
+priv const MUCH: u64 = 1024
+
+/// What is known about the spelling of a field, and what is going on to know more.
+pub struct Proof {
+    pub marks: Marks = .{}
+    priv open: Vec<Open> = []
+    /// Whether people came here with the mouse or a key. If the program has put them here, nothing is looked at until they write,
+    /// and nothing after a pause.
+    priv came_by_hand: bool = false
+    /// When the pause is over.
+    priv due: Option<f64> = .None
+    /// What was there when all of it had been looked at.
+    priv read: Option<Read> = .None
+}
+/// A question about a part of the text that has no answer yet.
+@derive(Copy)
+priv struct Open { number: u32, at: Part }
+/// How long the text was at the last pause, how much has come and gone at all of them, and whether it has changed since then.
+@derive(Copy)
+priv struct Read { length: u64, moved: u64 = 0, has_changed: bool = false }
+
+/// Somebody comes into the field.
+pub fn Proof.enter(mut p: Proof, text: str, cursor: u64, by_hand: bool, now: f64, mut questions: Questions) {
+    p.came_by_hand = by_hand
+    p.read = .None
+    p.due = .None
+    p.select(text, cursor, now, mut questions)
+}
+/// Somebody goes elsewhere. What was found can't be seen in a field of one line then.
+pub fn Proof.leave(mut p: Proof, keeps_marks: bool) {
+    p.came_by_hand = false
+    p.due = .None
+    if !keeps_marks { p.reset() }
+}
+/// The program has given the field another text. Nobody looks at that.
+pub fn Proof.reset(mut p: Proof) {
+    p.marks = .{}
+    p.open = []
+}
+/// The cursor is elsewhere, or something else is selected.
+pub fn Proof.select(mut p: Proof, text: str, cursor: u64, now: f64, mut questions: Questions) {
+    if !p.came_by_hand { return }
+    if p.read is .None { p.ask(text, part_around(text, cursor), mut questions) }
+    p.due = .Some(now + PAUSE)
+}
+/// Somebody has changed the text. `is_typing` says that they write or delete, so that the word at the cursor may go on.
+pub fn Proof.change(mut p: Proof, before: str, text: str, cursor: u64, is_typing: bool, now: f64, mut questions: Questions) {
+    if diff.edit(before, text) is .Some(e) { p.follow(e) }
+    if p.read is .Some(r) { p.read = .Some(Read { has_changed: true, ..r }) }
+    let word: Option<Part> = if is_typing { word_being_written(text, cursor) } else { .None }
+    if word is .Some(w) { p.marks.clear(w) } else { p.ask(text, part_around(text, cursor), mut questions) }
+    if p.came_by_hand { p.due = .Some(now + PAUSE) }
+}
+priv fn Proof.follow(mut p: Proof, e: diff.Edit) {
+    p.marks.follow(e)
+    // An answer is only right for the text that was asked about.
+    p.open.retain({ o => o.at.to < e.from || o.at.from > e.to })
+    for o in mut p.open { if o.at.from > e.to { o = Open { number: o.number, at: o.at.moved(e) } } }
+}
+
+/// When somebody has paused for long enough, if they are in the field.
+pub fn Proof.due(p: Proof) -> Option<f64> { p.due }
+/// Looks at the text again after a pause: at all of it the first time and when much has changed, and else near the cursor.
+pub fn Proof.pause(mut p: Proof, text: str, cursor: u64, mut questions: Questions) {
+    p.due = .None
+    let length = chars.units(text)
+    let moved: Option<u64> = if p.read is .Some(r) {
+        if !r.has_changed { return }
+        .Some(r.moved + if length > r.length { length - r.length } else { r.length - length })
+    } else { .None }
+    if moved is .Some(n) && n <= MUCH {
+        p.read = .Some(Read { length, moved: n })
+        p.ask(text, sentences_around(text, cursor, NEAR), mut questions)
+    } else {
+        p.read = .Some(Read { length })
+        p.ask(text, Part { from: 0, to: text.len() }, mut questions)
+    }
+}
+
+priv fn Proof.ask(mut p: Proof, text: str, at: Part, mut questions: Questions) {
+    if has_words(text, at) { p.open.push(Open { number: questions.ask(text[at.from..at.to].clone()), at }) }
+}
+/// Takes an answer. Gives whether it was one for this field, and the text is still the same.
+pub fn Proof.hear(mut p: Proof, a: Answer) -> bool {
+    let i = p.open.find_index({ o => o.number == a.number }) ?? return false
+    let at = p.open[i].at
+    let _ = p.open.try_remove(i)
+    p.marks.put(at, [Part { from: at.from + w.from, to: at.from + w.to } for w in a.wrong])
+    true
+}

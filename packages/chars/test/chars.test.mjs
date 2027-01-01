@@ -40,6 +40,7 @@ const classes = {
   isLineBreak: /^[\r\n\v\f\u0085\u2028\u2029]$/u,
   // What `.` leaves out.
   isJsLineEnd: /^(?!.)[^]$/u,
+  isControl: /^\p{Cc}$/u,
   isAsciiDigit: /^[0-9]$/,
   isAsciiLetter: /^[A-Za-z]$/,
   isAsciiAlnum: /^[A-Za-z0-9]$/,

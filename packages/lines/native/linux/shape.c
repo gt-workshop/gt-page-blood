@@ -1,0 +1,94 @@
+// Gives text to HarfBuzz in the parts that Chrome gives to it, and glyphs to FreeType.
+#include "faces.h"
+#include <stdlib.h>
+#include FT_OUTLINE_H
+
+// The script of a character, or one that stands for several.
+static hb_script_t script_of(uint32_t c) { return hb_unicode_script(hb_unicode_funcs_get_default(), c); }
+static bool is_shared(hb_script_t script) {
+  return script == HB_SCRIPT_COMMON || script == HB_SCRIPT_INHERITED || script == HB_SCRIPT_UNKNOWN;
+}
+
+// Room for so many glyphs, which the next text uses again.
+static Glyph *room_for(unsigned count) {
+  static Glyph *room;
+  static unsigned size;
+  if (count <= size) return room;
+  Glyph *more = realloc(room, count * 2 * sizeof(Glyph));
+  if (!more) return NULL;
+  size = count * 2;
+  return room = more;
+}
+static bool shape_part(const Face *face, const uint8_t *text, size_t size, size_t from, size_t to, hb_script_t script, bool is_leftward, Look look, void *own) {
+  static hb_buffer_t *buffer;
+  if (!buffer) buffer = hb_buffer_create();
+  hb_buffer_clear_contents(buffer);
+  for (size_t i = from, next; i < to; i = next) {
+    uint32_t c = character_at(text, size, i, &next);
+    hb_buffer_add(buffer, c, (unsigned)i);
+  }
+  hb_buffer_set_content_type(buffer, HB_BUFFER_CONTENT_TYPE_UNICODE);
+  hb_buffer_set_direction(buffer, is_leftward ? HB_DIRECTION_RTL : HB_DIRECTION_LTR);
+  hb_buffer_set_script(buffer, script);
+  hb_buffer_set_language(buffer, hb_language_from_string("en", -1));
+  hb_shape(face->shapes, buffer, face->features, face->feature_count);
+  unsigned count = 0;
+  const hb_glyph_info_t *infos = hb_buffer_get_glyph_infos(buffer, &count);
+  const hb_glyph_position_t *places = hb_buffer_get_glyph_positions(buffer, NULL);
+  Glyph *glyphs = room_for(count);
+  if (!glyphs) return false;
+  for (unsigned i = 0; i < count; i++)
+    glyphs[i] = (Glyph){ infos[i].codepoint, infos[i].cluster, places[i].x_advance, places[i].x_offset, places[i].y_offset };
+  return look(own, glyphs, count);
+}
+
+// Divides the text where its script changes.
+bool shape(const Face *face, const uint8_t *text, size_t size, bool is_leftward, Look look, void *own) {
+  // Where a part begins, and its script once a character has said which one it is.
+  size_t from = 0;
+  hb_script_t script = HB_SCRIPT_COMMON;
+  for (size_t i = 0, next; i < size; i = next) {
+    hb_script_t here = script_of(character_at(text, size, i, &next));
+    if (is_shared(here) || here == script) continue;
+    if (!is_shared(script)) {
+      if (!shape_part(face, text, size, from, i, script, is_leftward, look, own)) return false;
+      from = i;
+    }
+    script = here;
+  }
+  return from == size || shape_part(face, text, size, from, size, script, is_leftward, look, own);
+}
+
+// A glyph in units of the font, and what makes them those of a band.
+typedef struct { Band *band; double scale; } Outline;
+static Point place_of(const Outline *o, const FT_Vector *p) { return (Point){ (double)p->x * o->scale, -(double)p->y * o->scale }; }
+
+static int move_to(const FT_Vector *to, void *own) {
+  Outline *o = own;
+  band_move(o->band, place_of(o, to));
+  return 0;
+}
+static int line_to(const FT_Vector *to, void *own) {
+  Outline *o = own;
+  Point p = place_of(o, to);
+  return band_line(o->band, &p, 1), 0;
+}
+static int conic_to(const FT_Vector *by, const FT_Vector *to, void *own) {
+  Outline *o = own;
+  Point p[] = { place_of(o, by), place_of(o, to) };
+  return band_line(o->band, p, 2), 0;
+}
+static int cubic_to(const FT_Vector *a, const FT_Vector *b, const FT_Vector *to, void *own) {
+  Outline *o = own;
+  Point p[] = { place_of(o, a), place_of(o, b), place_of(o, to) };
+  return band_line(o->band, p, 3), 0;
+}
+static const FT_Outline_Funcs WAYS = { move_to, line_to, conic_to, cubic_to, 0, 0 };
+
+void draw(const Face *face, uint32_t glyph, Band *band) {
+  FT_Face letters = face->font->letters;
+  Outline o = { .band = band, .scale = BAND_SIZE / letters->units_per_EM };
+  // FreeType closes every part with a line by itself.
+  if (!FT_Load_Glyph(letters, glyph, FT_LOAD_NO_SCALE) && letters->glyph->format == FT_GLYPH_FORMAT_OUTLINE)
+    FT_Outline_Decompose(&letters->glyph->outline, &WAYS, &o);
+}
