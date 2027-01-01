@@ -1,125 +1,53 @@
-/// Scrolls in one even movement, as a browser does it for keys and for `behavior: 'smooth'`.
+/// Scrolls to a block in one even movement, as a browser does it with `behavior: 'smooth'`. What keys scroll moves by itself,
+/// see [[view.native.Screen.scroll_for_key]].
 namespace doc.native
 
 /// A way that takes some time.
+@derive(Copy)
 struct Glide {
-    to: Target
+    /// The block whose top comes to the top, except for so much room above it. Blocks on the way can turn out to be higher than
+    /// it seemed, and it moves with them.
+    id: u32
+    above: f64
     /// When it began, and how long it takes, in milliseconds.
     start: f64
     ms: f64
-    curve: Curve
     /// How much of the way was done the last time, from 0 to 1, and how much was left.
     done: f64 = 0.0
     rest: f64
     /// Where the paper was then. When it is somewhere else, somebody scrolls by themselves, and the movement ends.
     y: f64
 }
-/// Where it goes. Blocks on the way can turn out to be higher than it seemed, and most of these places move with them.
-@derive(Copy)
-enum Target {
-    /// The top of a block comes to the top, except for so much room above it.
-    Block { id: u32, above: f64 }
-    Start
-    End
-    /// As far as it was the last time.
-    Far
-}
 /// How long it takes until the next picture of a movement.
 const FRAME: f64 = 8.0
-/// How long a browser takes for a key.
-priv const KEY_TIME: f64 = 150.0
+/// What Chrome has for movements that a page asks for.
+priv const EVEN: styles.Ease = .Curve(0.4, 0.0, 0.0, 1.0)
 
 /// Starts to scroll until the top of a block is at the top, or a bit below it, which is so far away.
 fn View.glide_to(mut v: View, mut screen: view.native.Screen, id: u32, above: f64, far: f64) {
+    if v.scroller(screen) is .Some(s) { screen.stop_gliding(s.element) }
     // Chrome counts the way in pixels of the screen.
     let seconds = std.num.min(std.f64.sqrt(far.abs() * screen.window.scale) / 60.0, 1.5)
-    v.start_glide(mut screen, .Block { id, above }, far, seconds * 1000.0, EVEN)
-}
-priv fn View.start_glide(mut v: View, mut screen: view.native.Screen, to: Target, far: f64, ms: f64, curve: Curve) {
-    v.glide = .Some(Glide { to, start: screen.now, ms: if screen.glides { ms } else { 0.0 }, curve, rest: far, y: v.y })
+    v.glide = .Some(Glide { id, above, start: screen.now, ms: if screen.glides { seconds * 1000.0 } else { 0.0 }, rest: far, y: v.y })
     screen.wake(FRAME)
-}
-
-/// Scrolls by a page or to an end, for a key. One that comes before the last movement is over makes the way longer, and goes
-/// on as fast as that was.
-fn View.turn_page(mut v: View, mut screen: view.native.Screen, scroll: typing.Scroll) {
-    let .Some(s) = v.scroller(screen) else { return }
-    let step = typing.page_of(v.hands.system, s.room.h, screen.window.scale)
-    let was = v.glide.take()
-    let (left, speed): (f64, f64) = if was is .Some(g) { (v.rest_of(g, s) ?? 0.0, g.speed(screen.now)) } else { (0.0, 0.0) }
-    let (to, far): (Target, f64) = match scroll {
-        .PageUp => (.Far, left - step)
-        .PageDown => (.Far, left + step)
-        .ToStart => (.Start, -s.at)
-        .ToEnd => (.End, s.most - s.at)
-    }
-    far = std.num.clamp(far, -s.at, s.most - s.at)
-    if far == 0.0 { return }
-    let ms = if far * speed > 0.0 { std.num.min(far / speed * 2.5, KEY_TIME) } else { KEY_TIME }
-    v.start_glide(mut screen, to, far, ms, Curve { y1: KEYS.x1 * speed * ms / far, ..KEYS })
 }
 
 /// Goes on with the movement, if there is one.
 fn View.go_on(mut v: View, p: doc.Pool, mut screen: view.native.Screen) needs { lines.Measure, std.sys.Fs } {
     let .Some(g) = v.glide.take() else { return }
     let .Some(s) = v.scroller(screen) else { return }
-    if (v.y - g.y).abs() > 1.0 { return }
-    // In an accordion that closes on the way, because it gets its controls then, a block has no place any more.
-    if g.to is .Block { id, .. } && v.paper.is_hidden(id) { g.to = .Far }
-    let rest = v.rest_of(g, s) ?? return
-    let done = if screen.now >= g.start + g.ms { 1.0 } else { g.curve.at((screen.now - g.start) / g.ms) }
+    if (v.y - g.y).abs() > 1.0 || screen.is_on_its_way(s.element) { return }
+    // In an accordion that closes on the way, because it gets its controls then, the block has no place any more.
+    let is_hidden = v.paper.is_hidden(g.id)
+    // The window only scrolls by whole pixels.
+    let rest = if is_hidden { g.rest + v.y - g.y } else { (v.paper.place_of(g.id) ?? return).y + v.y - g.above - s.room.y }
+    let done = if screen.now >= g.start + g.ms { 1.0 } else { EVEN.after((screen.now - g.start) / g.ms) }
     let by = if done >= 1.0 { rest } else { rest * (done - g.done) / (1.0 - g.done) }
-    v.scroll_by(p, mut screen, by, if g.to is .Block { id, .. } { .Some(id) } else { .None })
+    v.scroll_by(p, mut screen, by, if is_hidden { .None } else { .Some(g.id) })
     if done < 1.0 { v.glide = .Some(Glide { done, rest: rest - by, y: v.y, ..move g }) }
 }
 /// The view has moved its paper by itself, because blocks above what can be seen turned out to be higher or lower. The
 /// movement goes on then.
 fn View.move_glide(mut v: View, by: f64) {
     if v.glide.take() is .Some(g) { v.glide = .Some(Glide { y: g.y + by, ..move g }) }
-}
-/// How far it still has to go.
-priv fn View.rest_of(v: View, g: Glide, s: Scroller) -> Option<f64> {
-    match g.to {
-        .Block { id, above } => .Some(v.paper.place_of(id)?.y + v.y - above - s.room.y)
-        .Start => .Some(-s.at)
-        .End => .Some(s.most - s.at)
-        // The window only scrolls by whole pixels.
-        .Far => .Some(g.rest + v.y - g.y)
-    }
-}
-/// How fast it is now, in points in a millisecond.
-priv fn Glide.speed(g: Glide, now: f64) -> f64 { g.curve.slope((now - g.start) / g.ms) * g.rest / (1.0 - g.done) / g.ms }
-
-/// How a movement gets faster and slower: the two points that bend a Bézier curve from 0 to 1, as in CSS.
-@derive(Copy)
-struct Curve { x1: f64, y1: f64, x2: f64, y2: f64 }
-/// What Chrome has for movements that a page asks for, and for keys.
-priv const EVEN: Curve = Curve { x1: 0.4, y1: 0.0, x2: 0.0, y2: 1.0 }
-priv const KEYS: Curve = Curve { x1: 0.42, y1: 0.0, x2: 0.58, y2: 1.0 }
-
-/// The part of the way that is done after a part of the time.
-fn Curve.at(c: Curve, time: f64) -> f64 { on_curve(c.y1, c.y2, c.spot(time)) }
-/// How fast it is then, where 1 is as fast as without a curve.
-fn Curve.slope(c: Curve, time: f64) -> f64 {
-    let at = c.spot(time)
-    let over = slope_on_curve(c.x1, c.x2, at)
-    if over == 0.0 { 0.0 } else { slope_on_curve(c.y1, c.y2, at) / over }
-}
-/// The spot on the curve that belongs to a time.
-priv fn Curve.spot(c: Curve, time: f64) -> f64 {
-    let (low, high): (f64, f64) = (0.0, 1.0)
-    for _ in 0..30 {
-        let middle = (low + high) / 2.0
-        if on_curve(c.x1, c.x2, middle) < time { low = middle } else { high = middle }
-    }
-    low
-}
-/// A coordinate of a spot on the curve, by those of the two points that bend it.
-priv fn on_curve(a: f64, b: f64, at: f64) -> f64 {
-    let rest = 1.0 - at
-    3.0 * a * rest * rest * at + 3.0 * b * rest * at * at + at * at * at
-}
-priv fn slope_on_curve(a: f64, b: f64, at: f64) -> f64 {
-    let rest = 1.0 - at
-    3.0 * a * rest * rest + 6.0 * (b - a) * rest * at + 3.0 * (1.0 - b) * at * at
 }

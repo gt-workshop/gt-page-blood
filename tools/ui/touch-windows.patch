@@ -1,0 +1,75 @@
+diff --git a/ui/win/shell_win.c b/ui/win/shell_win.c
+index ea3675a..015ce82 100644
+--- a/ui/win/shell_win.c
++++ b/ui/win/shell_win.c
+@@ -584,6 +584,7 @@ typedef struct WinShell {
+     int               nc_hover;   // 0 or HTMINBUTTON / HTMAXBUTTON / HTCLOSE
+     int               nc_pressed; // 0 or HTMINBUTTON / HTMAXBUTTON / HTCLOSE
+     uint8_t           buttons_down; // bit 0 left, bit 1 right, bit 2 middle
++    UiTouches         touches; // GT Page
+     bool              focused;
+     bool              has_origin;
+     bool              theme_light;
+@@ -831,6 +832,47 @@ static bool push_event_shell(WinShell *s, HostEvent ev) {
+     return ok;
+ }
+ 
++// GT Page: a finger, or the tip of a pen. Windows makes mouse messages of them only when nobody takes these ones, and a
++// finger that moves would select text then. As in Chromium (ui/views/win/hwnd_message_handler.cc), a pen that hovers or
++// comes with its button pressed stays a mouse.
++static uint64_t win_touch_time(const POINTER_INFO *p) {
++    uint64_t now = mono_ns();
++    if (p->PerformanceCount == 0u || g_qpc_freq.QuadPart <= 0) return now;
++    uint64_t freq = (uint64_t)g_qpc_freq.QuadPart;
++    uint64_t ticks = p->PerformanceCount;
++    return ui_touch_time(now - (ticks / freq * 1000000000uLL + ticks % freq * 1000000000uLL / freq), now);
++}
++static bool win_take_touch(WinShell *s, HWND hwnd, UINT msg, WPARAM wp, uint32_t held) {
++    UINT32 id = GET_POINTERID_WPARAM(wp);
++    UiTouch *known = ui_touch_find(&s->touches, id);
++    if (msg == WM_POINTERCAPTURECHANGED) {
++        // Something else has it from now on, such as a window that moves with it, and no other message comes.
++        if (known) (void)push_event_shell(s, ui_touch_take(&s->touches, UI_TOUCH_GONE, *known, held, mono_ns()));
++        return known != NULL;
++    }
++    POINTER_INPUT_TYPE type = PT_POINTER;
++    POINTER_TOUCH_INFO info = { 0 };
++    if (!GetPointerType(id, &type)) return false;
++    if (type == PT_TOUCH ? !GetPointerTouchInfo(id, &info) : type != PT_PEN || !GetPointerInfo(id, &info.pointerInfo)) return false;
++    const POINTER_FLAGS flags = info.pointerInfo.pointerFlags;
++    // A finger that only comes near to a board is nothing at all.
++    if (type == PT_TOUCH && msg == WM_POINTERUPDATE && !(flags & POINTER_FLAG_INCONTACT)) return true;
++    if (!known && msg != WM_POINTERDOWN) return false;
++    const POINTER_FLAGS buttons = POINTER_FLAG_SECONDBUTTON | POINTER_FLAG_THIRDBUTTON | POINTER_FLAG_FOURTHBUTTON | POINTER_FLAG_FIFTHBUTTON;
++    if (!known && type == PT_PEN && (flags & buttons)) return false;
++    uint32_t does = msg == WM_POINTERDOWN ? UI_TOUCH_DOWN : msg == WM_POINTERUP ? UI_TOUCH_UP : UI_TOUCH_MOVE;
++    if (flags & POINTER_FLAG_CANCELED) does = UI_TOUCH_GONE;
++    POINT pt = info.pointerInfo.ptPixelLocationRaw;
++    (void)ScreenToClient(hwnd, &pt);
++    const double es = (double)effective_scale(s);
++    const RECT *on = &info.rcContact;
++    const double wide = fmax((double)(on->right - on->left), (double)(on->bottom - on->top)) / es;
++    UiTouch at = ui_touch_at(id, clamp_fp16((double)pt.x / es), clamp_fp16((double)pt.y / es), wide, type == PT_PEN);
++    HostEvent ev = ui_touch_take(&s->touches, does, at, held, win_touch_time(&info.pointerInfo));
++    if (ev.kind != 0u) (void)push_event_shell(s, ev);
++    return ev.kind != 0u;
++}
++
+ static void signal_wake_post_hwnd(WinShell *s) {
+     if (!s || !s->hwnd) return;
+     if (ui_shell_wake_claim(&s->core.wake)) {
+@@ -2415,6 +2457,14 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
+             return 0;
+         }
+ 
++        // GT Page
++        case WM_POINTERDOWN:
++        case WM_POINTERUPDATE:
++        case WM_POINTERUP:
++        case WM_POINTERCAPTURECHANGED:
++            if (win_take_touch(s, hwnd, msg, wp, win_current_mods())) return 0;
++            return def_window_proc_unborrowed(&wb, hwnd, msg, wp, lp);
++
+         case WM_MOUSELEAVE:
+             s->mouse_tracked = false;
+             // Match macOS/Wayland: move pointer off-window to clear hover unless captured by a drag.

@@ -1,0 +1,159 @@
+/// How ICU divides Chinese and Japanese. Every word of the dictionary has a cost, which is low for a frequent one, and it
+/// takes the words that cost the least together.
+namespace segments
+
+/// What a single letter costs that is no word.
+priv const UNKNOWN_COST: u32 = 255
+/// What letters in a row of Katakana cost as one word, by their number. They often are a word that no dictionary has.
+priv const KATAKANA_COSTS: [u32; 9] = [8192, 984, 408, 240, 204, 252, 300, 372, 480]
+/// From how many on they are no word.
+priv const LONG_KATAKANA: u64 = 20
+/// The longest word has one letter more. So what is as far behind a place as this is in no word that starts before it.
+priv const REACH: u64 = 15
+
+priv fn is_katakana(c: u32) -> bool { c >= 0x30a1 && c <= 0x30fe && c != 0x30fb || c >= 0xff66 && c <= 0xff9f }
+
+/// The cheapest words up to a letter: what they cost, and with which letter the last one starts.
+@derive(Copy)
+priv struct Way { cost: u32, from: u64 }
+priv const NO_WAY: Way = Way { cost: 0xffffffff, from: 0 }
+
+/// The word at a place among Chinese or Japanese letters, which depends only on those around it, however many there are. This
+/// gives none when other characters may belong to it, such as an accent.
+priv fn chinese_word_at(text: str, place: u64) -> Option<Segment> {
+    if !is_chinese(chars.at(text, place)) { return .None }
+    // Up to where a word can end that others don't go beyond, and up to where the letters matter for that.
+    let (near, far) = (place, place)
+    for n in 0..LONG_KATAKANA * 2 {
+        let c = chars.at(text, far)
+        if !is_chinese(c) { break }
+        far += chars.width(c)
+        if n < LONG_KATAKANA { near = far }
+    }
+    let goes_on = is_chinese(chars.at(text, far))
+    if !goes_on && may_be_inside(text, far) { return .None }
+    let (from, count) = (place, 32u64)
+    loop {
+        while count > 0 && is_chinese(chars.before(text, from)) {
+            from -= chars.width(chars.before(text, from))
+            count -= 1
+        }
+        let is_start = !is_chinese(chars.before(text, from))
+        if is_start && may_be_inside(text, from) { return .None }
+        let ends: Vec<u64> = []
+        if find_cheapest(text, from, far, is_start, place, mut ends) {
+            let c = chars.at(text, place)
+            let is_word = far - from > chars.width(c) || Word.of(c).is_word()
+            let found = Segment { from, to: far, is_word }.part_at(place, ends)
+            break if goes_on && found.to > near { .None } else { .Some(found) }
+        }
+        // As many letters more as these have bytes.
+        count = place - from
+    }
+}
+/// Whether a word of the rules may go over a place.
+priv fn may_be_inside(text: str, i: u64) -> bool {
+    let (last, next) = (Word.of(chars.before(text, i)), Word.at(text, i))
+    last.is_mark() || next.is_mark() || last.joins(next, false)
+}
+/// Whether a character always is in one word of the rules with those of its kind beside it, before a dictionary divides it.
+priv fn is_chinese(c: u32) -> bool { c >= 0x2e80 && c != chars.END && Script.of(c) == .Some(.Chinese) && !is_half_mark(c) }
+
+/// Adds the places between words from `from` to `to`, up to the first one behind `last`. Without `is_start` there are more
+/// letters in front, so nothing counts until no word can go over a place. Says whether there was one that isn't behind
+/// `last`.
+priv fn find_cheapest(text: str, from: u64, to: u64, is_start: bool, last: u64, mut ends: Vec<u64>) -> bool {
+    let letters: Vec<Letter> = []
+    // One for each place, as far ahead as a word can go.
+    let ways: Vec<Way> = Vec.filled(LONG_KATAKANA + 1, NO_WAY)
+    ways[0].cost = 0
+    let found: Vec<Entry> = []
+    let steps: Vec<u64> = []
+    // Up to where the letters are read, the last place between two words, and how many letters there were before it.
+    let next = from
+    let place = from
+    let passed: u64 = 0
+    let is_sure = is_start
+    let was_katakana = false
+    // The letter to look at, and how far the words before it go.
+    let i: u64 = 0
+    let far: u64 = 0
+    while true {
+        while letters.len() < i + LONG_KATAKANA && next < to { next = push_letters(text, next, to, mut letters) }
+        if i == letters.len() { break }
+        let _ = CHINESE.find(letters, i, mut found)
+        if found.is_empty() || found[0].length > 1 { found.push(Entry { length: 1, cost: UNKNOWN_COST }) }
+        let now_katakana = is_katakana(letters[i].c)
+        if now_katakana && !was_katakana {
+            let length: u64 = 1
+            while length < LONG_KATAKANA && i + length < letters.len() && is_katakana(letters[i + length].c) { length += 1 }
+            if length < LONG_KATAKANA { found.push(Entry { length, cost: if length < 9 { KATAKANA_COSTS[length] } else { KATAKANA_COSTS[0] } }) }
+        }
+        was_katakana = now_katakana
+        for word in found {
+            let end = i + word.length
+            let cost = ways[i].cost + word.cost
+            if cost < ways[end].cost { ways[end] = Way { cost, from: i } }
+            far = std.num.max(far, end)
+        }
+        ways.push(NO_WAY)
+        i += 1
+        if far > i { continue }
+        // No word goes over this place, so what comes after it is a matter of its own.
+        let end = if i < letters.len() { letters[i].at } else { to }
+        if is_sure {
+            let k = ways[i].from
+            while k > 0 {
+                steps.push(k)
+                k = ways[k].from
+            }
+            while steps.try_pop() is .Some(step) {
+                // One character can stand for several words.
+                if letters[step].at > place {
+                    place = letters[step].at
+                    ends.push(place)
+                }
+            }
+        } else if passed + i >= REACH && end > place && !(now_katakana && i < letters.len() && is_katakana(letters[i].c)) {
+            if end > last { return false }
+            is_sure = true
+        }
+        // Several words can be in one character, and none of them ends between two.
+        if is_sure && end > place {
+            if end < to { ends.push(end) }
+            if end > last { return true }
+        }
+        place = end
+        passed += i
+        letters.drop_front(i)
+        ways.drop_front(i)
+        ways[0].cost = 0
+        i = 0
+        far = 0
+    }
+    is_sure
+}
+
+/// Reads the character at `i` with what belongs to it, and adds the letters that it stands for.
+priv fn push_letters(text: str, i: u64, end: u64, mut letters: Vec<Letter>) -> u64 {
+    let c = chars.at(text, i)
+    let next = i + chars.width(c)
+    while next < end && is_half_mark(chars.at(text, next)) { next += chars.width(chars.at(text, next)) }
+    if next == i + chars.width(c) && is_plain(c) {
+        letters.push(Letter { c, number: CHINESE.number_of(c), at: i })
+        return next
+    }
+    let piece = text[i..next].clone()
+    let plain = chars.compatible(piece)
+    let k: u64 = 0
+    while k < plain.len() {
+        let letter = chars.at(plain, k)
+        letters.push(Letter { c: letter, number: CHINESE.number_of(letter), at: i })
+        k += chars.width(letter)
+    }
+    next
+}
+/// Whether a letter surely stands for itself.
+priv fn is_plain(c: u32) -> bool {
+    c >= 0x3041 && c < 0x3200 && c != 0x309f && c != 0x30ff || c >= 0x3400 && c < 0xa000 || c >= 0x20000 && c < 0x2f800
+}
