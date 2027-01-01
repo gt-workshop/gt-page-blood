@@ -284,9 +284,14 @@ export function still({ start, seed }) {
     return (end - (animation.currentTime ?? 0)) / animation.playbackRate;
   };
 
-  /** Waits until the page has nothing to do at this moment. Says how much has happened so far. */
-  async function calm() {
-    let drawn = -1;
+  /** How much had happened when the page was last drawn. */
+  let drawn;
+  /**
+   * Waits until the page has nothing to do at this moment, and says how much has happened so far. It has to be drawn
+   * once for this. If `again`, the same moment goes on, and it's only drawn once more if something happened.
+   */
+  async function calm(again) {
+    if (!again) drawn = undefined;
     for (;;) {
       const before = happened;
       await turn();
