@@ -1,5 +1,5 @@
-// The app around its window on Windows: the frame of the window, the menu of a text, and questions. The window shows the app's menus
-// by itself and hears their keys. All of this belongs to the main thread, apart from gt_app_wake.
+// The app around its window on Windows: the frame of the window with the menu of its title, and questions. The window shows the app's
+// menus and the one of a text by itself and hears their keys. All of this belongs to the main thread, apart from gt_app_wake.
 #define UNICODE
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>

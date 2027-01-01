@@ -289,14 +289,15 @@ function listen({ page, context, log, downloads, own }) {
     log.push(`asks (${dialog.type()}): ${dialog.message()}`);
     await dialog.accept().catch(() => {});
   });
-  page.on('download', (download) =>
-    downloads.push(
-      (async () => {
-        const path = await download.path();
-        return [download.suggestedFilename(), readFileSync(path, 'utf8')];
-      })()
-    )
-  );
+  page.on('download', (download) => {
+    const file = (async () => {
+      const path = await download.path();
+      return [download.suggestedFilename(), readFileSync(path, 'utf8')];
+    })();
+    // Whoever takes the file hears of it if none has come.
+    file.catch(() => {});
+    downloads.push(file);
+  });
   // Only where a window goes matters, so it's closed at once.
   context.on('request', (request) => {
     if (request.isNavigationRequest() && !isFrom(page, request))
