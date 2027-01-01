@@ -325,6 +325,20 @@ export const sessions = () => [
     twice('long', 149, 50),
     three('long', 20, 30)
   ),
+  play(
+    'two clicks behind a line that ends without a space',
+    [
+      block(0, 'pre', 'hyphen', 'something well-known', { class: 'narrow' }),
+      block(0, 'pre', 'spaces', 'one two three   four', { class: 'narrow' }),
+      block(0, 'div', 'chinese', '漢字'.repeat(7), { class: 'narrow' }),
+      block(0, 'div', 'label', 'a label in', { class: 'narrow' }),
+      part(1, 'span', '漢字 and more', { class: 'letter' }),
+    ],
+    twice('hyphen', 149, 10),
+    twice('spaces', 149, 10),
+    twice('chinese', 149, 10),
+    twice('label', 149, 10)
+  ),
   known(
     'two clicks, held and moved',
     click('first', 40, 10),
