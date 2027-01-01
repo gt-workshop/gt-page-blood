@@ -78,7 +78,7 @@ pnpm compare:engines firefox --minutes 5  # five minutes in one
 pnpm compare:engines webkit 4711          # that walk again
 ```
 
-Each walk has a library that chance makes up, and twenty things that somebody does in it: clicks, names, keys, drags, files to import, and windows of another size. After each step both versions have five seconds to show the same. That's everything that scenes compare, apart from requests, the clipboard and what a screen reader gets. A busy computer can hold up one of the two, so only what differs three times in a row counts. Then the tool leaves out what isn't needed to see it, as above, and shows what remains.
+Each walk has a library that chance makes up, and twenty things that somebody does in it: clicks, words and keys in the document, names, drags, files to import, and windows of another size. After each step both versions have five seconds to show the same. That's everything that scenes compare, apart from requests, the clipboard and what a screen reader gets. A busy computer can hold up one of the two, so only what differs three times in a row counts. Then the tool leaves out what isn't needed to see it, as above, and shows what remains.
 
 What is known to differ in one of these engines has its reason in [engines/known.mjs](engines/known.mjs). A walk ends there, and doesn't count.
 

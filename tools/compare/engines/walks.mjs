@@ -1,7 +1,7 @@
-// What somebody does by chance in a library of documents: clicks, names, keys, drags, files and windows of other sizes.
+// What somebody does by chance in a library of documents: clicks, words, keys, drags, files and windows of other sizes.
 // A number always gives the same walk.
 import { bullets, h, library, mdx, p, title, versions } from '../documents.mjs';
-import { Dice } from '../random.mjs';
+import { Dice, KEYS as IN_TEXT, locate, TYPED } from '../random.mjs';
 
 const TITLES = [
   'Letter to Ada',
@@ -159,6 +159,17 @@ function stored(documents, { paths, look }) {
 /** Something that somebody does. What it is depends on what is there by then. */
 function step(dice) {
   const [what, which, other] = dice.list(3, () => dice.roll());
+  const inText = [
+    dice.list(2, () => dice.roll()),
+    dice.isLucky(0.5)
+      ? { text: dice.one(TYPED) }
+      : dice.weighted(
+          IN_TEXT.map(([weight, keys, most]) => [
+            weight,
+            { keys, times: dice.upTo(most) },
+          ])
+        ),
+  ];
   const one = (list, part) => list[Math.floor(part * list.length)];
   return {
     name: 'something',
@@ -172,8 +183,9 @@ function step(dice) {
         await page.keyboard.type(name);
         return `write ${JSON.stringify(name)}`;
       }
-      if (what < 0.72 && things.length)
+      if (what < 0.5 && things.length)
         return click(page, one(things, which), one(FILES, other));
+      if (what < 0.72 && !hasDialog) return write(page, ...inText);
       if (what < 0.9) {
         await page.keyboard.press(one(KEYS, which));
         return `press ${one(KEYS, which)}`;
@@ -191,6 +203,21 @@ function step(dice) {
       return 'load the page again';
     },
   };
+}
+
+/** Clicks into the document, and writes or presses a key there. */
+async function write(page, place, { text, keys, times }) {
+  const point = await page.evaluate(locate, place);
+  if (!point) return 'there is no text';
+  await page.mouse.click(point.x, point.y);
+  const where = place.map((part) => `${Math.round(part * 100)} %`).join(', ');
+  if (text !== undefined) {
+    await page.keyboard.type(text);
+    return `type ${JSON.stringify(text)} at ${where}`;
+  }
+  for (let i = 0; i < times; i++)
+    await page.keyboard.press(keys.replace('Mod', 'ControlOrMeta'));
+  return `press ${keys} ${times} times at ${where}`;
 }
 
 const reach = (page, { index }) =>

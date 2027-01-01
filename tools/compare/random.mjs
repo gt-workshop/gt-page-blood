@@ -137,7 +137,7 @@ function block(dice, isMdx, depth = 0) {
  * Where something is in the document: in which block, and how far into its text, both as a part of 1. The document
  * scrolls there. Runs in the page.
  */
-function locate([part, along]) {
+export function locate([part, along]) {
   const editor = document.querySelector('.ProseMirror');
   const blocks = [
     ...(editor?.querySelectorAll('p, h1, h2, h3, h4, h5, h6, pre') ?? []),
@@ -178,7 +178,7 @@ function locate([part, along]) {
 }
 
 /** What somebody can press, as `[how likely, keys, how often at most]`. */
-const KEYS = [
+export const KEYS = [
   [4, 'Enter', 2],
   [6, 'Backspace', 5],
   [3, 'Delete', 4],
@@ -219,7 +219,7 @@ const KEYS = [
   [1, 'Mod+c', 1],
   [1, 'Mod+x', 1],
 ];
-const TYPED = [
+export const TYPED = [
   'The boats are very old. ',
   'really ',
   'a',
