@@ -1,0 +1,114 @@
+// Finds out how two captures differ, and says it in a few lines.
+import { changes } from './changes.mjs';
+import { named } from './names.mjs';
+import { differ } from './picture.mjs';
+
+/** Parts whose lines are elements. */
+const ELEMENTS = new Set(['page', 'frames']);
+
+const indent = (line) => line.length - line.trimStart().length;
+const shorten = (text, size) =>
+  text.length > size ? `${text.slice(0, size - 1)}…` : text;
+
+/** The elements around a line, from the outside in, without their attributes. */
+function around(lines, index) {
+  const path = [];
+  let depth = index < lines.length ? indent(lines[index]) : 0;
+  for (let i = index - 1; i >= 0 && depth; i--) {
+    const own = indent(lines[i]);
+    if (own >= depth) continue;
+    depth = own;
+    path.unshift(lines[i].trim().split(' ')[0]);
+  }
+  return path.slice(-3).join(' > ');
+}
+
+/** If one line became another, only what is different in it, by words outside of quotes. */
+function narrowed(before, after) {
+  const words = (line) =>
+    line.trim().match(/(?:[^\s"]|"(?:[^"\\]|\\.)*")+/g) ?? [];
+  const one = words(before);
+  const two = words(after);
+  if (one[0] !== two[0] || one.length < 3 || two.length < 3) return undefined;
+  const gone = one.filter((word) => !two.includes(word));
+  const came = two.filter((word) => !one.includes(word));
+  return [
+    `${one[0]} … ${gone.join(' ') || '(nothing)'}`,
+    `${two[0]} … ${came.join(' ') || '(nothing)'}`,
+  ];
+}
+
+/** The differences between two lists of lines, each as a few lines of text. */
+export function describe(a, b) {
+  return changes(a, b).map(([fromA, toA, fromB, toB]) => {
+    const gone = a.slice(fromA, toA);
+    const came = b.slice(fromB, toB);
+    const place = around(gone.length ? a : b, gone.length ? fromA : fromB);
+    const pair =
+      gone.length === 1 && came.length === 1
+        ? narrowed(gone[0], came[0])
+        : undefined;
+    return {
+      place,
+      gone: pair ? [pair[0]] : gone.map((line) => line.trim()),
+      came: pair ? [pair[1]] : came.map((line) => line.trim()),
+    };
+  });
+}
+
+const SHOWN = 3;
+const WIDTH = 150;
+
+/** A part of a capture that differs, in a few lines. */
+function summary(name, found) {
+  const said = [];
+  for (const { place, gone, came } of found.slice(0, SHOWN)) {
+    said.push(`${name.padEnd(14)}${place ? `in ${place}` : ''}`.trimEnd());
+    for (const [sign, lines] of [
+      ['-', gone],
+      ['+', came],
+    ]) {
+      for (const line of lines.slice(0, SHOWN))
+        said.push(`  ${sign} ${shorten(line, WIDTH)}`);
+      if (lines.length > SHOWN)
+        said.push(`  ${sign} … ${lines.length - SHOWN} more lines`);
+    }
+  }
+  if (found.length > SHOWN)
+    said.push(`${name.padEnd(14)}… and ${found.length - SHOWN} more places`);
+  return said;
+}
+
+/** How two captures of the same moment differ, and in which parts. Gives nothing if they don't. */
+export function compare(original, other) {
+  const parts = [];
+  const said = [];
+  const full = [];
+  const picture = differ(original.picture, other.picture);
+  if (picture) {
+    parts.push('picture');
+    const { left, top, right, bottom } = picture.box;
+    said.push(
+      `${'picture'.padEnd(14)}${picture.count} ${picture.count === 1 ? 'pixel differs' : 'pixels differ'}, from ${left}, ${top} to ${right}, ${bottom}${picture.most < 32 ? `, by ${picture.most} of 255 at most` : ''}${picture.sizes ? `, and it is ${picture.sizes[1].width} × ${picture.sizes[1].height} instead of ${picture.sizes[0].width} × ${picture.sizes[0].height}` : ''}`
+    );
+  }
+  for (const name of Object.keys(original.parts)) {
+    const one = original.parts[name];
+    const two = other.parts[name];
+    const found = ELEMENTS.has(name)
+      ? describe(...named(one, two))
+      : describe(one, two);
+    if (!found.length) continue;
+    parts.push(name);
+    said.push(...summary(name, found));
+    full.push(`# ${name}`);
+    for (const { place, gone, came } of found)
+      full.push(
+        `in ${place || 'the whole'}`,
+        ...gone.map((line) => `- ${line}`),
+        ...came.map((line) => `+ ${line}`),
+        ''
+      );
+  }
+  return said.length ? { parts, said, full, picture } : undefined;
+}

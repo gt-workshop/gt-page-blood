@@ -1,0 +1,178 @@
+/// Calls and the parts of a value: `a(b)`, `a.b`, `a[b]` and a template after a function.
+namespace script.syntax
+
+priv fn access(mut p: Parser, place: ValuePlace, mut doubts: Doubts) -> u64 fails { Error } {
+    let start = p.start
+    let second_proto = doubts.second_proto
+    let shorthand_default = doubts.shorthand_default
+    doubts.second_proto = NOWHERE
+    doubts.shorthand_default = NOWHERE
+    let base = atom(mut p, place, mut doubts)?
+    // An arrow function in parentheses can be called, one without them can't.
+    if is_arrow(p, base) && !(p.last_end == p.last_start + 1 && p.source.byte(p.last_start) == ')') { return base }
+    let node = accesses(mut p, base, start, false, place)?
+    if doubts.is_wanted && p.tree.end(node) > p.tree.end(base) {
+        check_expression(p, doubts)?
+        let from = p.tree.start(node)
+        doubts.paren_assigned = unless_after(doubts.paren_assigned, from)
+        doubts.paren_bound = unless_after(doubts.paren_bound, from)
+        doubts.trailing_comma = unless_after(doubts.trailing_comma, from)
+    }
+    if second_proto != NOWHERE { doubts.second_proto = second_proto }
+    if shorthand_default != NOWHERE { doubts.shorthand_default = shorthand_default }
+    node
+}
+priv fn is_arrow(p: Parser, node: u64) -> bool { p.tree.nodes[node] is .Function(f) && f.shape == .Arrow }
+
+/// Everything that follows `base` and takes something out of it or calls it. After `new` that is no call.
+priv fn accesses(mut p: Parser, base: u64, start: u64, after_new: bool, place: ValuePlace) -> u64 fails { Error } {
+    let can_be_async = is_async_name(p, base)
+    let node = base
+    let is_chain = false
+    loop {
+        let optional = eat(mut p, .QuestionDot)?
+        if optional {
+            if after_new {
+                fail wrong(p, p.last_start, "Optional chaining cannot appear in the callee of new expressions")
+            }
+            is_chain = true
+        }
+        let token = p.token
+        if token == .BracketL {
+            next(mut p)?
+            let property = expression(mut p, .Anywhere)?
+            expect(mut p, .BracketR)?
+            node = finish(mut p, start, .Member { object: node, property, computed: true, optional })
+        } else if token == .Dot || optional && !(token is .ParenL | .Backquote) {
+            if !optional { next(mut p)? }
+            let is_private = p.token == .PrivateName && !(p.tree.nodes[node] is .Super)
+            let property = if is_private { private_name(mut p)? } else { any_name(mut p)? }
+            node = finish(mut p, start, .Member { object: node, property, computed: false, optional })
+        } else if token == .ParenL && !after_new {
+            next(mut p)?
+            let (next_node, is_function) = call(mut p, node, start, optional, can_be_async && node == base, place)?
+            node = next_node
+            if is_function { break }
+        } else if token == .Backquote {
+            if is_chain {
+                fail wrong(
+                    p, p.start, "Optional chaining cannot appear in the tag of tagged template expressions"
+                )
+            }
+            let template = template(mut p, true)?
+            node = finish(mut p, start, .Tagged { tag: node, template })
+        } else {
+            break
+        }
+    }
+    if is_chain { finish(mut p, start, .Chain(node)) } else { node }
+}
+/// Whether `base` is the name `async` with something in the same line, which could be an arrow function.
+priv fn is_async_name(p: Parser, base: u64) -> bool {
+    p.tree.nodes[base] is .Name(name) && name == "async" && p.last_end == p.tree.end(base) && !can_end(p)
+        && p.tree.end(base) - p.tree.start(base) == 5 && p.arrow_at == p.tree.start(base)
+}
+
+/// The rest of a call, or of `async (a, b) => c`, which looks like one at first. Says whether it was a function.
+priv fn call(
+    mut p: Parser, callee: u64, start: u64, optional: bool, can_be_async: bool, place: ValuePlace
+) -> (u64, bool) fails { Error } {
+    let doubts = Doubts {}
+    let seen = forget_seen(mut p)
+    let arguments: Vec<u64> = []
+    for item in values(mut p, .ParenR, mut doubts)? { if item is .Some(value) { arguments.push(value) } }
+    if can_be_async && !optional && !can_end(p) && eat(mut p, .Arrow)? {
+        check_pattern(p, doubts, false)?
+        check_defaults(p)?
+        if p.await_name_at > 0 {
+            fail wrong(p, p.await_name_at, "Cannot use 'await' as identifier inside an async function")
+        }
+        restore_seen(mut p, seen)
+        return (arrow(mut p, start, move arguments, true, place)?, true)
+    }
+    check_expression(p, doubts)?
+    keep_seen(mut p, seen)
+    (finish(mut p, start, .Call { callee, arguments, optional }), false)
+}
+
+/// The values up to `close`. Only a list in brackets can leave some out.
+priv fn values(mut p: Parser, close: Token, mut doubts: Doubts) -> Vec<Option<u64>> fails { Error } {
+    let items: Vec<Option<u64>> = []
+    while !eat(mut p, close)? {
+        if items.len() > 0 {
+            expect(mut p, .Comma)?
+            if eat(mut p, close)? { break }
+        }
+        if close == .BracketR && p.token == .Comma {
+            items.push(.None)
+        } else if p.token == .Dots {
+            items.push(.Some(spread(mut p, mut doubts)?))
+            if p.token == .Comma && doubts.is_wanted && doubts.trailing_comma == NOWHERE {
+                doubts.trailing_comma = p.start
+            }
+        } else {
+            items.push(.Some(assignment_or_pattern(mut p, mut doubts)?))
+        }
+    }
+    items
+}
+priv fn spread(mut p: Parser, mut doubts: Doubts) -> u64 fails { Error } {
+    let start = p.start
+    next(mut p)?
+    let value = assignment_or_pattern(mut p, mut doubts)?
+    finish(mut p, start, .Spread(value))
+}
+
+/// `new a.b(c)`, and `new.target`.
+priv fn new_value(mut p: Parser) -> u64 fails { Error } {
+    if p.is_escaped { fail wrong(p, p.start, "Escape sequence in keyword new") }
+    let start = p.start
+    next(mut p)?
+    if eat(mut p, .Dot)? {
+        let at = p.start
+        let is_escaped = p.is_escaped
+        if word(mut p)? != "target" { fail wrong(p, at, "The only valid meta property for new is 'new.target'") }
+        if is_escaped { fail wrong(p, start, "'new.target' must not contain escaped characters") }
+        if !has_new_target(p) {
+            fail wrong(p, start, "'new.target' can only be used in functions and class static block")
+        }
+        return finish(mut p, start, .NewTarget)
+    }
+    let from = p.start
+    // `new import(a)` is no JavaScript, but acorn-jsx lets it pass.
+    let is_strange = p.token == .Import && !p.dialect.has_elements
+    let base = if is_strange { import_value(mut p, true)? } else { atom(mut p, .Anywhere, mut no_doubts())? }
+    let callee = accesses(mut p, base, from, true, .Anywhere)?
+    if p.tree.nodes[callee] is .Super { fail wrong(p, from, "Invalid use of 'super'") }
+    let arguments: Vec<u64> = []
+    if eat(mut p, .ParenL)? {
+        for item in values(mut p, .ParenR, mut no_doubts())? { if item is .Some(value) { arguments.push(value) } }
+    }
+    finish(mut p, start, .New { callee, arguments })
+}
+
+/// `import(..)` and `import.meta`.
+priv fn import_value(mut p: Parser, after_new: bool) -> u64 fails { Error } {
+    if p.is_escaped { fail wrong(p, p.start, "Escape sequence in keyword import") }
+    let start = p.start
+    next(mut p)?
+    if p.token == .ParenL && !after_new {
+        next(mut p)?
+        let source = assignment(mut p, .Anywhere)?
+        if !eat(mut p, .ParenR)? {
+            let at = p.start
+            if eat(mut p, .Comma)? && eat(mut p, .ParenR)? {
+                fail wrong(p, at, "Trailing comma is not allowed in import()")
+            }
+            fail wrong(p, at, "Unexpected token")
+        }
+        return finish(mut p, start, .Import(source))
+    }
+    expect(mut p, .Dot)?
+    let at = p.start
+    let is_escaped = p.is_escaped
+    if word(mut p)? != "meta" { fail wrong(p, at, "The only valid meta property for import is 'import.meta'") }
+    if is_escaped { fail wrong(p, start, "'import.meta' must not contain escaped characters") }
+    if !p.dialect.is_module { fail wrong(p, start, "Cannot use 'import.meta' outside a module") }
+    finish(mut p, start, .ImportMeta)
+}

@@ -1,0 +1,128 @@
+/// Objects, and the patterns that look like them.
+namespace script.syntax
+
+/// The name of a property.
+@derive(Copy)
+priv struct PropertyName {
+    node: u64
+    /// Whether it is an expression in brackets
+    is_computed: bool
+}
+
+priv fn object(mut p: Parser, is_pattern: bool, mut doubts: Doubts) -> u64 fails { Error } {
+    let start = p.start
+    let items: Vec<u64> = []
+    let has_proto = false
+    next(mut p)?
+    while !eat(mut p, .BraceR)? {
+        if items.len() > 0 {
+            expect(mut p, .Comma)?
+            if eat(mut p, .BraceR)? { break }
+        }
+        let item = property(mut p, is_pattern, mut doubts)?
+        if !is_pattern && sets_proto(p, item) is .Some(at) {
+            if has_proto {
+                if !doubts.is_wanted { fail wrong(p, at, "Redefinition of __proto__ property") }
+                if doubts.second_proto == NOWHERE { doubts.second_proto = at }
+            }
+            has_proto = true
+        }
+        items.push(item)
+    }
+    finish(mut p, start, if is_pattern { .ObjectPattern(move items) } else { .Object(move items) })
+}
+/// Where a property sets the object's prototype with `__proto__: value`. That can happen once.
+priv fn sets_proto(p: Parser, item: u64) -> Option<u64> {
+    let .Property { key, value, kind: .Value, computed: false } = p.tree.nodes[item] else { return .None }
+    let is_proto = match p.tree.nodes[key] {
+        // A name alone, `{ __proto__ }`, is a property like any other.
+        .Name(name) => name == "__proto__" && p.tree.start(key) != p.tree.start(value)
+        .Text(text) => text == script.Text.from_str("__proto__")
+        _ => false
+    }
+    if is_proto { .Some(p.tree.start(key)) } else { .None }
+}
+
+priv fn property(mut p: Parser, is_pattern: bool, mut doubts: Doubts) -> u64 fails { Error } {
+    let start = p.start
+    if p.token == .Dots { return rest_or_spread(mut p, is_pattern, mut doubts)? }
+    let is_generator = !is_pattern && eat(mut p, .Star)?
+    let from = p.start
+    let is_escaped = p.is_escaped
+    let key = property_name(mut p)?
+    let word: Option<str> = if key.is_computed { .None } else { as_name(p, key.node) }
+    let can_be_word = !is_pattern && !is_escaped
+    if can_be_word && !is_generator && is_word_before_name(p, word, "async") {
+        let is_async_generator = eat(mut p, .Star)?
+        let name = property_name(mut p)?
+        if p.token != .ParenL { fail unexpected(p) }
+        let value = method(mut p, true, is_async_generator, false)?
+        return finish(mut p, start, .Property { key: name.node, value, kind: .Method, computed: name.is_computed })
+    }
+    if is_generator && p.token == .Colon { fail unexpected(p) }
+    if eat(mut p, .Colon)? {
+        let value = if is_pattern { binding_with_default(mut p)? } else { assignment_or_pattern(mut p, mut doubts)? }
+        return finish(mut p, start, .Property { key: key.node, value, kind: .Value, computed: key.is_computed })
+    }
+    if p.token == .ParenL {
+        if is_pattern { fail unexpected(p) }
+        let value = method(mut p, false, is_generator, false)?
+        return finish(mut p, start, .Property { key: key.node, value, kind: .Method, computed: key.is_computed })
+    }
+    let .Some(name) = word else { fail unexpected(p) }
+    if can_be_word && name is "get" | "set" && !(p.token is .Comma | .BraceR | .Equals) {
+        if is_generator { fail unexpected(p) }
+        return accessor(mut p, start, if name == "get" { .Get } else { .Set })?
+    }
+    // `{ name }` stands for `{ name: name }`.
+    if is_generator { fail unexpected(p) }
+    check_name(p, name, from)?
+    if name == "await" && p.await_name_at == 0 { p.await_name_at = from }
+    let value = p.tree.add(from, p.last_end, .Name(name.clone()))
+    if p.token == .Equals && (is_pattern || doubts.is_wanted) {
+        // `{ a = 1 }` is only right when the object turns out to be a pattern.
+        if !is_pattern && doubts.shorthand_default == NOWHERE { doubts.shorthand_default = p.start }
+        value = default_for(mut p, from, value)?
+    }
+    finish(mut p, start, .Property { key: key.node, value, kind: .Value, computed: false })
+}
+priv fn as_name(p: Parser, node: u64) -> Option<str> {
+    if p.tree.nodes[node] is .Name(word) { .Some(word.clone()) } else { .None }
+}
+/// Whether the name that was just read is `word` and says something about the name that follows in the same line.
+priv fn is_word_before_name(p: Parser, name: Option<str>, word: str) -> bool {
+    let .Some(n) = name else { return false }
+    let starts_name = p.is_keyword || p.token is .Name | .Number | .BigInt | .Text | .BracketL | .Star
+    n == word && starts_name && !p.after_line
+}
+
+priv fn rest_or_spread(mut p: Parser, is_pattern: bool, mut doubts: Doubts) -> u64 fails { Error } {
+    let start = p.start
+    next(mut p)?
+    if is_pattern {
+        let name = identifier(mut p)?
+        if p.token == .Comma { fail wrong(p, p.start, "Comma is not permitted after the rest element") }
+        return finish(mut p, start, .Rest(name))
+    }
+    let value = assignment_or_pattern(mut p, mut doubts)?
+    if p.token == .Comma && doubts.is_wanted && doubts.trailing_comma == NOWHERE { doubts.trailing_comma = p.start }
+    finish(mut p, start, .Spread(value))
+}
+
+/// The rest of a getter or a setter.
+priv fn accessor(mut p: Parser, start: u64, kind: PropertyKind) -> u64 fails { Error } {
+    let name = property_name(mut p)?
+    let value = method(mut p, false, false, false)?
+    check_accessor(p, value, kind)?
+    finish(mut p, start, .Property { key: name.node, value, kind, computed: name.is_computed })
+}
+
+priv fn property_name(mut p: Parser) -> PropertyName fails { Error } {
+    if eat(mut p, .BracketL)? {
+        let node = assignment(mut p, .Anywhere)?
+        expect(mut p, .BracketR)?
+        return PropertyName { node, is_computed: true }
+    }
+    let node = if p.token is .Number | .BigInt | .Text { literal(mut p)? } else { any_name(mut p)? }
+    PropertyName { node, is_computed: false }
+}

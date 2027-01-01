@@ -1,0 +1,232 @@
+// Reads what is in a page, in a form that is the same for two programs that show the same. Runs in the page.
+export function read(noise) {
+  const TEXT = 3;
+  const ELEMENT = 1;
+  const skipped = noise.elements.join(',');
+  const closed = noise.contents.join(',');
+  const dropped = new Set(noise.attributes);
+  const references = new Set(noise.references);
+  const generated = noise.generatedIds.map((pattern) => new RegExp(pattern));
+  const hashes = new RegExp(noise.hashes, 'g');
+
+  const groups = new Map();
+  const isGenerated = (id) => generated.some((pattern) => pattern.test(id));
+
+  const quote = (text) => JSON.stringify(text);
+  const plain = (text) =>
+    text.replaceAll(location.origin, 'http://page').replace(hashes, '$1$2');
+
+  // ---- Elements
+  function styles(element) {
+    const { style } = element;
+    const given = [];
+    for (const name of style) {
+      const important = style.getPropertyPriority(name) ? ' !important' : '';
+      given.push(`${name}: ${style.getPropertyValue(name)}${important}`);
+    }
+    return given.sort().join('; ');
+  }
+
+  function attributes(element) {
+    const list = [];
+    const say = (name, value) =>
+      list.push(value === '' ? name : `${name}=${quote(value)}`);
+    for (const { name, value } of element.attributes) {
+      if (dropped.has(name) || name === 'class' || name === 'style') continue;
+      // ../names.mjs compares these with the other version.
+      if (name === 'id') say('id', isGenerated(value) ? '(made up)' : value);
+      else if (references.has(name)) {
+        const ids = value.split(/\s+/).filter(Boolean);
+        say(name, ids.map((id) => `(line of ${id})`).join(' '));
+      } else if (name === 'name' && element.type === 'radio') {
+        if (!groups.has(value)) groups.set(value, groups.size + 1);
+        say('name', `group ${groups.get(value)}`);
+      } else say(name, plain(value));
+    }
+    const style = element.style?.length ? styles(element) : '';
+    if (style) say('style', plain(style));
+    // What a person changed isn't in the attributes.
+    if (element.matches('input, textarea, select')) {
+      if (element.type === 'checkbox' || element.type === 'radio') {
+        if (element.checked) say('checked', '');
+        say('value', element.value);
+      } else if (element.type !== 'file') say('value', element.value);
+    }
+    if (element.matches('option') && element.selected) say('selected', '');
+    if (element.matches(':modal')) say('(modal)', '');
+    else if (element.matches(':popover-open')) say('(shown)', '');
+    if (element.scrollTop || element.scrollLeft)
+      say(
+        '(scrolled)',
+        `${Math.round(element.scrollLeft)}, ${Math.round(element.scrollTop)}`
+      );
+    if (element === document.activeElement && element !== document.body)
+      say('(focused)', '');
+    return list.sort();
+  }
+
+  function title(element) {
+    const name = element.localName;
+    const classes = [...element.classList].sort();
+    return [name, ...classes].join('.');
+  }
+
+  const lines = [];
+  /** The number of the line that an element with an id is in. */
+  const places = new Map();
+  function write(node, depth) {
+    const pad = '  '.repeat(depth);
+    const line = [title(node), ...attributes(node)].join(' ');
+    if (node.id && !places.has(node.id)) places.set(node.id, lines.length);
+    if (node.matches(closed)) {
+      lines.push(pad + line);
+      return;
+    }
+    const children = [];
+    for (const child of node.childNodes) {
+      if (child.nodeType === TEXT) {
+        // A text may be in several pieces.
+        if (!child.data) continue;
+        if (typeof children.at(-1) === 'string')
+          children[children.length - 1] += child.data;
+        else children.push(child.data);
+      } else if (child.nodeType === ELEMENT && !child.matches(skipped))
+        children.push(child);
+    }
+    if (children.length === 1 && typeof children[0] === 'string') {
+      lines.push(`${pad}${line} ${quote(children[0])}`);
+      return;
+    }
+    lines.push(pad + line);
+    for (const child of children) {
+      if (typeof child === 'string') lines.push(`${pad}  ${quote(child)}`);
+      else write(child, depth + 1);
+    }
+  }
+  write(document.documentElement, 0);
+  for (const [i, line] of lines.entries())
+    if (line.includes('(line of '))
+      lines[i] = line.replaceAll(/\(line of ([^)\s]+)\)/g, (_, id) =>
+        places.has(id) ? `(line ${places.get(id)})` : '(nothing)'
+      );
+
+  // ---- The selection
+  const round = (value) => Math.round(value * 100) / 100;
+  function place(rect) {
+    return [rect.x, rect.y, rect.width, rect.height].map(round).join(' ');
+  }
+  function selection() {
+    const field = document.activeElement;
+    if (field?.matches('input, textarea')) {
+      let start = null;
+      try {
+        start = field.selectionStart;
+      } catch {
+        // Some fields, such as a number, have no selection that can be read.
+      }
+      if (start === null) return [];
+      return [
+        `in the field: ${start} to ${field.selectionEnd}, ${quote(field.value.slice(start, field.selectionEnd))}`,
+      ];
+    }
+    const selected = getSelection();
+    if (!selected?.rangeCount || !selected.anchorNode) return [];
+    const from = selected.anchorNode;
+    const host = (
+      from.nodeType === ELEMENT ? from : from.parentElement
+    )?.closest('[contenteditable], .ProseMirror');
+    const offset = (node, at) => {
+      if (!host?.contains(node)) return 'outside';
+      const range = document.createRange();
+      range.setStart(host, 0);
+      range.setEnd(node, at);
+      return range.toString().length;
+    };
+    const range = selected.getRangeAt(0);
+    const rects = [...range.getClientRects()];
+    const said = [
+      `${host ? title(host) : 'page'}: ${offset(from, selected.anchorOffset)} to ${offset(selected.focusNode, selected.focusOffset)}`,
+    ];
+    if (selected.isCollapsed) {
+      const rect = rects[0];
+      said.push(rect ? `caret at ${place(rect)}` : 'caret in an empty line');
+    } else {
+      said.push(quote(selected.toString()));
+      said.push(`from ${place(rects[0] ?? range.getBoundingClientRect())}`);
+    }
+    return said;
+  }
+
+  function focus() {
+    const path = [];
+    let at = document.activeElement;
+    while (at && at !== document.documentElement) {
+      path.unshift(title(at));
+      at = at.parentElement;
+    }
+    return path.slice(-4).join(' > ');
+  }
+
+  // ---- What is stored
+  async function stored() {
+    const list = [];
+    // A frame without an origin may not store anything.
+    if (window !== window.top) return list;
+    const text = (value) => {
+      try {
+        return sorted(JSON.parse(value));
+      } catch {
+        return value;
+      }
+    };
+    for (const [name, storage] of [
+      ['localStorage', localStorage],
+      ['sessionStorage', sessionStorage],
+    ])
+      for (const key of Object.keys(storage).sort())
+        // ./store.mjs fills the storage with this, to see what happens when it is full.
+        if (key !== 'filler')
+          list.push([`${name} ${key}`, text(storage.getItem(key))]);
+    if (document.cookie) list.push(['cookie', document.cookie]);
+    for (const { name, version } of await indexedDB.databases()) {
+      const db = await new Promise((resolve, reject) => {
+        const request = indexedDB.open(name, version);
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+      for (const store of [...db.objectStoreNames].sort()) {
+        const rows = await new Promise((resolve, reject) => {
+          const request = db
+            .transaction(store, 'readonly')
+            .objectStore(store)
+            .getAll();
+          request.onsuccess = () => resolve(request.result);
+          request.onerror = () => reject(request.error);
+        });
+        list.push([`${name} ${store}`, rows.map(sorted)]);
+      }
+      db.close();
+    }
+    return list;
+  }
+  /** The same value with its keys in order, and without those that hold nothing. */
+  function sorted(value) {
+    if (Array.isArray(value)) return value.map(sorted);
+    if (!value || typeof value !== 'object') return value;
+    return Object.fromEntries(
+      Object.keys(value)
+        .filter((key) => value[key] !== undefined)
+        .sort()
+        .map((key) => [key, sorted(value[key])])
+    );
+  }
+
+  return stored().then((kept) => ({
+    page: lines,
+    focus: focus(),
+    selection: selection(),
+    stored: kept,
+    title: document.title,
+    address: location.href.replace(location.origin, ''),
+  }));
+}

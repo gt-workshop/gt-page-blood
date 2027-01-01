@@ -1,0 +1,220 @@
+import { few, h, id, library, p, title } from '../documents.mjs';
+
+export const covers = [
+  'src/routes/__root.tsx',
+  'src/routes/_editor.tsx',
+  'src/workspace/WorkspaceShell.tsx',
+  'src/workspace/Workspace.tsx',
+  'src/workspace/appearance.js',
+  'src/library/storage.ts',
+  'src/library/documents.ts',
+  'src/library/settings.ts',
+  'src/library/order.ts',
+];
+
+/** Documents of earlier versions of the app. The oldest ones kept the title apart from the text. */
+const older = () =>
+  library(
+    {
+      title: 'No version',
+      content: 'The first form.',
+      formatVersion: undefined,
+    },
+    { title: 'Second', content: 'The second form.', formatVersion: 2 },
+    { title: 'Third', content: 'The third form.', formatVersion: 3 }
+  );
+
+export const scenes = [
+  {
+    name: 'for the first time',
+    async play({ click, capture }) {
+      await capture('an empty document');
+      await click('button', 'The shape of language · GT Page document');
+      await capture('the first example');
+      await click('button', 'Field notes · GT Page document');
+      await capture('the second example');
+      await click('button', 'Welcome to GT Page · GT Page document');
+      await capture('the third example');
+    },
+  },
+  {
+    name: 'before the program is there',
+    slow: true,
+    opening: 0,
+    async play({ release, capture }) {
+      await capture('as the server sends it');
+      await release('scripts');
+      await capture('started');
+    },
+  },
+  {
+    name: 'before the program is there, in the dark and in safe mode',
+    slow: true,
+    opening: 0,
+    theme: 'dark',
+    address: '/?safe=1',
+  },
+  {
+    name: 'with saved documents',
+    stored: { documents: few() },
+  },
+  {
+    name: 'with the document that was open last',
+    stored: { documents: few(), settings: { active: id(2) } },
+  },
+  {
+    name: 'with a document that is gone',
+    stored: { documents: few(), settings: { active: id(9) } },
+  },
+  {
+    name: 'with an order that someone gave the documents',
+    stored: {
+      documents: few(),
+      settings: { 'document-order': [id(3), id(1), id(2)] },
+    },
+  },
+  {
+    name: 'with an order that misses a new document',
+    stored: {
+      documents: few(),
+      settings: { 'document-order': [id(3), id(2), id(8)] },
+    },
+  },
+  {
+    name: 'with documents of earlier versions',
+    stored: { documents: older() },
+    async play({ click, clickText, type, capture }) {
+      await capture('without a number');
+      await clickText('The first form.', { side: 'end' });
+      await type(' Now new.');
+      await capture('saved in the new form');
+      await click('button', 'Second · GT Page document');
+      await capture('the second form');
+    },
+  },
+  {
+    name: 'with a document of a later version',
+    stored: {
+      documents: library({
+        title: 'Later',
+        content: 'From later.',
+        formatVersion: 5,
+      }),
+    },
+  },
+  {
+    name: 'with a broken document',
+    stored: {
+      documents: library({ title: 'Broken', content: { type: 'nothing' } }),
+    },
+  },
+  {
+    name: 'with one broken document among others',
+    stored: {
+      documents: [
+        ...few(),
+        {
+          ...library({
+            title: 'Broken',
+            content: { type: 'doc', content: [] },
+          })[0],
+          id: id(4),
+        },
+      ],
+    },
+  },
+  {
+    name: 'with a document that has an unknown block',
+    stored: {
+      documents: library({
+        title: 'Unknown',
+        content: [p('Before.'), { type: 'chart', content: [] }],
+      }),
+    },
+  },
+  {
+    name: 'with a database of a later version',
+    stored: { documents: few(), newer: true },
+  },
+  {
+    name: 'with broken settings',
+    stored: {
+      documents: few(),
+      raw: {
+        'gt-page-settings': '{',
+        'gt-page-library-width': '"wide"',
+        'gt-page-document-folders': '{"path":1}',
+        'gt-page-document-order': '"first"',
+        'gt-page-theme': 'purple',
+      },
+    },
+  },
+  {
+    name: 'with settings that are not allowed',
+    stored: {
+      documents: few(),
+      settings: {
+        settings: { target: { hard: 20, veryHard: 3 }, disabled: [1] },
+        'library-width': 4000,
+        'writing-width': 10,
+      },
+    },
+  },
+  {
+    name: 'with the sidebars that were hidden last',
+    stored: { documents: few(), settings: { library: false, writing: false } },
+  },
+  {
+    name: 'on a device without space',
+    stored: { full: true },
+  },
+  {
+    name: 'in safe mode',
+    address: '/?safe=1',
+    stored: {
+      documents: few(),
+      rules: [
+        {
+          id: 'boats',
+          name: 'Boats',
+          description: 'Names every boat.',
+          color: '#336699',
+          source:
+            'return [...text.matchAll(/boats/g)].map((m) => ({ start: m.index, end: m.index + 5 }))',
+        },
+      ],
+    },
+  },
+  {
+    name: 'at an address that is not there',
+    address: '/nowhere',
+  },
+  {
+    name: 'again after a click on the name of the app',
+    stored: { documents: few() },
+    async play({ click, clickText, type, capture }) {
+      await click('button', 'Groceries · GT Page document');
+      await clickText('two lemons.', { side: 'end' });
+      await type(' And tea.');
+      await click('button', 'Refresh GT Page');
+      await capture('opens where it was');
+    },
+  },
+  {
+    name: 'with a very long name',
+    stored: {
+      documents: library({
+        content: [
+          title(
+            'A title that goes on and on, far past the width of the sidebar and of the bar at the top, and then some more'
+          ),
+          h(
+            1,
+            'Another heading that is much too long for the outline in the sidebar'
+          ),
+          p('Short text.'),
+        ],
+      }),
+    },
+  },
+];

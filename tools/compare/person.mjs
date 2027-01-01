@@ -1,0 +1,401 @@
+// What a person does in a scene. They find things by what they are and what they're called, look at the page for a
+// second after each step, and use a real mouse, keyboard or finger.
+/** How long a person waits after a step, in the time of the page. */
+const PACE = 1000;
+/** The time between two keys of someone who types. */
+const KEY = 50;
+const PATIENCE = 5000;
+
+/** Where a text is in the page. Runs there. */
+function locate({ text, nth, within }) {
+  const root = within ? document.querySelector(within) : document.body;
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const pieces = [];
+  let all = '';
+  while (walker.nextNode()) {
+    const node = walker.currentNode;
+    const box = node.parentElement;
+    if (!box.checkVisibility({ visibilityProperty: true })) continue;
+    if (box.closest('script, style, select')) continue;
+    pieces.push({ node, from: all.length });
+    all += node.data;
+  }
+  let at = -1;
+  for (let i = 0; i <= nth; i++) {
+    at = all.indexOf(text, at + 1);
+    if (at < 0) return undefined;
+  }
+  const point = (offset, isEnd) => {
+    const piece = pieces.findLast(({ from }) =>
+      isEnd ? from < offset : from <= offset
+    );
+    return [piece.node, offset - piece.from];
+  };
+  const range = document.createRange();
+  range.setStart(...point(at, false));
+  range.setEnd(...point(at + text.length, true));
+  const start = range.startContainer.parentElement;
+  const visible = start.getBoundingClientRect();
+  if (visible.top < 0 || visible.bottom > innerHeight)
+    start.scrollIntoView({ block: 'center' });
+  const rects = [...range.getClientRects()].filter((rect) => rect.width);
+  if (!rects.length) return undefined;
+  const plain = ({ left, right, top, bottom }) => ({
+    left,
+    right,
+    top,
+    bottom,
+  });
+  return { first: plain(rects[0]), last: plain(rects.at(-1)) };
+}
+
+/** What has the focus, in a few words. Runs in the page. */
+function focused() {
+  const element = document.activeElement;
+  if (!element || element === document.body) return 'the page';
+  const { x, y, width, height } = element.getBoundingClientRect();
+  const name =
+    element.getAttribute('aria-label') ||
+    element.textContent.trim().replaceAll(/\s+/g, ' ').slice(0, 40) ||
+    element.title;
+  const box = [x, y, width, height].map(Math.round).join(' ');
+  return `${element.localName} ${JSON.stringify(name)} at ${box}`;
+}
+
+export function person({
+  page,
+  devtools,
+  time,
+  clipboard,
+  outside,
+  log,
+  isApple,
+}) {
+  const { mouse, keyboard } = page;
+  let files;
+
+  const after = (options) => time.pass(options?.time ?? PACE);
+
+  /** An element by its role and name. `in` says inside of which other one, as [role, name]. */
+  function find(role, name, { in: place, nth } = {}) {
+    const inside = place ? find(...place) : page;
+    const named = name === undefined ? {} : { name, exact: true };
+    const found = inside.getByRole(role, named);
+    return nth === undefined ? found : found.nth(nth);
+  }
+
+  /** The place of a text, such as a word of the document. `side` is start, middle or end. */
+  async function word(text, { nth = 0, within, side = 'middle' } = {}) {
+    const started = performance.now();
+    for (;;) {
+      const at = await page.evaluate(locate, { text, nth, within });
+      if (at) {
+        const { first, last } = at;
+        if (side === 'start')
+          return { x: first.left + 0.5, y: (first.top + first.bottom) / 2 };
+        if (side === 'end')
+          return { x: last.right - 0.5, y: (last.top + last.bottom) / 2 };
+        return {
+          x: (first.left + first.right) / 2,
+          y: (first.top + first.bottom) / 2,
+        };
+      }
+      if (performance.now() - started > PATIENCE)
+        throw new Error(`There is no text “${text}” in the page`);
+      await time.calm();
+    }
+  }
+
+  /** A place to point at: [role, name, options], { text }, or { x, y }. */
+  async function place(target) {
+    if (Array.isArray(target)) {
+      const found = find(...target);
+      await found.scrollIntoViewIfNeeded({ timeout: PATIENCE });
+      const box = await found.boundingBox();
+      const at = target[2]?.at;
+      return at
+        ? { x: box.x + at.x, y: box.y + at.y }
+        : { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    }
+    return 'text' in target ? word(target.text, target) : target;
+  }
+
+  const keys = (text) => text.replaceAll('Mod', isApple ? 'Meta' : 'Control');
+
+  async function holding(names, act) {
+    for (const name of names ?? []) await keyboard.down(keys(name));
+    await act();
+    for (const name of names?.toReversed() ?? []) await keyboard.up(keys(name));
+  }
+
+  async function press(at, { times = 1, button = 'left', holding: held } = {}) {
+    await holding(held, async () => {
+      await mouse.move(at.x, at.y);
+      await mouse.click(at.x, at.y, { button, clickCount: times });
+    });
+  }
+
+  const steps = {
+    page,
+    find,
+
+    /** Clicks an element. */
+    async click(role, name, options = {}) {
+      const found = find(role, name, options);
+      await found.click({
+        timeout: PATIENCE,
+        button: options.button,
+        clickCount: options.times,
+        position: options.at,
+        modifiers: options.holding?.map(keys),
+      });
+      await after(options);
+    },
+
+    /** Clicks a text, such as a word in the document. `side` puts the caret before or after it. */
+    async clickText(text, options = {}) {
+      await press(await word(text, options), options);
+      await after(options);
+    },
+
+    /** Clicks a point of the window. */
+    async clickAt(x, y, options = {}) {
+      await press({ x, y }, options);
+      await after(options);
+    },
+
+    async hover(role, name, options = {}) {
+      const at = await place([role, name, options]);
+      await mouse.move(at.x, at.y);
+      await after(options);
+    },
+
+    async hoverText(text, options = {}) {
+      const at = await word(text, options);
+      await mouse.move(at.x, at.y);
+      await after(options);
+    },
+
+    /** Selects from one text to the end of another by dragging over them. */
+    async select(from, to = from, options = {}) {
+      const start = await word(from, { ...options, side: 'start' });
+      const end = await word(to, { ...options, side: 'end' });
+      await mouse.move(start.x, start.y);
+      await mouse.down();
+      await mouse.move((start.x + end.x) / 2, (start.y + end.y) / 2);
+      await mouse.move(end.x, end.y);
+      await mouse.up();
+      await after(options);
+    },
+
+    /**
+     * Drags from one place to another: [role, name], { text } or { x, y }. `over` lists places on the way, and
+     * `drop: false` keeps the button down.
+     */
+    async drag(from, to, { over = [], drop = true, ...options } = {}) {
+      let at = await place(from);
+      await mouse.move(at.x, at.y);
+      await mouse.down();
+      for (const target of [...over, to]) {
+        const end = await place(target);
+        for (let part = 0.25; part <= 1; part += 0.25) {
+          await mouse.move(
+            at.x + (end.x - at.x) * part,
+            at.y + (end.y - at.y) * part
+          );
+          await time.pass(KEY);
+        }
+        at = end;
+      }
+      if (drop) await mouse.up();
+      await after(options);
+    },
+
+    /** Lets the mouse button go. */
+    async drop(options) {
+      await mouse.up();
+      await after(options);
+    },
+
+    /** Presses keys together, such as Mod+b. `times` presses them again. */
+    async press(combination, options = {}) {
+      for (let i = 0; i < (options.times ?? 1); i++) {
+        if (i) await time.pass(KEY);
+        await keyboard.press(keys(combination));
+      }
+      await after(options);
+    },
+
+    /** Types a text, key by key. */
+    async type(text, options = {}) {
+      for (const character of text) {
+        if (character === '\n') await keyboard.press('Enter');
+        else
+          await keyboard.press(character).catch(async (error) => {
+            // A character that no key has.
+            if (!/Unknown key/.test(error.message)) throw error;
+            await keyboard.insertText(character);
+          });
+        await time.pass(KEY);
+      }
+      await after(options);
+    },
+
+    /**
+     * Presses Tab again and again, and notes where the focus goes each time. `back` holds Shift. The next capture has
+     * the list.
+     */
+    async walk(times, { back = false, ...options } = {}) {
+      for (let i = 0; i < times; i++) {
+        await keyboard.press(back ? 'Shift+Tab' : 'Tab');
+        await time.pass(KEY);
+        log.push(`Tab goes to ${await page.evaluate(focused)}`);
+      }
+      await after(options);
+    },
+
+    /** Writes with an input method, as for Japanese: each text replaces the one before, and the last one stays. */
+    async compose(...texts) {
+      const last = texts.pop();
+      for (const text of texts) {
+        await devtools.send('Input.imeSetComposition', {
+          text,
+          selectionStart: text.length,
+          selectionEnd: text.length,
+        });
+        await time.pass(KEY);
+      }
+      await devtools.send('Input.insertText', { text: last });
+      await after();
+    },
+
+    /** Replaces what is in a field. */
+    async write(role, name, text, options = {}) {
+      await find(role, name, options).click({ timeout: PATIENCE });
+      await keyboard.press(keys('Mod+a'));
+      await steps.type(text, options);
+    },
+
+    /** Pastes what another program copied: `{ text, html }` and so on, or a text. */
+    async paste(content, options = {}) {
+      await clipboard.write(
+        typeof content === 'string' ? { text: content } : content
+      );
+      await page.bringToFront();
+      await keyboard.press(keys(options.plain ? 'Mod+Shift+v' : 'Mod+v'));
+      await after(options);
+    },
+
+    /** Chooses an option of a native select. */
+    async choose(role, name, option, options = {}) {
+      await find(role, name, options).selectOption(
+        { label: option },
+        { timeout: PATIENCE }
+      );
+      await after(options);
+    },
+
+    /** The files that the person picks the next time that the page asks for some. */
+    bring(...list) {
+      files = list.map(({ name, type = 'text/plain', text, bytes }) => ({
+        name,
+        mimeType: type,
+        buffer: bytes ? Buffer.from(bytes) : Buffer.from(text),
+      }));
+    },
+
+    /** Turns the wheel over an element or a point. */
+    async scroll(target, by, options = {}) {
+      const at = await place(target);
+      await mouse.move(at.x, at.y);
+      await mouse.wheel(0, by);
+      await after(options);
+    },
+
+    async resize(width, height, options) {
+      await page.setViewportSize({ width, height });
+      await after(options);
+    },
+
+    /** Only waits. */
+    wait: (ms) => time.pass(ms),
+
+    async go(address, options) {
+      await page.goto(new URL(address, page.url()).href, {
+        waitUntil: 'commit',
+      });
+      await after(options);
+    },
+
+    async reload(options) {
+      await page.reload({ waitUntil: 'commit' });
+      await after(options);
+    },
+
+    async back(options) {
+      await page.goBack({ waitUntil: 'commit' });
+      await after(options);
+    },
+
+    /** Changes what the system prefers, such as { media: 'print' } or { forcedColors: 'active' }. */
+    async prefer(settings, options) {
+      await page.emulateMedia(settings);
+      await after(options);
+    },
+
+    /** Touches an element with a finger. */
+    async tap(role, name, options = {}) {
+      await find(role, name, options).tap({ timeout: PATIENCE });
+      await after(options);
+    },
+
+    /**
+     * Puts a finger on a place, holds it there for some time and lets go. With `to` the finger moves there first.
+     */
+    async touch(from, { to, hold = 0, ...options } = {}) {
+      const at = await place(from);
+      const send = (type, point) =>
+        devtools.send('Input.dispatchTouchEvent', {
+          type,
+          touchPoints: point ? [point] : [],
+        });
+      await send('touchStart', at);
+      await time.pass(hold);
+      if (to) {
+        const end = await place(to);
+        for (let part = 0.1; part <= 1.001; part += 0.1) {
+          await send('touchMove', {
+            x: at.x + (end.x - at.x) * part,
+            y: at.y + (end.y - at.y) * part,
+          });
+          await time.pass(16);
+        }
+      }
+      await send('touchEnd');
+      await after(options);
+    },
+
+    /** Waits until something can be seen. A step that looks for it waits by itself. */
+    async see(role, name, options = {}) {
+      await find(role, name, options).waitFor({ timeout: PATIENCE });
+      await time.calm();
+    },
+
+    /** Keeps the answers of an address back, or lets them go. With `slow`, a scene begins with its scripts held. */
+    hold: (address) => outside.hold(address),
+    async release(address, options) {
+      outside.release(address);
+      await after(options);
+    },
+  };
+
+  page.on('filechooser', (chooser) => {
+    log.push(
+      `asks for ${chooser.isMultiple() ? 'files' : 'a file'}${files ? '' : ', and gets none'}`
+    );
+    if (files) void chooser.setFiles(files);
+    files = undefined;
+  });
+
+  return steps;
+}

@@ -1,0 +1,92 @@
+namespace pangram
+
+/// A window of an answer, with more fields after it if there are any.
+priv fn window(from: u64, to: u64, quote: str, label: str, more: str) -> str {
+    "{\"label\":\"$label\",\"start_index\":$from,\"end_index\":$to,\"text\":${json.text(quote).write()}$more}"
+}
+priv fn machine(from: u64, to: u64, quote: str) -> str { window(from, to, quote, "AI-Generated", "") }
+/// An answer with these windows, and with more fields before them.
+priv fn answer(more: str, windows: Vec<str>) -> json.Value fails { json.Bad } { json.parse("{$more\"windows\":[${std.text.join(windows, ",")}]}")? }
+/// What the passages say.
+priv fn quotes(text: str, passages: Vec<Passage>) -> Vec<str> { [text[p.from..p.to].clone() for p in passages] }
+
+test "only windows that AI wrote become passages, and those that overlap are joined" {
+    let text = "I wrote this. Edited. Machine words here. End."
+    let windows = [
+        machine(30, 41, "words here."), window(0, 14, "I wrote this. ", "Human Written", ""), window(14, 22, "Edited. ", "AI-Assisted", "")
+        machine(22, 36, "Machine words "), machine(42, 46, "End.")
+    ]
+    let more = "\"stage\":\"STAGE_SUCCESS\",\"num_ai_segments\":3,\"text\":${json.text(text).write()},"
+    assert passages_in(text, answer(more, windows.to_vec())?)? == [Passage { from: 22, to: 41, confidence: .None }, Passage { from: 42, to: 46, confidence: .None }]
+    let helped = window(0, 7, "Edited.", "AI-Assisted", ",\"ai_assistance_score\":0.98")
+    assert passages_in("Edited.", answer("", [helped])?)?.is_empty()
+}
+
+test "each passage keeps only how sure Pangram is about itself" {
+    let text = "One. Two. Three. Four. Five. Six."
+    let windows = [
+        window(0, 4, "One.", "AI-Generated", ",\"confidence\":\"High\",\"calibrated_confidence\":0.964")
+        window(5, 9, "Two.", "AI-Generated", ",\"confidence\":\"Medium\",\"calibrated_confidence\":4")
+        window(10, 16, "Three.", "AI-Generated", ",\"calibrated_confidence\":0")
+        window(17, 22, "Four.", "AI-Generated", ",\"confidence\":\"unexpected\",\"calibrated_confidence\":-0.1,\"ai_assistance_score\":0.99,\"class_probabilities\":[0.01,0,0.99]")
+        window(23, 28, "Five.", "AI-Generated", ",\"confidence\":\"High\",\"calibrated_confidence\":\"0.5\"")
+        window(29, 33, "Six.", "AI-Generated", ",\"confidence\":\"Low\"")
+    ]
+    let found = passages_in(text, answer("\"fraction_ai\":1,", windows.to_vec())?)?
+    assert quotes(text, found) == ["One.", "Two.", "Three.", "Four.", "Five.", "Six."]
+    let sure: Vec<Option<Confidence>> = [.Some(.Share(0.964)), .Some(.Medium), .Some(.Share(0.0)), .None, .Some(.High), .Some(.Low)]
+    assert [p.confidence for p in found] == sure
+}
+
+test "other spaces and accents lead back to the passage as it was written" {
+    let passage = "cafe\u{301}\t today."
+    let text = "  Hi 🦊.\r\n  $passage  "
+    let found = passages_in(text, answer("\"text\":\"Hi 🦊. café today.\",", [machine(6, 17, "café today.")])?)?
+    assert quotes(text, found) == [passage.clone()]
+    // By characters, and by UTF-16 units.
+    for (from, to) in [(8u64, 11u64), (10, 13)] {
+        let fox = json.parse("{\"segments\":[${machine(from, to, "fox")}]}")?
+        let second = "🦊 fox 🦊 ".len()
+        assert passages_in("🦊 fox 🦊 fox", fox)? == [Passage { from: second, to: second + 3, confidence: .None }]
+    }
+}
+
+test "a quote without a place has to be in the text once" {
+    let quoted = json.parse(r#"{"segments":[{"label":"AI-Generated","text":"one word"}]}"#)?
+    assert passages_in("My one\n  word.", quoted)? == [Passage { from: 3, to: 13, confidence: .None }]
+    for text in ["one word and one word", "different"] { assert (try passages_in(text, quoted)) is .Err(_) }
+    let same = json.parse(r#"{"segments":[{"label":"AI-Generated","text":"aa"}]}"#)?
+    assert (try passages_in("aaa", same)) is .Err(_)
+    // Characters and units both fit here, and say something else.
+    assert (try passages_in("🦊aaaa", answer("", [machine(2, 4, "aa")])?)) is .Err(_)
+}
+
+test "an old, failed, cut or broken answer never looks like a text without findings" {
+    let good = window(0, 7, "Private", "Human Written", "")
+    assert passages_in("Private", answer("", [good.clone()])?)?.is_empty()
+    let all = "\"windows\":[$good]"
+    let wrong = [
+        "null", "[]", "{}", r#"{"windows":[]}"#, r#"{"windows":[null]}"#, r#"{"windows":null}"#
+        "{$all,\"text\":\"another\"}", "{$all,\"text\":null}", "{$all,\"text\":\" \"}"
+        "{$all,\"truncated\":true}", "{$all,\"segments_truncated\":1}"
+        "{$all,\"num_ai_segments\":1}", "{$all,\"num_human_segments\":2}", "{$all,\"num_human_segments\":null}", "{$all,\"num_ai_assisted_segments\":1}"
+        "{$all,\"stage\":\"STAGE_FAILED\"}", "{$all,\"stage\":null}"
+        "{\"windows\":[${window(0, 7, "Private", "Unknown", "")}]}", "{\"windows\":[${window(0, 7, "Else", "Human Written", "")}]}"
+        "{\"windows\":[${window(0, 7, " ", "Human Written", "")}]}", "{\"windows\":[${window(0, 15, "Private", "Human Written", "")}]}"
+        "{\"windows\":[${window(7, 7, "Private", "Human Written", "")}]}"
+        r#"{"windows":[{"label":"Human Written","start_index":-1,"end_index":7,"text":"Private"}]}"#
+        r#"{"windows":[{"label":"Human Written","start_index":null,"end_index":null,"text":"Private"}]}"#
+        r#"{"windows":[{"label":"Human Written","start_index":0,"end_index":1.5,"text":"Private"}]}"#
+        r#"{"windows":[{"label":"Human Written","start_index":0,"end_index":7,"text":null}]}"#
+        r#"{"windows":[{"label":"Human Written","start_index":0}]}"#
+    ]
+    for text in wrong { std.test.assert_eq(text, (try passages_in("Private", json.parse(text)?)) is .Err(_), true) }
+    // An accent can't be cut from its letter.
+    assert (try passages_in("e\u{301}", answer("", [machine(0, 1, "e")])?)) is .Err(_)
+}
+
+test "nothing said about the text doesn't matter when it is set to no" {
+    let good = window(0, 7, "Private", "Human Written", "")
+    let more = "\"truncated\":false,\"segments_truncated\":0,\"num_human_segments\":1,\"num_ai_segments\":0,"
+    assert passages_in("Private", answer(more, [good])?)?.is_empty()
+}

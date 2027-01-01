@@ -1,0 +1,158 @@
+/// What each goal asks of a text, besides being JavaScript.
+namespace script
+
+/// Documents are modules with elements in them.
+const MDX: syntax.Dialect = syntax.Dialect { is_module: true, has_elements: true }
+
+/// Checks a text of JavaScript.
+pub fn check(source: str, goal: Goal) -> Checked fails { SyntaxError } {
+    match goal {
+        .Expression => check_value(source)?
+        .Spread => check_spread(source)?
+        .Module { names } => check_module(source, names)?
+    }
+}
+
+priv fn check_value(source: str) -> Checked fails { SyntaxError } {
+    let p = syntax.Parser.new(source, MDX)
+    if is_blank(source) {
+        // A comment goes on after U+2028 in the eyes of MDX, and ends there for JavaScript.
+        let _ = p.program() catch { syntax.Error { message, at, .. } => fail SyntaxError { message, at, kind: .Wrong } }
+        return Checked { is_blank: true }
+    }
+    let node = p.expression() catch { syntax.Error { message, at, .. } => fail SyntaxError { message, at, kind: .Wrong } }
+    let end = p.tree.end(node)
+    if !is_blank(source[end..]) {
+        fail SyntaxError { message: "Unexpected content after expression", at: end, kind: .Wrong }
+    }
+    Checked { value: literal(p.tree, node) }
+}
+
+/// Checks the one spread that can be in `<a {...props}>`. It is read as an object.
+priv fn check_spread(source: str) -> Checked fails { SyntaxError } {
+    if is_blank(source) { return Checked { is_blank: true } }
+    let before: u64 = "({".len()
+    let p = syntax.Parser.new("({$source})", MDX)
+    let node = p.expression() catch {
+        syntax.Error { message, at, read } => {
+            fail SyntaxError {
+                message, at: std.num.min(if at < before { 0 } else { at - before }, source.len())
+                kind: if read >= before + source.len() { .Unfinished } else { .Wrong }
+            }
+        }
+    }
+    let end = p.tree.end(node)
+    let after: u64 = before + source.len()
+    if end < after && !is_blank(source[end - before..]) {
+        fail SyntaxError { message: "Unexpected content after expression", at: end - before, kind: .Wrong }
+    }
+    let inner = if p.tree.nodes[node] is .Paren(value) { value } else { node }
+    let .Object(items) = p.tree.nodes[inner] else {
+        let message = "Unexpected `ExpressionStatement` in code: expected an object spread (`{...spread}`)"
+        fail SyntaxError { message, at: 0, kind: .Misplaced }
+    }
+    if items.len() > 1 {
+        let message = "Unexpected extra content in spread: only a single spread is supported"
+        fail SyntaxError { message, at: p.tree.start(items[1]) - before, kind: .Misplaced }
+    }
+    if items.len() == 1 && !(p.tree.nodes[items[0]] is .Spread(_)) {
+        let message = "Unexpected `Property` in code: only spread elements are supported"
+        fail SyntaxError { message, at: p.tree.start(items[0]) - before, kind: .Misplaced }
+    }
+    Checked {}
+}
+
+/// Checks lines of `import` and `export`, after others that imported `names`.
+priv fn check_module(source: str, names: Vec<str>) -> Checked fails { SyntaxError } {
+    let p = syntax.Parser.new(source, MDX)
+    for name in names { p.know(name) }
+    let top = p.program() catch {
+        syntax.Error { message, at, read } => {
+            fail SyntaxError { message, at, kind: if read >= source.len() { .Unfinished } else { .Wrong } }
+        }
+    }
+    let .Program(items) = p.tree.nodes[top] else { return Checked {} }
+    let imports: Vec<str> = []
+    for item in items {
+        match p.tree.nodes[item] {
+            .ImportNames(found) => for name in found { imports.push(name.clone()) }
+            .ExportAll | .ExportDefault(_) | .ExportNames(_) => {}
+            _ => {
+                let message = "Unexpected `${kind_of(p.tree, item)}` in code: only import/exports are supported"
+                fail SyntaxError { message, at: p.tree.start(item), kind: .Misplaced }
+            }
+        }
+    }
+    Checked { imports }
+}
+/// What a statement is called in the trees that JavaScript's tools share.
+priv fn kind_of(tree: syntax.Tree, node: u64) -> str {
+    match tree.nodes[node] {
+        .Variables { .. } => "VariableDeclaration"
+        .Function(_) => "FunctionDeclaration"
+        .Class(_) => "ClassDeclaration"
+        .Block(_) => "BlockStatement"
+        .Empty => "EmptyStatement"
+        .Debugger => "DebuggerStatement"
+        .If { .. } => "IfStatement"
+        .For { .. } => "ForStatement"
+        .ForIn { .. } => "ForInStatement"
+        .ForOf { .. } => "ForOfStatement"
+        .While { .. } => "WhileStatement"
+        .DoWhile { .. } => "DoWhileStatement"
+        .Throw(_) => "ThrowStatement"
+        .Try { .. } => "TryStatement"
+        .Switch { .. } => "SwitchStatement"
+        .Labeled { .. } => "LabeledStatement"
+        _ => "ExpressionStatement"
+    }
+}
+
+/// The value of an expression that says nothing else, with or without one pair of parentheses.
+priv fn literal(tree: syntax.Tree, node: u64) -> Option<Literal> {
+    match tree.nodes[if tree.nodes[node] is .Paren(inner) { inner } else { node }] {
+        .Bool(value) => .Some(.Bool(value))
+        .Number(value) => if value.is_finite() { .Some(.Number(value)) } else { .None }
+        .Text(text) => .Some(.Text(text.to_str()))
+        .Array(items) => {
+            let texts: Vec<str> = []
+            for item in items {
+                let .Some(i) = item else { return .None }
+                let .Some(.Text(text)) = literal(tree, i) else { return .None }
+                texts.push(move text)
+            }
+            .Some(.Texts(texts))
+        }
+        _ => .None
+    }
+}
+
+/// Whether there is nothing but spaces and comments. A line comment has to end with its line, because the brace
+/// after the text would belong to it otherwise.
+priv fn is_blank(source: str) -> bool {
+    let at = chars.skip(source, 0, chars.is_space)
+    if at >= source.len() { return true }
+    if chars.at(source, at) != '/' { return false }
+    // MDX takes the block comments out first, even those that start inside a line comment.
+    let rest = without_blocks(source)
+    at = 0
+    loop {
+        at = chars.skip(rest, at, chars.is_space)
+        if at >= rest.len() { return true }
+        if !chars.has_at(rest, at, "//") { return false }
+        at = chars.skip(rest, at, { c => c != '\n' && c != '\r' && c != chars.END })
+        if at >= rest.len() { return false }
+    }
+}
+priv fn without_blocks(source: str) -> str {
+    let out = ""
+    let from: u64 = 0
+    loop {
+        let start = source.find_from("/*", from) catch { NotFound => break }
+        let end = source.find_from("*/", start + 2) catch { NotFound => break }
+        out.push(source[from..start])
+        from = end + 2
+    }
+    out.push(source[from..])
+    out
+}

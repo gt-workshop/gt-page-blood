@@ -1,0 +1,266 @@
+/// Expressions, from the loosest to the tightest.
+namespace script.syntax
+
+/// Where an expression stands. The head of a loop uses `in` and `of` for itself.
+@derive(Copy, Eq)
+priv enum ValuePlace { Anywhere, ForHead, ForAwait }
+
+/// Mistakes that are none if an expression turns out to be a pattern, or the other way around.
+priv struct Doubts {
+    /// Whether anybody asks for them later
+    is_wanted: bool = true
+    /// `{ a = 1 }`
+    shorthand_default: u64 = NOWHERE
+    /// `[...a,]`
+    trailing_comma: u64 = NOWHERE
+    /// `([a]) = b`
+    paren_assigned: u64 = NOWHERE
+    /// `((a)) => b`
+    paren_bound: u64 = NOWHERE
+    /// `{ __proto__: a, __proto__: b }`
+    second_proto: u64 = NOWHERE
+}
+priv fn no_doubts() -> Doubts { Doubts { is_wanted: false } }
+
+/// Stops at what can't be in a pattern.
+priv fn check_pattern(p: Parser, d: Doubts, is_assigned: bool) -> () fails { Error } {
+    if d.trailing_comma != NOWHERE {
+        fail wrong(p, d.trailing_comma, "Comma is not permitted after the rest element")
+    }
+    if is_assigned && d.paren_assigned != NOWHERE { fail wrong(p, d.paren_assigned, "Assigning to rvalue") }
+    if !is_assigned && d.paren_bound != NOWHERE { fail wrong(p, d.paren_bound, "Parenthesized pattern") }
+}
+/// Whether something is only right in a pattern.
+priv fn must_be_pattern(d: Doubts) -> bool {
+    d.is_wanted && (d.shorthand_default != NOWHERE || d.second_proto != NOWHERE)
+}
+/// Stops at what can only be in a pattern.
+priv fn check_expression(p: Parser, d: Doubts) -> () fails { Error } {
+    if d.shorthand_default != NOWHERE {
+        fail wrong(p, d.shorthand_default, "Shorthand property assignments are valid only in destructuring patterns")
+    }
+    if d.second_proto != NOWHERE { fail wrong(p, d.second_proto, "Redefinition of __proto__ property") }
+}
+
+/// One or more expressions with commas between them.
+priv fn expression(mut p: Parser, place: ValuePlace) -> u64 fails { Error } {
+    let start = p.start
+    let first = assignment(mut p, place)?
+    if p.token != .Comma { return first }
+    let items: Vec<u64> = [first]
+    while eat(mut p, .Comma)? { items.push(assignment(mut p, place)?) }
+    finish(mut p, start, .Sequence(items))
+}
+/// The same where a pattern can stand as well.
+priv fn expression_or_pattern(mut p: Parser, place: ValuePlace, mut doubts: Doubts) -> u64 fails { Error } {
+    let start = p.start
+    let first = assign(mut p, place, mut doubts)?
+    if p.token != .Comma { return first }
+    let items: Vec<u64> = [first]
+    while eat(mut p, .Comma)? { items.push(assign(mut p, place, mut doubts)?) }
+    finish(mut p, start, .Sequence(items))
+}
+
+/// One expression.
+priv fn assignment(mut p: Parser, place: ValuePlace) -> u64 fails { Error } {
+    let doubts = Doubts {}
+    let node = assign(mut p, place, mut doubts)?
+    if !(p.tree.nodes[node] is .Assign { .. }) { check_expression(p, doubts)? }
+    node
+}
+/// One expression that may turn out to be a pattern.
+priv fn assignment_or_pattern(mut p: Parser, mut doubts: Doubts) -> u64 fails { Error } {
+    if doubts.is_wanted { assign(mut p, .Anywhere, mut doubts)? } else { assignment(mut p, .Anywhere)? }
+}
+
+/// `a = b` and everything tighter.
+priv fn assign(mut p: Parser, place: ValuePlace, mut doubts: Doubts) -> u64 fails { Error } {
+    descend(mut p)?
+    let node = if is_word(p, "yield") && in_generator(p) {
+        yielded(mut p, place)?
+    } else {
+        // After this `yield`, the tokenizer would expect a value.
+        if is_word(p, "yield") { p.wants_expression = false }
+        assign_to(mut p, place, mut doubts)?
+    }
+    p.depth -= 1
+    node
+}
+priv fn assign_to(mut p: Parser, place: ValuePlace, mut doubts: Doubts) -> u64 fails { Error } {
+    let start = p.start
+    let trailing_comma = doubts.trailing_comma
+    let paren_assigned = doubts.paren_assigned
+    let second_proto = doubts.second_proto
+    doubts.paren_assigned = NOWHERE
+    doubts.trailing_comma = NOWHERE
+    if p.token is .ParenL | .Name {
+        p.arrow_at = p.start
+        p.arrow_in_for_await = place == .ForAwait
+    }
+    let node = conditional(mut p, place, mut doubts)?
+    if p.token is .Equals | .Assign {
+        let op: Option<Op> = if p.token == .Assign { .Some(p.op) } else { .None }
+        settle_target(mut p, node, op is .None, mut doubts)?
+        next(mut p)?
+        let value = assignment(mut p, place)?
+        node = finish(mut p, start, .Assign { op, target: node, value })
+        if second_proto != NOWHERE { doubts.second_proto = second_proto }
+    }
+    if paren_assigned != NOWHERE { doubts.paren_assigned = paren_assigned }
+    if trailing_comma != NOWHERE { doubts.trailing_comma = trailing_comma }
+    node
+}
+/// Makes `node` the target of an assignment, which settles what was doubtful inside it.
+priv fn settle_target(mut p: Parser, node: u64, can_be_pattern: bool, mut doubts: Doubts) -> () fails { Error } {
+    if can_be_pattern { to_target(mut p, node, false, doubts)? }
+    let start = p.tree.start(node)
+    doubts.paren_assigned = NOWHERE
+    doubts.trailing_comma = NOWHERE
+    doubts.shorthand_default = unless_after(doubts.shorthand_default, start)
+    doubts.second_proto = unless_after(doubts.second_proto, start)
+    if can_be_pattern { check_target(mut p, node, .Assigned)? } else { check_simple_target(mut p, node, .Assigned)? }
+}
+/// `at`, or nowhere when it comes after `start`.
+priv fn unless_after(at: u64, start: u64) -> u64 { if at >= start { NOWHERE } else { at } }
+
+/// `a ? b : c` and everything tighter.
+priv fn conditional(mut p: Parser, place: ValuePlace, mut doubts: Doubts) -> u64 fails { Error } {
+    let start = p.start
+    let condition = unary(mut p, place, mut doubts, .First)?
+    if must_be_pattern(doubts) || is_arrow_at(p, condition, start) { return condition }
+    condition = operations(mut p, condition, start, 0, place)?
+    if !eat(mut p, .Question)? { return condition }
+    let yes = assignment(mut p, .Anywhere)?
+    expect(mut p, .Colon)?
+    let no = assignment(mut p, place)?
+    finish(mut p, start, .Conditional { condition, yes, no })
+}
+/// Whether `node` is an arrow function that starts at `start`. No operator can follow one.
+priv fn is_arrow_at(p: Parser, node: u64, start: u64) -> bool {
+    p.tree.nodes[node] is .Function(f) && f.shape == .Arrow && p.tree.start(node) == start
+}
+
+/// The operators after `left` that bind tighter than `least`.
+priv fn operations(mut p: Parser, left: u64, start: u64, least: u32, place: ValuePlace) -> u64 fails { Error } {
+    let node = left
+    loop {
+        let token = p.token
+        let tightness = precedence(token)
+        if tightness <= least || token == .In && place != .Anywhere { return node }
+        let op = p.op
+        let is_logical = token is .Or | .And | .Coalesce
+        next(mut p)?
+        let from = p.start
+        let first = unary(mut p, place, mut no_doubts(), .First)?
+        // `??` can't be mixed with `&&`, so its right side may not take one in.
+        let right = operations(mut p, first, from, if token == .Coalesce { 2 } else { tightness }, place)?
+        check_right_side(p, right)?
+        let both: Node = if is_logical { .Logical { op, left: node, right } } else { .Binary { op, left: node, right } }
+        node = finish(mut p, start, move both)
+        if token == .Coalesce && p.token is .Or | .And || token is .Or | .And && p.token == .Coalesce {
+            fail wrong(
+                p, p.start, "Logical expressions and coalesce expressions cannot be mixed. Wrap either by parentheses"
+            )
+        }
+    }
+}
+
+priv fn check_right_side(p: Parser, node: u64) -> () fails { Error } {
+    if p.tree.nodes[node] is .PrivateName(_) {
+        fail wrong(p, p.tree.start(node), "Private identifier can only be left side of binary expression")
+    }
+}
+
+/// What stands in front of a value, which decides what `**` after it means.
+@derive(Copy, Eq)
+priv enum Before { First, AfterPrefix, AfterUpdate }
+
+/// `-a`, `a++`, `a ** b` and everything tighter.
+priv fn unary(mut p: Parser, place: ValuePlace, mut doubts: Doubts, before: Before) -> u64 fails { Error } {
+    let start = p.start
+    let has_prefix = before != .First
+    let node: u64 = 0
+    if is_word(p, "await") && can_await(p) {
+        node = awaited(mut p, place)?
+        has_prefix = true
+    } else if is_prefix(p.token) {
+        node = prefixed(mut p, place, doubts)?
+        if p.tree.nodes[node] is .Unary { .. } { has_prefix = true }
+    } else if !has_prefix && p.token == .PrivateName {
+        // Only `#name in object` has such a name alone.
+        if place != .Anywhere || p.private_names.len() == 0 { fail unexpected(p) }
+        node = private_name(mut p)?
+        if p.token != .In { fail unexpected(p) }
+    } else {
+        node = access(mut p, place, mut doubts)?
+        if must_be_pattern(doubts) { return node }
+        while p.token == .Update && !can_end(p) {
+            let op = p.op
+            check_simple_target(mut p, node, .Assigned)?
+            next(mut p)?
+            node = finish(mut p, start, .Update { op, prefix: false, target: node })
+        }
+    }
+    if before == .AfterUpdate || p.token != .Power || is_arrow_at(p, node, start) { return node }
+    next(mut p)?
+    if has_prefix { fail wrong(p, p.last_start, "Unexpected token") }
+    descend(mut p)?
+    let right = unary(mut p, place, mut no_doubts(), .First)?
+    p.depth -= 1
+    check_right_side(p, right)?
+    finish(mut p, start, .Binary { op: .Power, left: node, right })
+}
+priv fn prefixed(mut p: Parser, place: ValuePlace, doubts: Doubts) -> u64 fails { Error } {
+    descend(mut p)?
+    let start = p.start
+    let op = p.op
+    let is_update = p.token == .Update
+    next(mut p)?
+    let value = unary(mut p, place, mut no_doubts(), if is_update { .AfterUpdate } else { .AfterPrefix })?
+    p.depth -= 1
+    check_expression(p, doubts)?
+    if is_update {
+        check_simple_target(mut p, value, .Assigned)?
+        return finish(mut p, start, .Update { op, prefix: true, target: value })
+    }
+    if op == .Delete {
+        let target = without_parens(p, value)
+        if p.is_strict && p.tree.nodes[target] is .Name(_) {
+            fail wrong(p, start, "Deleting local variable in strict mode")
+        }
+        if is_private(p, target) { fail wrong(p, start, "Private fields can not be deleted") }
+    }
+    finish(mut p, start, .Unary { op, value })
+}
+priv fn without_parens(p: Parser, node: u64) -> u64 {
+    let inner = node
+    while p.tree.nodes[inner] is .Paren(value) { inner = value }
+    inner
+}
+priv fn is_private(p: Parser, node: u64) -> bool {
+    match p.tree.nodes[node] {
+        .Member { property, .. } => p.tree.nodes[property] is .PrivateName(_)
+        .Chain(value) | .Paren(value) => is_private(p, value)
+        _ => false
+    }
+}
+priv fn awaited(mut p: Parser, place: ValuePlace) -> u64 fails { Error } {
+    descend(mut p)?
+    if p.await_at == 0 { p.await_at = p.start }
+    let start = p.start
+    next(mut p)?
+    let value = unary(mut p, place, mut no_doubts(), .AfterPrefix)?
+    p.depth -= 1
+    finish(mut p, start, .Await(value))
+}
+priv fn yielded(mut p: Parser, place: ValuePlace) -> u64 fails { Error } {
+    if p.yield_at == 0 { p.yield_at = p.start }
+    let start = p.start
+    next(mut p)?
+    if p.token == .Semicolon || can_end(p) || p.token != .Star && !starts_expression(p.token) {
+        return finish(mut p, start, .Yield { value: .None, delegate: false })
+    }
+    let delegate = eat(mut p, .Star)?
+    let value = assignment(mut p, place)?
+    finish(mut p, start, .Yield { value: .Some(value), delegate })
+}

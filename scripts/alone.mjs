@@ -132,7 +132,11 @@ for (const path of globSync('packages/**/*', { cwd: stage })) {
 }
 for (const [path, data] of committed('tools/bloodjs'))
   put(path, data, path.endsWith('/bloodjs') ? 0o755 : undefined);
-for (const path of ['blood-lint.json', 'scripts/check-blood.mjs'])
+for (const path of [
+  'blood-lint.json',
+  'package.lock',
+  'scripts/check-blood.mjs',
+])
   put(path, readFileSync(join(root, path)));
 // Tests compare with the original's libraries, which are installed here.
 for (const path of ['node_modules', 'apps'])
