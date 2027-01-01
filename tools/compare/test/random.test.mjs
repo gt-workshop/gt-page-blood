@@ -1,7 +1,7 @@
 // Scenes that chance makes up, without a browser.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { explore, randomScene, recipe } from '../random.mjs';
+import { explore, known, randomScene, recipe } from '../random.mjs';
 
 test('a number always gives the same scene', () => {
   const told = (number) => {
@@ -69,4 +69,24 @@ test('what differs only at one exact time doesn’t count', async () => {
   assert.ok(!(await explore(scene, playBoth(false))).isOdd);
   assert.equal(new Set(pauses).size, 2);
   assert.ok((await explore(scene, playBoth(true))).isOdd);
+});
+
+test('what chance finds again and again is known, and nothing else', () => {
+  const bar = (sign, top) =>
+    `    ${sign} section.linkbar … style="left: 365.14px; top: ${top}px;"`;
+  const scroll = (sign, top) =>
+    `    ${sign} div.scroll-page (scrolled)="0, ${top}"`;
+  const isKnown = (steps, ...said) =>
+    Boolean(known({ steps: steps.map((name) => ({ name })) }, [{ said }]));
+  const picture = '  picture       9 pixels differ, from 1, 2 to 3, 4';
+
+  const jumped = [picture, '  page  in div.app', scroll('-', 0)];
+  assert.ok(isKnown(['a note', 'anything'], ...jumped, scroll('+', 153)));
+  assert.ok(!isKnown(['anything'], ...jumped, scroll('+', 153)));
+  assert.ok(!isKnown(['a note'], ...jumped, '    + p "Another text"'));
+  assert.ok(!isKnown(['a note'], picture));
+
+  assert.ok(isKnown(['type "a"'], picture, bar('-', 412.3), bar('+', 413.07)));
+  assert.ok(!isKnown(['type "a"'], bar('-', 412.3), bar('+', 413.4)));
+  assert.ok(!isKnown(['type "a"'], bar('-', 412.3)));
 });
