@@ -1,0 +1,95 @@
+/// Twins that depend on what a call is given: reading a list whose items are never `undefined` tells by itself whether
+/// one is there, and JavaScript compares numbers and text by itself.
+namespace blood.js
+
+/// The functions that give an item of a list, or none.
+priv const READING: [(str, str); 10] = [
+    ("std.Vec.try_pop", "#0.pop()"), ("std.Vec.get_view", "#0[#1]"), ("std.slice.get", "#0[#1]"),
+    ("std.Vec.get_cloned", "#2(#0[#1])"), ("std.Vec.find", "#2(#0.find(#1))"), ("std.Vec.try_remove", "#0.splice(#1, 1)[0]"),
+    ("std.Vec.pop", "$$.found(#0.pop())"), ("std.Vec.get", "$$.found(#2(#0[#1]))"), ("std.Vec.remove", "$$.found(#0.splice(#1, 1)[0])"),
+    ("std.Vec.remove_copy", "$$.found(#0.splice(#1, 1)[0])"),
+]
+/// The twin of a function of `std` for this call. `values` are its arguments, and then its dictionaries.
+priv fn known_twin(c: Low, m: Member, g: blood.cfg.Cfg, name: str, type_args: Vec<blood.TyId>, values: Vec<Js>) -> Option<str> {
+    if name == "std.num.min" || name == "std.num.max" {
+        if !is_runtime(values, 2, "ordScalar") && !is_runtime(values, 2, "ordFloat") { return .None }
+        return .Some(if name == "std.num.min" { "$$.smaller(#0, #1)" } else { "$$.larger(#0, #1)" })
+    }
+    if name == "std.num.clamp" && c.w.fast && (is_runtime(values, 3, "ordScalar") || is_runtime(values, 3, "ordFloat")) { return .Some("$$.clamp(#0, #1, #2)") }
+    if type_args.len() == 0 || !(name.starts_with("std.Vec.") || name.starts_with("std.slice.")) { return .None }
+    // `includes` finds a NaN, which equals nothing in Blood.
+    if name == "std.Vec.contains" { return if is_runtime(values, 2, "eqScalar") && !(ty_node(g, type_args[0]) is .Float) { .Some("#0.includes(#1)") } else { .None } }
+    if !c.w.fast { return .None }
+    if name == "std.Vec.index_of" { return if is_runtime(values, 2, "eqScalar") && !(ty_node(g, type_args[0]) is .Float) { .Some("$$.found($$.findOption(#0.indexOf(#1)))") } else { .None } }
+    if name == "std.Vec.filter" { return .Some("#0.filter(#1).map(#2)") }
+    if copies_items(name) && !(ty_node(g, type_args[0]) is .Param | .Int { bits: 8, .. }) {
+        // Bytes may be a `Uint8Array`, which can't grow, so Blood's own code makes a list of them.
+        return .Some(if name == "std.Vec.slice" { "#0.slice(#1, #2).map(#3)" } else if is_runtime(values, 1, "same") { "#0.slice()" } else { "#0.map(#1)" })
+    }
+    if may_be_absent(c.w, m, g, type_args[0]) { return .None }
+    for (of, code) in READING { if of == name { return .Some(code.clone()) } }
+    // JavaScript's own sort puts a bare `undefined` last, whatever the order says.
+    let code = native(c.w, name) ?? return .None
+    let head = "$$.sort(#0, "
+    if code.starts_with(head) { .Some("#0.sort(${code[head.len()..code.len() - 1]})") } else { .None }
+}
+/// Whether it makes a list of its own of the items of another.
+priv fn copies_items(name: str) -> bool { name == "std.Vec.slice" || name == "std.slice.to_vec" }
+priv fn is_runtime(values: Vec<Js>, k: u64, name: str) -> bool { k < values.len() && values[k].op is .Rt && values[k].text == name }
+/// The function of the runtime that compares two values as their `Ord` does, if it has one.
+priv fn comparison(order: Js) -> Option<str> {
+    if !(order.op is .Rt) { return .None }
+    match order.text { "ordScalar" => .Some("compare"), "ordFloat" => .Some("compareFloats"), "ordText" => .Some("compareText"), _ => .None }
+}
+/// A method of `std.Ordering`, whose `Equal` is 0.
+priv fn ordering_value(name: str, values: Vec<Js>) -> Option<Js> {
+    match name {
+        "std.Ordering.then" => .Some(js_named(.Bin, "||", values.clone()))
+        "std.Ordering.then_with" => .Some(js_named(.Bin, "||", [values[0].clone(), js_call(values[1].clone(), [])]))
+        "std.Ordering.reverse" => .Some(js_named(.Bin, "-", [js_lit("0"), values[0].clone()]))
+        _ => .None
+    }
+}
+/// Two lists or two options compared as an impl of `std` does, without the dictionary it would take.
+priv fn compared(c: Low, m: Member, g: Body, id: blood.EvidenceId, values: Vec<Js>) -> Option<Js> fails { Refused } {
+    let .Impl { inner, .. } = g.cfg.evidence[blood.Ordinal.index(id)] else { return .None }
+    if inner.len() != 1 { return .None }
+    let name = match evidence_name(m, g, id) { "std.Eq_for_Vec" => "eqItems", "std.Ord_for_Vec" => "cmpItems", "std.Eq_for_Option" => "eqOption", _ => return .None }
+    // `.Some(.None)` is an object of its own.
+    if name == "eqOption" && !(g.cfg.evidence[blood.Ordinal.index(inner[0])] is .Impl) || evidence_name(m, g, inner[0]) == "std.Eq_for_Option" { return .None }
+    let .Some(item) = dictionary(c, m, g, inner[0])? else { return .None }
+    .Some(js_rt(name, [values[0].clone(), values[1].clone(), item]))
+}
+/// `std.mem.take` and `std.mem.replace` of a place: what is there, and then a write. Gives `false` when the place can only
+/// be lent.
+priv fn exchanged(mut c: Low, m: Member, g: Body, dst: blood.cfg.TempId, name: str, args: Vec<blood.cfg.Arg>, evidence: Vec<blood.EvidenceId>, mut out: Vec<Js>) -> bool fails { Refused } {
+    if !(name == "std.mem.take" || name == "std.mem.replace" || name == "std.Option.take") { return false }
+    let blood.cfg.Arg.Site { site } = args[0] else { return false }
+    let u = g.cfg.uses.rows[blood.Ordinal.index(site)]
+    let place = g.cfg.places.rows[blood.Ordinal.index(u.place)]
+    if !(u.how is .Mut) || is_unit(g.cfg, place.ty) { return false }
+    let whole: Option<u32> = if place.root is .Local { local } && place.steps.len() == 0 { .Some(blood.Ordinal.index(local).to_u32()) } else { .None }
+    // A cell of generic code may stand for an object that the new value is written over.
+    if whole is .Some(l) && c.cells.contains(l) && ty_node(g.cfg, place.ty) is .Param { return false }
+    let value = if name == "std.mem.replace" { pass(mut c, m, g, args[1], false)? } else if name == "std.Option.take" { js_lit("undefined") } else {
+        let proof = for e in evidence { if evidence_name(m, g, e)[last_dot(evidence_name(m, g, e))..evidence_name(m, g, e).len()].starts_with("Default_for_") { break e } } else { return false }
+        if default_of(evidence_name(m, g, proof)) is .Some(code) { default_value(c, m, g, code, evidence_name(m, g, proof), place.ty) } else {
+            let .Some(of) = dictionary(c, m, g, proof)? else { return false }
+            js_named(.Method, "default", [of])
+        }
+    }
+    let old = reach_place(c, m, g, u.place, .Change)?
+    if whole is .Some(l) && c.lent.contains(l) && !c.cells.contains(l) && in_place(m, g.cfg, place.ty) { old = js_rt("detach", [old]) }
+    out.push(give(g, dst, old))
+    out.push(write_place(c, m, g, u.place, value)?)
+    true
+}
+/// The value that `default_of` gives the code of, for the type `t`.
+priv fn default_value(c: Low, m: Member, g: Body, code: str, proof: str, t: blood.TyId) -> Js {
+    match code {
+        "" => js_named(.Raw, map_twin(c, m, g.cfg, "std.${proof[16..proof.len()]}.new", t) ?? "", [])
+        "[]" => js_node(.Arr, [])
+        "\"\"" => js_text("")
+        _ => js_lit(code)
+    }
+}

@@ -1,0 +1,356 @@
+/// What the whole program does with its types: which values a copy may share, and which maps are JavaScript's own.
+///
+/// A generic function is compiled once for all the types it is used at. So the survey starts from what the entry exports
+/// and follows what that uses, with the types it gives each: then it knows what each `T` stands for. What no printed code
+/// calls doesn't count, such as a function that only the bodies of those with a twin use. A type is looked up by its
+/// text, such as `std.Map<str, []<app.Row>>`.
+namespace blood.js
+
+/// A type by its name and what it is made of. A borrow is what it looks at.
+pub struct Outline { name: str, param: u32 = 0, parts: Vec<Outline> = [] }
+priv const LIST: str = "[]"
+priv const TUPLE: str = "()"
+/// A type parameter of the definition that says it, with its number in `param`.
+priv const PARAM: str = "*"
+/// What nobody knows: a type that JavaScript chooses, or one without an end.
+priv const ANY: str = "?"
+priv const OPTION: str = "std.Option"
+
+/// `at` is the definition the type's paths start from, or `.None` for a type of a graph.
+priv fn outline_of(m: Member, types: blood.Types, at: Option<u32>, t: blood.TyId) -> Outline {
+    match types.nodes[blood.Ordinal.index(t)] {
+        .View { elem } | .Mut { elem } => outline_of(m, types, at, elem)
+        .Slice { elem } | .Buf { elem } | .Array { elem, .. } => Outline { name: LIST.clone(), parts: [outline_of(m, types, at, elem)] }
+        .Tuple { items } => Outline { name: TUPLE.clone(), parts: [outline_of(m, types, at, i) for i in items] }
+        .Param { index } => Outline { name: PARAM.clone(), param: index }
+        .Named { slot, args } => {
+            let name = named_from(m, at, slot)
+            Outline { name: if name == "std.Vec" { LIST.clone() } else { name.to_owned() }, parts: [outline_of(m, types, at, a) for a in args] }
+        }
+        .Str => Outline { name: "str" }
+        .Bool => Outline { name: "bool" }
+        .Int { signed, bits } => Outline { name: int_name(signed, bits) }
+        .Float => Outline { name: "float" }
+        // What it takes, and then what it gives.
+        .Fn { params, ret } => outline_of_fn(m, types, at, params, ret)
+        .Closure { params, ret, .. } => outline_of_fn(m, types, at, params, ret)
+        _ => Outline { name: TUPLE.clone() }
+    }
+}
+priv fn outline_of_fn(m: Member, types: blood.Types, at: Option<u32>, params: Vec<blood.SigParam>, ret: blood.TyId) -> Outline {
+    let parts = [outline_of(m, types, at, p.ty) for p in params]
+    parts.push(outline_of(m, types, at, ret))
+    Outline { name: "fn", parts }
+}
+priv fn named_from(m: Member, at: Option<u32>, path: blood.SlotPath) -> view str from { m } {
+    row_label(m, if at is .Some(row) { blood.sig_walk(m.env, row, path, 0) } else { blood.row_at(m.env, path) }) ?? ""
+}
+pub fn Outline.text(o: Outline) -> str {
+    let s: str = ""
+    o.write(mut s)
+    s
+}
+priv fn Outline.write(o: Outline, mut s: str) {
+    s.push(o.name)
+    if o.name == PARAM { s.push("${o.param}") }
+    if o.parts.len() == 0 { return }
+    s.push("<")
+    for i in 0..o.parts.len() {
+        if i > 0 { s.push(", ") }
+        o.parts[i].write(mut s)
+    }
+    s.push(">")
+}
+/// The type with these in the place of its parameters.
+pub fn Outline.filled(o: Outline, with: Vec<Outline>) -> Outline {
+    if o.name == PARAM { return if o.param.to_u64() < with.len() { with[o.param].clone() } else { Outline { name: ANY.clone() } } }
+    Outline { name: o.name.clone(), parts: [p.filled(with) for p in o.parts] }
+}
+priv fn Outline.has(o: Outline, name: str) -> bool { o.name == name || o.parts.any { p => p.has(name) } }
+pub fn Outline.size(o: Outline) -> u64 {
+    let n: u64 = 1
+    for p in o.parts { n += p.size() }
+    n
+}
+/// An `Option` is its value.
+priv fn Outline.bare(o: Outline) -> view Outline from { o } {
+    let at: view Outline = o
+    loop { if at.name == OPTION && at.parts.len() == 1 { at = at.parts[0] } else { break } }
+    at
+}
+
+/// What one definition does, in terms of its own type parameters.
+priv struct Study {
+    /// The types of what it copies.
+    copies: Vec<Outline> = []
+    /// What it uses, and the types it gives that.
+    links: Vec<(str, Vec<Outline>)> = []
+    /// The maps and sets it does something with.
+    maps: Vec<(Outline, Handling)> = []
+    priv noted: Set<str> = Set.new()
+}
+
+pub struct Survey {
+    /// The types of which a copy can share a value. Only such a value can carry a mark.
+    priv shared: Set<str> = Set.new()
+    /// The names of those with a part that nobody knows.
+    priv vague: Set<str> = Set.new()
+    /// The maps and sets that need a table of Blood's.
+    priv tables: Set<str> = Set.new()
+    /// The types each generic definition is used at.
+    uses: Map<str, Vec<Vec<Outline>>> = Map.new()
+    /// What printed code names, and of that what is printed itself: not a binding, and not one with a twin in its place.
+    called: Set<str> = Set.new()
+    printed: Set<str> = Set.new()
+    /// Whether one of those is too large to follow.
+    cut: bool = false
+    priv instances: u64 = 0
+}
+/// Whether no copy shares anything.
+priv fn shares_nothing(s: Survey) -> bool { s.shared.len() == 0 && s.vague.len() == 0 }
+/// How much is known. More printed code only adds to that.
+priv fn facts_in(s: Survey) -> u64 { s.shared.len() + s.vague.len() + s.tables.len() + s.instances }
+
+/// The types that `o`, which the definition `name` says, stands for.
+priv fn stands_for(s: Survey, name: str, o: Outline) -> Vec<Outline> {
+    if !o.has(PARAM) { return [o.clone()] }
+    let .Some(all) = s.uses.get_view_str(name) else { return [o.filled([])] }
+    [o.filled(with) for with in all]
+}
+
+/// The largest type that is followed. A function that calls itself with a larger type each time has no end of them.
+priv const MOST_PARTS: u64 = 80
+
+/// Surveys the program from `exports` on, which JavaScript calls. `after_all` are those that are printed although they
+/// have a twin. `stds` keeps what this loads.
+pub fn survey_of(w: Whole, exports: Vec<str>, after_all: Set<str>, mut stds: Map<str, Member>, load: |Vec<str>| -> Vec<Option<Member>> fails E) -> Survey fails E {
+    let s = Survey {}
+    let studies = Map.new<str, Study>()
+    let seen = Set.new<str>()
+    // Each with whether printed code calls it, or only the body of one with a twin.
+    let next: Vec<(str, Vec<Outline>, bool)> = []
+    for name in exports { if w.members.get_view_str(name) is .Some(m) { next.push((name.clone(), unknown_types(m), true)) } }
+    let asked = false
+    let open: Vec<Outline> = []
+    // The maps that generic definitions name, each with all that it stands for there.
+    let alike: Vec<Vec<str>> = []
+    let handled = Map.new<str, Handling>()
+    let kinds = Map.new<str, Outline>()
+    while next.len() > 0 || open.len() > 0 {
+        let wanted = Set.new<str>()
+        for (name, _, _) in next { if !w.members.contains(name) && !stds.contains(name) { let _ = wanted.insert(name.clone()) } }
+        for o in open { if !w.members.contains(o.name) && !stds.contains(o.name) { let _ = wanted.insert(o.name.clone()) } }
+        if wanted.len() > 0 {
+            for one in move load([n.clone() for n in wanted.items_view()])? {
+                let .Some(m) = one else { continue }
+                ready(mut m)
+                stds.insert(m.name.clone(), m)
+            }
+        }
+        let more: Vec<(str, Vec<Outline>, bool)> = []
+        let parts: Vec<Outline> = []
+        for (name, with, called) in next {
+            let .Some(m) = definition(w, stds, name) else { continue }
+            let printed = called && (after_all.contains(name) || !(w.fast && m.twin is .Some))
+            let as_used = if with.len() == 0 { name.clone() } else { "$name ${Outline { name: TUPLE.clone(), parts: with.clone() }.text()}" }
+            if seen.contains(as_used) || !printed && seen.contains("$as_used called $called") { continue }
+            let _ = seen.insert(if printed { as_used } else { "$as_used called $called" })
+            if called { let _ = s.called.insert(name.clone()) }
+            if printed { let _ = s.printed.insert(name.clone()) }
+            if with.len() > 0 && called { s.uses.push_entry(name.clone(), with.clone()); s.instances += 1 }
+            if !studies.contains(name) { studies.insert(name.clone(), study_of(m, w)) }
+            let .Some(study) = studies.get_view_str(name) else { continue }
+            // What only stands for a twin copies nothing, but what it does with a map is what the twin does.
+            if printed { for c in study.copies { share_all(mut s, c.filled(with), w.plain, mut parts) } }
+            for (to, given) in study.links {
+                if is_std(to) && native(w, to) is .Some && !after_all.contains(to) { continue }
+                more.push((to.clone(), [within_bounds(mut s, g.filled(with)) for g in given], printed))
+            }
+            for (o, how) in study.maps {
+                let whole = o.filled(with)
+                let text = whole.text()
+                let known = handled.lookup(text) ?? Handling.Plain
+                handled.insert(text.clone(), also(known, how))
+                if !kinds.contains(text) { kinds.insert(text, whole) }
+            }
+        }
+        // What is in a value that a copy shares is shared with it.
+        for o in open {
+            let .Some(m) = definition(w, stds, o.name) else { continue }
+            for f in fields_of(m) { share_all(mut s, f.filled(o.parts), w.plain, mut parts) }
+        }
+        next = more
+        open = parts
+        // These are printed, whoever it is that calls them.
+        if next.len() == 0 && open.len() == 0 && !asked {
+            asked = true
+            for name in after_all.items_view() { if !s.printed.contains(name) && definition(w, stds, name) is .Some(m) { next.push((name.clone(), unknown_types(m), true)) } }
+        }
+    }
+    for (text, how) in handled.entries() { if kinds.get_view(text) is .Some(o) && (how is .Reaches | .Both || !has_plain_keys(w, o)) { let _ = s.tables.insert(text.clone()) } }
+    // One function makes and changes all of them in one way.
+    for (name, study) in studies.entries() {
+        let .Some(uses) = s.uses.get_view(name) else { continue }
+        for (o, _) in study.maps { if o.has(PARAM) { alike.push([o.filled(with).text() for with in uses]) } }
+    }
+    let changed = true
+    while changed {
+        changed = false
+        for group in alike {
+            if !(group.any { t => s.tables.contains(t) }) { continue }
+            for t in group { if s.tables.insert(t.clone()) { changed = true } }
+        }
+    }
+    s
+}
+priv fn unknown_types(m: Member) -> Vec<Outline> { [Outline { name: ANY.clone() } for _ in m.sig.generics] }
+/// The types that are a number or a text of JavaScript: the enums that hold nothing, and in a fast build those whose docs
+/// say so, whatever they hold in Blood.
+priv fn plain_types(members: Map<str, Member>, fast: bool) -> Set<str> {
+    let out = Set.new<str>()
+    for m in members.values_view() {
+        let holds_nothing = m.sig.node is .Enum { variants, .. } && variants.all({ v => v.fields.len() == 0 })
+        if holds_nothing || fast && directive(m.docs, "ts: ") is .Some(said) && (PRIMITIVES.any { word => word == said }) { let _ = out.insert(m.name.clone()) }
+    }
+    out
+}
+/// A definition of the project, or one of `std` that is loaded.
+priv fn definition(w: Whole, stds: Map<str, Member>, name: str) -> Option<view Member> from { w, stds } { if w.members.contains(name) { w.members.get_view_str(name) } else { stds.get_view_str(name) } }
+priv fn within_bounds(mut s: Survey, move o: Outline) -> Outline {
+    if o.size() <= MOST_PARTS { return o }
+    s.cut = true
+    Outline { name: ANY.clone() }
+}
+/// Notes that a copy shares values of this type, and with them all that is in one. `open` gets the types whose fields
+/// are to follow.
+priv fn share_all(mut s: Survey, o: Outline, plain: Set<str>, mut open: Vec<Outline>) {
+    let of = o.bare()
+    if of.parts.len() == 0 && is_plain_name(of.name) || plain.contains(of.name) { return }
+    // A function is made once and never changes, and what it takes is not in it.
+    if of.name == ANY || of.name == "fn" { return }
+    if of.has(ANY) { let _ = s.vague.insert(of.name.clone()) }
+    if !s.shared.insert(of.text()) { return }
+    for p in of.parts { share_all(mut s, p, plain, mut open) }
+    if !(of.name == LIST || of.name == TUPLE || of.name == "std.Map" || of.name == "std.Set" || of.name == "std.OrderedMap") { open.push(of.to_owned()) }
+}
+/// Numbers, text and the like, which nothing changes in place.
+priv fn is_plain_name(name: str) -> bool {
+    match name {
+        "str" | "bool" | "float" | "u8" | "u16" | "u32" | "u64" | "i8" | "i16" | "i32" | "i64" | "()" => true
+        _ => false
+    }
+}
+priv fn fields_of(m: Member) -> Vec<Outline> {
+    match m.sig.node {
+        .Struct { fields, .. } => [outline_of(m, m.sig.types, m.own, f.ty) for f in fields]
+        .Enum { variants, .. } => {
+            let out: Vec<Outline> = []
+            for v in variants { for f in v.fields { out.push(outline_of(m, m.sig.types, m.own, f.ty)) } }
+            out
+        }
+        _ => []
+    }
+}
+
+/// Reads one definition.
+priv fn study_of(m: Member, w: Whole) -> Study {
+    let s = Study {}
+    // A default method of a trait runs as one of the impl, whose own type is the first parameter there.
+    if m.sig.node is .Impl { target, args, self_ty, .. } && (impl_ops(m).any { o => o.inherited }) {
+        let given: Vec<Outline> = [outline_of(m, m.sig.types, m.own, self_ty)]
+        for a in args { given.push(outline_of(m, m.sig.types, m.own, a)) }
+        s.links.push(((row_label(m, m.row(target)) ?? "").to_owned(), given))
+    }
+    for g in m.graphs { study_graph(m, g, w, mut s) }
+    // Not all that it names is called, such as a constant or a service whose defaults a layer takes.
+    for r in m.env.slot {
+        let name = row_label(m, .Some(r)) ?? continue
+        if w.members.get_view_str(name) is .Some(other) && other.sig.generics.len() == 0 && !(other.sig.node is .Trait) { s.links.push((name.to_owned(), [])) }
+    }
+    s
+}
+priv fn study_graph(m: Member, g: blood.cfg.Cfg, w: Whole, mut s: Study) {
+    for u in g.uses.rows { if u.how is .Copy { let t = g.places.rows[blood.Ordinal.index(u.place)].ty; if !is_value(m, g, t) { s.shares(here(m, g, t)) } } }
+    // Only `std` can see the parts of a map.
+    for p in g.places.rows {
+        if p.steps.len() == 0 || !(p.steps[p.steps.len() - 1] is .Field) { continue }
+        let .Some(up) = p.up else { continue }
+        let t = g.places.rows[blood.Ordinal.index(up)].ty
+        if is_map(type_name(m, g, t) ?? "") { s.maps.push((here(m, g, t), .Reaches)) }
+    }
+    for op in g.ops.rows {
+        match op {
+            .Make { dst, shape, .. } => {
+                let t = g.temp_ty(dst)
+                // The list is new, and all of its places hold one item.
+                if shape is .Repeat { for p in here(m, g, t).parts { s.shares(p.clone()) } }
+                if shape is .Struct && is_map(type_name(m, g, t) ?? "") { s.maps.push((here(m, g, t), .Reaches)) }
+            }
+            .Intrinsic { row, type_args, .. } if !only_moves(blood.Name.name(row)) => for t in type_args { s.shares(here(m, g, t)) }
+            .Call { dst, callee, args, type_args, evidence, .. } => {
+                // What is a default of `std` is written in place.
+                let direct = callee is .Op { slot, .. } && (row_label(m, m.env.slot.get_cloned(slot.to_u64())) ?? "") == "std.Default"
+                for e in evidence { s.proof(m, g, e, direct) }
+                let name = callee_name(m, callee).to_owned()
+                if name.is_empty() { continue }
+                let sig: view blood.Sig = if callee is .Slot { slot } { m.env.sig_view(m.env.slot[slot.to_u64()].to_u64()) } else { m.sig }
+                for p in 0..sig.generics.len() {
+                    if p >= type_args.len() { break }
+                    // A function that copies its `T` says so in a bound.
+                    if (sig.generics[p].bounds.any { b => (row_label(m, bound_row(m, name, b.target)) ?? "") == "std.Clone" }) { s.shares(here(m, g, type_args[p])) }
+                }
+                if handling_of(name, g, dst) is .Some(how) { s.maps.push((here(m, g, map_given(m, g, args, dst)), how)) }
+                // The others that the runtime has are made for its own table.
+                else if is_std(name) && native(w, name) is .Some {
+                    let all = [type_given(g, a) for a in args]
+                    all.push(g.temp_ty(dst))
+                    for t in all { if is_map(type_name(m, g, t) ?? "") { s.maps.push((here(m, g, t), .Reaches)) } }
+                }
+                s.links.push((name, [here(m, g, t) for t in type_args]))
+            }
+            _ => ()
+        }
+    }
+    for cl in g.closures.rows { study_graph(m, cl.body, w, mut s) }
+}
+/// A type of a graph.
+priv fn here(m: Member, g: blood.cfg.Cfg, t: blood.TyId) -> Outline { outline_of(m, g.types, .None, t) }
+priv fn Study.shares(mut s: Study, move o: Outline) { if s.noted.insert(o.text()) { s.copies.push(o) } }
+/// Follows an impl that a call passes on, and those it is made with.
+priv fn Study.proof(mut s: Study, m: Member, g: blood.cfg.Cfg, id: blood.EvidenceId, direct: bool) {
+    let .Impl { slot, args, inner } = g.evidence[blood.Ordinal.index(id)] else { return }
+    let name = row_label(m, blood.row_at(m.env, slot)) ?? return
+    for i in inner { s.proof(m, g, i, false) }
+    // These have no code of their own here.
+    if is_std(name) && (["Hash_for_", "Clone_for_", "Copy_for_"].any { x => name.starts_with("std.$x") }) { return }
+    if is_std(name) && is_plain_name(name[(std.text.rfind(name, "_") ?? { return }) + 1..name.len()]) { return }
+    if direct && default_of(name) is .Some { return }
+    s.links.push((name.to_owned(), [here(m, g, a) for a in args]))
+}
+priv fn type_given(g: blood.cfg.Cfg, a: blood.cfg.Arg) -> blood.TyId {
+    match a {
+        .Site { site } => g.places.rows[blood.Ordinal.index(g.uses.rows[blood.Ordinal.index(site)].place)].ty
+        .Temp { temp } => g.temp_ty(temp)
+    }
+}
+/// The intrinsics that measure, lend or move items, and so never leave one in two places.
+priv fn only_moves(name: str) -> bool {
+    match name {
+        "buf_len" | "slice_len" | "buf_new" | "buf_push" | "buf_set" | "buf_take" | "buf_pop" | "buf_truncate" | "buf_drop_from" | "buf_swap" | "slice_swap" | "buf_push_within_cap" => true
+        "buf_slice" | "slice_sub" | "buf_slice_mut" | "lend" | "size_of" => true
+        _ => false
+    }
+}
+
+/// Whether a value of this type can carry a mark.
+priv fn can_share(c: Low, m: Member, g: blood.cfg.Cfg, t: blood.TyId) -> bool {
+    if shares_nothing(c.w.survey) || is_value(m, g, t) { return false }
+    stands_for(c.w.survey, m.name, here(m, g, t)).any { o => is_shared(c.w, o, 0) }
+}
+priv fn is_shared(w: Whole, o: Outline, depth: u32) -> bool {
+    let of = o.bare()
+    if of.name == ANY || w.survey.vague.contains(of.name) || w.survey.shared.contains(of.text()) { return true }
+    // An untagged enum is what it holds, which may have been marked before it went in.
+    if depth > 4 || !w.untagged.contains(of.name) { return false }
+    w.members.get_view_str(of.name) is .Some(m) && (fields_of(m).any { f => is_shared(w, f.filled(of.parts), depth + 1) })
+}

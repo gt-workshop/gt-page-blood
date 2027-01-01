@@ -16,16 +16,17 @@ Keep credentials, blind corpora, generated files and reports out of Git.
 
 `pnpm check` runs all that has to be right before a merge and stops at the first mistake. `pnpm check types unit` runs only these parts, and `pnpm check:changed` only what your changes since `origin/main` can break. Add `--list` to see what that is.
 
-| Part    | What it checks                                                                                                                          | Time   |
-| ------- | --------------------------------------------------------------------------------------------------------------------------------------- | ------ |
-| `types` | Types and ownership of all Blood code                                                                                                   | 30 s   |
-| `lint`  | Blood's advice, oxlint, the format of all files, and what messages say                                                                  | 90 s   |
-| `tools` | Tests of `scripts` and `tools`                                                                                                          | 5 s    |
-| `unit`  | Tests in Blood, which run natively                                                                                                      | 11 min |
-| `npm`   | `gt-grader`: types, tests, size, the quality of its findings, its packages, and its answers beside those of its last TypeScript version | 2 min  |
-| `web`   | The websites: lint, types, production builds and tests                                                                                  | 1 min  |
-| `app`   | The app for computers: lint, types and tests of its packaging                                                                           | 30 s   |
-| `js`    | Tests of the packages in JavaScript, many of them beside the original                                                                   | 17 min |
+| Part       | What it checks                                                                                                                          | Time   |
+| ---------- | --------------------------------------------------------------------------------------------------------------------------------------- | ------ |
+| `types`    | Types and ownership of all Blood code                                                                                                   | 30 s   |
+| `lint`     | Blood's advice, oxlint, the format of all files, and what messages say                                                                  | 90 s   |
+| `tools`    | Tests of `scripts` and `tools`                                                                                                          | 5 s    |
+| `compiler` | Tests in Blood of our compiler to JavaScript                                                                                            | 4 min  |
+| `unit`     | Tests in Blood, which run natively                                                                                                      | 11 min |
+| `npm`      | `gt-grader`: types, tests, size, the quality of its findings, its packages, and its answers beside those of its last TypeScript version | 2 min  |
+| `web`      | The websites: lint, types, production builds and tests                                                                                  | 1 min  |
+| `app`      | The app for computers: lint, types and tests of its packaging                                                                           | 30 s   |
+| `js`       | Tests of the packages in JavaScript, many of them beside the original                                                                   | 17 min |
 
 These are times of an M3 Max that was busy with other work at a load of 100 to 350. `unit` computes for 5 minutes and `js` for 28, spread over several cores, so a free machine needs a fraction. The first run also builds our compiler and all test programs.
 
