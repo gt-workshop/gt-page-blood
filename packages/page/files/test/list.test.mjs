@@ -59,12 +59,12 @@ struct Part { kept: Option<view.Kept>, html: str, hears: Vec<Spot> }
 /// A listener, or an element that is kept and has listeners of its own.
 enum Spot { Own(u32), Inside(str) }
 
-fn Memory.shows(mut m: Memory, s: page.State) -> str {
+fn Memory.shows(mut m: Memory, s: page.State) -> str needs { twins.Out } {
     m.read("", .None, view.draw_split<page.Msg> { mut v => page.draw(s, mut v) })
     if m.parts.get_view("") is .Some(page) { page.html.clone() } else { "" }
 }
 /// Takes a tree in which only those elements are new that aren't like they were.
-fn Memory.read(mut m: Memory, own: str, kept: Option<view.Kept>, move t: view.Tree) {
+fn Memory.read(mut m: Memory, own: str, kept: Option<view.Kept>, move t: view.Tree) needs { twins.Out } {
     let hears: Vec<Spot> = []
     for i in 0..t.nodes.len() {
         for listener in t.nodes[i].hears_from..t.nodes[i].hears_to { hears.push(.Own(listener)) }
@@ -73,6 +73,7 @@ fn Memory.read(mut m: Memory, own: str, kept: Option<view.Kept>, move t: view.Tr
         let name = "$own/$key"
         if !(m.parts.get_view(name) is .Some(Part { kept: .Some(was), .. }) && inner.is_like(was)) {
             m.drawn += 1
+            if !is_start_of(inner.draw_start(tag, class), inner.draw(tag, class)) { twins.Out.say("problem", "$name changes when it is filled.") }
             m.read(name, .Some(inner), inner.draw(tag, class))
         }
         t.nodes[i].tag = .Text
@@ -82,6 +83,15 @@ fn Memory.read(mut m: Memory, own: str, kept: Option<view.Kept>, move t: view.Tr
     let html = t.to_html()
     for spot in hears { if spot is .Inside(name) { if m.parts.get_view(name) is .Some(part) { html = html.replace("\\u{1}$name\\u{1}", part.html) } } }
     m.parts.insert(own.clone(), Part { kept, html, hears })
+}
+
+/// Whether an element that is filled later has all that it is given before that.
+fn is_start_of(start: view.Tree, move full: view.Tree) -> bool {
+    if start.nodes[0].fills_later {
+        full.nodes.truncate(1)
+        full.nodes[0].end = 1
+    }
+    start.to_html() == full.to_html()
 }
 
 /// What the page hears when something happens. An element that is kept answers as it did when it was drawn.
