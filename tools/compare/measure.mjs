@@ -9,6 +9,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { arch, availableParallelism, cpus, loadavg, platform } from 'node:os';
 import { parseArgs } from 'node:util';
+import { get } from './get.mjs';
 import { makeCertificate, openFront } from './speed/front.mjs';
 import { PARTS } from './speed/parts.mjs';
 
@@ -44,7 +45,7 @@ if (options.list || !parts.length) {
 }
 
 const answers = (url) =>
-  fetch(url).then(
+  get(url).then(
     ({ ok }) => ok,
     () => false
   );

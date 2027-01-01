@@ -109,7 +109,6 @@ export const addTab = (json, label) =>
   jsonOf(mdxTabs.addTab(nodeOf(json), label));
 export const removeTab = (json, index) =>
   jsonOf(mdxTabs.removeTab(nodeOf(json), index));
-export const { tabScrollDelta } = mdxTabs;
 
 /** Selections are texts such as `text 3 5`, `node 4` and `all`. */
 export const selectionText = (selection) =>
