@@ -1,0 +1,200 @@
+/// The steps in which Windows goes through a text. Its places are always in a text itself, and it knows the end of a full line
+/// from the start of the next one.
+namespace access.texts
+
+/// What Windows goes by, as it numbers them.
+@derive(Copy, Eq, Show, std.arena.Ordinal)
+pub enum Step { Letter, Look, Word, Line, Paragraph, Page, All }
+
+/// Everything that can be read in something, or in all of the window for [[view.NOWHERE]].
+pub fn Texts.all_of(t: Texts, thing: u32) -> Range {
+    let (first, last) = (t.edge(thing, false), t.edge(thing, true))
+    Range { from: Spot { thing: first }, to: Spot { thing: last, at: t.words(last).len() } }
+}
+
+/// The whole unit in which a range starts.
+pub fn Texts.widened(t: Texts, r: Range, step: Step) -> Range {
+    let (from, to) = t.around_letters(r)
+    match step {
+        .Letter => {
+            to = t.letter_on(from) ?? {
+                from = t.letter_back(from) ?? return r
+                t.letter_on(from) ?? from
+            }
+            return t.range_of(t.around_letters(t.range_of((from, to))))
+        }
+        .Look => {
+            from = t.move_in(from, Move { unit: .Look, is_back: true, bound: .InThing, stays: true })
+            to = t.move_in(from, Move { unit: .Look, is_end: true, bound: .ToLast })
+        }
+        .Word => {
+            from = t.move_in(from, Move { unit: .Word, is_back: true, bound: .InThing, stays: true })
+            to = t.move_in(from, Move { unit: .Word, bound: .InThing })
+        }
+        .Line => {
+            from = t.move_in(from, Move { unit: .Line, is_back: true, bound: .ToLast, stays: true, is_strict: true })
+            to = t.move_in(from, Move { unit: .Line, is_end: true, bound: .ToLast, is_strict: true })
+        }
+        .Paragraph => {
+            from = t.move_in(from, Move { unit: .Paragraph, is_back: true, bound: .ToLast, stays: true, is_strict: true })
+            to = t.move_in(from, Move { unit: .Paragraph, bound: .ToLast, is_strict: true })
+        }
+        .Page | .All => return t.all_of(view.NOWHERE)
+    }
+    t.range_of((from, to))
+}
+
+/// Moves one end of a range by so many units, back for a negative number, as far as there are any. It also says how many it were.
+/// The other end goes along where one would pass it.
+pub fn Texts.stretched(t: Texts, r: Range, is_start: bool, step: Step, count: i64) -> (Range, i64) {
+    let (at, moved) = t.steps_from(t.place_of(if is_start { r.from } else { r.to }), is_start, step, count)
+    (t.ending_at(r, is_start, t.spot_of(at)), moved)
+}
+/// A range with another start or another end. The other one goes along where this one would pass it.
+pub fn Texts.ending_at(t: Texts, r: Range, is_start: bool, to: Spot) -> Range {
+    let out = if is_start { Range { from: to, ..r } } else { Range { to, ..r } }
+    if t.order(out.from, out.to) is .Greater { Range { from: to, to } } else { out }
+}
+
+/// Moves a range by so many units. One that wasn't empty has a whole unit after that.
+pub fn Texts.moved(t: Texts, r: Range, step: Step, count: i64) -> (Range, i64) {
+    let is_empty = t.order(r.from, r.to) is .Equal
+    let (out, moved) = t.stretched(r, true, step, count)
+    if moved == 0 { return (r, 0) }
+    out.to = out.from
+    if is_empty { return (out, moved) }
+    if count > 0 && t.order(out.from, t.all_of(view.NOWHERE).to) is .Equal {
+        // There is nothing behind the end, so it stays in front of that.
+        let (back, by) = t.stretched(out, true, step, -1)
+        if by != -1 || moved < 2 { return (r, 0) }
+        out = back
+        moved -= 1
+    } else {
+        let (wide, by) = t.stretched(out, false, step, 1)
+        if by != 1 { return (r, 0) }
+        out = wide
+    }
+    let is_apart = t.place_of(out.from).piece != t.place_of(out.to).piece
+    (if is_apart && step is .Letter | .Word | .Look { t.widened(out, step) } else { out }, moved)
+}
+
+/// Each line of something, or of all of the window.
+pub fn Texts.lines_of(t: Texts, thing: u32) -> Vec<Range> {
+    let (all, out) = (t.all_of(thing), Vec<Range>.new())
+    let at = t.place_of(all.from)
+    loop {
+        out.push(t.range_of((at, t.move_in(at, Move { unit: .Line, is_end: true, bound: .ToLast, is_strict: true }))))
+        let next = t.move_in(at, Move { unit: .Line, bound: .ToLast, is_strict: true })
+        if next == at || !(t.order(t.spot_of(next), all.to) is .Less) { return out }
+        at = next
+    }
+}
+/// Each letter of a text, as people see it, from its first byte to the one after its last.
+pub fn Texts.letters_of(t: Texts, thing: u32) -> Vec<(u64, u64)> { [(s.from, s.to) for s in segments.all(t.words(thing), .Character)] }
+
+/// Goes so many steps from a place, and says how many it were.
+priv fn Texts.steps_from(t: Texts, from: Place, is_start: bool, step: Step, count: i64) -> (Place, i64) {
+    if count == 0 { return (from, 0) }
+    let is_back = count < 0
+    let m = Move { unit: .Word, is_back, bound: .ToLast, is_strict: true }
+    match step {
+        .Letter | .Word => ()
+        .Look => m.unit = .Look
+        .Line => { m.unit = .Line; m.is_end = !is_start }
+        .Paragraph => m.unit = .Paragraph
+        .Page | .All => {
+            let all = t.all_of(view.NOWHERE)
+            let edge = if is_back { all.from } else { all.to }
+            return (t.place_of(edge), if t.order(t.spot_of(from), edge) is .Equal { 0 } else if is_back { -1 } else { 1 })
+        }
+    }
+    let (at, done, most, is_passed) = (from, 0i64, if is_back { -count } else { count }, false)
+    while done < most {
+        let next = if !(step is .Letter) { t.move_in(at, m) } else {
+            (if is_back { t.letter_back(at) } else { t.letter_on(at) }) ?? at
+        }
+        if next == at { break }
+        at = next
+        is_passed = !(step is .Letter) && t.says_nothing(at.piece.thing)
+        if !is_passed { done += 1 }
+    }
+    if is_passed && at.piece != from.piece { done += 1 }
+    (at, if is_back { -done } else { done })
+}
+/// Whether nobody stops there: at a line between two parts, and at an empty box.
+priv fn Texts.says_nothing(t: Texts, at: u32) -> bool {
+    let it = t.live.thing(at)
+    it.role is .Separator || it.role is .Generic && t.live.children(at).is_empty() && !it.state.is_editable
+}
+
+/// Goes from a place to where a unit starts or ends, or stays when there is no such place. Here [[Bound.InThing]] means a piece.
+priv fn Texts.move_in(t: Texts, from: Place, m: Move) -> Place {
+    let p = from
+    if !m.stays { p = t.one_on(p, m.is_back) ?? return from }
+    let found = t.stop_from(p, m)
+    if m.bound is .InThing && !(found is .Some(f) && f.piece == from.piece) {
+        return if m.is_back { from.piece.start() } else { from.piece.end() }
+    }
+    found ?? from
+}
+
+/// Where a range begins in front of a letter and ends behind one. An empty range stays empty, and so does one in a field.
+fn Texts.around_letters(t: Texts, r: Range) -> (Place, Place) {
+    let (from, to) = (t.place_of(r.from), t.place_of(r.to))
+    if t.is_in_simple_field(from) && t.is_in_simple_field(to) { return (from, to) }
+    let start = t.before_letter(from) ?? return (from, to)
+    if t.order(r.from, r.to) is .Equal || t.order(t.spot_of(start), r.to) is .Equal { return (start, start) }
+    (start, t.after_letter(to) ?? return (from, to))
+}
+priv fn Texts.is_in_simple_field(t: Texts, p: Place) -> bool {
+    let it = t.live.thing(p.piece.thing)
+    it.role.is_text_field() && it.tag is .Input | .Textarea
+}
+
+/// The same range from its first letter to its last.
+pub fn Texts.on_letters(t: Texts, r: Range) -> Range { t.range_of(t.around_letters(r)) }
+
+/// The spot that leads to a place again.
+fn Texts.spot_of(t: Texts, p: Place) -> Spot {
+    Spot { thing: p.piece.thing, at: p.at, is_before: p.is_end() && !p.piece.is_empty() && p.at < t.words(p.piece.thing).len() }
+}
+fn Texts.range_of(t: Texts, ends: (Place, Place)) -> Range { Range { from: t.spot_of(ends.0), to: t.spot_of(ends.1) } }
+
+/// The places where the letters of a piece begin to look different, or end to look alike. Those are only the wrong words in it,
+/// since everything else stands in a text of its own.
+fn Texts.edges_of_looks(t: Texts, p: Piece, is_end: bool) -> Vec<u64> {
+    let (from, to) = (p.in_line.from, p.in_line.to)
+    let out: Vec<u64> = if is_end { [] } else { [from] }
+    if t.kind(p.thing) is .Words {
+        for word in t.live.entry(p.thing).wrong {
+            if word.to <= from || word.from >= to { continue }
+            let (start, end) = (std.num.max(word.from, from), std.num.min(word.to, to))
+            if start != from && !out.contains(start) { out.push(start) }
+            if is_end || end < to { out.push(end) }
+        }
+    }
+    if is_end && !out.contains(to) { out.push(to) }
+    out
+}
+/// Whether the letters before a place look different from those behind it.
+fn Texts.changes_look(t: Texts, p: Place, is_end: bool) -> bool {
+    if !(if is_end { p.is_end() } else { p.is_start() }) { return t.edges_of_looks(p.piece, is_end).contains(p.at) }
+    let (other, _) = (if is_end { t.next(p.piece) } else { t.previous(p.piece) }) ?? return true
+    let (a, b) = if is_end { (p.piece, other) } else { (other, p.piece) }
+    if t.kind(a.thing) is .Object || t.kind(b.thing) is .Object { return true }
+    if a.thing != b.thing {
+        if t.live.entry(a.thing).letters != t.live.entry(b.thing).letters || t.is_parted_by_a_control(a.thing, b.thing) { return true }
+    }
+    t.is_wrong_at(a.thing, std.num.max(a.in_line.to, 1) - 1) != t.is_wrong_at(b.thing, b.in_line.from)
+}
+priv fn Texts.is_wrong_at(t: Texts, thing: u32, at: u64) -> bool {
+    t.live.entry(thing).wrong.any({ word => word.from <= at && at < word.to })
+}
+/// Whether only one of two texts is in a heading or a control, or each is in another one.
+priv fn Texts.is_parted_by_a_control(t: Texts, a: u32, b: u32) -> bool { t.control_around(a) != t.control_around(b) }
+priv fn Texts.control_around(t: Texts, at: u32) -> u32 {
+    let up = at
+    while up != view.NOWHERE && !is_for_itself(t.live.thing(up).role) { up = t.live.parent(up) }
+    up
+}
+priv fn is_for_itself(role: access.Role) -> bool { role.is_control() || role is .Heading | .Image | .Canvas | .Video }

@@ -17,7 +17,7 @@ It is the official compiler at a pinned commit with one more backend laid over i
 - `driver/` is the `blood build --emit js` command.
 - `upstream.patch` changes the few official files that need to know about the command.
 - `bloodjs` fetches the commit, adds all of this and caches the build by the hash of its sources. Edit a file and run it again to rebuild: it builds in one checkout that stays and with a store of its own, so only what changed is compiled. The first build takes about ten minutes of processor time and 14 GB, one after a change 15 seconds to 4 minutes and 5 to 13 GB, depending on how many files use what changed. Several can start at once: one builds and the others wait for it.
-- `kept.mjs` runs each build of a program, or copies what an equal one has made before. At most four run at a time on a computer, fewer with less than 16 GB of memory.
+- `kept.mjs` runs each build of a program, or copies what an equal one has made before. At most four run at a time on a computer, fewer with less than 16 GB of memory. On a new computer, it has Blood fetch its packages first (`fetch.mjs`).
 
 What was checked of a workspace is kept in `~/.cache/gt-page/checked`, for all compilers with the same commit and the same `upstream.patch`. After a change to these two, the next build of each workspace checks everything again, which takes about a minute and 3 GB. A change to `js/` costs nothing like that. Blood's own store holds 10 GB for the whole computer, which large native builds fill within minutes, so neither this nor the compiler is in it. Every ten minutes at most, a build lets go of what was checked in folders that are gone, and of the oldest beyond 20 GB.
 

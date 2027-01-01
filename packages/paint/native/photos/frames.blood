@@ -1,0 +1,161 @@
+/// Puts the frames of a WebP or a PNG over each other, so that only one picture is in memory, however many they are.
+/// `image` only reads pictures that stand still. So each frame becomes the file of such a picture first.
+namespace paint.native.photos
+
+/// The frames of a file, and the picture that they make.
+struct Frames {
+    list: Listed
+    picture: image.Image
+    /// How many were put there.
+    count: u64 = 0
+    /// What was in the place of the last one, if that has to come back.
+    before: Vec<u8> = []
+    /// One of them couldn't be read. As in Chrome, nothing is seen of those after it until all begins again.
+    is_broken: bool = false
+}
+fn Frames.of(move list: Listed) -> Frames {
+    let (w, h) = (list.size.width, list.size.height)
+    Frames { list, picture: image.Image { w, h, pixels: Vec.filled(w.to_u64() * h.to_u64() * 4, 0) } }
+}
+
+/// Puts the next one there, and says how long it stays, in milliseconds. There is none after the last one.
+fn Frames.next(mut f: Frames, file: [u8]) -> Option<f64> {
+    if f.count == f.list.frames.len() { return .None }
+    if f.count > 0 { f.end(f.list.frames[f.count - 1]) }
+    let one = f.list.frames[f.count]
+    if one.after == .GivesBack { f.before = rows_of(f.picture, one.at) }
+    if !one.is_over { clear(mut f.picture, one.at) }
+    f.count += 1
+    if f.is_broken {
+        clear(mut f.picture, image.Rect { x: 0, y: 0, w: f.picture.w, h: f.picture.h })
+        return .Some(one.stays)
+    }
+    let read = f.list.read(file, f.count - 1)
+    f.is_broken = if read is .Some(p) { p.h < one.at.h } else { true }
+    if move read is .Some(p) { f.put(move p, one) }
+    .Some(one.stays)
+}
+/// The time of a frame is over.
+priv fn Frames.end(mut f: Frames, one: Frame) {
+    match one.after {
+        .Stays => ()
+        .Goes => clear(mut f.picture, one.at)
+        .GivesBack => {
+            let row = one.at.w.to_u64() * 4
+            for y in 0..one.at.h { f.picture.pixels.copy_from_slice(start_of(f.picture, one.at, y), f.before, y.to_u64() * row, row) }
+        }
+    }
+}
+/// What was there shines through a frame where it isn't solid.
+priv fn Frames.put(mut f: Frames, move p: image.Image, one: Frame) {
+    if !one.is_over && p.w == f.picture.w && p.h == f.picture.h {
+        f.picture = move p
+        return
+    }
+    let row = p.w.to_u64() * 4
+    for y in 0..p.h {
+        let at = start_of(f.picture, one.at, y)
+        let line = f.picture.pixels.slice_mut(at, at + row)
+        over(p.pixels[y.to_u64() * row..(y.to_u64() + 1) * row], mut line)
+    }
+}
+@overflow(wrap)
+priv fn over(row: [u8], mut below: [u8]) {
+    for i in 0..row.len() / 4 {
+        let a = row[i * 4 + 3].to_u32()
+        if a == 0 { continue }
+        // How much is left of what was there. Both are 255 times as large, and only count as much as is seen of them.
+        let (own, left) = (a * 255, below[i * 4 + 3].to_u32() * (255 - a))
+        let all = own + left
+        for c in 0..3u64 {
+            let sum = row[i * 4 + c].to_u32() * own + below[i * 4 + c].to_u32() * left
+            below[i * 4 + c] = ((sum + all / 2) / all).to_u8()
+        }
+        below[i * 4 + 3] = ((all + 127) / 255).to_u8()
+    }
+}
+
+/// Where a row of a place starts among the numbers of a picture.
+priv fn start_of(p: image.Image, at: image.Rect, y: u32) -> u64 { ((at.y + y).to_u64() * p.w.to_u64() + at.x.to_u64()) * 4 }
+priv fn rows_of(p: image.Image, at: image.Rect) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for y in 0..at.h {
+        let from = start_of(p, at, y)
+        out.push_bytes(p.pixels[from..from + at.w.to_u64() * 4])
+    }
+    out
+}
+priv fn clear(mut p: image.Image, at: image.Rect) {
+    for y in 0..at.h {
+        let from = start_of(p, at, y)
+        for i in from..from + at.w.to_u64() * 4 { p.pixels[i] = 0 }
+    }
+}
+
+/// The pixels of a frame. If the file was cut off within them, these are the upper rows that are there.
+priv fn Listed.read(l: Listed, file: [u8], number: u64) -> Option<image.Image> {
+    let at = l.frames[number].at
+    let end = if number + 1 < l.frames.len() { l.frames[number + 1].from } else { l.parts.len() }
+    let parts: [Part] = l.parts[l.frames[number].from..end]
+    if file[0] == 'R' { return (try image.decode(still_webp(file, parts, at), MOST)).ok() }
+    let data: Vec<u8> = []
+    for p in parts { data.push_bytes(file[p.from..p.to]) }
+    if (try image.decode(still_png(file, at.w, at.h, data), MOST)).ok() is .Some(p) { return .Some(move p) }
+    let (rows, count) = rows_in(file, data, at)?
+    (try image.decode(still_png(file, at.w, count, std.compress.deflate.deflate_zlib(rows)), MOST)).ok()
+}
+/// A WebP of these parts.
+priv fn still_webp(file: [u8], parts: [Part], at: image.Rect) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(b"RIFF\0\0\0\0WEBP")
+    if parts.len() > 1 {
+        // What shines through is in a part of its own.
+        out.push_bytes(b"VP8X\x0a\0\0\0\x10\0\0\0")
+        out.push_u24_le(at.w - 1)
+        out.push_u24_le(at.h - 1)
+    }
+    for p in parts { out.push_bytes(file[p.from - 8..p.to + (p.to - p.from) % 2]) }
+    out.put_u32_le(4, (out.len() - 8).to_u32())
+    out.into_vec()
+}
+/// A PNG of that size with these pixels, whose colors are those of the file.
+priv fn still_png(file: [u8], width: u32, height: u32, data: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(file[0..8])
+    let head = std.bytes.Bytes.new()
+    head.push_u32_be(width)
+    head.push_u32_be(height)
+    head.push_bytes(file[24..29])
+    add_part(mut out, b"IHDR", head.view_of())
+    for p in parts_of(file) { if p.kind == letters("PLTE") || p.kind == letters("tRNS") { out.push_bytes(file[p.from - 8..p.to + 4]) } }
+    add_part(mut out, b"IDAT", data)
+    add_part(mut out, b"IEND", [])
+    out.into_vec()
+}
+/// Writes a part of a PNG.
+fn add_part(mut out: std.bytes.Bytes, name: [u8], data: [u8]) {
+    out.push_u32_be(data.len().to_u32())
+    let from = out.len()
+    out.push_bytes(name)
+    out.push_bytes(data)
+    out.push_u32_be(std.hash.crc32(out.view_range(from, out.len())))
+}
+/// The whole rows that are there, as they are written in a PNG, and how many.
+priv fn rows_in(file: [u8], data: [u8], at: image.Rect) -> Option<(Vec<u8>, u32)> {
+    // Those of an interlaced one come in another order.
+    if file[28] != 0 { return .None }
+    let each: u64 = match file[25] {
+        2 => 3
+        4 => 2
+        6 => 4
+        _ => 1
+    }
+    let row = (at.w.to_u64() * each * file[24].to_u64() + 7) / 8 + 1
+    let out: Vec<u8> = []
+    let options = std.compress.deflate.Options { max_out: row * at.h.to_u64() }
+    let _ = (try std.compress.deflate.inflate_zlib_prefix_into(data, options, mut out)).ok()?
+    let count = out.len() / row
+    if count == 0 { return .None }
+    out.truncate(count * row)
+    .Some((move out, count.to_u32()))
+}
