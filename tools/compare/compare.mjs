@@ -11,7 +11,7 @@ import { availableParallelism, homedir, loadavg } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { serveApp } from './app/server.mjs';
+import { serveApp, serveOurs } from './app/server.mjs';
 import { openBrowser } from './browser.mjs';
 import { compare } from './difference.mjs';
 import { play } from './play.mjs';
@@ -74,23 +74,29 @@ const results =
     'compare',
     basename(dirname(root))
   );
-// Only the original can be played as the app so far.
-const unplayed = options.same ? [] : scenes.filter((scene) => scene.app);
+// The new version has no Google Docs yet.
+const isMissing = ({ app, google }) => app && google;
+const unplayed = options.same ? [] : scenes.filter(isMissing);
 scenes = scenes.filter((scene) => !unplayed.includes(scene));
-const app = scenes.some((scene) => scene.app) && (await serveApp());
+const isForApp = scenes.some((scene) => scene.app);
+const app = isForApp && (await serveApp());
+const ours = options.same ? app : isForApp && (await serveOurs());
 const sides = [
   {
     name: 'original',
     url: options.original,
+    app,
     start: 'pnpm original:build:web && pnpm original:preview',
   },
   {
     name: 'new',
     url: options.same ? options.original : options.new,
+    app: ours,
     start: 'pnpm dev',
   },
 ];
-for (const { name, url, start } of sides) {
+const isForWeb = scenes.some((scene) => !scene.app);
+for (const { name, url, start } of isForWeb ? sides : []) {
   const isThere = await fetch(url).then(
     (response) => response.ok,
     () => false
@@ -205,7 +211,7 @@ const started = performance.now();
 const tasks = scenes.flatMap((scene) =>
   sides.map((side, index) => ({
     scene,
-    side: scene.app ? { ...side, ...app } : side,
+    side: scene.app ? { ...side, ...side.app } : side,
     index,
   }))
 );
@@ -238,7 +244,7 @@ await Promise.all(
   Array.from({ length: Math.min(pages, tasks.length) }, () => lane())
 );
 
-if (app) app.close();
+for (const one of new Set([app, ours])) if (one) one.close();
 
 const seconds = ((performance.now() - started) / 1000).toFixed(1);
 const parts = [
@@ -253,6 +259,6 @@ if (without) console.log(`Left out of this run: ${without}`);
 if (unchecked) console.log('All writing checks were off in this run.');
 if (unplayed.length)
   console.log(
-    `Left out of this run: ${unplayed.length} scenes of the app, which only --same can play so far.`
+    `Left out of this run: ${unplayed.length} scenes of the app with Google Docs, which only --same can play so far.`
   );
 process.exitCode = totals.different || totals.failed ? 1 : 0;

@@ -48,7 +48,7 @@ function files(path) {
 }
 
 /** Settings for a Google project that only ../google.mjs knows. */
-const google = {
+export const google = {
   VITE_GOOGLE_CLIENT_ID: 'test-client',
   VITE_GOOGLE_DESKTOP_CLIENT_ID: 'test-app.apps.googleusercontent.com',
   VITE_GOOGLE_API_KEY: 'test-key',

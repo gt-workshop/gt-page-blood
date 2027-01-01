@@ -34,6 +34,15 @@ const FONT = '/fonts/KatagamiText-s.p.0pcx5ymlqbm5x.woff2';
 
 type Head = Omit<import('#blood/site/site.js').Head, 'styles'>;
 
+/** What every page has at its top, without scripts of its own. */
+export const headOf = async (made: Made): Promise<Head> => ({
+  title: 'GT Page',
+  logo: made.file(LOGO),
+  font: await made.font(FONT),
+  early: made.early(style('workspace/appearance.js')),
+  scripts: '',
+});
+
 /** Installers from this machine are only for someone who builds them, never for the website. */
 const built = process.env.VERCEL
   ? undefined
@@ -142,13 +151,7 @@ export const site: Site = {
     ]),
   async pages(made) {
     const { writePage, missing } = await import('#blood/site/site.js');
-    const head: Head = {
-      title: 'GT Page',
-      logo: made.file(LOGO),
-      font: await made.font(FONT),
-      early: made.early(style('workspace/appearance.js')),
-      scripts: '',
-    };
+    const head = await headOf(made);
     const lost = missing();
     const pages: Page[] = [
       {

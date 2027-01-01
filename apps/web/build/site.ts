@@ -11,6 +11,8 @@ export type Site = {
   files: () => Promise<Map<string, string>>;
   /** Stylesheets that a script adds to a page later: an address for `file`, and what each is made of. */
   sheets?: Record<string, string[]>;
+  /** The oldest browsers that its styles have to work in, if those aren't the websites' own. */
+  browsers?: string[];
   /**
    * The characters that pages load at first of each font, as a `unicode-range`
    * in a stylesheet has them. Without it, they load whole fonts.
