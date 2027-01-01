@@ -134,15 +134,16 @@ export const scenes = [
     },
     calm
   ),
-  scene('comments are loading', async (person) => {
-    await person.hold(COMMENTS);
-    await person.reload();
-    await person.click('button', 'Connect Google Docs', { in: ['dialog'] });
-    await open(person);
-    await person.capture('loading');
-    await person.release(COMMENTS);
-    await person.capture('here');
-  }),
+  scene(
+    'comments are loading',
+    async (person) => {
+      await open(person);
+      await person.capture('loading');
+      await person.release(COMMENTS);
+      await person.capture('here');
+    },
+    { holds: [COMMENTS] }
+  ),
   scene('comments cannot be read', async (person) => {
     person.answer(COMMENTS, refusal(500));
     await open(person);
