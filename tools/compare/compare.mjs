@@ -14,6 +14,7 @@ import { parseArgs } from 'node:util';
 import { buildApp } from './app/build.mjs';
 import { buildOurs, serveApp, serveOurs } from './app/server.mjs';
 import { openBrowser } from './browser.mjs';
+import { on } from './devices.mjs';
 import { compare } from './difference.mjs';
 import { get } from './get.mjs';
 import { openKept } from './kept.mjs';
@@ -39,6 +40,7 @@ const { values: options, positionals: words } = parseArgs({
     unchecked: { type: 'boolean' },
     fresh: { type: 'boolean' },
     random: { type: 'string' },
+    on: { type: 'string', multiple: true },
     part: { type: 'string' },
     build: { type: 'boolean' },
     built: { type: 'boolean' },
@@ -71,6 +73,7 @@ for (const word of words) {
   if (number) scenes.push(randomScene(Number(number)));
 }
 if (options.random) scenes.push(...randomScenes(Number(options.random)));
+if (options.on) scenes = options.on.flatMap((name) => on(name, scenes));
 if (!scenes.length) {
   console.error(
     `No scene is called “${words.join('” or “')}”. --list shows all.`
@@ -214,7 +217,13 @@ function report(scene, [original, other]) {
   ].flatMap(([side, { failure }]) =>
     failure ? [{ side, reason: why(failure), picture: failure.picture }] : []
   );
-  if (failures.length) {
+  // Not everything that somebody can do with a mouse can be done on a phone.
+  const hasEnded =
+    scene.device &&
+    !different &&
+    failures.length === 2 &&
+    failures[0].reason === failures[1].reason;
+  if (failures.length && !hasEnded) {
     const [first, second] = failures;
     const { say, show } = add();
     if (first.reason === second?.reason)
@@ -229,7 +238,8 @@ function report(scene, [original, other]) {
     moments,
     different,
     captures: count,
-    failed: original.failure || other.failure,
+    hasEnded: hasEnded && failures[0].reason,
+    failed: !hasEnded && (original.failure || other.failure),
     // With --same, the original plays twice, and may never differ.
     isMeant: Boolean(scene.differs && !options.same && !original.failure),
   };
@@ -251,9 +261,13 @@ const isSame = ([a, b]) =>
 /** Every moment that differs, and the scenes that do so on purpose, by their group and the reason. */
 const found = [];
 const meant = new Map();
+/** Scenes that can't go on on a device, in both versions alike. What they showed until then is the same. */
+const ended = [];
 
-function count(scene, { moments, different, captures, failed, isMeant }) {
+function count(scene, result) {
+  const { moments, different, captures, failed, isMeant, hasEnded } = result;
   totals.captures += captures;
+  if (hasEnded) ended.push(`${scene.group} › ${scene.name}: ${hasEnded}`);
   const isSame = !different && !failed;
   if (isMeant && isSame)
     moments.push({
@@ -333,6 +347,7 @@ const seconds = ((performance.now() - started) / 1000).toFixed(1);
 const onPurpose = [...meant.values()].reduce((sum, one) => sum + one, 0);
 const parts = [
   `${totals.scenes} of ${scenes.length} scenes are the same`,
+  ended.length && `${ended.length} of these can’t be played to their end there`,
   totals.different && `${totals.different} differ`,
   totals.failed && `${totals.failed} stopped early`,
   onPurpose && `${onPurpose} differ on purpose`,
@@ -347,6 +362,10 @@ if (totals.kept)
 if (onPurpose) {
   console.log('On purpose, and --full shows how:');
   for (const [about, number] of meant) console.log(`  ${number} in ${about}`);
+}
+if (ended.length && options.full) {
+  console.log('Ended in both versions at the same step:');
+  for (const one of ended) console.log(`  ${one}`);
 }
 if (without) console.log(`Left out of this run: ${without}`);
 if (unchecked) console.log('All writing checks were off in this run.');
@@ -365,6 +384,7 @@ writeFileSync(
     seconds: Number(seconds),
     part: options.part,
     meant: [...meant],
+    ended,
     found: found.map((one) => ({
       ...one,
       pictures: Object.fromEntries(
