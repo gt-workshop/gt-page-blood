@@ -9,12 +9,12 @@ import {
 } from '../documents.mjs';
 
 export const covers = [
-  'src/editor/imageDrag.ts',
-  'src/editor/drag.ts',
-  'src/editor/pageDocument.ts',
-  'src/editor/Toolbar.tsx',
-  'src/editor/clipboard.ts',
-  'src/editor/page.css',
+  'editor/imageDrag.ts',
+  'editor/drag.ts',
+  'editor/pageDocument.ts',
+  'editor/Toolbar.tsx',
+  'editor/clipboard.ts',
+  'editor/page.css',
 ];
 
 const mountains = ['img', 'Mountains'];

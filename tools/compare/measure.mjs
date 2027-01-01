@@ -166,7 +166,7 @@ await browser.close();
 for (const { front } of sides) front.close();
 
 const about = {
-  date: new Date().toISOString().slice(0, 10),
+  date: Temporal.Now.plainDateISO().toString(),
   machine: `${cpus()[0].model} with ${availableParallelism()} cores, ${platform()} ${arch()}`,
   browser: `Chromium ${browser.version()}`,
   load: load.map((value) => value.toFixed(0)).join(' to '),

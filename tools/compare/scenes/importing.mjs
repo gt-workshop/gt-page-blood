@@ -1,10 +1,10 @@
 import { few, library, p, title } from '../documents.mjs';
 
 export const covers = [
-  'src/library/documents.ts',
-  'src/library/documentName.ts',
-  'src/workspace/Workspace.tsx',
-  'src/editor/markdown.ts',
+  'library/documents.ts',
+  'library/documentName.ts',
+  'workspace/Workspace.tsx',
+  'editor/markdown.ts',
 ];
 
 /** Opens a file from the file menu. */

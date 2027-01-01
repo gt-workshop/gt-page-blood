@@ -1,11 +1,11 @@
 import { few, library, p } from '../documents.mjs';
 
 export const covers = [
-  'src/editor/Writing.tsx',
-  'src/editor/checks.ts',
-  'src/library/settings.ts',
-  'src/editor/Surfaces.tsx',
-  'src/grading/analyze.ts',
+  'editor/Writing.tsx',
+  'editor/checks.ts',
+  'library/settings.ts',
+  'editor/Surfaces.tsx',
+  'grading/analyze.ts',
 ];
 
 const mixed = () =>

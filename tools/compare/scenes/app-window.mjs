@@ -3,6 +3,7 @@
 import { few } from '../documents.mjs';
 
 export const covers = [
+  'workspace/ExternalLink.tsx',
   'workspace/SettingsDialog.tsx',
   'workspace/LegalLinks.tsx',
   'workspace/Connections.tsx',

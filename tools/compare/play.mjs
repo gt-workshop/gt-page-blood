@@ -271,6 +271,7 @@ async function prepare({ page, devtools, origin, scene, unchecked }) {
       ...stored?.settings,
     },
     raw: stored?.raw ?? {},
+    session: stored?.session ?? {},
     documents: stored?.documents ?? [],
     versions: stored?.versions ?? [],
     rules: stored?.rules ?? [],

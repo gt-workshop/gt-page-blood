@@ -12,10 +12,10 @@ import {
 } from '../documents.mjs';
 
 export const covers = [
-  'src/editor/Toolbar.tsx',
-  'src/editor/Surfaces.tsx',
-  'src/editor/textStyle.ts',
-  'src/editor/fontSize.ts',
+  'editor/Toolbar.tsx',
+  'editor/Surfaces.tsx',
+  'editor/textStyle.ts',
+  'editor/fontSize.ts',
 ];
 
 const text = () =>

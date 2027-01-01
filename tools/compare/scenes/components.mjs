@@ -11,14 +11,14 @@ import {
 } from '../documents.mjs';
 
 export const covers = [
-  'src/editor/jsxView.ts',
-  'src/editor/MdxControls.tsx',
-  'src/editor/MdxDocControls.tsx',
-  'src/editor/mdxDocs.ts',
-  'src/editor/mdxProps.ts',
-  'src/editor/reveal.ts',
-  'src/editor/mdx.css',
-  'src/editor/mdxDocs.css',
+  'editor/jsxView.ts',
+  'editor/MdxControls.tsx',
+  'editor/MdxDocControls.tsx',
+  'editor/mdxDocs.ts',
+  'editor/mdxProps.ts',
+  'editor/reveal.ts',
+  'editor/mdx.css',
+  'editor/mdxDocs.css',
 ];
 
 const guide = (...blocks) =>

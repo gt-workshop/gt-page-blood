@@ -1,13 +1,13 @@
 import { br, code, h, library, link, marked, mdx, p } from '../documents.mjs';
 
 export const covers = [
-  'src/editor/LinkPopover.tsx',
-  'src/editor/OpenLink.tsx',
-  'src/editor/links.ts',
-  'src/editor/autolink.ts',
-  'src/editor/textChanges.ts',
-  'src/editor/headings.ts',
-  'src/editor/Page.tsx',
+  'editor/LinkPopover.tsx',
+  'editor/OpenLink.tsx',
+  'editor/links.ts',
+  'editor/autolink.ts',
+  'editor/textChanges.ts',
+  'editor/headings.ts',
+  'editor/Page.tsx',
 ];
 
 const NOTES = 'https://example.com/notes';

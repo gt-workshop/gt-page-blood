@@ -340,8 +340,9 @@ export function still({ start, seed, without }) {
     true
   );
 
-  // ---- The caret doesn't blink, and stays visible. A tap leaves no highlight, which fades on the real clock. Parts
-  // that are left out can't be seen, but keep their place.
+  // ---- The caret doesn't blink, and stays visible. A tap leaves no highlight, which fades on the real clock. The list
+  // of a select opens without its fade, because the browser has that animation for itself and would stand still in its
+  // first moment. Parts that are left out can't be seen, but keep their place.
   function steady() {
     const sheet = new CSSStyleSheet();
     sheet.replaceSync(
@@ -349,6 +350,7 @@ export function still({ start, seed, without }) {
         caret-animation: manual !important;
         -webkit-tap-highlight-color: transparent !important;
       }
+      select::picker(select) { transition: none !important; }
       ${without ? `${without} { opacity: 0 !important; }` : ''}`
     );
     document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
