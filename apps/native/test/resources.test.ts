@@ -24,7 +24,8 @@ test('the program finds everything that it looks for', async () => {
     for (const [, address] of styles.matchAll(/url\('([^']+)'\)/g))
       assert.ok(existsSync(join(folder, address!)), address);
   }
-  for (const file of ['gt-logo.svg', 'landscape.svg', 'grammars/go.json'])
+  const pictures = ['gt-logo.svg', 'landscape.svg', 'celsus.png'];
+  for (const file of [...pictures, 'grammars/go.json'])
     assert.ok(existsSync(join(folder, file)), file);
   // Each page of a sign-in with the scripts and pictures that it loads.
   const page = read('signin/google.html');

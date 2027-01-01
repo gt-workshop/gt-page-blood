@@ -4,7 +4,7 @@ namespace paint.native
 enum Read {
     /// The text of an SVG, before and after the place where it can be turned.
     Shapes(Shapes)
-    Pixels(image.Image)
+    Pixels { image: image.Image, is_pixelated: bool }
     /// A file that only the canvas keeps.
     Photo(paint.native.photos.Head)
     /// There is no such picture, or nobody can read it.
@@ -25,7 +25,7 @@ struct Shapes {
 fn Window.size_of(w: Window, picture: u32) -> Option<(f64, f64)> {
     let .Some(read) = w.images.read.get_view(picture) else { return .None }
     match read {
-        .Pixels(p) => .Some((p.w.to_f64(), p.h.to_f64()))
+        .Pixels { image, .. } => .Some((image.w.to_f64(), image.h.to_f64()))
         .Shapes(s) => {
             let text = "${s.start}${s.end}"
             let size = (try svg.probe_svg_viewport(std.bytes.of_str(text), 0, 0)).ok()
@@ -44,7 +44,7 @@ fn Window.read(mut w: Window, pictures: paint.Pictures, picture: u32) needs { st
         .Drawing(d) => Read.Shapes(shapes_of(d))
         .File(f) => read_file("${w.images.folder}${f.name}", f)
         .Photo(file) => if paint.native.photos.head_of(file) is .Some(h) { Read.Photo(h) } else { Read.Nothing }
-        .Pixels(p) => Read.Pixels(image.Image { w: p.width, h: p.height, pixels: p.rgba.clone() })
+        .Pixels(p) => Read.Pixels { image: image.Image { w: p.width, h: p.height, pixels: p.rgba.clone() }, is_pixelated: false }
         .Gone => Read.Nothing
     }
     let _ = w.images.read.put(picture, move read)
@@ -73,7 +73,7 @@ priv fn read_file(path: str, f: paint.File) -> Read needs { std.sys.Fs } {
     }
     let .Ok(i) = try image.decode(bytes, image.Caps.default()) else { return .Nothing }
     if f.inverts { invert(mut i.pixels) }
-    .Pixels(move i)
+    .Pixels { image: move i, is_pixelated: f.is_pixelated }
 }
 /// A drawing can say in its `<style>` which color all its paths have, and that they have another one in the dark. `svg`
 /// doesn't read that, and we have no drawing that says anything else there.
@@ -108,8 +108,9 @@ fn Read.painted(r: Read, pictures: paint.Pictures, key: Shown) -> Option<Painted
             if s.inverts { invert(mut rgba) }
             .Some(Painted { rgba })
         }
-        .Pixels(p) => {
+        .Pixels { image: p, is_pixelated } => {
             if p.w == key.width && p.h == key.height { return .Some(Painted { rgba: p.pixels.clone() }) }
+            if is_pixelated { return .Some(Painted { rgba: in_squares(p, key.width.to_u64(), key.height.to_u64()) }) }
             let done = (try image.resize(p, key.width, key.height)).ok()
             let .Some(out) = move done else { return .None }
             .Some(Painted { rgba: out.pixels })
@@ -125,4 +126,17 @@ fn Read.painted(r: Read, pictures: paint.Pictures, key: Shown) -> Option<Painted
         }
         .Nothing => .None
     }
+}
+/// A picture in another size, where each pixel has the color of the one that is at its middle.
+fn in_squares(p: image.Image, width: u64, height: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(width * height * 4)
+    let (across, down) = (p.w.to_u64(), p.h.to_u64())
+    for y in 0..height {
+        let row = (y * 2 + 1) * down / (height * 2) * across
+        for x in 0..width {
+            let at = (row + (x * 2 + 1) * across / (width * 2)) * 4
+            for i in at..at + 4 { out.push(p.pixels[i]) }
+        }
+    }
+    out
 }
