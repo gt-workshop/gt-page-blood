@@ -1,27 +1,16 @@
 /// Runs GT Page in a browser.
 namespace page.web
 
-/// What GT Page needs, as a browser has it, apart from the settings and the colors of code.
-pub layer Browser = {
-    std.tasks.PoolTasks, js.Clock, js.Random, host.web.Clipboard, host.web.Tab, host.web.Fetch, library.web.Indexed, library.Downloads.Relayed
-    library.files.Pictures.Fetched, github.Trees.Brief, Chosen, Shell.None
-}
-
-/// What only an app has around its page. A website has nothing of it.
-pub service Shell {
-    /// Adds the accounts before anything happens.
-    fn add(mut s: page.State) {}
-    /// Does the work that [[page.perform]] leaves to it.
-    fn perform(move job: page.Job) -> page.Msg { .Nothing }
-}
-layer Shell.None: Shell {}
+/// What GT Page needs from the start, as a browser has it, apart from the settings and the colors of code. What is only
+/// needed later is in [[page.web.rest.Services]].
+pub layer Browser = { std.tasks.PoolTasks, js.Clock, js.Random, host.web.Tab, library.web.Indexed, page.Shell.None }
 
 /// Shows GT Page in the page that loads this, in place of what the website put there.
 pub fn main() { provide { Browser, highlight.web.InWorker(grammars()), host.web.Local("gt-page-") } { let _ = start(js.body()) } }
 
 fn start(root: js.Node) -> view.dom.Running<page.State, page.Msg, page.Job> needs { Browser, highlight.Painter, host.Settings } {
-    let s = page.start(js.window_width(), is_safe())
-    if page.is_app() { Shell.add(mut s) }
+    let s = page.start_early(js.window_width(), is_safe())
+    if page.is_app() { page.Shell.equip(mut s) }
     s.frame.settings.versions = versions()
     s.platform = doc.Platform.named(js.platform())
     s.is_framed = is_framed()
@@ -53,7 +42,9 @@ pub fn show(root: js.Node, move s: page.State) -> view.dom.Running<page.State, p
     }
     let is_safe = s.is_safe
     let saved: SavedEditor = if is_safe { .None } else { saved_editor() }
-    s.own.is_awaited = saved == .Usable
+    // The real app has no browser, so this one does without it too.
+    s.own.has_browser = !page.is_app()
+    s.own.is_awaited = s.own.has_browser && saved == .Usable
     let program = view.dom.start(root, move app, move s)
     paper.use { mut p => p.program = .Some(program) }
     if !is_safe { let _ = js.start { => bring_own(paper, program, saved != .None) } }
@@ -90,38 +81,64 @@ priv fn is_framed() -> bool { js.expr("(window !== window.top)") }
 /// Starts a piece of work. What it gives stops the work, with the requests that it has made.
 priv fn begin(paper: js.Ref<Paper>, job: js.Ref<page.Job>, sender: view.dom.Sender<page.Msg>) -> js.Stopper needs { Browser, highlight.Painter, host.Settings } {
     let stopper = js.Stopper.new()
-    match job.take() {
-        .Document(ask) => do_in_document(paper, move ask)
-        .LoadDialogs => { let _ = js.start { => load_dialogs(paper) } }
+    let wanted = job.take()
+    if wanted.is_first() {
+        let work = js.Ref.of(move wanted)
+        let _ = js.start { => do_first(work, sender) }
+        return stopper
+    }
+    match move wanted {
+        .Document(ask) => ask_document(paper, move ask)
+        .LoadRest => if paper.use({ mut p => p.program }) is .Some(program) {
+            let _ = js.start { => if !load_rest(paper, program) { program.send(.Rest(.Unloaded)) } }
+        }
+        .Google(own) => match move own {
+            .Load => if paper.use({ mut p => p.program }) is .Some(program) { let _ = js.start { => load_google(paper, program) } }
+            .Docs(work) => leave(paper, .Work { job: .Google(.Docs(move work)), sender, signal: stopper.signal() })
+        }
         .Own(own) => do_own(paper, js.Ref.of(move own))
-        .Google(own) => begin_for_google(paper, move own, sender, stopper.signal())
         .Grade(own) => {
             let work = js.Ref.of(move own)
             let _ = js.start { => sender.send(page.editor.writing.graded(grade(paper, work.take()))) }
         }
-        other => {
-            let work = js.Ref.of(move other)
-            let _ = js.start { => run(work, sender, stopper.signal()) }
-        }
+        other => leave(paper, .Work { job: move other, sender, signal: stopper.signal() })
     }
     stopper
 }
-priv fn run(job: js.Ref<page.Job>, sender: view.dom.Sender<page.Msg>, signal: js.Signal) needs { Browser, highlight.Painter, host.Settings } {
-    race { do_work(job.take(), sender), signal.wait() }
-}
-priv fn do_work(move job: page.Job, sender: view.dom.Sender<page.Msg>) needs { Browser, highlight.Painter, host.Settings } {
-    let is_for_shell = page.is_app() && (job is .Account(_) | .Update(_) | .Shortcut(_))
-    let msg = if is_for_shell { Shell.perform(move job) } else { page.perform(move job) }
+priv fn do_first(job: js.Ref<page.Job>, sender: view.dom.Sender<page.Msg>) needs { Browser, host.Settings } {
+    let msg = page.perform_first(job.take())
     if !(msg is .Nothing) { sender.send(move msg) }
 }
 
-/// Loads the dialogs, which are no part of the first screen.
-priv fn load_dialogs(paper: js.Ref<Paper>) needs { std.tasks.Tasks } {
-    let .Some(program) = paper.use({ mut p => p.program }) else { return }
-    if (try js.try_later { => page.dialog_parts() }) is .Ok(parts) {
-        program.reach { mut s => s.add_dialogs(parts) }
-        program.send(.Dialogs(.Loaded))
-    } else {
-        program.send(.Dialogs(.Unloaded))
-    }
+// What comes after the first screen.
+
+/// What [[page.web.rest]] does once it is here.
+@derive(Copy)
+struct Rest {
+    /// Reads what somebody pastes or drops.
+    reader: doc.web.Reader
+    paste: js.Fn<fn(js.Ref<doc.web.Pasted>) -> bool>
+    /// Hears what happens in the document, and says whether there is nothing else to do.
+    hear: js.Fn<fn(js.Event) -> bool>
+    /// Listens beside a view. Gives what ends that.
+    listen: js.Fn<fn(doc.web.View) -> js.Fn<fn() -> ()>>
+    /// Comes after the program has drawn something.
+    drawn: js.Fn<fn() -> ()>
+    does: js.Fn<fn(js.Ref<Left>) -> ()>
+}
+/// What is left to it.
+enum Left {
+    Ask(page.editor.Ask)
+    Work { job: page.Job, sender: view.dom.Sender<page.Msg>, signal: js.Signal }
+}
+priv fn rest_of(paper: js.Ref<Paper>) -> Option<Rest> { paper.use { mut p => p.rest } }
+/// Leaves something to it, which waits until it is here.
+fn leave(paper: js.Ref<Paper>, move left: Left) {
+    let own = js.Ref.of(move left)
+    if rest_of(paper) is .Some(rest) { rest.does.send(own) } else { paper.use { mut p => p.left.push(own) } }
+}
+
+/// Loads what the first screen and the first keys don't need, and says whether it is here.
+priv fn load_rest(paper: js.Ref<Paper>, program: view.dom.Running<page.State, page.Msg, page.Job>) -> bool needs { Browser, highlight.Painter, host.Settings } {
+    (try js.try_later { => page.web.rest.add(paper, program) }) is .Ok(_)
 }

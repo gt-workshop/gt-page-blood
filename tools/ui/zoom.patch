@@ -1,0 +1,172 @@
+diff --git a/ui/linux/shell_linux.c b/ui/linux/shell_linux.c
+index 2d96dc3..c6a5df5 100644
+--- a/ui/linux/shell_linux.c
++++ b/ui/linux/shell_linux.c
+@@ -2557,14 +2557,23 @@ uint64_t blood_ui_window_display(uint64_t host, UiDisplayMetrics *out, uint64_t
+ uint64_t blood_ui_set_ui_scale(uint64_t host, uint64_t scale_milli) {
+     BORROW_SHELL(s, host);
+     if (!s || s->dead || scale_milli == 0uLL) return 0u;
+-    if (scale_milli < 750uLL) scale_milli = 750uLL;
+-    if (scale_milli > 1600uLL) scale_milli = 1600uLL;
++    // GT Page: what is in the window can be as small and as large as in a browser. The window and its least size stay as
++    // they are on the screen, as on a Mac, apart from a part of a point.
++    if (scale_milli < 250uLL) scale_milli = 250uLL;
++    if (scale_milli > 5000uLL) scale_milli = 5000uLL;
+     float next_ui = (float)scale_milli / 1000.0f;
++    float change = ui_scale_of(s) / next_ui;
+     if (fabsf(next_ui - ui_scale_of(s)) < 0.0005f) return 1u;
+     s->ui_scale = next_ui;
++    s->min_w_pt *= change;
++    s->min_h_pt *= change;
+     sync_wayland_min_size(s);
+     sync_x11_min_size(s);
+-    configure_x11_window_size(s);
++    if (s->kind != UI_SURFACE_HEADLESS) {
++        long w = lroundf((float)s->w_pt * change), h = lroundf((float)s->h_pt * change);
++        set_size(s, w < 1L ? 1u : (uint32_t)w, h < 1L ? 1u : (uint32_t)h);
++        configure_x11_window_size(s);
++    }
+     resize_gpu_for_shell(s);
+     return 1u;
+ }
+diff --git a/ui/mac/shell_mac.m b/ui/mac/shell_mac.m
+index 83c4910..cfc3caa 100644
+--- a/ui/mac/shell_mac.m
++++ b/ui/mac/shell_mac.m
+@@ -4800,11 +4800,15 @@ uint64_t blood_ui_set_overlay_hits(uint64_t host, const ClipRect *rects, uint64_
+ uint64_t blood_ui_set_ui_scale(uint64_t host, uint64_t scale_milli) {
+     BORROW_SHELL(s, host);
+     if (!s || scale_milli == 0uLL) return 0u;
+-    if (scale_milli < 750uLL) scale_milli = 750uLL;
+     // Panels resize to their logical content. Document windows zoom in place.
++    // GT Page: a document can be as small and as large as in a browser.
+     if (s->is_panel) {
++        if (scale_milli < 750uLL) scale_milli = 750uLL;
+         if (scale_milli > 1600uLL) scale_milli = 1600uLL;
+-    } else if (scale_milli > 2000uLL) scale_milli = 2000uLL;
++    } else {
++        if (scale_milli < 250uLL) scale_milli = 250uLL;
++        if (scale_milli > 5000uLL) scale_milli = 5000uLL;
++    }
+     float next_ui = (float)scale_milli / 1000.0f;
+     if (fabsf(next_ui - s->ui_scale) < 0.0005f) return 1u;
+     s->ui_scale = next_ui;
+diff --git a/ui/win/d3d12_win.c b/ui/win/d3d12_win.c
+index ac8bcec..327a4ce 100644
+--- a/ui/win/d3d12_win.c
++++ b/ui/win/d3d12_win.c
+@@ -2232,7 +2232,7 @@ UiGpu *ui_gpu_create(const UiWinSurface *surf, uint32_t width_pt, uint32_t heigh
+     g->theme_light = g->surf.theme_light;
+     g->width_pt = width_pt > 0u ? width_pt : 1u;
+     g->height_pt = height_pt > 0u ? height_pt : 1u;
+-    g->scale = (isfinite(scale) && scale >= 0.5f) ? scale : 1.0f;
++    g->scale = (isfinite(scale) && scale >= 0.25f /* GT Page: not 0.5f */) ? scale : 1.0f;
+ 
+     g->fence_ev = CreateEventW(NULL, FALSE, FALSE, NULL);
+     g->quads    = calloc(MAX_QUADS, sizeof(QuadInst));
+@@ -2319,7 +2319,7 @@ bool ui_gpu_resize(UiGpu *g, uint32_t width_pt, uint32_t height_pt, float scale)
+     if (!g) return false;
+     g->width_pt = width_pt > 0u ? width_pt : 1u;
+     g->height_pt = height_pt > 0u ? height_pt : 1u;
+-    if (isfinite(scale) && scale >= 0.5f) {
++    if (isfinite(scale) && scale >= 0.25f /* GT Page: not 0.5f */) {
+         g->scale = scale;
+         ui_text_set_scale(g->text, scale);
+     }
+diff --git a/ui/win/shell_win.c b/ui/win/shell_win.c
+index 26e6051..e5bb3da 100644
+--- a/ui/win/shell_win.c
++++ b/ui/win/shell_win.c
+@@ -728,7 +728,7 @@ static float ui_scale_of(const WinShell *s) {
+ static float effective_scale(const WinShell *s) {
+     float bs = (s && s->scale > 0.0f) ? s->scale : 1.0f;
+     float es = bs * ui_scale_of(s);
+-    return es < 0.5f ? 0.5f : es;
++    return es < 0.25f ? 0.25f : es; // GT Page: not 0.5f
+ }
+ 
+ static int32_t clamp_fp16(double v) {
+@@ -2229,7 +2229,7 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
+                 bool use_pending = s->pending_dpi_scale > 0.0f;
+                 float dpi_sc = use_pending ? s->pending_dpi_scale : (s->scale > 0.0f ? s->scale : 1.0f);
+                 float es = dpi_sc * ui_scale_of(s);
+-                if (es < 0.5f) es = 0.5f;
++                if (es < 0.25f) es = 0.25f; // GT Page: not 0.5f
+                 RECT rc = {
+                     0, 0,
+                     (LONG)llround((double)s->min_w_pt * (double)es),
+@@ -5686,16 +5686,30 @@ uint64_t blood_ui_window_display(uint64_t host, UiDisplayMetrics *out, uint64_t
+ uint64_t blood_ui_set_ui_scale(uint64_t host, uint64_t scale_milli) {
+     BORROW_SHELL(s, host);
+     if (!s || scale_milli == 0uLL) return 0uLL;
+-    if (scale_milli < 750uLL) scale_milli = 750uLL;
+-    if (scale_milli > 1600uLL) scale_milli = 1600uLL;
++    // GT Page: what is in the window can be as small and as large as in a browser. The window and its least size stay as
++    // they are on the screen, as on a Mac.
++    if (scale_milli < 250uLL) scale_milli = 250uLL;
++    if (scale_milli > 5000uLL) scale_milli = 5000uLL;
+     float next_ui = (float)scale_milli / 1000.0f;
++    float change = ui_scale_of(s) / next_ui;
+     if (fabsf(next_ui - ui_scale_of(s)) < 0.0005f) return 1uLL;
+     s->ui_scale = next_ui;
+     AcquireSRWLockShared(&s->a11y_mu);
+     if (s->a11y) ui_win_a11y_set_scale(s->a11y, s->scale, next_ui);
+     ReleaseSRWLockShared(&s->a11y_mu);
+-    resize_hwnd_for_shell(s);
+-    if (!win_shell_alive(s)) return 0uLL;
++    s->min_w_pt = clamp_min_dim_pt(s->min_w_pt * change);
++    s->min_h_pt = clamp_min_dim_pt(s->min_h_pt * change);
++    RECT cr = { 0 };
++    if (!s->headless && s->hwnd && GetClientRect(s->hwnd, &cr) && cr.right > cr.left && cr.bottom > cr.top) {
++        float es = effective_scale(s);
++        long nw = lroundf((float)(cr.right - cr.left) / es);
++        long nh = lroundf((float)(cr.bottom - cr.top) / es);
++        s->w_pt = nw < 1L ? 1u : (nw > 16384L ? 16384u : (uint32_t)nw);
++        s->h_pt = nh < 1L ? 1u : (nh > 16384L ? 16384u : (uint32_t)nh);
++        (void)push_event_shell(s, (HostEvent){
++            .kind = EV_RESIZE, .a = (int32_t)(s->w_pt * 16u), .b = (int32_t)(s->h_pt * 16u), .t_ns = mono_ns(),
++        });
++    }
+     resize_gpu_for_shell(s);
+     return 1uLL;
+ }
+diff --git a/ui/win/text_win.c b/ui/win/text_win.c
+index acf17d8..5fbe6f1 100644
+--- a/ui/win/text_win.c
++++ b/ui/win/text_win.c
+@@ -954,7 +954,7 @@ UiText *ui_text_create(float scale) {
+         ui_text_destroy(t);
+         return NULL;
+     }
+-    t->scale = (isfinite(scale) && scale >= 0.5f) ? scale : 1.0f;
++    t->scale = (isfinite(scale) && scale >= 0.25f /* GT Page: not 0.5f */) ? scale : 1.0f;
+     t->next_face_id = 1u;
+ 
+     HRESULT hr = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, &UI_IID_IDWriteFactory3, (IUnknown **)&t->factory);
+@@ -1054,7 +1054,7 @@ void ui_text_destroy(UiText *t) {
+ }
+ 
+ void ui_text_set_scale(UiText *t, float scale) {
+-    if (!t || !isfinite(scale) || scale < 0.5f || scale == t->scale) return;
++    if (!t || !isfinite(scale) || scale < 0.25f /* GT Page: not 0.5f */ || scale == t->scale) return;
+     t->scale = scale;
+     t->atlas_full = true;
+ }
+@@ -2311,7 +2311,7 @@ float ui_text_measure(
+     const uint8_t *family, uint64_t family_len
+ ) {
+     if (!t || !text || text_len == 0u || text_len > 0x100000u || !isfinite(size_pt) || size_pt <= 0.0f) return 0.0f;
+-    float sc = (isfinite(scale) && scale >= 0.5f) ? scale : t->scale;
++    float sc = (isfinite(scale) && scale >= 0.25f /* GT Page: not 0.5f */) ? scale : t->scale;
+     float pt = size_pt < 6.0f ? 6.0f : size_pt;
+     float em_px = pt * sc;
+ 
+@@ -2435,7 +2435,7 @@ uint64_t ui_text_field_offsets(
+         return 0uLL;
+     }
+ 
+-    float sc = (isfinite(scale) && scale >= 0.5f) ? scale : t->scale;
++    float sc = (isfinite(scale) && scale >= 0.25f /* GT Page: not 0.5f */) ? scale : t->scale;
+     float pt = size_pt < 6.0f ? 6.0f : size_pt;
+     float em_px = pt * sc;
+     face = ui_win_sanitize_caller_face(face);
