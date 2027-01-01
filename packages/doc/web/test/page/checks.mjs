@@ -3,17 +3,25 @@ import { Chance } from '../../../test/random.mjs';
 import { coords } from './coords.mjs';
 import { draw } from './draw.mjs';
 import { edges } from './edges.mjs';
+import { far } from './far.mjs';
 
-const checks = { draw, coords, edges };
+const checks = { draw, coords, edges, far };
+/** What went wrong in something that the browser has called, where no check can catch it. */
+const unheard = [];
+addEventListener('error', ({ error, message }) =>
+  // Browsers say this when a size changes once more while they tell of others.
+  message.startsWith('ResizeObserver loop') ? null : unheard.push(error)
+);
 
 /** Runs a check with each of these seeds, and says what went wrong. */
-export function run(name, seeds) {
+export async function run(name, seeds) {
   const root = document.body.appendChild(document.createElement('div'));
   for (const [i, own] of seeds.entries()) {
     const story = [];
     root.textContent = '';
     try {
-      checks[name](new Chance(own), root, story);
+      await checks[name](new Chance(own), root, story);
+      if (unheard.length) throw unheard[0];
     } catch (error) {
       const told = story
         .slice(-2)

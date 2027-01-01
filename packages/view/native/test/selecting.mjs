@@ -8,9 +8,10 @@
 //   goes on from the end of that word in Chrome, and from behind the field in ours.
 // - Three clicks in an empty line at the end of a text take the line before it in Chrome.
 // - What can only be taken as a whole is in Chrome only so after each second move of a mouse that goes back over it.
+// - After two clicks on the last word, a press below it changes nothing, and Chrome still goes on by words from the next one.
 // - Behind a picture right inside of something with `display: contents` is no place for Chrome, and nothing is in a button
 //   without any text or icon.
-// - Shift with the arrow keys doesn't change what is selected in ours.
+// - Two clicks on a word that touches a label take the nearest word of the label along in Chrome.
 import { randomFrom } from '../../../lines/native/test/paragraphs.mjs';
 import {
   click,
@@ -59,26 +60,26 @@ const CSS = `
   fieldset > div { margin: 0 }
 `;
 /** Something with a name, by which the mouse finds it. */
-const block = (depth, tag, name, text, more = {}) =>
+export const block = (depth, tag, name, text, more = {}) =>
   named(depth, tag, name, { text, ...more });
 /** A part of a text. */
-const part = (depth, tag, text, more = {}) =>
+export const part = (depth, tag, text, more = {}) =>
   line(depth, tag, { text, ...more });
-const play = (name, lines, ...steps) =>
+export const play = (name, lines, ...steps) =>
   session([show(lines.flat(2)), ...steps], { css: CSS, name });
 /** Presses the button at the first point and moves the mouse over all others. */
-const drag = (points, more = {}) => [
+export const drag = (points, more = {}) => [
   mouse('down', ...points[0], more),
   ...points.slice(1).map((at) => mouse('move', ...at)),
   mouse('up', ...points.at(-1), more),
 ];
 /** The mouse goes somewhere from where everything scrolls on by itself. */
 const pull = (...at) => [mouse('move', ...at, { goesOn: true }), wait(1500)];
-const twice = (at, x, y) => [
+export const twice = (at, x, y) => [
   ...click(at, x, y),
   ...click(at, x, y, { clicks: 2 }),
 ];
-const three = (at, x, y) => [
+export const three = (at, x, y) => [
   ...twice(at, x, y),
   ...click(at, x, y, { clicks: 3 }),
 ];
@@ -267,7 +268,7 @@ const OFF = [
   named(0, 'textarea', 'long', { given: [['disabled', '']] }),
 ];
 
-const DIALOG = [
+export const DIALOG = [
   block(0, 'div', 'behind', 'What is behind it'),
   named(0, 'dialog', 'dialog', {
     given: [['closedby', 'none']],
@@ -290,7 +291,7 @@ const MESSAGE = [
   block(0, 'div', 'message', 'Copied as MDX', { class: 'message' }),
 ];
 
-const LIST = [
+export const LIST = [
   named(0, 'div', 'list', { class: 'scroll' }),
   ...Array.from({ length: 12 }, (_, i) =>
     block(1, 'div', `row ${i}`, `Row number ${i}`)
@@ -324,6 +325,60 @@ export const sessions = () => [
     twice('long', 149, 10),
     twice('long', 149, 50),
     three('long', 20, 30)
+  ),
+  play(
+    'two clicks behind a line that ends without a space',
+    [
+      block(0, 'pre', 'hyphen', 'something well-known', { class: 'narrow' }),
+      block(0, 'pre', 'spaces', 'one two three   four', { class: 'narrow' }),
+      block(0, 'div', 'chinese', '漢字'.repeat(7), { class: 'narrow' }),
+      block(0, 'div', 'label', 'a label in', { class: 'narrow' }),
+      part(1, 'span', '漢字 and more', { class: 'letter' }),
+    ],
+    twice('hyphen', 149, 10),
+    twice('spaces', 149, 10),
+    twice('chinese', 149, 10),
+    twice('label', 149, 10)
+  ),
+  play(
+    'from one side of a line that ends without a space to the other',
+    [
+      block(0, 'div', 'chinese', '我们在学校学习'.repeat(2), {
+        class: 'narrow',
+      }),
+      block(0, 'div', 'thai', 'ภาษาไทยเป็นภาษา'.repeat(2), { class: 'narrow' }),
+      block(0, 'div', 'hyphens', 'one-two-three-four-five-six', {
+        class: 'narrow',
+      }),
+    ],
+    // A mouse that selects up to there takes the word before it, and a button that is pressed there the one behind it.
+    ...['chinese', 'thai', 'hyphens'].flatMap((name) => [
+      ...drag(
+        [
+          [name, 10, 10],
+          [name, 149, 10],
+        ],
+        { clicks: 2 }
+      ),
+      ...click(name, 149, 10, { button: 2 }),
+      ...click(name, 10, 10),
+      ...twice(name, 10, 10),
+      ...click(name, 149, 10, { shift: true }),
+    ])
+  ),
+  play(
+    'two clicks beside a label and a button',
+    [
+      block(0, 'div', 'text', 'A '),
+      block(1, 'span', 'label', 'small label', { class: 'letter' }),
+      block(1, 'span', 'behind it', ' and '),
+      block(1, 'button', 'press', 'Press me'),
+      block(1, 'span', 'behind that', ' too.'),
+    ],
+    twice('label', -1, 10),
+    twice('behind that', 1, 10),
+    twice('press', -1, 10),
+    twice('behind it', 1, 10)
   ),
   known(
     'two clicks, held and moved',
@@ -444,6 +499,77 @@ export const sessions = () => [
     twice('whole', 40, 10),
     click('first', 30, 10, { shift: true }),
     click('whole', 40, 10)
+  ),
+  play(
+    'quick moves from a press in and beside what is selected',
+    [
+      block(0, 'div', 'first', 'The first line'),
+      block(0, 'div', 'last', 'The last line'),
+    ],
+    ...[
+      // What is nearest below everything is the last letter. Once that is so again, the mouse selects from there.
+      [
+        ['last', 30, 100],
+        ['last', 60, 90],
+        ['first', 60, 10],
+        ['last', 40, 10],
+      ],
+      [
+        ['last', 30, 100],
+        ['first', 60, 10],
+        ['last', 40, 10],
+        ['last', 60, 90],
+        ['first', 30, 10],
+      ],
+      [
+        ['first', 200, 10],
+        ['first', 190, 10],
+        ['last', 40, 10],
+      ],
+      // Somebody's hand begins with a pixel, which is mostly the same place.
+      [
+        ['last', 32, 10],
+        ['last', 33, 10],
+        ['first', 60, 10],
+        ['last', 60, 10],
+      ],
+      [
+        ['last', 30, 10],
+        ['first', 60, 10],
+        ['last', 30, 10],
+        ['first', 40, 10],
+      ],
+    ].flatMap((points) => [
+      ...drag([
+        ['first', 0, 10],
+        ['last', 200, 10],
+      ]),
+      ...drag(points),
+    ]),
+    // By whole words or paragraphs, if several clicks have selected it.
+    twice('last', 45, 10),
+    drag([
+      ['last', 45, 10],
+      ['last', 46, 10],
+      ['last', 10, 10],
+      ['first', 45, 10],
+      ['last', 80, 10],
+    ]),
+    three('first', 45, 10),
+    drag([
+      ['first', 45, 10],
+      ['first', 46, 10],
+      ['last', 45, 10],
+      ['first', 20, 10],
+      ['last', 45, 10],
+    ]),
+    twice('last', 200, 10),
+    drag([
+      ['last', 30, 100],
+      ['last', 60, 90],
+      ['first', 45, 10],
+      ['last', 60, 90],
+    ])
   ),
   known(
     'words with Shift, and a turn from there',
@@ -690,13 +816,17 @@ const keeping = () =>
     )
   );
 
+/**
+ * The Khmer and the Burmese one have no letters that Chrome finds places inside of, as it does in many others of these
+ * languages. Ours has only the places between whole characters.
+ */
 const WORDS = [
   ...['a', 'in', 'word', 'longer', "don't", '3.5', 'example.com', 'x-ray'],
   ...['(both)', 'end.', 'two\u00a0words', 'é', '漢字', '😀', '“so”', '—'],
   ...['我们在学校学习', 'コンピューターゲーム', 'ภาษาไทยเป็นภาษา'],
-  ...['ຂ້ອຍຮຽນພາສາລາວ', 'ខ្ញុំរៀនភាសាខ្មែរ', 'ကျွန်တော်သည်ကျောင်း'],
+  ...['ຂ້ອຍຮຽນພາສາລາວ', 'យើងរៀនភាសានៅសាលា', 'မြန်မာစာကိုသင်ယူ'],
 ];
-const textOf = (r, most = 8) =>
+export const textOf = (r, most = 8) =>
   Array.from({ length: 1 + r.below(most) }, () => r.of(WORDS)).join(
     r.chance(0.1) ? '  ' : ' '
   );
@@ -719,6 +849,7 @@ const thing = (r, depth, look) =>
 /** What is in a line of text, after some text. */
 function parts(r, depth) {
   const out = [];
+  let isBehindLabel = false;
   for (let n = r.below(4); n > 0; n--) {
     if (r.chance(0.1)) out.push(part(depth, 'br', ''));
     const tag = r.of(INLINE);
@@ -726,6 +857,9 @@ function parts(r, depth) {
     let look = r.of(['', '', '', '', 'letter', 'letter', 'hidden', 'gone']);
     if (look === 'hidden' && out.at(-1)?.tag === 'br') look = '';
     const text = `${r.of(['', ' '])}${textOf(r, 3)}${r.of(['', ' '])}`;
+    // No word touches a label.
+    if (look === 'letter' || isBehindLabel) out.push(part(depth, 'span', ' '));
+    isBehindLabel = look === 'letter';
     out.push(part(depth, tag, text, { class: look, given }));
     if (r.chance(0.15)) out.push(part(depth + 1, 'b', textOf(r, 2)));
     if (r.chance(0.1)) out.push(...[thing(r, depth, 'line')].flat());

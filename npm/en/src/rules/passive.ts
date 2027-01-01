@@ -39,11 +39,11 @@ const ruleNotParticiples = ruleTerms(`
   reed rugged sacred seed speed succeed tired wicked
 `);
 const ruleStates = ruleTerms(`
-  aged amazed amused annoyed ashamed astonished bearded bored closed committed complicated concerned
+  advanced aged amazed amused annoyed ashamed astonished bearded bored closed committed complicated concerned
   confused crowded delighted depressed disappointed done dressed educated embarrassed engaged
-  drunk excited exhausted experienced finished frightened frustrated gifted interested irritated
-  limited malformed married mixed outdated pleased prepared qualified related relieved retired satisfied scared
-  puzzled shocked skilled startled striped stuck surprised talented terrified thrilled upset worried
+  drunk excited exhausted experienced finished flawed frightened frustrated gifted interested irritated known
+  limited malformed married mixed needed opinionated outdated overrated pleased prepared qualified related relieved retired satisfied scared
+  puzzled underrated shocked skilled startled striped stuck surprised talented terrified thrilled upset worried
 `);
 
 // Negative participles and descriptions of appearance or temperament are
@@ -57,6 +57,30 @@ function ruleState(word: string): boolean {
         word
       ))
   );
+}
+
+// "By design" and "by default" describe a state. They name no agent.
+function namesAgent(forms: string[], by: number): boolean {
+  return (
+    forms[by] === 'by' && !/^(?:default|design)$/u.test(forms[by + 1] ?? '')
+  );
+}
+
+// These pairs describe a purpose, basis or expectation ("is meant to last").
+function describesRelation(word: string, next: string): boolean {
+  switch (word) {
+    case 'based':
+      return next === 'on' || next === 'in';
+    case 'designed':
+    case 'intended':
+    case 'meant':
+      return next === 'to' || next === 'for';
+    case 'expected':
+    case 'supposed':
+      return next === 'to';
+    default:
+      return false;
+  }
 }
 
 // Look for a noun modified by the participle, as in "get printed tickets"
@@ -244,14 +268,12 @@ function rulePassiveEnd(forms: string[], i: number, question: boolean): number {
     modifiesNoun(base, next)
   )
     return -1;
-  // "Get started" usually means "begin", unless an agent is named.
+  // "Get started" means "begin" unless an agent is named. "Get started by
+  // installing the package" gives a method, not an agent.
   if (
     usesGet &&
     word === 'started' &&
-    next !== 'by' &&
-    ((head === 'get' && i === 0) ||
-      rulePronouns.has(subject) ||
-      verb === 'getting')
+    (next !== 'by' || /^.{2,}ing$/u.test(forms[j + 2] ?? ''))
   )
     return -1;
   // In a status comparison, "found" can be a label. A search location,
@@ -268,7 +290,22 @@ function rulePassiveEnd(forms: string[], i: number, question: boolean): number {
         /^(?:completed|pending|failed)$/u.test(forms[i - 2] ?? '')))
   )
     return -1;
-  if (progressive || next === 'by') return j;
+  // "All we did was run the tests" has no subject for a passive.
+  if (
+    ruleBe.has(head) &&
+    /^(?:do|does|did)$/u.test(subject) &&
+    /^(?:cut|hit|put|read|run|set|shut|split|spread)$/u.test(word) &&
+    next !== 'by'
+  )
+    return -1;
+  if (progressive || namesAgent(forms, j + 1)) return j;
+  if (
+    describesRelation(word, next ?? '') ||
+    // "Could not be located" describes a search rather than a place.
+    (word === 'located' && !modal) ||
+    (word === 'expected' && /^(?:this|that)$/u.test(subject))
+  )
+    return -1;
   if (forms[j - 1] === 'very' || (word === 'determined' && next === 'to'))
     return -1;
   if (ruleState(word)) {

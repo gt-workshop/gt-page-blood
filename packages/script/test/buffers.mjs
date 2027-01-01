@@ -97,7 +97,7 @@ JSON.stringify(Object.getOwnPropertyDescriptor(V, K), (key, v) => typeof v === '
 Object.defineProperty(V, K, { value: X })
 Object.defineProperty(V, K, { value: X, writable: false })
 Object.defineProperty(V, K, { value: X, writable: true, enumerable: true, configurable: true })
-Reflect.set(V, K, X, V)
+Reflect.set(V, K, A, V)
 Reflect.set(V, K, X, {})
 Reflect.set(V, K, X, [])
 Object.freeze(V)
@@ -146,7 +146,8 @@ S
   .split('\n');
 /**
  * What the original gets wrong: in the first five it can show memory that isn't the list's own when the buffer gets shorter, the
- * next two don't find negative numbers in an `Int8Array`, and the last one takes a length without an end for 0.
+ * next two don't find negative numbers in an `Int8Array`, then one takes a length without an end for 0, and the last one loses a
+ * value that makes the buffer long enough for it.
  */
 const RISKY_USES = `
 V.with(P, X)
@@ -157,6 +158,7 @@ Reflect.construct(C, [B, P, P], late(C, () => S))
 V.lastIndexOf(X)
 V.lastIndexOf(X, P)
 B.resize(P)
+Reflect.set(V, K, X, V)
 `
   .trim()
   .split('\n');

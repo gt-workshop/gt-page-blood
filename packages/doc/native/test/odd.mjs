@@ -108,6 +108,13 @@ const ODD = [
       key
     ) &&
     (startsLine($from) || startsLine($to)),
+  // ProseMirror hides a picture in front of a break that starts a text or comes right after another one. Where what is selected
+  // begins there, Chrome doesn't know the line either, and Command-Right leads to the end of the document.
+  (key, { $from, anchor, head }) =>
+    /^(Meta|Control)\+ArrowRight$/.test(key) &&
+    anchor < head &&
+    isBreak($from.nodeAfter) &&
+    (!$from.parentOffset || isBreak($from.nodeBefore)),
   // Chrome has no place before what comes first if that isn't text. With it selected as a whole, or something else before the
   // first text, its keys do nothing, or select something else although nothing moves.
   (key, { from, jsonID }, doc) =>
@@ -137,12 +144,15 @@ const ODD = [
     goesByLines(key) &&
     node?.type.name === 'google_object' &&
     !node.attrs.label,
-  // With a whole cell or row selected, or everything in a document that starts with a table, Chrome doesn't know the line
-  // either. Its keys for both ends of a line on Windows and Linux lead to an end of the document.
+  // With a whole cell, row or rule selected, or everything in a document that starts or ends with a table, Chrome doesn't know
+  // the line either. Its keys for both ends of a line on Windows and Linux lead into the text before it or behind it.
   (key, { node, jsonID }, doc) =>
     /^(Shift\+)?(Home|End)$/.test(key) &&
-    (/^google_(cell|row)$/.test(node?.type.name) ||
-      (jsonID === 'all' && doc.firstChild.type.name === 'google_table')),
+    (/^(google_(cell|row)|horizontal_rule)$/.test(node?.type.name) ||
+      (jsonID === 'all' &&
+        [doc.firstChild, doc.lastChild].some(
+          ({ type }) => type.name === 'google_table'
+        ))),
   // A table without any cell is only in documents made at random. With Shift, Chrome starts from the text before it on systems
   // that know where a selection began.
   (key, { node }) => node?.type.name === 'google_table' && !hasCells(node),

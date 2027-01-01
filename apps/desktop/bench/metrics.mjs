@@ -19,8 +19,14 @@ function statistics(times, metric) {
   };
 }
 
-export function typingP95(trial) {
-  return statistics(trial.typing, 'typing').p95;
+// One value per trial, so that builds can be compared in pairs.
+export function trialValue(trial, metric) {
+  const [statistic] = budgets[metric];
+  return statistics([trial[metric]].flat(), metric)[statistic];
+}
+
+export function medianOf(times) {
+  return statistics(times, 'pairs').median;
 }
 
 // These intervals describe where time went. Their percentiles aren't additive.

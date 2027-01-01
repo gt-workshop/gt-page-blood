@@ -1,0 +1,92 @@
+namespace layout
+
+priv const PARTS: str = ".row { display: flex } .tag { display: inline-block } .none { user-select: none } .narrow { width: 80px }"
+
+priv fn Laid.reader(l: Laid) -> Reader { Reader { plan: l.all.plan(), looks: l.looks, scene: l.scene, tree: l.tree, within: view.NOWHERE } }
+/// All paragraphs from the first to the last, or back.
+priv fn Laid.paragraphs(l: Laid, is_back: bool) -> str {
+    let r = l.reader()
+    let all = r.plan.passage_in(r.looks, r.scene, r.tree, r.within) ?? return ""
+    let (one, _) = r.around(if is_back { all.to } else { all.from }) ?? return ""
+    let out: Vec<str> = [one.text.clone()]
+    while r.beside(one, is_back) is .Some(next) {
+        out.push(next.text.clone())
+        one = next
+    }
+    std.text.join(out, "|")
+}
+/// The place beside another one in the next line, as far from the left.
+priv fn Laid.next_line(l: Laid, node: u32, at: u64, is_back: bool) -> str {
+    let r = l.reader()
+    let x = (r.cursor(.{ node, at }) ?? return "").x
+    l.barred(r.line_beside(.{ node, at }, x, is_back) ?? return "none")
+}
+
+test "somebody who reads a screen gets each paragraph as one text with what its labels say" {
+    provide { lines.Measure.Even } {
+        let l = laid(PARTS) { mut v =>
+            v.div("") { mut v =>
+                v.text("one ")
+                v.say(.Span, "tag", "a label")
+                v.text(" two")
+            }
+            v.div("none") { mut v => v.text("not this") }
+            v.el(.Pre, "") { mut v => v.text("three\n\nfour\n") }
+            v.div("row") { mut v => for text in ["left", "right"] { v.say(.Span, "", text) } }
+        }?
+        assert l.paragraphs(false) == "one a label two|three\n\nfour|left|right"
+        assert l.paragraphs(true) == "right|left|three\n\nfour|one a label two"
+    }
+}
+
+test "a place between two texts is at the end of the first, and only the first of all starts at its start" {
+    provide { lines.Measure.Even } {
+        let l = laid(PARTS) { mut v =>
+            v.div("") { mut v =>
+                v.text("one ")
+                v.say(.Span, "tag", "a label")
+                v.text(" two")
+            }
+        }?
+        let r = l.reader()
+        let (one, _) = r.around(.{ node: 1 }) ?? return
+        assert std.text.join([l.barred(r.spot(one, i)) for i in [0u64, 4, 5, 11, 12]], ", ") == "|one , one |, a| label, a label|,  |two"
+        for i in 0..one.text.len() + 1 { assert r.around(r.spot(one, i)) is .Some((_, at)) && at == i }
+    }
+}
+
+test "a place in front of the first label in a line is in that line, and the next line leads to the nearer end of a label" {
+    provide { lines.Measure.Even } {
+        let l = laid(PARTS) { mut v =>
+            v.div("narrow") { mut v =>
+                v.text("one two ")
+                v.say(.Span, "tag", "a label")
+                v.text(" three four")
+                v.say(.Span, "", " five")
+            }
+        }?
+        // The nodes are div, text, span, text, text, span, text. The lines are “one two”, “a label”, “three four”, “five”.
+        let r = l.reader()
+        let (one, _) = r.around(.{ node: 1 }) ?? return
+        assert l.barred(r.spot(one, 8)) == "|a label" && l.barred(r.line_end(r.spot(one, 8), true)) == "|a label"
+        assert l.next_line(1, 1, false) == "a| label" && l.next_line(4, 9, true) == "a label|"
+        // The space that is gone at the end of a line isn't in the next one.
+        assert l.next_line(4, 1, false) == " |five" && l.next_line(6, 1, true) == " |three four"
+    }
+}
+
+test "the next line can be in another paragraph, and the end of one doesn't have the space that it ends with" {
+    provide { lines.Measure.Even } {
+        let l = laid(PARTS) { mut v =>
+            v.div("narrow") { mut v => v.text("one two three four") }
+            v.div("row") { mut v => for text in ["left", "right"] { v.say(.Span, "", text) } }
+        }?
+        // The nodes are div, text, div, span, text, span, text.
+        assert l.next_line(1, 2, false) == "one two th|ree four" && l.next_line(1, 10, true) == "on|e two three four"
+        assert l.next_line(1, 10, false) == "le|ft" && l.next_line(4, 2, false) == "|right" && l.next_line(6, 1, true) == "left|"
+        assert l.next_line(1, 2, true) == "none" && l.next_line(6, 1, false) == "none"
+        let r = l.reader()
+        assert l.barred(r.line_end(.{ node: 1, at: 2 }, false)) == "one two| three four"
+        assert l.barred(r.line_end(.{ node: 1, at: 10 }, true)) == "one two |three four"
+    }
+}

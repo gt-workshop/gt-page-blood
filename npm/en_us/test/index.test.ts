@@ -25,7 +25,9 @@ test('every built-in check has a US English label', () => {
     [
       'difficulty.hard',
       'difficulty.veryHard',
-      ...Object.keys(en.rules).map((name) => 'english.' + name),
+      ...Object.keys({ ...en.rules, ...en.optionalRules }).map(
+        (name) => 'english.' + name
+      ),
     ].sort()
   );
 });

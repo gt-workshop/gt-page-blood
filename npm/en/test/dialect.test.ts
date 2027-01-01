@@ -58,7 +58,7 @@ test('shared grammar reads spellings and time zones from every dialect', () => {
   assert.deepEqual(passive('The lesson was learned.'), ['was learned']);
   for (const word of ['neighborly', 'neighbourly']) {
     const text = `A ${word} chat helps.`;
-    assert.deepEqual(en.rules.adverb(text, en.segmenter(text)[0]), []);
+    assert.deepEqual(en.optionalRules.adverb(text, en.segmenter(text)[0]), []);
   }
   for (const zone of ['BST', 'AEST', 'EST'])
     assert.equal(

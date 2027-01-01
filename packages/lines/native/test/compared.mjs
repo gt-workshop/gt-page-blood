@@ -3,14 +3,12 @@ import { linesWithMovedSpace } from './moved.mjs';
 import { layOut, textOf } from './ours.mjs';
 
 /**
- * Kerning is rounded in another way here. So a place may be off by a 64th of a pixel of the screen, and a width by two.
+ * Compares numbers on a screen that has `scale` pixels to a CSS pixel. Both programs cut places to 64ths of a pixel of the
+ * screen. Some sums of widths are a tiny bit larger or smaller than Chrome's, so a few letters stand one 64th beside it.
  */
-const ROOM = [1, 0, 2, 0];
-
-/** Compares numbers on a screen that has `scale` pixels to a CSS pixel. */
 function rulerFor(scale) {
   const near = (a, b, room = 0) => Math.abs(a - b) < 0.001 + room / 64 / scale;
-  const sameRect = (a, b) => a.every((n, k) => near(n, b[k], ROOM[k]));
+  const sameRect = (a, b) => a.every((n, k) => near(n, b[k], k % 2 ? 0 : 1));
   const sameRects = (a, b) =>
     a.length === b.length && a.every((rect, i) => sameRect(rect, b[i]));
   return { near, sameRect, sameRects };
@@ -23,8 +21,24 @@ export async function compare(program, chrome, paragraphs, scale = 2) {
   return paragraphs.map((p, i) => differenceOf(p, ours[i], theirs[i], scale));
 }
 
+/** Burmese and Khmer, where letters stand below each other, and vowels beside them. */
+const STACKED = /[\p{Script=Khmer}\p{Script=Myanmar}]/u;
+const WORDS = new Intl.Segmenter('my', { granularity: 'word' });
+
+/**
+ * Whether a word of theirs is wider than its column, so that it has to be broken. Chrome also does that before a vowel,
+ * which then stands on a circle instead of its letter. Ours ends the line at another place.
+ */
+function isTorn(p, { lines }) {
+  const text = textOf(p);
+  if (!STACKED.test(text)) return false;
+  const starts = new Set(Array.from(WORDS.segment(text), (it) => it.index));
+  return lines.some(({ from }) => !starts.has(from));
+}
+
 /** What differs first, if anything does: what it is, and how it is in both. */
 export function differenceOf(p, ours, chrome, scale = 2) {
+  if (isTorn(p, ours)) return;
   const ruler = rulerFor(scale);
   const moved = linesWithMovedSpace(p, ours, chrome, ruler.near);
   const isMoved = (at) => moved.some(({ from, to }) => at >= from && at < to);
@@ -82,10 +96,13 @@ function differentCut(ours, chrome, { near, sameRect }) {
     (rect) => rect[1] + rect[3] / 2 < chrome.height
   );
   const has = (list, rect) => list.some((other) => sameRect(rect, other));
+  const middle = ([, top, , height]) => top + height / 2;
   for (const [, piece] of ours.cuts) {
     if (!piece || has(cuts, piece)) continue;
     // Without a letter that was cut off, only the whole text is there.
-    const isWhole = !cuts.some((rect) => near(rect[1], piece[1], 400));
+    const isWhole = !cuts.some((rect) =>
+      near(middle(rect), middle(piece), 400)
+    );
     if (!isWhole || !has(chrome.wholes, piece))
       return { what: 'cut', mine: piece, all: cuts };
   }
@@ -97,8 +114,14 @@ function differentCut(ours, chrome, { near, sameRect }) {
 // paragraph, and spans have a box there.
 const hasSize = ([, , width, height]) => width > 0 || height > 0;
 
+/**
+ * In Burmese and Khmer, a click puts Chrome's cursor into the middle of a syllable, and the keys need two steps for what
+ * looks like one letter. Ours doesn't copy that.
+ */
 function differentAnswer(p, ours, chrome, { sameRects }) {
+  const isStacked = STACKED.test(textOf(p));
   for (const [k, question] of (p.questions ?? []).entries()) {
+    if (isStacked && (question.point || question.moves)) continue;
     const [mine, all] = [ours.answers[k], chrome.answers[k]];
     // Chrome looks elsewhere in the page for a point outside of the paragraph.
     if (all === null) continue;

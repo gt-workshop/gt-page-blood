@@ -1,15 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { issueLabels } from '@gt-grader/en-us';
-import { grade, Grader } from 'gt-grader';
+import { Grader } from 'gt-grader';
 import * as core from '@gt-grader/core';
 import { sentenceDifficulty } from 'gt-grader/plugins';
+import { everyCheck } from './findings.ts';
 import { native } from './native.ts';
 
 test('the English package labels the bundled grader’s stable issue codes', () => {
   assert.ok(Object.isFrozen(issueLabels));
   const text = 'It was quickly reviewed.';
-  const { issues } = grade(text);
+  const { issues } = everyCheck.grade(text);
   assert.deepEqual(
     issues.map(({ type, range: { start, end } }) => [
       type,

@@ -24,14 +24,14 @@ function expected(text) {
     words: `${counts.words.toLocaleString('en-US')} words`,
     score: String(score),
     issues: String(issues.length),
-    adverbs: issues
-      .filter(({ type }) => type === 'english.adverb')
+    passives: issues
+      .filter(({ type }) => type === 'english.passive')
       .map(({ range }) => text.slice(range.start, range.end)),
   };
 }
 const BEFORE = expected(PROSE);
 const AFTER = expected(PROSE + EDIT);
-assert.equal(AFTER.adverbs.at(-1), 'carefully');
+assert.equal(AFTER.passives.at(-1), 'was later revised');
 
 /** One run: a new profile, a first draft, and the same draft in a new browser. */
 export async function measure(url) {
@@ -137,17 +137,17 @@ function watchKeys(editor) {
 /** Waits for the grade of a text with all its marks. Gives the time since the last edit. */
 async function untilGraded(page, report) {
   const seen = await page.waitForFunction(
-    ({ words, score, issues, adverbs }) => {
+    ({ words, score, issues, passives }) => {
       const read = (query) => document.querySelector(query)?.textContent;
       const marks = document.querySelectorAll(
-        '.ProseMirror [class~="gt-english.adverb"]'
+        '.ProseMirror [class~="gt-english.passive"]'
       );
       const isThere =
         read('.word-count') === words &&
         read('.grade-compact') === score &&
         read('.writing .tally') === issues &&
-        marks.length === adverbs.length &&
-        adverbs.every((word, i) => marks[i].textContent === word);
+        marks.length === passives.length &&
+        passives.every((passive, i) => marks[i].textContent === passive);
       if (isThere) return { ms: performance.now() - (window.bench?.last ?? 0) };
     },
     report

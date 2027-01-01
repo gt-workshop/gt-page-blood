@@ -29,7 +29,6 @@ for (const { type, range } of issues) {
   console.log(type, text.slice(range.start, range.end));
 }
 // english.passive was quickly reviewed
-// english.adverb quickly
 ```
 
 ## gt.page: Open-source, AI-native word processor
@@ -44,10 +43,10 @@ gt.page and `gt-grader` are written in [Blood](https://blood-lang.org), a langua
 
 ### Run gt.page locally
 
-You need a Mac with Apple silicon, macOS 15 or later and the Xcode Command Line Tools, or Linux with Clang 19 or later and the development files of Fontconfig, FreeType and HarfBuzz. Install Node.js 26.15.1, pnpm 12.29.0 and Blood, then run these commands from the repository root.
+You need a Mac with Apple silicon, macOS 15 or later and the Xcode Command Line Tools, or Linux with Clang 19 or later and the development files of Fontconfig, FreeType and HarfBuzz. Install Node.js 26.15.1 and pnpm 12.29.0, then run these commands from the repository root. The first one installs the version of Blood that we use.
 
 ```sh
-curl -fsSL https://blood-lang.org/install.sh | sh
+curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.28
 pnpm install --frozen-lockfile
 pnpm dev:web
 ```
@@ -82,7 +81,7 @@ Before you change something, read [the working agreement](AGENTS.md) and [the gu
 
 ### The original
 
-The first version of gt.page is written in TypeScript with React, ProseMirror and Electron. It's in [apps/page](apps/page), [apps/docs](apps/docs) and [apps/desktop](apps/desktop) and stays there as the reference: our tests run its code beside ours, so it doesn't change any more. Its commands start with `original:`, such as `pnpm original:dev` for the desktop app. `pnpm original:build:web && pnpm original:preview` serves its editor at [localhost:9464](http://localhost:9464/).
+The first version of gt.page is written in TypeScript with React, ProseMirror and Electron. It's in [apps/page](apps/page), [apps/docs](apps/docs) and [apps/desktop](apps/desktop) and stays there as the reference: our tests run its code beside ours. When something changes in [its own repository](https://github.com/generaltranslation/gt.page), [this guide](packages/ORIGINAL.md#when-the-original-changes) says how to bring it here. Its commands start with `original:`, such as `pnpm original:dev` for the desktop app. `pnpm original:build:web && pnpm original:preview` serves its editor at [localhost:9464](http://localhost:9464/).
 
 ## License
 
