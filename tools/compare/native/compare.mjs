@@ -162,7 +162,7 @@ async function playNatively(scene, folder) {
   const windows = [];
   const stored =
     typeof scene.stored === 'function' ? await scene.stored() : scene.stored;
-  const world = await new World(scene).open();
+  const world = await new World(scene, folder).open();
   const raw = { ...world.computer.settings, ...stored?.raw };
   makeHome(folder, { ...scene, stored: { ...stored, raw } });
   const steps = person({
@@ -231,6 +231,10 @@ function compareOne(scene, number, a, b) {
     keep('original.png', a.picture);
     keep('native.png', b.picture);
     if (pictures.picture) keep('difference.png', pictures.picture());
+    // The report shows these, and has no time to cut them out of all the large ones.
+    if (pictures.areas.length)
+      for (const [kind, part] of pictures.parts())
+        keep(`${kind}.part.png`, part);
     keep('differences.txt', `${places.said.join('\n')}\n`);
     keep('original.txt', inWords(a.places));
     keep('native.txt', inWords(b.places));

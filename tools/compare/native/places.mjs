@@ -115,6 +115,8 @@ function takeControls(tree) {
 /** What the tree of a window calls an element whose children are seen somewhere else. */
 const INSIDE = 'inside';
 
+/** What follows a dragged picture. In a window the document paints it, so only the pictures say whether it's right. */
+const PAINTED = ['image-ghost', 'image-drop'];
 /** What is in the document belongs to its own view, and only one of the two sides knows what is in an icon. */
 const isClosed = (node) => node.tag === 'svg' || has(node, 'writing-surface');
 const inside = (node) =>
@@ -206,8 +208,9 @@ export function comparePlaces(original, native, without = []) {
     found.moved++;
     say(text);
   };
+  const left = [...without, ...PAINTED];
   const isMeant = (node) =>
-    !without.some((one) => has(node, one)) && !isNoteOutOfSight(node, height);
+    !left.some((one) => has(node, one)) && !isNoteOutOfSight(node, height);
   const both = (a, b) =>
     pairs(inside(a).filter(isMeant), inside(b).filter(isMeant));
   /** The steps of the outermost things in an element that somebody can see. */

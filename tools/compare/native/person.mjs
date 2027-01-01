@@ -77,7 +77,6 @@ const formatsOf = (content) =>
 
 /** What people do that the window doesn't take notice of yet. */
 const NOT_YET = {
-  bring: 'The window has no panel for choosing a file yet',
   compose: 'The document doesn’t hear of input methods yet',
 };
 export class NotPlayed extends Error {}
@@ -395,6 +394,7 @@ export function person({ open, keep, world }) {
       window = open();
       await after(options);
     },
+    bring: (...files) => world.bring(files),
     hold: (address) => world.outside.hold(address),
     async release(address, options) {
       world.outside.release(address, options);
