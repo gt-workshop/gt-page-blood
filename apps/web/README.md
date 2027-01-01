@@ -61,6 +61,7 @@ For gt.page and the docs, the original has to run, as [compare.ts](compare.ts) s
 
 Each site is a project of its own on Vercel, and both take this folder. The commands are in [vercel.json](vercel.json) and the version of Node in [package.json](package.json), and both count more than what a project has set. So only these settings are left:
 
+- **Connected Git Repository:** this one.
 - **Root Directory:** `apps/web`, where the old sites had `apps/page` and `apps/docs`. Vercel includes the files outside of it unless somebody has turned that off.
 - **Build machine:** any. The smallest has enough memory.
 - **Environment Variables of gt.page:** the same as before, as in [.env.example](../page/.env.example).
