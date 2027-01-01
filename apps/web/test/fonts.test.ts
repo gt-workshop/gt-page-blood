@@ -10,7 +10,7 @@ import type { Page } from 'playwright-core';
 import { dist } from '../build/folders.ts';
 import { charactersOf } from '../build/subset.ts';
 import { everywhere } from './everywhere.ts';
-import { quiet, visit } from './visit.ts';
+import { DOCUMENT, quiet, visit } from './visit.ts';
 
 const { origin } = await visit('page');
 const docs = await visit('docs');
@@ -321,7 +321,7 @@ test('whoever comes back sees a document with its fonts from the start', () =>
       Object.assign(window, { setTimeout: patient });
     });
     await page.goto(origin);
-    await page.click('.ProseMirror');
+    await page.click(DOCUMENT);
     await page.keyboard.insertText('Ταξίδι, Привет and ');
     await page.keyboard.press('ControlOrMeta+i');
     await page.keyboard.insertText('English');

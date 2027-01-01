@@ -1,0 +1,133 @@
+/// Somebody types in a document and in a field, and the system has something for the place of a few words. Nobody sees the window.
+namespace page.native
+
+priv struct Typist { program: view.native.Program<page.State, page.Msg, page.Job>, paper: Paper = .{} }
+
+priv fn draw_typed(_: page.State, mut v: view.View<page.Msg>) {
+    for name in ["field", "secret"] {
+        v.el(.Input, "") { mut v =>
+            v.name(name)
+            if name == "secret" { v.attr(.Type, "password") }
+        }
+    }
+    v.div("") { mut v =>
+        v.name(page.editor.DOCUMENT)
+        v.foreign()
+    }
+}
+priv const AROUND_TYPED: str = "
+    body { margin: 0; font-size: 16px; line-height: 20px }
+    input { display: block; border: 0; padding: 0; margin: 0; width: 200px; height: 20px; font: inherit }
+"
+/// A document that was written as Markdown, with the cursor somewhere.
+priv fn with_typist(text: str, cursor: u64, scene: |mut Typist| -> ()) needs {
+    access.native.System, host.Clipboard, lines.Measure, OwnMenu, spelling.Checker, spelling.Teacher, std.sys.Clock, std.sys.Fs, std.test.Asserts
+    ui.WindowHost
+} fails { styles.Refused } {
+    spelling.Teacher.swap("omw", "On my way!", false)
+    spelling.Teacher.swap("\"", "“", true)
+    let sheet = styles.read([styles.File { name: "a.css", text: AROUND_TYPED }])?
+    let window = paint.native.open(paint.native.Opening { title: "Typing", width: 400.0, height: 300.0, fonts: [], folder: "", is_hidden: true })
+    let .Some(w) = move window else { return std.test.skip("There are no windows here") }
+    let app = view.native.App<page.State, page.Msg, page.Job> { draw: draw_typed, on: page.on }
+    let t = Typist { program: view.native.Program.new(app, written(text, cursor, cursor), move w, move sheet, ["Even"]) }
+    t.step()
+    t.program.screen.focus_on(page.editor.DOCUMENT, false)
+    t.step()
+    scene(mut t)
+}
+priv fn Typist.step(mut t: Typist) needs {
+    access.native.System, host.Clipboard, lines.Measure, OwnMenu, spelling.Checker, std.sys.Clock, std.sys.Fs, ui.WindowHost
+} {
+    let _ = get_ready(mut t.program, mut t.paper, 0.0)
+    let _ = go_on(mut t.program, mut t.paper, t.program.screen.wait(0))
+    t.paper.show_offer(t.program.screen)
+}
+priv fn Typist.types(mut t: Typist, text: str) needs {
+    access.native.System, host.Clipboard, lines.Measure, OwnMenu, spelling.Checker, std.sys.Clock, std.sys.Fs, std.test.Asserts, ui.WindowHost
+} {
+    for i in 0..text.len() {
+        let c = text.byte(i).to_i32()
+        // A space and Backspace are keys of their own, as they are for the system.
+        let is_key = c == ' ' || c == BACKSPACE
+        let (kind, key, typed): (u32, i32, i32) = if is_key { (ui.engine.EV_KEY, c, 0) } else { (ui.engine.EV_TEXT, 0, c) }
+        assert t.program.screen.window.ui.post_event(kind, 0, key, typed)
+        t.step()
+    }
+}
+priv const BACKSPACE: i32 = 127
+/// The first paragraph of the document and the place of the cursor in it, or what is in a field.
+priv fn Typist.text(t: Typist) -> str {
+    let f = t.program.screen.field(t.program.screen.focus.at)
+    if f is .Some(own) { return "${own.text} ${own.ends.head}" }
+    let .Some(o) = t.program.desk.state.editor.open else { return "nothing" }
+    let first = o.pool.child(o.now.doc, 0)
+    "${o.pool.text_between(first, 0, o.pool.content(first).size(), doc.Gaps { blocks: "|", leaves: "*" })} ${o.now.selection.head()}"
+}
+priv fn offers() -> str needs { Plan } { std.text.join([s.with.clone() for s in Plan.suggested()], ", ") }
+
+test "what the system has for a word is offered, and goes in once somebody goes on behind it" {
+    provide {
+        access.native.System, host.Clipboard.Brief, lines.Measure.Even, OwnMenu.Unseen, spelling.Checker.Taught, std.sys.Clock.Test
+        std.sys.SystemFs, ui.WindowHost
+    } {
+        with_typist("first here", 11) { mut t =>
+            t.types(" om")
+            assert offers() == ""
+            t.types("w")
+            assert offers() == "On my way!" && t.text() == "first here omw 15"
+            t.types(" ")
+            assert t.text() == "first here On my way!  23" && offers() == ""
+            // The word can go on, or go away.
+            t.types("omw")
+            assert offers() == "On my way!"
+            t.types("x\u{7f}\u{7f}")
+            assert t.text() == "first here On my way! om 25" && offers() == ""
+            // Somebody says yes or no with a click.
+            t.types("w")
+            Plan.say(true)
+            t.step()
+            assert t.text() == "first here On my way! On my way! 33"
+            t.types(" omw")
+            Plan.say(false)
+            t.step()
+            t.types(" ")
+            assert t.text() == "first here On my way! On my way! omw  38" && offers() == "On my way!, On my way!"
+        }?
+    }
+}
+test "a quote goes in at once" {
+    provide {
+        access.native.System, host.Clipboard.Brief, lines.Measure.Even, OwnMenu.Unseen, spelling.Checker.Taught, std.sys.Clock.Test
+        std.sys.SystemFs, ui.WindowHost
+    } {
+        with_typist("first", 6) { mut t =>
+            t.types(" \"a")
+            assert t.text() == "first “a 11" && offers() == ""
+        }?
+    }
+}
+test "the same happens in fields, but not for a password, and an offer stays where it was made" {
+    provide {
+        access.native.System, host.Clipboard.Brief, lines.Measure.Even, OwnMenu.Unseen, spelling.Checker.Taught, std.sys.Clock.Test
+        std.sys.SystemFs, ui.WindowHost
+    } {
+        with_typist("first", 6) { mut t =>
+            t.types(" omw")
+            assert offers() == "On my way!"
+            t.program.screen.focus_on("field", false)
+            t.step()
+            t.types("a omw")
+            assert t.text() == "a omw 5" && offers() == "On my way!"
+            t.types(" \"")
+            assert t.text() == "a On my way! “ 16"
+            t.program.screen.focus_on("secret", false)
+            t.step()
+            t.types("omw \"")
+            assert t.text() == "omw \" 5" && offers() == ""
+            t.program.screen.focus_on(page.editor.DOCUMENT, false)
+            t.step()
+            assert t.text() == "first omw 10"
+        }?
+    }
+}

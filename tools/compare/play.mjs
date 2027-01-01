@@ -17,6 +17,8 @@ import { person } from './person.mjs';
 import { START, Time, Traffic } from './time.mjs';
 
 const TOUCH = { isMobile: true, hasTouch: true };
+/** How many pixels a device has to a point. With only one, letters get colored edges, which no phone shows. */
+const FINE = 2;
 /** The size of a phone. */
 const PHONE = [390, 844];
 const CHROME = 'AppleWebKit/537.36 (KHTML, like Gecko) Chrome/161.0.0.0';
@@ -104,7 +106,7 @@ export async function play(
     const context = await browser.newContext({
       viewport: { width: size[0], height: size[1] },
       ...((device || scene.phone) && TOUCH),
-      deviceScaleFactor: scene.scale ?? 1,
+      deviceScaleFactor: scene.scale ?? (device ? FINE : 1),
       locale: 'en-US',
       timezoneId: 'America/New_York',
       reducedMotion: media.reducedMotion,
@@ -121,7 +123,11 @@ export async function play(
     const outside = new Outside({ page, traffic, ...world });
     const { endless } = scene;
     await context.addInitScript(still, { start, seed: 1, without, endless });
-    if (device) await context.addInitScript(keyboard);
+    if (device) {
+      await context.addInitScript(keyboard);
+      // What a scene looks for by itself may not be there on a small screen.
+      context.setDefaultTimeout(5000);
+    }
     await devtools.send('Emulation.setUserAgentOverride', system);
     await devtools.send('Animation.enable');
     // ./page/still.mjs moves animations on when time passes.
@@ -138,8 +144,9 @@ export async function play(
   }
 
   /** What a scene can do with a page. */
-  const actor = ({ page, devtools, outside, time }, address) => ({
-    ...person({
+  function actor({ page, devtools, outside, time }, address) {
+    const hasFinger = Boolean(device);
+    const steps = person({
       page,
       devtools,
       time,
@@ -147,27 +154,31 @@ export async function play(
       outside,
       log,
       isApple: /^(Mac|iP)/.test(system.platform),
-      hasFinger: Boolean(device),
+      hasFinger,
       isComposing: device?.system === 'android',
-    }),
-    async capture(name = scene.name) {
-      await time.calm();
-      captures.push(
-        await capture({
-          name,
-          page,
-          devtools,
-          outside,
-          clipboard,
-          log,
-          downloads,
-          origin: address,
-          read,
-          without,
-        })
-      );
-    },
-  });
+    });
+    return {
+      ...steps,
+      async capture(name = scene.name) {
+        await steps.calm();
+        captures.push(
+          await capture({
+            name,
+            page,
+            devtools,
+            outside,
+            clipboard,
+            log,
+            downloads,
+            origin: address,
+            read,
+            without,
+            hasFinger,
+          })
+        );
+      },
+    };
+  }
 
   try {
     // The scene before this one may have left something.

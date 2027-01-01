@@ -47,6 +47,13 @@ const program = {
 };
 
 addEventListener('dragstart', (event) => told.push(`drags ${dragged(event)}`));
+// Nothing leaves this page. In a document that nobody can edit, the browser would follow a link.
+addEventListener('click', (event) => {
+  const link = event.target.closest('a');
+  if (!link) return;
+  told.push(`clicks on ${link.href}, prevented: ${event.defaultPrevented}`);
+  event.preventDefault();
+});
 // Without a focus, some keys would scroll the window, and how far depends on how fast the computer is.
 addEventListener(
   'keydown',
@@ -99,9 +106,20 @@ function html() {
   const { className, classList, outerHTML } = view.dom;
   return outerHTML.replace(className, [...classList].sort().join(' '));
 }
+/**
+ * Waits until the window stands still. For some keys, Safari's engine scrolls it smoothly, and no test can stop the time for
+ * that. A click before the end could hit something else in one of both views.
+ */
+async function rest() {
+  for (let [frames, last] = [0, scrollY]; frames < 3; last = scrollY) {
+    await new Promise(requestAnimationFrame);
+    frames = scrollY === last ? frames + 1 : 0;
+  }
+}
 /** What there is to see and to know some time after something was done, and where the document is in the window. */
 export async function look(ms = 30) {
   await pass(ms);
+  if (navigator.vendor.startsWith('Apple')) await rest();
   const { selection, storedMarks } = view.state;
   const asked = told.join('\n');
   told = [];
