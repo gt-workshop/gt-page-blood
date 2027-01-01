@@ -1,0 +1,114 @@
+/// Signs such as `「` and `。`, which leave half of their square empty. Where two of them meet, Chrome leaves out the empty half
+/// between them if their font can do that, and it does the same at the end of a line if the last sign only fits then. This
+/// follows Blink's `han_kerning.cc`.
+namespace lines
+
+/// What a sign is for the ones beside it. A narrow one has no empty half.
+@derive(Copy, Eq, Show)
+pub enum Sign { Other, Open, Close, Middle, NarrowOpen, NarrowClose }
+
+/// Where a font that can leave out halves has the signs that stand in other places in other countries.
+@derive(Copy, Eq, Show)
+pub struct Halves { pub point: Sign, pub colon: Sign, pub semicolon: Sign, pub has_wide_quotes: bool = false }
+
+/// What a part of the text is for the line that it is measured for: whether nothing before it counts, because the line starts
+/// with it, and whether its last sign has to go without its empty half.
+@derive(Copy, Eq)
+struct Edges { starts_line: bool = false, is_short: bool = false }
+
+priv fn Halves.sign(h: Halves, c: u32) -> Sign {
+    match c {
+        0xb7 | 0x2027 | 0x3000 | 0x30fb => .Middle
+        0x3001 | 0x3002 | 0xff0c | 0xff0e => h.point
+        0xff1a => h.colon
+        0xff1b => h.semicolon
+        0x2018 | 0x201c => if h.has_wide_quotes { .Open } else { .NarrowOpen }
+        0x2019 | 0x201d => if h.has_wide_quotes { .Close } else { .NarrowClose }
+        0x301d => .Open
+        0x301e | 0x301f => .Close
+        _ => {
+            let (closer, is_opener) = bracket(c)
+            if closer == 0 { return .Other }
+            if is_in_square(c) { if is_opener { .Open } else { .Close } } else if is_opener { .NarrowOpen } else { .NarrowClose }
+        }
+    }
+}
+priv fn is_in_square(c: u32) -> bool { c >= 0x3000 && c < 0x3040 || c >= 0xff00 && c <= 0xff60 }
+/// Whether a sign may end a line without its empty half. Points never do, and quotes only in some fonts.
+fn may_be_short(c: u32) -> bool {
+    if c < 0x2019 { return false }
+    if c == 0x2019 || c == 0x201d || c == 0x301e || c == 0x301f { return true }
+    if !is_in_square(c) { return false }
+    let (closer, is_opener) = bracket(c)
+    closer != 0 && !is_opener
+}
+
+/// Finds out which of the fonts in the text can leave out halves.
+fn Content.find_halves(mut c: Content) needs { Measure } {
+    for o in c.others {
+        if c.halves_in(o.font) is .Some(_) { continue }
+        if c.ask_for_halves(o) is .Some(h) { c.halves.push((o.font, h)) }
+    }
+}
+/// Nobody has to be asked about a font whose letters here aren't signs.
+priv fn Content.ask_for_halves(c: Content, o: Other) -> Option<Halves> needs { Measure } {
+    if chars.any(c.text, o.from, o.to, { x => is_in_square(x) }) { Measure.halves_of(o.font) } else { .None }
+}
+fn Content.halves_in(c: Content, font: u32) -> Option<Halves> {
+    for (known, h) in c.halves { if known == font { return .Some(h) } }
+    .None
+}
+
+/// Takes the halves that are left out off the steps of the text from `from` to `to`, which start at `first` in `steps`.
+/// `others` says which letters there come from other fonts.
+fn Content.leave_out_halves(
+    c: Content, others: [Other], span: u32, from: u64, to: u64, edges: Edges, first: u64, mut steps: Vec<i32>
+) needs { Measure } {
+    let spacing = c.spacing_of(c.look(span))
+    for o in others {
+        if o.from >= to { break }
+        let .Some(h) = c.ask_for_halves(o) else { continue }
+        let i = std.num.max(from, o.from)
+        while i < std.num.min(to, o.to) {
+            let next = i + chars.width(chars.at(c.text, i))
+            let is_last = edges.is_short && next == to && h.sign(chars.at(c.text, i)) is .Close
+            if is_last || c.is_halved(h, i, edges.starts_line && i == from) {
+                let k = first + i - from
+                steps[k] -= (steps[k] - spacing) / 2
+            }
+            i = next
+        }
+    }
+}
+/// Whether a sign goes without its empty half because of the one before or after it.
+priv fn Content.is_halved(c: Content, h: Halves, at: u64, starts_line: bool) -> bool {
+    let sign = chars.at(c.text, at)
+    match h.sign(sign) {
+        .Open => !starts_line && at > 0 && h.sign(chars.before(c.text, at)) is .Open | .Close | .Middle | .NarrowOpen
+        .Close => h.sign(chars.at(c.text, at + chars.width(sign))) is .Close | .Middle | .NarrowClose
+        _ => false
+    }
+}
+/// Whether a half is left out between the signs before and after a place, so that they need each other.
+fn Content.is_tight(c: Content, at: u64) -> bool {
+    if c.halves.is_empty() || at == 0 { return false }
+    let n = c.other_at(at)
+    if n == c.others.len() || c.others[n].from > at { return false }
+    let .Some(h) = c.halves_in(c.others[n].font) else { return false }
+    let before = chars.before(c.text, at)
+    if h.sign(chars.at(c.text, at)) is .Open { return c.is_halved(h, at, false) }
+    at > c.others[n].from && h.sign(before) is .Close && c.is_halved(h, at - chars.width(before), false)
+}
+
+/// Where a part of the text ends that can be drawn at once. Signs are drawn alone, because a window gives them both halves.
+fn Content.squares_end(c: Content, h: Halves, from: u64, to: u64) -> u64 {
+    let first = from + chars.width(chars.at(c.text, from))
+    if h.sign(chars.at(c.text, from)) is .Open | .Close { return first }
+    std.num.min(to, chars.skip(c.text, first, { x => x != chars.END && !(h.sign(x) is .Open | .Close) }))
+}
+/// How far before its place a sign starts, because the empty half before it is left out.
+fn Content.half_before(c: Content, h: Halves, look: Look, at: u64) -> f64 {
+    if !(h.sign(chars.at(c.text, at)) is .Open) { return 0.0 }
+    let missing = look.size + look.spacing - c.steps[at].to_f64() / 65536.0 / c.rules.scale
+    if missing > look.size / 4.0 { missing } else { 0.0 }
+}
