@@ -52,7 +52,7 @@ test('each test that failed has a command that plays it again', (t) => {
       }
     ).stdout;
   const path = relative(root, file).replaceAll('\\', '/');
-  const here = { CHROME: '', GITHUB_ACTIONS: '' };
+  const here = { CHROME: '', GITHUB_ACTIONS: '', TIMES: '' };
   assert.equal(
     play(here),
     `
@@ -70,8 +70,8 @@ What failed, and how to play it again:
     /^\n::error file=\S+,line=6,title=names its seed::CHROME=beta SEED=7 node --test \S+\n::error /
   );
   assert.match(
-    play({ ...here, CHROME: '/Some Chrome' }),
-    / CHROME='\/Some Chrome' SEED=7 /
+    play({ ...here, CHROME: '/Some Chrome', TIMES: '10' }),
+    / CHROME='\/Some Chrome' TIMES=10 SEED=7 /
   );
   writeFileSync(file, `import 'node:test';`);
   assert.equal(play(here), '');
