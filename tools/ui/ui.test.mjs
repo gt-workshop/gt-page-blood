@@ -24,6 +24,7 @@ test('the patches fit the ui of this version of Blood', (t) => {
   assert.match(linux('shaders.wgsl.inc'), /fn css\(/);
   assert.match(linux('text_linux.c'), /gt_shape\(/);
   assert.match(linux('gt_page_font.h'), /gt_font_use\(/);
+  assert.match(linux('gt_page_pictures.h'), /gt_draw_picture\(/);
   const manifest = readFileSync(join(dir, 'ui/ui/package.blood'), 'utf8');
   assert.match(manifest, /name: "gpu", source: \.Blood/);
   assert.doesNotMatch(manifest, /test_deps/);

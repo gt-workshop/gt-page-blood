@@ -261,10 +261,7 @@ export const scenes = [
       await click('link', 'Choose repositories on GitHub');
       await capture('GitHub opens');
       github.repos[0].isHidden = false;
-      await person.page.evaluate(() =>
-        window.dispatchEvent(new Event('focus'))
-      );
-      await person.wait(1000);
+      await person.comeBack();
       await capture('back from GitHub');
       answer(AT.repos);
     },
