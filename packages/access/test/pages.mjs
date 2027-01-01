@@ -206,8 +206,12 @@ function thing(made) {
       return element(
         made,
         'select',
-        c.is(0.1) ? { disabled: '' } : {},
-        ['One', 'Two'].map((text) => `<option>${text}</option>`).join('')
+        {
+          ...(c.is(0.1) && { disabled: '' }),
+          ...(c.is(0.2) && { required: '' }),
+        },
+        (c.is(0.2) ? '<option value="">None</option>' : '') +
+          ['One', 'Two'].map((text) => `<option>${text}</option>`).join('')
       );
     case 'progress':
       return element(made, 'progress', { max: '4', value: '1' });
