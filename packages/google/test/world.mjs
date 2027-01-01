@@ -12,10 +12,20 @@ import { randomEdits, TYPING } from './edits.mjs';
 export { Time } from '../../host/test/time.mjs';
 
 /** A number for a text, the same every time. */
-const numberOf = (text) => [...text].reduce((sum, c) => (Math.imul(sum, 31) + c.codePointAt(0)) | 0, 7);
+const numberOf = (text) =>
+  [...text].reduce((sum, c) => (Math.imul(sum, 31) + c.codePointAt(0)) | 0, 7);
 
 export const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-const CODES = ['unavailable', 'unavailable', 'limit', 'denied', 'missing', 'expired', 'invalid', 'conflict'];
+const CODES = [
+  'unavailable',
+  'unavailable',
+  'limit',
+  'denied',
+  'missing',
+  'expired',
+  'invalid',
+  'conflict',
+];
 
 /** Whether no character of a text is cut in half. A Blood `str` can't hold half of one. */
 export const isWhole = (text) => text.isWellFormed();
@@ -28,12 +38,33 @@ export class Google {
   constructor(seed, time, { failures = 0.06, slow = 0.1, odd = 0.01 } = {}) {
     Object.assign(this, { seed, time, failures, slow, odd });
     this.c = new Chance(seed ^ 0x5bd1e995);
-    this.files = Object.fromEntries(['one', 'two'].map((id) => [id, this.file(id, odd)]));
+    this.files = Object.fromEntries(
+      ['one', 'two'].map((id) => [id, this.file(id, odd)])
+    );
   }
   file(id, odd) {
-    const docs = new Docs(this.c, { odd, tabs: 1 + this.c.below(2), blocks: this.c.below(4) });
-    const can = { canEdit: true, canCopy: true, canComment: true, canRename: true };
-    return { id, docs, title: 'Title of ' + id, seen: 1, ...can, hasRevision: true, isShort: this.c.is(0.8), before: undefined, threads: [] };
+    const docs = new Docs(this.c, {
+      odd,
+      tabs: 1 + this.c.below(2),
+      blocks: this.c.below(4),
+    });
+    const can = {
+      canEdit: true,
+      canCopy: true,
+      canComment: true,
+      canRename: true,
+    };
+    return {
+      id,
+      docs,
+      title: 'Title of ' + id,
+      seen: 1,
+      ...can,
+      hasRevision: true,
+      isShort: this.c.is(0.8),
+      before: undefined,
+      threads: [],
+    };
   }
   /** The document as its reader gets it: some may only look at it, and some documents take more than one request. */
   read({ id, docs, title, hasRevision, isShort }) {
@@ -55,7 +86,10 @@ export class Google {
   write(id) {
     const file = this.files[id];
     const tab = this.c.pick(readGoogleDocument(this.read(file)).tabs);
-    const next = randomEdits(this.c, schema.nodeFromJSON(tab.content), { kinds: this.c.is(0.8) ? TYPING : undefined, odd: 0 });
+    const next = randomEdits(this.c, schema.nodeFromJSON(tab.content), {
+      kinds: this.c.is(0.8) ? TYPING : undefined,
+      odd: 0,
+    });
     try {
       this.change(file, googleRequests(tab, next.toJSON()));
     } catch {
@@ -69,7 +103,9 @@ export class Google {
     try {
       docs.update(requests);
       // Google refuses a change that cuts a character in half, which one for an older revision can do here.
-      for (const { units } of docs.tabs) if (!isWhole(units.map(({ text = ' ' }) => text).join(''))) throw new Error('This cuts a character');
+      for (const { units } of docs.tabs)
+        if (!isWhole(units.map(({ text = ' ' }) => text).join('')))
+          throw new Error('This cuts a character');
     } catch {
       docs.tabs = copy;
       throw new GoogleError('invalid');
@@ -82,14 +118,30 @@ export class Google {
   /** Someone else comments on a document, replies, or says that something is done. */
   discuss(id) {
     const { threads } = this.files[id];
-    const thread = threads.length && !this.c.is(0.3) ? this.c.pick(threads) : undefined;
+    const thread =
+      threads.length && !this.c.is(0.3) ? this.c.pick(threads) : undefined;
     const text = 'Text ' + this.c.below(9);
-    if (!thread) threads.push(this.post(text, this.c.is(0.5), { quote: this.c.pick(['', 'a', 'quote']), resolved: false, replies: [] }));
-    else if (this.c.is(0.5)) thread.replies.push(this.post(text, this.c.is(0.5)));
+    if (!thread)
+      threads.push(
+        this.post(text, this.c.is(0.5), {
+          quote: this.c.pick(['', 'a', 'quote']),
+          resolved: false,
+          replies: [],
+        })
+      );
+    else if (this.c.is(0.5))
+      thread.replies.push(this.post(text, this.c.is(0.5)));
     else if (this.c.is(0.7)) thread.resolved = !thread.resolved;
     else threads.splice(threads.indexOf(thread), 1);
   }
-  post = (text, mine, more) => ({ id: 'doco.' + ++this.posts, text, author: mine ? 'Me' : 'Ada', createdTime: 'then', mine, ...more });
+  post = (text, mine, more) => ({
+    id: 'doco.' + ++this.posts,
+    text,
+    author: mine ? 'Me' : 'Ada',
+    createdTime: 'then',
+    mine,
+    ...more,
+  });
   posts = 0;
   thread(file, id) {
     const found = file.threads.find((thread) => thread.id === id);
@@ -100,49 +152,83 @@ export class Google {
   /** What our code talks to. */
   client = {
     metadata: (id) =>
-      this.answer('metadata', [id], ({ docs, seen, canEdit, canCopy, canComment, canRename }, c) => ({
-        version: String(c.is(0.9) ? docs.version : seen),
-        canEdit,
-        canCopy,
-        canComment,
-        ...(canRename && { canRename }),
-      })),
-    revision: (id) => this.answer('revision', [id], ({ docs }) => docs.revision),
+      this.answer(
+        'metadata',
+        [id],
+        ({ docs, seen, canEdit, canCopy, canComment, canRename }, c) => ({
+          version: String(c.is(0.9) ? docs.version : seen),
+          canEdit,
+          canCopy,
+          canComment,
+          ...(canRename && { canRename }),
+        })
+      ),
+    revision: (id) =>
+      this.answer('revision', [id], ({ docs }) => docs.revision),
     // Sometimes the document from before the last change comes.
-    get: (id) => this.answer('get', [id], (file, c) => (file.before && c.is(0.05) ? file.before : this.read(file))),
-    rename: (id, title) => this.answer('rename', [id, title], (file) => void (file.title = title)),
+    get: (id) =>
+      this.answer('get', [id], (file, c) =>
+        file.before && c.is(0.05) ? file.before : this.read(file)
+      ),
+    rename: (id, title) =>
+      this.answer('rename', [id, title], (file) => void (file.title = title)),
     save: (id, revision, requests, collaborative) =>
-      this.answer('save', [id, revision, requests, collaborative], (file, c) => {
-        if (revision !== file.docs.revision && (!collaborative || c.is(0.2))) throw new GoogleError('conflict');
-        this.change(file, requests);
-        return c.is(0.9) ? file.docs.revision : undefined;
-      }),
+      this.answer(
+        'save',
+        [id, revision, requests, collaborative],
+        (file, c) => {
+          if (revision !== file.docs.revision && (!collaborative || c.is(0.2)))
+            throw new GoogleError('conflict');
+          this.change(file, requests);
+          return c.is(0.9) ? file.docs.revision : undefined;
+        }
+      ),
     comments: (id) => this.answer('comments', [id], ({ threads }) => threads),
-    createComment: (id, text, quote) => this.answer('createComment', [id, text, quote ?? ''], (file) => this.#comment(file, text, quote)),
+    createComment: (id, text, quote) =>
+      this.answer('createComment', [id, text, quote ?? ''], (file) =>
+        this.#comment(file, text, quote)
+      ),
     insertComment: (id, revision, range, text) =>
       this.answer('insertComment', [id, revision, range, text], (file) => {
         if (revision !== file.docs.revision) throw new GoogleError('conflict');
         return this.#comment(file, text, 'somewhere').id;
       }),
-    reply: (id, thread, text) => this.answer('reply', [id, thread, text], (file) => void this.thread(file, thread).replies.push(this.post(text, true))),
+    reply: (id, thread, text) =>
+      this.answer(
+        'reply',
+        [id, thread, text],
+        (file) =>
+          void this.thread(file, thread).replies.push(this.post(text, true))
+      ),
     setResolved: (id, thread, isResolved) =>
-      this.answer('setResolved', [id, thread, isResolved], (file) => void (this.thread(file, thread).resolved = isResolved)),
+      this.answer(
+        'setResolved',
+        [id, thread, isResolved],
+        (file) => void (this.thread(file, thread).resolved = isResolved)
+      ),
     editComment: (id, thread, text, reply) =>
       this.answer('editComment', [id, thread, text, reply], (file) => {
         const found = this.thread(file, thread);
-        const post = reply ? found.replies.find((one) => one.id === reply) : found;
+        const post = reply
+          ? found.replies.find((one) => one.id === reply)
+          : found;
         if (!post) throw new GoogleError('missing');
         post.text = text;
       }),
     deleteComment: (id, thread, reply) =>
       this.answer('deleteComment', [id, thread, reply], (file) => {
         const found = this.thread(file, thread);
-        if (reply) found.replies = found.replies.filter((one) => one.id !== reply);
+        if (reply)
+          found.replies = found.replies.filter((one) => one.id !== reply);
         else file.threads = file.threads.filter((one) => one !== found);
       }),
   };
   #comment(file, text, quote = '') {
-    const thread = this.post(text, true, { quote, resolved: false, replies: [] });
+    const thread = this.post(text, true, {
+      quote,
+      resolved: false,
+      replies: [],
+    });
     file.threads.push(thread);
     return thread;
   }

@@ -1,11 +1,14 @@
 // The selectors of CSS that the original's screens look for, for `browser.mjs`.
 
-const PART = /^(?:(\*|[\w-]+)|\.([\w-]+)|#([\w-]+)|\[([\w-]+)(?:="([^"]*)")?\]|:(not|is|has)\(|:([\w-]+))/;
+const PART =
+  /^(?:(\*|[\w-]+)|\.([\w-]+)|#([\w-]+)|\[([\w-]+)(?:="([^"]*)")?\]|:(not|is|has)\(|:([\w-]+))/;
 const DISABLED = new Set(['button', 'input', 'select', 'textarea']);
 /** What an element can be besides its name and attributes. */
 const STATES = {
-  enabled: (node) => DISABLED.has(node.localName) && !node.hasAttribute('disabled'),
-  disabled: (node) => DISABLED.has(node.localName) && node.hasAttribute('disabled'),
+  enabled: (node) =>
+    DISABLED.has(node.localName) && !node.hasAttribute('disabled'),
+  disabled: (node) =>
+    DISABLED.has(node.localName) && node.hasAttribute('disabled'),
   checked: (node) => !!node.checked,
   modal: (node) => !!node.isModal,
   'focus-within': (node) => node.contains(node.ownerDocument.activeElement),
@@ -34,7 +37,8 @@ function readList(text) {
       rest = rest.slice(between[0].length);
     }
     const found = rest.match(PART);
-    if (!found) throw new Error(`Nobody has read this selector before: ${text}`);
+    if (!found)
+      throw new Error(`Nobody has read this selector before: ${text}`);
     rest = rest.slice(found[0].length);
     const [, tag, name, id, attribute, value, list, state] = found;
     if (list) {
@@ -42,11 +46,25 @@ function readList(text) {
       // What comes right after the bracket belongs to the same element.
       rest = after;
       const isOne = (node) => inner.some((one) => fits(node, one));
-      steps.at(-1).push((node) => (list === 'has' ? node.elements().some(isOne) : isOne(node) === (list === 'is')));
-    } else if (tag) steps.at(-1).push((node) => tag === '*' || node.localName === tag);
+      steps
+        .at(-1)
+        .push((node) =>
+          list === 'has'
+            ? node.elements().some(isOne)
+            : isOne(node) === (list === 'is')
+        );
+    } else if (tag)
+      steps.at(-1).push((node) => tag === '*' || node.localName === tag);
     else if (name) steps.at(-1).push((node) => node.classList.contains(name));
     else if (id) steps.at(-1).push((node) => node.getAttribute('id') === id);
-    else if (attribute) steps.at(-1).push((node) => node.hasAttribute(attribute) && (value === undefined || node.getAttribute(attribute) === value));
+    else if (attribute)
+      steps
+        .at(-1)
+        .push(
+          (node) =>
+            node.hasAttribute(attribute) &&
+            (value === undefined || node.getAttribute(attribute) === value)
+        );
     else if (STATES[state]) steps.at(-1).push(STATES[state]);
     else throw new Error(`Nobody has asked for :${state} before`);
   }

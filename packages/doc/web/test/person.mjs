@@ -28,7 +28,7 @@ export class Both {
     this.story = [];
     const shown = await Promise.all(
       this.pages.map((page, i) =>
-        page.evaluate(([kind, options]) => tests.start(kind, options), [i ? 'theirs' : 'ours', options])
+        page.evaluate(([kind, options]) => window.tests.start(kind, options), [i ? 'theirs' : 'ours', options])
       )
     );
     this.story.push(shown[1]);
@@ -50,7 +50,7 @@ export class Both {
     return answers.map(({ value }) => value);
   }
   async compare(after, answers = [], ms = 30) {
-    const seen = await this.inBoth(after, (page) => page.evaluate((ms) => tests.look(ms), ms));
+    const seen = await this.inBoth(after, (page) => page.evaluate((ms) => window.tests.look(ms), ms));
     const [ours, theirs] = seen.map(({ box, ...one }, i) => ({ ...one, answer: JSON.stringify(answers[i] ?? null) }));
     this.box = seen[1].box;
     for (const what in theirs) if (ours[what] !== theirs[what]) throw new Error(this.tell(after, what, ours, theirs));
@@ -153,7 +153,7 @@ const dragOver = (from, to, held = []) => [
 ];
 /** Something that the page does by itself, with a seed of its own unless something else is given. */
 function seeded(c, name, what, given = c.below(2 ** 31)) {
-  return [`${name}: ${given}`, (page) => page.evaluate(([what, given]) => tests[what](given), [what, given])];
+  return [`${name}: ${given}`, (page) => page.evaluate(([what, given]) => window.tests[what](given), [what, given])];
 }
 function randomDrop(c, point) {
   const seed = c.below(2 ** 31);
@@ -163,9 +163,9 @@ function randomDrop(c, point) {
 const taking = (taken, name, ...args) => (page) =>
   page.evaluate(
     ([taken, name, args]) => {
-      tests.take(taken);
-      const answer = tests[name](...args);
-      tests.take('');
+      window.tests.take(taken);
+      const answer = window.tests[name](...args);
+      window.tests.take('');
       return answer;
     },
     [taken, name, args]

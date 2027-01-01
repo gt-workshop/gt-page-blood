@@ -35,13 +35,36 @@ test('events are read as in the original', () => {
     state = (state * 48271) % 2147483647;
     return state % n;
   };
-  const pieces = ['data:', 'data: ', 'event: a', '\n', '\n', '\r\n', '\n\n', '\r\n\r\n', '{"é":1}', 'x', ':', ' ', '\r', '😀'];
+  const pieces = [
+    'data:',
+    'data: ',
+    'event: a',
+    '\n',
+    '\n',
+    '\r\n',
+    '\n\n',
+    '\r\n\r\n',
+    '{"é":1}',
+    'x',
+    ':',
+    ' ',
+    '\r',
+    '😀',
+  ];
   for (let round = 0; round < 3000; round += 1) {
-    const stream = Array.from({ length: below(30) }, () => pieces[below(pieces.length)]).join('');
+    const stream = Array.from(
+      { length: below(30) },
+      () => pieces[below(pieces.length)]
+    ).join('');
     const characters = [...stream];
     const parts = [];
-    while (characters.length) parts.push(characters.splice(0, 1 + below(6)).join(''));
+    while (characters.length)
+      parts.push(characters.splice(0, 1 + below(6)).join(''));
     for (const { read } of [checked, fast])
-      assert.deepEqual(read(parts), original(stream), `seed ${seed}, ${JSON.stringify(stream)}`);
+      assert.deepEqual(
+        read(parts),
+        original(stream),
+        `seed ${seed}, ${JSON.stringify(stream)}`
+      );
   }
 });

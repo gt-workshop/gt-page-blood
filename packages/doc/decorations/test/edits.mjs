@@ -17,13 +17,16 @@ const AROUND = ['blockquote', 'bullet_list', 'mdx_component'];
 /** The position before a random node in a document, one that `fits` if there is any. */
 export function randomNodePosition(c, doc, fits = () => true) {
   const [all, fitting] = [[], []];
-  doc.descendants((node, pos) => void (all.push(pos), fits(node) && fitting.push(pos)));
+  doc.descendants(
+    (node, pos) => void (all.push(pos), fits(node) && fitting.push(pos))
+  );
   return c.pick(fitting.length ? fitting : all);
 }
 
 /** Changes as an editor makes them. Some of them can't be made, and throw. */
 const CHANGES = {
-  type: (c, tr) => tr.insert(randomPosition(c, tr.doc), schema.text(randomText(c))),
+  type: (c, tr) =>
+    tr.insert(randomPosition(c, tr.doc), schema.text(randomText(c))),
   delete: (c, tr) => tr.delete(...randomRange(c, tr.doc)),
   deleteRange: (c, tr) => tr.deleteRange(...randomRange(c, tr.doc)),
   // A few characters, as with Backspace.
@@ -31,17 +34,37 @@ const CHANGES = {
     const to = randomPosition(c, tr.doc);
     return tr.delete(randomPosition(c, tr.doc, Math.max(0, to - 3), to), to);
   },
-  replace: (c, tr) => tr.replace(...randomRange(c, tr.doc), randomSlice(c, c.is(0.5) ? tr.doc : randomDocument(c))),
-  replaceRange: (c, tr) => tr.replaceRange(...randomRange(c, tr.doc), randomSlice(c, tr.doc)),
-  insert: (c, tr) => tr.insert(randomPosition(c, tr.doc), randomNode(c, c.pick(['paragraph', 'bullet_list', 'image']))),
+  replace: (c, tr) =>
+    tr.replace(
+      ...randomRange(c, tr.doc),
+      randomSlice(c, c.is(0.5) ? tr.doc : randomDocument(c))
+    ),
+  replaceRange: (c, tr) =>
+    tr.replaceRange(...randomRange(c, tr.doc), randomSlice(c, tr.doc)),
+  insert: (c, tr) =>
+    tr.insert(
+      randomPosition(c, tr.doc),
+      randomNode(c, c.pick(['paragraph', 'bullet_list', 'image']))
+    ),
   addMark: (c, tr) => tr.addMark(...randomRange(c, tr.doc), randomMark(c)),
   split: (c, tr) => tr.split(randomPosition(c, tr.doc), 1 + c.below(2)),
   join: (c, tr) => tr.join(randomNodePosition(c, tr.doc)),
-  setBlockType: (c, tr) => tr.setBlockType(...randomRange(c, tr.doc), schema.nodes[c.pick(TEXTBLOCKS)]),
-  setNodeMarkup: (c, tr) => tr.setNodeMarkup(randomNodePosition(c, tr.doc), schema.nodes[c.pick(TEXTBLOCKS)]),
+  setBlockType: (c, tr) =>
+    tr.setBlockType(
+      ...randomRange(c, tr.doc),
+      schema.nodes[c.pick(TEXTBLOCKS)]
+    ),
+  setNodeMarkup: (c, tr) =>
+    tr.setNodeMarkup(
+      randomNodePosition(c, tr.doc),
+      schema.nodes[c.pick(TEXTBLOCKS)]
+    ),
   wrap(c, tr) {
     const range = blocks(c, tr);
-    return tr.wrap(range, transform.findWrapping(range, schema.nodes[c.pick(AROUND)]));
+    return tr.wrap(
+      range,
+      transform.findWrapping(range, schema.nodes[c.pick(AROUND)])
+    );
   },
   lift(c, tr) {
     const range = blocks(c, tr);
@@ -80,7 +103,9 @@ export function ownEdit(ours, tr) {
     const changes = [];
     map.forEach((from, to, newFrom, newTo) => {
       const [a, b] = [from, to].map((pos) => ours.pos(docs[i], pos));
-      const [newA, newB] = [newFrom, newTo].map((pos) => ours.pos(docs[i + 1], pos));
+      const [newA, newB] = [newFrom, newTo].map((pos) =>
+        ours.pos(docs[i + 1], pos)
+      );
       changes.push({ from: a, to: b, newFrom: newA, newTo: newB });
     });
     return { changes };
