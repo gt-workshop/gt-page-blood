@@ -31,17 +31,56 @@ const input = (constants: Options['constants'], isServer = false) => ({
   },
 });
 
-/** Code that several scripts share gets a file of its own. */
+/**
+ * Bundles each script by itself, because a page needs only one of them at a
+ * time, and gets it faster in one piece.
+ */
 export async function bundle(
   entries: Record<string, string>,
-  { constants, minify }: Options
+  options: Options
 ): Promise<Bundle> {
   const files: Bundle['files'] = new Map();
   const scripts: Bundle['scripts'] = new Map();
-  if (!Object.keys(entries).length) return { files, scripts };
+  await Promise.all(
+    Object.entries(entries).map(async ([name, path]) => {
+      const chunks = await bundleOne(name, path, options);
+      for (const made of chunks)
+        files.set(
+          '/' + made.fileName,
+          made.type === 'chunk' ? made.code : made.source
+        );
+      const known = new Map(
+        chunks.flatMap((made) =>
+          made.type === 'chunk' ? [[made.fileName, made] as const] : []
+        )
+      );
+      const loads = new Set<string>();
+      const visit = (file: string) => {
+        if (loads.has(file)) return;
+        loads.add(file);
+        known.get(file)?.imports.forEach(visit);
+      };
+      const entry = chunks.find(
+        (made) => made.type === 'chunk' && made.isEntry && made.name === name
+      ) as OutputChunk;
+      entry.imports.forEach(visit);
+      scripts.set(name, {
+        address: '/' + entry.fileName,
+        loads: Array.from(loads, (file) => '/' + file),
+      });
+    })
+  );
+  return { files, scripts };
+}
+
+async function bundleOne(
+  name: string,
+  path: string,
+  { constants, minify }: Options
+) {
   const build = await rolldown({
     ...input(constants),
-    input: entries,
+    input: { [name]: path },
     plugins: [workers],
   });
   const { output } = await build.generate({
@@ -53,29 +92,7 @@ export async function bundle(
     assetFileNames: 'assets/[name]-[hash][extname]',
   });
   await build.close();
-  const chunks = new Map<string, OutputChunk>();
-  for (const made of output) {
-    if (made.type === 'chunk') chunks.set(made.fileName, made);
-    files.set(
-      '/' + made.fileName,
-      made.type === 'chunk' ? made.code : made.source
-    );
-  }
-  for (const [file, chunk] of chunks) {
-    if (!chunk.isEntry || !(chunk.name in entries)) continue;
-    const loads = new Set<string>();
-    const visit = (name: string) => {
-      if (loads.has(name)) return;
-      loads.add(name);
-      chunks.get(name)?.imports.forEach(visit);
-    };
-    chunk.imports.forEach(visit);
-    scripts.set(chunk.name, {
-      address: '/' + file,
-      loads: Array.from(loads, (name) => '/' + name),
-    });
-  }
-  return { files, scripts };
+  return output;
 }
 
 /** `new URL('./worker.ts', import.meta.url)` gives the address of a script of its own. */
