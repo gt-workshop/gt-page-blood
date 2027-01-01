@@ -1,7 +1,7 @@
 /** Which rules a page gets. */
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { trim } from '../build/styles.ts';
+import { inTwoSteps, trim } from '../build/styles.ts';
 
 const kept = (css: string, markup: string) => trim(css, [markup]);
 
@@ -47,4 +47,15 @@ test('what is left empty goes, and so do animations that nothing runs', () => {
   const left = kept(css, '<i class="a">');
   assert.match(left, /@keyframes fade/);
   assert.doesNotMatch(left, /@media|turn/);
+});
+
+test('the rules for what a page shows first come before its body', () => {
+  const font = '@font-face{font-family:A;src:url(/a)}';
+  const rules = '.a{color:red}.b{color:#00f}';
+  const { head, end } = inTwoSteps(font + rules, ['<i class="a">']);
+  assert.equal(
+    head,
+    `<style>${font}</style><style data-first>.a{color:red}</style>`
+  );
+  assert.ok(end.includes(`>${rules}</script>`));
 });
