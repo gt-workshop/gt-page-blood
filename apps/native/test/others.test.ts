@@ -52,11 +52,11 @@ async function configFor(t: TestContext, computer: Computer, files: string[]) {
     assert.equal(options.projectDir, native);
     told = options.config as Configuration;
     for (const file of files)
-      writeFileSync(join(told.directories!.output!, file), file);
+      writeFileSync(join(told.directories!.output!, file), 'version: 1.1.0\n');
     return [];
   });
   assert.deepEqual(readdirSync(output).sort(), files.toSorted());
-  return told;
+  return { ...told, list: readFileSync(join(output, files.at(-1)!), 'utf8') };
 }
 
 test('an installed Electron app finds the installers under its names', async (t) => {
@@ -67,6 +67,14 @@ test('an installed Electron app finds the installers under its names', async (t)
     assert.deepEqual(config.extraMetadata, { name: 'gt-page-desktop' });
     const { icon } = (computer === 'win32-x64' ? config.win : config.linux)!;
     assert.ok(existsSync(icon as string), computer);
+  }
+});
+
+test('the lists keep the Electron app on systems that are too old for ours', async (t) => {
+  for (const [computer, files] of INSTALLERS) {
+    const { list } = await configFor(t, computer, files);
+    const lowest = computer === 'win32-x64' ? '10.0.17763' : '5.4.0-0';
+    assert.equal(list, `version: 1.1.0\nminimumSystemVersion: ${lowest}\n`);
   }
 });
 

@@ -1,8 +1,8 @@
 /**
  * What the program for Linux is compiled and linked with: the libraries of
- * Debian 12, on every computer that builds it. A program that fits these also
- * runs on all newer systems, and on Ubuntu 22.04. One that is linked with the
- * libraries of a newer system doesn't run on an older one.
+ * Debian 11, on every computer that builds it. A program that fits these also
+ * runs on all newer systems, such as Ubuntu 20.04 and Red Hat 9. One that is
+ * linked with the libraries of a newer system doesn't run on an older one.
  */
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -33,7 +33,7 @@ const WGPU =
 
 /** What the window is made with. The rest of what the app needs is only looked for while it runs. */
 const PACKAGES = `
-  libc6 libc6-dev linux-libc-dev libgcc-s1 libgcc-12-dev
+  libc6 libc6-dev linux-libc-dev libgcc-s1 libgcc-10-dev
   libwayland-client0 libwayland-dev libxkbcommon0 libxkbcommon-dev
   libxcb1 libxcb1-dev libxcb-randr0 libxcb-randr0-dev libxcb-render0-dev
   libfreetype6 libfreetype-dev libharfbuzz0b libharfbuzz-dev
@@ -48,13 +48,13 @@ const KINDS = {
   'linux-x64': {
     debian: 'amd64',
     name: 'x86_64',
-    list: '6777ea16514725f9427f48c240d92e0a6b8496138e37a1491d8597e66774e309',
+    list: '891064916a002ad0f03e603bfeff0b4be55416c43c007aff9f796b8dbc6b2d1d',
     wgpu: '95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a',
   },
   'linux-arm64': {
     debian: 'arm64',
     name: 'aarch64',
-    list: 'aee1ed47a695b38ecc6283e3952e8c3e18682cf7b2558ec62460a95c6d0b193b',
+    list: '762c657d18dfd7ec4d716791564d519b9b20d39a909df49835aa9925a4f48b4a',
     wgpu: '015fcdf1dbae82e614a783cc38017e5399ae0927a889fe9b69c9b664bc61b47a',
   },
 };
@@ -96,7 +96,7 @@ function gather(folder: string, { debian, name, list, wgpu }: Kind) {
   const packages = gunzipSync(
     fetchAll(downloads, [
       {
-        url: `${DEBIAN}/dists/bookworm/main/binary-${debian}/Packages.gz`,
+        url: `${DEBIAN}/dists/bullseye/main/binary-${debian}/Packages.gz`,
         sha256: list,
       },
       { url: `${WGPU}/wgpu-linux-${name}-release.zip`, sha256: wgpu },

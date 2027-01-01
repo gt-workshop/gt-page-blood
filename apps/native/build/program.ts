@@ -41,6 +41,10 @@ export function compile(computer: Computer, out: string) {
   const settings: NodeJS.ProcessEnv = {
     MACOSX_DEPLOYMENT_TARGET: LOWEST_MACOS,
   };
+  // Blood builds for the processors of the last ten years, and every Mac with
+  // `LOWEST_MACOS` has one. Windows and Linux also run on older ones and on a
+  // Raspberry Pi 4. The app isn't any slower when it is built for all of them.
+  if (!computer.startsWith('darwin')) settings.BLOOD_CPU = 'generic';
   if (computer === 'linux-x64' || computer === 'linux-arm64') {
     settings.BLOOD_CC = linuxCompiler(computer);
     // Blood would pack addresses in a way that only newer systems can read.
