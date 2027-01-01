@@ -1,22 +1,29 @@
 // Somebody uses GT Page at random, in a window that nobody sees. Nothing may end the program, what is in the document always
 // has to be something that the original could have as well, and in the end it is on the disk.
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { build } from '../../../../tools/bloodjs/kept.mjs';
 import { Chance } from '../../../../tools/bloodjs/test/chance.mts';
 import { isNew, seedsOr } from '../../../../tools/bloodjs/test/seeds.mts';
-import { writeResources } from '../../../../tools/compare/native/build.mjs';
+import {
+  places,
+  writeResources,
+} from '../../../../tools/compare/native/build.mjs';
 import { makeHome } from '../../../../tools/compare/native/home.mjs';
 import { NativeWindow } from '../../../../tools/compare/native/window.mjs';
+import { World } from '../../../../tools/compare/native/world.mjs';
 import { schema, state } from '../../../doc/test/original.mjs';
-import { randomLibrary, randomStep } from './somebody.mjs';
+import { randomAccounts, randomLibrary, randomStep } from './somebody.mjs';
 
 const root = fileURLToPath(new URL('../../../..', import.meta.url));
 const [STEPS, AT_ONCE] = [150, 2];
+/** The program alone takes some minutes at GitHub. */
+const timeout = 2_400_000;
 const SIZES = [
   [1280, 800],
   [700, 500],
@@ -38,15 +45,26 @@ const isKept = (home, node) =>
     .map((name) => readFileSync(join(home, 'documents', name), 'utf8'))
     .some((text) => schema.nodeFromJSON(JSON.parse(text).content).eq(node));
 
+/** What happens outside of the window. */
+function tell({ accounts, outside }, what, address) {
+  if (what === 'allow') accounts.github.allow();
+  else outside[what](address);
+}
+
 /** Somebody uses the window for a while. Says what went wrong, if anything did. */
 async function use(seed, program, resources) {
   const c = new Chance(seed);
   const documents = randomLibrary(c);
   const home = mkdtempSync(join(tmpdir(), 'somebody-'));
-  makeHome(home, { stored: { documents }, theme: c.pick(['light', 'dark']) });
+  const world = await new World(randomAccounts(c), home).open();
+  const raw = world.computer.settings;
+  makeHome(home, {
+    stored: { documents, raw },
+    theme: c.pick(['light', 'dark']),
+  });
   let size = c.pick(SIZES);
   const window = new NativeWindow({
-    ...{ program, resources, home, size },
+    ...{ program, resources, home, size, world: world.url },
     scale: c.pick([2, 2, 1.25]),
     hasBars: c.is(0.2),
     isHeard: c.is(0.3),
@@ -57,12 +75,19 @@ async function use(seed, program, resources) {
   try {
     let now = await look({ open: documents[0].id });
     for (let i = 0; i < STEPS; i++) {
-      const { name, orders } = randomStep(c, size, now.at);
+      const { name, orders } = randomStep(
+        c,
+        size,
+        documents.map(({ id }) => id),
+        now.at
+      );
       did.push(name);
       for (let said, next; !(next = orders.next(said)).done; ) {
         const order = next.value;
         did[i] += ` ${JSON.stringify(order)}`;
-        said = await window.ask(order);
+        said = order.world
+          ? tell(world, ...order.world)
+          : await window.ask(order);
         size = order.size ?? size;
       }
       now = await look();
@@ -77,21 +102,24 @@ async function use(seed, program, resources) {
     return `SEED=${seed} in step ${did.length}: ${error.message}\n  ${did.slice(-5).join('\n  ')}`;
   } finally {
     window.child.kill();
-    rmSync(home, { recursive: true });
+    if (!window.isGone) await once(window.child, 'close');
+    world.close();
+    rmSync(home, { recursive: true, maxRetries: 9 });
   }
 }
 
-test('somebody does anything in the window', { timeout: 900_000 }, async () => {
+test('somebody does anything in the window', { timeout }, async () => {
   const folder = mkdtempSync(join(tmpdir(), 'page-native-'));
-  const [program, resources] = [join(folder, 'trial'), join(folder, 'files')];
+  const program = join(folder, basename(places.program));
+  const resources = join(folder, 'files');
   const wrong = [];
   try {
+    await writeResources(resources);
     build(
       process.env.BLOOD ?? 'blood',
       ['build', 'page.native.trial.main', '--symbols', '-o', program],
       { cwd: root }
     );
-    await writeResources(resources);
     const seeds = seedsOr(1, isNew ? 48 : 12);
     const work = async () => {
       for (let seed; (seed = seeds.shift()) !== undefined; ) {
