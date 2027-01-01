@@ -19,12 +19,27 @@ export const noise = {
   /**
    * Elements that count themselves, but not with what is in them. The new version fills a menu only when it opens,
    * because that saves time with thousands of documents, and nobody can see or reach what is in a closed one. In the
-   * same way it leaves the bar of a tab's panel empty, which is never shown because the group has controls for it.
+   * same way it leaves the bar of a tab's panel empty, which is never shown because the group has controls for it. The
+   * text inside of a field with several lines only says what was in it at first, or what React wrote there last. What
+   * people see is its value, which is read.
    */
   contents: [
     '.menu[inert]',
     '.jsx-tabs > .jsx-body > .jsx-block > .jsx-controls',
+    'textarea',
   ],
+
+  /**
+   * Elements that count as the last ones in their parent. React puts them there from somewhere else, so in the original
+   * they come before or after the others by what was there first. CSS says where they are seen.
+   */
+  last: ['.stats-slot > .desktop-update'],
+
+  /**
+   * Frames that don't count with where their page comes from. The original's app has a file for an editor that somebody
+   * made, and its website the page itself. What is in a frame is compared by itself.
+   */
+  frames: ['iframe.custom-frame'],
 
   /** Attributes without a meaning of their own. `value`, `checked` and `selected` are read from the live field. */
   attributes: [
@@ -113,9 +128,9 @@ export const noise = {
 
   /**
    * What the app knows of an account before it reads the keychain. The new version keeps that with its settings, and the
-   * original in files of its own.
+   * original in files of its own. Neither shows what it remembers of Pangram's checks until it's closed.
    */
-  accounts: '^gt-page-(?:chatgpt|pangram-(?:account|automatic|client))$',
+  accounts: '^gt-page-(?:chatgpt|pangram-(?:account|automatic|checks|client))$',
 
   /**
    * Where the page asks the app around it. The original has an address for each service, and the new version one for

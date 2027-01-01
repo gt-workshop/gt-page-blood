@@ -5,7 +5,7 @@ import { updateConfig } from '../../desktop/scripts/updates.ts';
 import { about, NAME, type Build } from './about.ts';
 import { dist } from './folders.ts';
 import { makeMacApp, signForHere } from './mac-app.ts';
-import { signApp, type Signer } from './mac-release.ts';
+import { signApp, teamOf, type Signer } from './mac-release.ts';
 import { compile, compileUniversal, type Computer } from './program.ts';
 import { writeResources } from './resources.ts';
 
@@ -35,7 +35,7 @@ export function makeMacRelease(signer: Signer) {
   compileUniversal(program);
   const path = join(dist, 'release', `${NAME}.app`);
   const feed = updateConfig('darwin', process.env);
-  makeMacApp(path, { about: about('release'), program, feed });
+  makeMacApp(path, { about: about('release', teamOf(signer)), program, feed });
   signApp(path, signer);
   return path;
 }

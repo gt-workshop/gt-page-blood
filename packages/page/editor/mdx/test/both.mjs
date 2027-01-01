@@ -68,14 +68,18 @@ export class Both {
   /** Runs a function of the page in both, and gives what it says in the original. */
   async ask(name, ...given) {
     const ask = (page) =>
-      page.evaluate(([name, given]) => tests[name](...given), [name, given]);
+      page.evaluate(
+        ([name, given]) => globalThis.tests[name](...given),
+        [name, given]
+      );
     return (await Promise.all(this.pages.map(ask)))[0];
   }
   /** Shows a document in both. */
   async show(content, address) {
     await Promise.all(this.pages.map((page) => page.goto(AT)));
     this.story = [`showing ${JSON.stringify([content, address])}`];
-    this.last = undefined;
+    /** Whether the original went wrong, so that nothing after that can be compared. */
+    this.isOver = false;
     await this.ask('show', content, address);
     await this.compare();
   }
@@ -90,14 +94,16 @@ export class Both {
     for (const wait of WAITS) {
       await new Promise((done) => setTimeout(done, wait));
       const [theirs, ours] = await Promise.all(
-        this.pages.map((page) => page.evaluate(() => tests.look()))
+        this.pages.map((page) => page.evaluate(() => globalThis.tests.look()))
       );
       for (const { errors } of this.pages)
         if (errors.length) throw new Error(this.tell([`Error ${errors[0]}`]));
       said = different(theirs, ours);
       if (!said.length) return;
     }
-    throw new Error(this.tell(said));
+    const [theirs] = this.pages;
+    this.isOver = await theirs.evaluate(() => globalThis.tests.hasLooseTab());
+    if (!this.isOver) throw new Error(this.tell(said));
   }
   /** What is different, and what was done before it. */
   tell(said) {

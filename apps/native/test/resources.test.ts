@@ -4,8 +4,9 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
-import { ID, NAME } from '../build/about.ts';
+import { about, ID, NAME } from '../build/about.ts';
 import { root } from '../build/folders.ts';
+import { teamOf } from '../build/mac-release.ts';
 import { writeResources } from '../build/resources.ts';
 import { STYLES } from '../build/styles.ts';
 
@@ -14,9 +15,9 @@ after(() => rmSync(folder, { recursive: true }));
 const read = (name: string) => readFileSync(join(folder, name), 'utf8');
 
 test('the program finds everything that it looks for', () => {
-  const about = { version: '1.2.3', grader: '0.0.1', build: 'local' } as const;
-  writeResources(folder, about);
-  assert.deepEqual(JSON.parse(read('about.json')), about);
+  const made = { ...about('local'), version: '1.2.3' };
+  writeResources(folder, made);
+  assert.deepEqual(JSON.parse(read('about.json')), made);
   for (const name of Object.keys(STYLES)) {
     const styles = read(name);
     assert.doesNotMatch(styles, /@import/, name);
@@ -49,6 +50,17 @@ test('the app looks like the website', async () => {
   const site = new URL('../../web/page/site.ts', import.meta.url);
   const { SHEETS } = (await import(site.href)) as { SHEETS: string[] };
   assert.deepEqual(STYLES['styles.css'], SHEETS);
+});
+
+test('only a release stays the same app for the keychain', () => {
+  const team = teamOf({
+    identity: 'Developer ID Application: Example (AB01234567)',
+    profile: 'example',
+  });
+  assert.equal(about('release', team).identity, 'team:AB01234567');
+  assert.equal(about('release').identity, 'release');
+  for (const build of ['local', 'development'] as const)
+    assert.match(about(build).identity, new RegExp(`^${build}:\\d+$`));
 });
 
 test('the program and the packager have the same names for the app', () => {

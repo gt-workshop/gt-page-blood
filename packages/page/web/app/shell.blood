@@ -1,0 +1,68 @@
+/// What the app says to its page and the page to the app: the menu above the window, new versions, and the computer's own
+/// list of apps. `tools/compare/page/app.mjs` is the other side of it, for the original too.
+namespace page.web.app
+
+/// Hears the app from now on.
+priv fn listen(move program: view.dom.Running<page.State, page.Msg, page.Job>) needs { std.tasks.Tasks } {
+    on_menu { kind, name, text =>
+        let command: page.files.MenuCommand = if kind == "import" { .Import { name: name.clone(), text: text.clone() } } else { .New }
+        program.send(.Files(.Exchange(.Menu(command))))
+    }
+    on_look { => program.send(.Update(.Look)) }
+    on_update { now => program.send(.Update(.Now(now.state()))) }
+    let _ = js.start { => if shortcut() is .Some(path) { program.send(.Shortcut(.Offer(path))) } }
+}
+
+priv fn on_menu(f: (str, str, str) -> ()) { js.expr("gtPageMenu.listen(({ type, name = '', text = '' }) => #0(type, name, text))") }
+
+// New versions.
+
+/// How far an update is, as the original's app says it.
+priv struct Update { current: str, phase: str, action: str, version: str, percent: u32 }
+
+priv fn on_update(f: (Update) -> ()) {
+    js.expr("gtPageUpdates.listen((state) => #0({ action: '', version: '', percent: 0, ...state }))")
+}
+/// Somebody has asked for a new version in the menu.
+priv fn on_look(f: () -> ()) { js.expr("gtPageUpdates.onOpen(#0)") }
+
+priv fn Update.state(u: Update) -> updates.State {
+    let release = updates.Release { version: u.version.clone(), file: updates.File { name: "", size: 0, sha512: "" } }
+    let s = updates.State.new(u.current)
+    s.phase = match u.phase {
+        "checking" => .Checking
+        "current" => .Current
+        "available" => .Available(release)
+        "downloading" => .Downloading { release, percent: u.percent }
+        "ready" => .Ready(release)
+        "installing" => .Installing(release)
+        "error" => .Failed(match u.action { "download" => .Download, "install" => .Install, _ => .Check })
+        _ => .Idle
+    }
+    s
+}
+
+priv fn update(step: updates.Msg) -> page.Msg {
+    match step {
+        .Check { .. } => find_update()
+        .Download => get_update()
+        .Restart => install_update()
+        _ => ()
+    }
+    .Nothing
+}
+priv fn find_update() { js.expr("gtPageUpdates.check()") }
+priv fn get_update() { js.expr("gtPageUpdates.download()") }
+priv fn install_update() { js.expr("gtPageUpdates.install()") }
+
+// The list of apps.
+
+/// Where the app is, if the list could have it.
+priv fn shortcut() -> Option<str> needs { std.tasks.Tasks } { js.expr("globalThis.gtPageAppImage?.offer()", wait: true) }
+priv fn keep_shortcut(job: page.shortcut.Job) -> page.Msg needs { std.tasks.Tasks } {
+    if job is .Add { return .Shortcut(.Added { is_there: add_shortcut() }) }
+    skip_shortcut()
+    .Nothing
+}
+priv fn add_shortcut() -> bool needs { std.tasks.Tasks } { js.expr("gtPageAppImage.add()", wait: true) }
+priv fn skip_shortcut() { js.expr("gtPageAppImage.skip()") }

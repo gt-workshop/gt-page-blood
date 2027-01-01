@@ -6,11 +6,26 @@ import { test } from 'node:test';
 import * as linked from '../../../../../apps/page/src/editor/linked.ts';
 import { build } from '../../../../../tools/bloodjs/test/build.mjs';
 import { history, schema, state } from '../../../../doc/test/original.mjs';
-import { Chance, randomDocument, randomMark, randomMarks, randomNode, randomPosition, randomRange, randomSlice, seed } from '../../../../doc/test/random.mjs';
+import {
+  Chance,
+  randomDocument,
+  randomMark,
+  randomMarks,
+  randomNode,
+  randomPosition,
+  randomRange,
+  randomSlice,
+  seed,
+} from '../../../../doc/test/random.mjs';
 
 const { EditorState, TextSelection } = state;
 /** Our own files, so that the test doesn't have to build the whole page. */
-const parts = ['update', 'typed'].map((name) => readFileSync(new URL(`../${name}.blood`, import.meta.url), 'utf8').split('namespace page.editor.linked\n')[1]);
+const parts = ['update', 'typed'].map(
+  (name) =>
+    readFileSync(new URL(`../${name}.blood`, import.meta.url), 'utf8').split(
+      'namespace page.editor.linked\n'
+    )[1]
+);
 const source = String.raw`
 /// Somebody who writes. Positions count the units of UTF-16 outside, as the original does.
 pub struct Editor { pub p: doc.Pool, pub now: doc.State, pub marks: doc.decorations.DecorationSet }
@@ -72,8 +87,15 @@ pub fn told(mut e: Editor) -> str {
     json.list([e.p.to_json(e.now.doc), selected, chosen, new]).write()
 }
 `;
-const { fast, checked } = await build(source, ['chars', 'diff', 'doc', 'doc.decorations', 'json'], { more: { 'demo.linked': parts.join('\n') } });
-const json = await build('pub fn value(text: str) -> json.Value { match try json.parse(text) { .Ok(v) => v, .Err(_) => json.null() } }', ['json']);
+const { fast, checked } = await build(
+  source,
+  ['chars', 'diff', 'doc', 'doc.decorations', 'json'],
+  { more: { 'demo.linked': parts.join('\n') } }
+);
+const json = await build(
+  'pub fn value(text: str) -> json.Value { match try json.parse(text) { .Ok(v) => v, .Err(_) => json.null() } }',
+  ['json']
+);
 
 const text = (value) => JSON.stringify(value);
 const count = { changes: 0, marked: 0, kept: 0, undone: 0, moved: 0 };
@@ -83,7 +105,10 @@ class Both {
   constructor(build, values, doc) {
     Object.assign(this, { build, values, now: 1000, log: [text(doc)] });
     this.recent = linked.incomingHighlights();
-    this.state = EditorState.create({ doc, plugins: [history.history(), this.recent] });
+    this.state = EditorState.create({
+      doc,
+      plugins: [history.history(), this.recent],
+    });
     this.ours = build.open(this.value(doc));
   }
   value(node) {
@@ -98,7 +123,12 @@ class Both {
     const [a, b] = [anchor, head].map((pos) => doc.resolve(pos));
     const selection = TextSelection.between(a, b);
     if (!(selection instanceof TextSelection)) return;
-    this.apply(tr.setSelection(selection), 'select', selection.anchor, selection.head);
+    this.apply(
+      tr.setSelection(selection),
+      'select',
+      selection.anchor,
+      selection.head
+    );
     this.build.select(this.ours, selection.anchor, selection.head, this.now);
   }
   type(typed) {
@@ -118,7 +148,8 @@ class Both {
    * back, and ours goes around it, so there is nothing to compare from then on.
    */
   goBack(name) {
-    const { items, eventCount } = this.state.history$[name === 'undo' ? 'done' : 'undone'];
+    const { items, eventCount } =
+      this.state.history$[name === 'undo' ? 'done' : 'undone'];
     let steps = 0;
     for (let i = items.length - 1; eventCount && i >= 0; i--) {
       const { step, selection } = items.get(i);
@@ -145,7 +176,12 @@ class Both {
   takeOver(next, isMarked) {
     this.log.push(`take over ${text(next)} ${isMarked}`);
     const tr = linked.externalUpdate(this.state, next, isMarked);
-    const own = this.build.takeOver(this.ours, this.value(next), isMarked, this.now);
+    const own = this.build.takeOver(
+      this.ours,
+      this.value(next),
+      isMarked,
+      this.now
+    );
     assert.equal(own, !!tr, this.log.join('\n'));
     if (!tr) return;
     const before = this.state;
@@ -156,39 +192,78 @@ class Both {
   }
   compare() {
     const { doc, selection, storedMarks } = this.state;
-    const marks = this.recent.getState(this.state).find().map((m) => [m.from, m.to]);
+    const marks = this.recent
+      .getState(this.state)
+      .find()
+      .map((m) => [m.from, m.to]);
     count.marked += marks.length;
-    const [ownDoc, ownSelection, ownMarks, ownNew] = JSON.parse(this.build.told(this.ours));
+    const [ownDoc, ownSelection, ownMarks, ownNew] = JSON.parse(
+      this.build.told(this.ours)
+    );
     const { done, undone } = this.ours.now.history;
     const shown = this.log.join('\n');
     assert.deepEqual(ownDoc, JSON.parse(text(doc)), shown);
     assert.deepEqual(ownSelection, [selection.anchor, selection.head], shown);
-    assert.deepEqual(ownMarks, storedMarks && JSON.parse(text(schema.text('x', storedMarks))), shown);
-    assert.deepEqual([done.events, undone.events], [history.undoDepth(this.state), history.redoDepth(this.state)], shown);
-    const sorted = (list) => list.toSorted((a, b) => a[0] - b[0] || a[1] - b[1]);
+    assert.deepEqual(
+      ownMarks,
+      storedMarks && JSON.parse(text(schema.text('x', storedMarks))),
+      shown
+    );
+    assert.deepEqual(
+      [done.events, undone.events],
+      [history.undoDepth(this.state), history.redoDepth(this.state)],
+      shown
+    );
+    const sorted = (list) =>
+      list.toSorted((a, b) => a[0] - b[0] || a[1] - b[1]);
     assert.deepEqual(sorted(ownNew), sorted(marks), shown);
   }
 }
 
 /** Short texts in which the same letters come again and again, so that a change can be in more than one place. */
 const LETTERS = ['a', 'a', 'b', ' ', 'ab', 'é', '🌲', 'the '];
-const few = (c, most = 4) => Array.from({ length: 1 + c.below(most) }, () => c.pick(LETTERS)).join('');
-const paragraph = (c) => schema.node('paragraph', null, c.is(0.1) ? [] : [schema.text(few(c, 8), randomMarks(c))]);
-const simple = (c) => schema.node('doc', null, Array.from({ length: 1 + c.below(4) }, () => paragraph(c)));
+const few = (c, most = 4) =>
+  Array.from({ length: 1 + c.below(most) }, () => c.pick(LETTERS)).join('');
+const paragraph = (c) =>
+  schema.node(
+    'paragraph',
+    null,
+    c.is(0.1) ? [] : [schema.text(few(c, 8), randomMarks(c))]
+  );
+const simple = (c) =>
+  schema.node(
+    'doc',
+    null,
+    Array.from({ length: 1 + c.below(4) }, () => paragraph(c))
+  );
 
 /** What others do in a document, one thing after another. */
 const DEEDS = {
   insert: (c, tr) => tr.insertText(few(c), randomPosition(c, tr.doc)),
-  replace: (c, tr) => tr.insertText(c.is(0.3) ? '' : few(c), ...randomRange(c, tr.doc)),
+  replace: (c, tr) =>
+    tr.insertText(c.is(0.3) ? '' : few(c), ...randomRange(c, tr.doc)),
   mark: (c, tr) => tr.addMark(...randomRange(c, tr.doc), randomMark(c)),
   unmark: (c, tr) => tr.removeMark(...randomRange(c, tr.doc)),
-  style: (c, tr) => tr.addMark(0, tr.doc.content.size, schema.mark('font_size', { pt: 11 })),
+  style: (c, tr) =>
+    tr.addMark(0, tr.doc.content.size, schema.mark('font_size', { pt: 11 })),
   add(c, tr) {
     const at = c.below(tr.doc.childCount + 1);
-    const pos = Array.from({ length: at }, (_, i) => tr.doc.child(i).nodeSize).reduce((a, b) => a + b, 0);
-    return tr.insert(pos, c.is(0.6) ? paragraph(c) : randomNode(c, c.pick(['heading', 'bullet_list', 'google_table']), 1));
+    const pos = Array.from(
+      { length: at },
+      (_, i) => tr.doc.child(i).nodeSize
+    ).reduce((a, b) => a + b, 0);
+    return tr.insert(
+      pos,
+      c.is(0.6)
+        ? paragraph(c)
+        : randomNode(c, c.pick(['heading', 'bullet_list', 'google_table']), 1)
+    );
   },
-  slice: (c, tr) => tr.replace(...randomRange(c, tr.doc), randomSlice(c, c.is(0.5) ? tr.doc : randomDocument(c))),
+  slice: (c, tr) =>
+    tr.replace(
+      ...randomRange(c, tr.doc),
+      randomSlice(c, c.is(0.5) ? tr.doc : randomDocument(c))
+    ),
 };
 /** A document that Google Docs could have, which knows no components. */
 function some(c) {
@@ -220,20 +295,33 @@ function changed(c, doc) {
 function write(c, both) {
   const { doc, selection } = both.state;
   if (c.is(0.3)) both.now += c.pick([100, 400, 600, 3000]);
-  if (c.is(0.2)) both.select(randomPosition(c, doc), c.is(0.5) ? randomPosition(c, doc) : undefined);
+  if (c.is(0.2))
+    both.select(
+      randomPosition(c, doc),
+      c.is(0.5) ? randomPosition(c, doc) : undefined
+    );
   else if (c.is(0.08)) both.choose(randomMarks(c));
   else if (c.is(0.1)) both.goBack(c.is(0.7) ? 'undo' : 'redo');
   else if (c.is(0.15) && selection.$cursor?.parentOffset) {
     const { pos } = selection.$cursor;
     both.remove(randomPosition(c, doc, pos - 1, pos - 1), pos);
-  } else if (selection.$from.parent.isTextblock && selection.$to.parent === selection.$from.parent) both.type(few(c, 2));
+  } else if (
+    selection.$from.parent.isTextblock &&
+    selection.$to.parent === selection.$from.parent
+  )
+    both.type(few(c, 2));
 }
 
 test('what others change is taken over as by the original', () => {
   const often = 1500 * Number(process.env.TIMES ?? 1);
   for (let i = 0; i < often; i++) {
     const own = (seed + i * 7919) >>> 0;
-    for (const [build, values] of i < often / 10 ? [[fast, json.fast], [checked, json.checked]] : [[fast, json.fast]]) {
+    for (const [build, values] of i < often / 10
+      ? [
+          [fast, json.fast],
+          [checked, json.checked],
+        ]
+      : [[fast, json.fast]]) {
       const c = new Chance(own);
       const both = new Both(build, values, some(c));
       try {
@@ -248,10 +336,20 @@ test('what others change is taken over as by the original', () => {
         }
         while (!both.isLost && both.goBack('redo')) both.compare();
       } catch (error) {
-        throw new Error(`Run it again with SEED=${own}, in the ${build === fast ? 'fast' : 'checked'} build\n${error.message}\n${both.log.join('\n')}`, { cause: error });
+        throw new Error(
+          `Run it again with SEED=${own}, in the ${build === fast ? 'fast' : 'checked'} build\n${error.message}\n${both.log.join('\n')}`,
+          { cause: error }
+        );
       }
     }
   }
 });
 test('the random changes come in every way', () =>
-  assert.ok(count.changes > 1500 && count.marked > 1500 && count.kept > 10 && count.undone > 500 && count.moved > 500, text(count)));
+  assert.ok(
+    count.changes > 1500 &&
+      count.marked > 1500 &&
+      count.kept > 10 &&
+      count.undone > 500 &&
+      count.moved > 500,
+    text(count)
+  ));
