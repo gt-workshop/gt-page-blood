@@ -1,0 +1,105 @@
+/// Tests of texts that take the place of a word, also in several lines. The document and what becomes of it are from the original.
+namespace doc.native
+
+priv fn block_of(mut p: doc.Pool, move kind: doc.Kind, text: str) -> doc.Node {
+    let inside = p.words(text)
+    p.node(move kind, [inside])
+}
+priv fn item_of(mut p: doc.Pool, text: str) -> doc.Node {
+    let inside = block_of(mut p, .Paragraph, text)
+    p.node(.ListItem, [inside])
+}
+/// A word in each kind of block.
+priv fn sheet(mut p: doc.Pool) -> doc.Node {
+    let bold = {
+        let strong = p.mark_set([.Strong])
+        let (before, word, after) = (p.words("so "), p.text_node("bold word", strong), p.words(" end"))
+        p.node(.Paragraph, [before, word, after])
+    }
+    let list = {
+        let (one, two) = (item_of(mut p, "An item here"), item_of(mut p, "next"))
+        p.node(.BulletList, [one, two])
+    }
+    let quote = {
+        let inside = block_of(mut p, .Paragraph, "A quote here")
+        p.node(.Blockquote, [inside])
+    }
+    let broken = {
+        let (before, line, after) = (p.words("a"), p.node(.HardBreak, []), p.words("word b"))
+        p.node(.Paragraph, [before, line, after])
+    }
+    let (title, heading) = (block_of(mut p, .Title, "A title here"), block_of(mut p, .Heading(2), "A heading here"))
+    let (plain, code) = (block_of(mut p, .Paragraph, "A word here"), block_of(mut p, .CodeBlock("js"), "let word = 1\nlet b"))
+    let note = component(mut p, "Callout", "Mind word gap.")
+    p.node(.Doc(.Page), [title, heading, plain, bold, list, quote, code, note, broken])
+}
+/// A text in angle brackets if it is bold, and a break as a slash.
+priv fn inside_of(p: doc.Pool, n: doc.Node) -> str {
+    if !p.type_of(n).is_text() { return "/" }
+    if p.marks(n).count() == 0 { p.text(n).clone() } else { "<${p.text(n)}>" }
+}
+/// A block as `paragraph(so <bold>/end)`.
+priv fn outlined(p: doc.Pool, n: doc.Node) -> str {
+    let inside = [p.child(n, i) for i in 0..p.count(n)]
+    let name = p.type_of(n).name()
+    if !p.type_of(n).is_textblock() { return "$name[${std.text.join([outlined(p, one) for one in inside], " ")}]" }
+    "$name(${std.text.join([inside_of(p, one) for one in inside], "")})"
+}
+/// The blocks of a document that another one doesn't have.
+priv fn changed(p: doc.Pool, before: doc.Node, now: doc.Node) -> str {
+    let old = [outlined(p, p.child(before, i)) for i in 0..p.count(before)]
+    let all = [outlined(p, p.child(now, i)) for i in 0..p.count(now)]
+    std.text.join([block.clone() for block in all if !old.contains(block)], " ")
+}
+/// What becomes of the blocks around a part when a text takes its place, and where the cursor is then. Undone, all is as it was.
+priv fn in_place(from: u64, to: u64, text: str, cursor: Option<u64> = .None) -> str {
+    let p = doc.Pool.new()
+    let d = sheet(mut p)
+    let state = doc.State.new(p, d)
+    state.selection = if cursor is .Some(at) { doc.Selection.cursor_at(at) } else { .Text { anchor: from, head: to } }
+    let now = Shown { doc: d, selection: state.selection }
+    let outcome = if cursor is .None { write(mut p, now, text) } else { swap(mut p, now, spelling.Part { from, to }, text) }
+    let .Edit(tr) = move outcome else { return "nothing" }
+    state.apply(mut p, mut tr, 0)
+    let out = "${changed(p, d, state.doc)} ${state.selection.head()}"
+    let .Some(back) = state.undo(mut p) else { return "not undone" }
+    state.apply(mut p, mut back, 1000)
+    if outlined(p, state.doc) == outlined(p, d) && state.selection == now.selection { out } else { "undone: ${changed(p, d, state.doc)}" }
+}
+
+test "a text with several lines divides the block that it goes into" {
+    let text = "one\ntwo"
+    assert in_place(3, 8, text) == "title(A one) title(two here) 11"
+    assert in_place(17, 24, text) == "heading(A one) heading(two here) 25"
+    assert in_place(33, 37, text) == "paragraph(A one) paragraph(two here) 41"
+    assert in_place(52, 56, text) == "paragraph(so <bold one>) paragraph(two end) 60"
+    assert in_place(67, 71, text) == "bullet_list[list_item[paragraph(An one)] list_item[paragraph(two here)] list_item[paragraph(next)]] 77"
+    assert in_place(91, 96, text) == "blockquote[paragraph(A one) paragraph(two here)] 99"
+    assert in_place(108, 112, text) == "code_block(let one\ntwo = 1\nlet b) 115"
+    assert in_place(130, 134, text) == "mdx_component[paragraph(Mind one) paragraph(two gap.)] 138"
+    assert in_place(144, 148, text) == "paragraph(a/one) paragraph(two b) 152"
+}
+test "lines can be empty" {
+    assert in_place(33, 37, "x\n\ny") == "paragraph(A x) paragraph() paragraph(y here) 39"
+    assert in_place(52, 56, "x\n\ny") == "paragraph(so <bold x>) paragraph() paragraph(y end) 58"
+    assert in_place(17, 24, "end\n") == "heading(A end) heading( here) 22"
+    // The first text there is has the look of what was there.
+    assert in_place(52, 56, "\nz") == "paragraph(so <bold >) paragraph(<z> end) 55"
+    assert in_place(144, 148, "\nz") == "paragraph(a/) paragraph(z b) 147"
+}
+test "what the system has for a word takes its look, and the cursor stays where it is" {
+    assert in_place(33, 37, "On my way!", .Some(38)) == "paragraph(A On my way! here) 44"
+    assert in_place(33, 37, "On my way!", .Some(33)) == "paragraph(A On my way! here) 33"
+    assert in_place(52, 56, "words", .Some(57)) == "paragraph(so <bold words> end) 58"
+    assert in_place(108, 112, "x", .Some(112)) == "code_block(let x = 1\nlet b) 109"
+    // No rule of the editor looks at it.
+    assert in_place(31, 33, "# ", .Some(37)) == "paragraph(# word here) 37"
+    assert in_place(33, 37, "one\ntwo", .Some(38)) == "paragraph(A one) paragraph(two here) 42"
+    assert in_place(67, 71, "one\ntwo", .Some(72)) == "bullet_list[list_item[paragraph(An one)] list_item[paragraph(two here)] list_item[paragraph(next)]] 78"
+}
+test "nobody puts anything into a document that can only be read" {
+    let w = writer("a word", "6")
+    let now = Shown { editable: false, ..w.shown() }
+    assert swap(mut w.pool, now, spelling.Part { from: 3, to: 7 }, "text") is .Done
+    assert write(mut w.pool, now, "text") is .Done
+}

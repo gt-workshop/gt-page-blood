@@ -50,6 +50,13 @@ static uint8_t allowed[256];
 void gt_app_wake(void) { blood_win_wake_ui(); }
 // The app says nothing about what is below the pointer yet.
 void gt_app_hint(uint64_t window, const uint8_t *text, size_t size) { (void)window, (void)text, (void)size; }
+
+// Only a Mac puts something in the place of a word, and has a bubble for that.
+void gt_app_suggest(uint64_t window, const uint8_t *text, size_t size, double x, double y, double width, double height) {
+    (void)window, (void)text, (void)size, (void)x, (void)y, (void)width, (void)height;
+}
+int32_t gt_app_said(uint64_t window) { return (void)window, 0; }
+bool gt_app_withdraw(uint64_t window) { return (void)window, true; }
 int64_t gt_app_next(void) {
     if (!chosen_count) return -1;
     int64_t line = chosen[0];
