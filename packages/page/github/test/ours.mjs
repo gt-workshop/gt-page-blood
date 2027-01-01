@@ -13,7 +13,7 @@ const { fast: blood, folder } = await build(
 /// GT Page as the app starts it.
 pub fn open() -> page.State needs { host.Settings } {
     let s = page.start(1440.0, false)
-    page.connections.add(mut s, "x")
+    provide { pangram.Memory.Brief } { page.connections.add(mut s, "x") }
     s
 }
 pub fn on(mut s: page.State, now: u64, move msg: page.Msg) -> view.Commands<page.Msg, page.Job> {
@@ -22,7 +22,6 @@ pub fn on(mut s: page.State, now: u64, move msg: page.Msg) -> view.Commands<page
     page.on(mut s, move msg, mut c)
     c
 }
-pub fn add_dialogs(mut s: page.State) { s.add_dialogs(page.dialog_parts()) }
 
 // What somebody does in the document on the screen. The page looks at everything afterwards, as it does after a message.
 
@@ -60,7 +59,7 @@ pub struct Work { pub job: js.Ref<page.Job>, pub signal: js.Signal }
 pub fn shell() -> js.Fn<fn(Work) -> js.Promise<page.Msg>>
     needs { crypto.Crypto, host.Browser, host.Clipboard, host.Settings, library.Store, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     provide {
-        host.web.Fetch, host.Secrets.Brief, host.Files.Brief, host.Window.Brief, Nobody
+        host.web.Fetch, host.Secrets.Brief, host.Files.Brief, host.Window.Brief, pangram.Memory.Brief, Nobody
         github.Session.Brief, github.Trees.Brief, highlight.Painter.Blank, view.Files.Bare, library.files.Pictures.Given("<svg/>")
     } {
         provide { library.Downloads.Relayed } { js.answer_later({ w => race { perform(w.job.take()), stopped(w.signal) } }) }
@@ -81,7 +80,7 @@ fn perform(move job: page.Job) -> page.Msg
     needs {
         host.Net, host.Secrets, host.Settings, host.Files, host.Browser, host.Visits, host.Clipboard, host.Window, crypto.Crypto, chatgpt.Signatures
         github.Session, github.Trees, highlight.Painter, view.Files, library.Downloads, library.Store, library.files.Pictures
-        std.sys.Clock, std.sys.Random, std.tasks.Tasks
+        pangram.Memory, std.sys.Clock, std.sys.Random, std.tasks.Tasks
     } {
     match move job {
         .Account(own) => page.connections.perform(move own)
@@ -93,7 +92,7 @@ fn shown(mut v: view.View<page.Msg>, s: page.State) { page.draw(s, mut v) }
 ${PERSON}`,
   [
     ...['chatgpt', 'crypto', 'github', 'highlight', 'host', 'host.web', 'js'],
-    ...['json', 'library', 'library.files', 'page', 'view'],
+    ...['json', 'library', 'library.files', 'page', 'pangram', 'view'],
   ],
   { onlyFast: true }
 );
@@ -196,11 +195,6 @@ export class OurComputer {
     this.#running.get(name)?.abort();
     this.#running.delete(name);
     if ($ === 'Stop') return;
-    if (job === 'LoadDialogs') {
-      blood.addDialogs(this.state);
-      next.push({ $: 'Dialogs', _0: 'Loaded' });
-      return;
-    }
     if (job.$ === 'LinkAddress' && job._0.$ === 'Visit') {
       this.opened.push(job._0._0);
       return;
