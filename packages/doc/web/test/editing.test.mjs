@@ -43,11 +43,17 @@ const PLAIN = node('doc', [
   node('blockquote', [text('paragraph', 'quote')]),
   text('code_block', 'some code'),
 ]);
-/** Goes on typing before the program has what reads a pasted text. */
+/** Whether a text that isn't code has a line break, as when somebody has deleted from there into a code block. */
+const hasLines = ({ type, text, content = [] }) =>
+  type !== 'code_block' && (text?.includes('\n') || content.some(hasLines));
+/** Goes on typing before the program has what reads a pasted text. Between line breaks, that is a scene of its own. */
 async function typeEarly(browser, both, own) {
-  await both.show({ json: PLAIN });
-  const deeds = ['type', 'click', 'early', 'early'];
-  await use(both, new Chance(own), deeds, STEPS);
+  const c = new Chance(own);
+  for (let i = 0; i < STEPS; i++) {
+    if (!i || hasLines(JSON.parse(both.last.document)))
+      await both.show({ json: PLAIN });
+    await use(both, c, ['type', 'click', 'early', 'early'], 1);
+  }
 }
 const LINES = node('doc', [
   text('paragraph', 'first line\nsecond line\nthird line'),
