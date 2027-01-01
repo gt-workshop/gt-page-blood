@@ -339,9 +339,46 @@ function damage(source) {
   ]);
 }
 
+/** What TypeScript has besides the types in the rules above. Nobody needs it, but it has to go or to work. */
+const DECLARATIONS = [
+  'type Pair<T> = readonly [first: T, second?: T];',
+  'type Name = `rule-${string}`;',
+  'type Keys = keyof typeof LIMITS;\nconst LIMITS = { short: 2, long: 6 } as const;',
+  'type Found = { [key in "start" | "end"]+?: number } & Partial<{ text: string }>;',
+  'type Answer<T> = T extends (infer U)[] ? (item: U) => void : never;',
+  'interface Options<T = {}> extends Object { limit?: number; readonly words: T[]; [key: string]: unknown; (x: T): void }',
+  'declare const version: string;\ndeclare function outside(x: number): void;',
+  'declare global { interface Array<T> { last(): T } }',
+  'const limits = { short: 2 } satisfies Record<string, number>;',
+  'const size = <number>(5 as unknown), half = size! / 2;',
+  'let later: string, sure!: number;',
+  'function isWord(x: unknown): x is string { return typeof x === "string"; }',
+  'function check(x: unknown): asserts x is string {}',
+  'function first<T extends { length: number }>(list: T[], fallback?: T): T | undefined { return list[0] ?? fallback; }',
+  'const identity = <T,>(value: T): T => value, two = identity<number>(2);',
+  'const make = async <T>(x: T, ...rest: T[]): Promise<T[]> => [x, ...rest];',
+  'function over(a: string): string;\nfunction over(a: number): number;\nfunction over(a: any) { return a; }',
+  'function bound(this: void, { a, b = 1 }: { a?: number; b?: number } = {}) { return a ?? b; }',
+  'abstract class Base<T> { protected abstract run(text: T): void; static count = 0; declare name: string; size!: number; override: any = 1 }',
+  'class Child extends Map<string, number> implements Iterable<any> { constructor(public a = 1, protected readonly b?: string) { super(); } get c(): number { return this.a } }',
+  'enum Level { Low, Mid = 5, High, Top = "top", Both = Low | Mid }',
+  'const enum Size { S = 1 << 1, M, "L-size" }',
+  'declare enum Gone { A }',
+  'type of = string;\nvar type = 1, as = 2, is = type < as;',
+  'export type Other = string;\nexport interface More {}',
+  'import type { Thing } from "thing";',
+  'import { Thing } from "thing";',
+  'export const other: number = 1;',
+  'const ask = (x?: number) => x ? (y: number): number => y : (z) => z;',
+  'for (const x of [1, 2] as number[]) { if (x! > 1) break; }',
+  'const big: bigint = 10n, text2: string = `${big as any}`, re = /<T>(a)/ as RegExp;',
+];
+
 /** The source of a rule. */
 export function rule() {
   typed = !once(3);
   const source = pick(KINDS)().trim();
-  return once(5) ? damage(source) : source;
+  const more = typed && once(3) ? some(3, () => pick(DECLARATIONS)) : [];
+  const all = [...more, source].join('\n');
+  return once(5) ? damage(all) : all;
 }
