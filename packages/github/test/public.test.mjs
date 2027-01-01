@@ -50,7 +50,6 @@ pub fn walk(next: fn(move str) -> str, reply: js.Fn<fn(str) -> str>) {
   ['github'],
   { onlyFast: true }
 );
-console.log(`seed ${seed}`);
 
 test('links are read as the original reads them', () => {
   const r = random(seed);

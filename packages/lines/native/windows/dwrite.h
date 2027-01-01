@@ -27,6 +27,8 @@ typedef struct { uint16_t script; int shapes; } Script;
 typedef struct { uint32_t code, number, looks_ahead, filler, bits; } ScriptFacts;
 typedef struct { float x, y; } Place;
 typedef struct { Place a, b, to; } Curve;
+// From where a place goes for every step to the right and down, and then for all.
+typedef struct { float right_x, right_y, down_x, down_y, x, y; } Matrix;
 
 typedef struct File File;
 typedef struct Loader Loader;
@@ -42,6 +44,13 @@ typedef struct Factory Factory;
 typedef struct Source Source;
 typedef struct Sink Sink;
 typedef struct Pen Pen;
+typedef struct Pixels Pixels;
+typedef struct Sharpness Sharpness;
+// Letters in a size, and how far each is from the next one.
+typedef struct {
+  Letters *letters; float size; uint32_t count; const uint16_t *glyphs; const float *steps; const Offset *places; BOOL is_sideways;
+  uint32_t level;
+} Run;
 
 // IDWriteFontFile, and the loader of files of this computer.
 struct File { const struct {
@@ -79,7 +88,8 @@ struct Letters { const struct {
   UINT32 (CALL(GetWeight))(Letters *);
   SKIP(38, 38);
   UINT32 (CALL(GetStyle))(Letters *);
-  SKIP(40, 52);
+  HRESULT (CALL(GetFamilyNames))(Letters *, Names **);
+  SKIP(41, 52);
   UINT32 (CALL(GetFontAxisValueCount))(Letters *);
   HRESULT (CALL(GetFontAxisValues))(Letters *, Axis *, UINT32);
   BOOL (CALL(HasVariations))(Letters *);
@@ -134,7 +144,8 @@ struct Fallback { const struct {
 struct Analyzer { const struct {
   SHARED(Analyzer);
   HRESULT (CALL(AnalyzeScript))(Analyzer *, Source *, UINT32, UINT32, Sink *);
-  SKIP(4, 6);
+  HRESULT (CALL(AnalyzeBidi))(Analyzer *, Source *, UINT32, UINT32, Sink *);
+  SKIP(5, 6);
   HRESULT (CALL(GetGlyphs))(
     Analyzer *, const WCHAR *, UINT32, Letters *, BOOL, BOOL, const Script *, const WCHAR *, void *, const Features **, const UINT32 *,
     UINT32, UINT32, UINT16 *, UINT16 *, UINT16 *, UINT16 *, UINT32 *
@@ -147,7 +158,19 @@ struct Analyzer { const struct {
   HRESULT (CALL(GetScriptProperties))(Analyzer *, Script, ScriptFacts *);
 } *table; };
 
-// IDWriteFactory2.
+// IDWriteGlyphRunAnalysis, which draws letters, and IDWriteRenderingParams, which says how sharp somebody wants them.
+struct Pixels { const struct {
+  SHARED(Pixels);
+  HRESULT (CALL(GetAlphaTextureBounds))(Pixels *, int, RECT *);
+  HRESULT (CALL(CreateAlphaTexture))(Pixels *, int, const RECT *, BYTE *, UINT32);
+} *table; };
+struct Sharpness { const struct {
+  SHARED(Sharpness);
+  FLOAT (CALL(GetGamma))(Sharpness *);
+  FLOAT (CALL(GetEnhancedContrast))(Sharpness *);
+} *table; };
+
+// IDWriteFactory2. The second way to draw letters is newer, and can also give them without stripes of color.
 struct Factory { const struct {
   SHARED(Factory);
   HRESULT (CALL(GetSystemFontCollection))(Factory *, Families **, BOOL);
@@ -155,10 +178,15 @@ struct Factory { const struct {
   HRESULT (CALL(CreateFontFileReference))(Factory *, const WCHAR *, const FILETIME *, File **);
   SKIP(8, 8);
   HRESULT (CALL(CreateFontFace))(Factory *, int, UINT32, File *const *, UINT32, UINT32, IUnknown **);
-  SKIP(10, 20);
+  HRESULT (CALL(CreateRenderingParams))(Factory *, Sharpness **);
+  SKIP(11, 20);
   HRESULT (CALL(CreateTextAnalyzer))(Factory *, IUnknown **);
-  SKIP(22, 25);
+  SKIP(22, 22);
+  HRESULT (CALL(CreateGlyphRunAnalysis))(Factory *, const Run *, FLOAT, const Matrix *, int, int, FLOAT, FLOAT, Pixels **);
+  SKIP(24, 25);
   HRESULT (CALL(GetSystemFontFallback))(Factory *, Fallback **);
+  SKIP(27, 29);
+  HRESULT (CALL(CreateGlyphRunAnalysis2))(Factory *, const Run *, const Matrix *, int, int, int, int, FLOAT, FLOAT, Pixels **);
 } *table; };
 
 // The next three are for us to fill. IDWriteTextAnalysisSource has a text, IDWriteTextAnalysisSink is told its scripts, and
@@ -174,7 +202,9 @@ struct Source { const struct SourceTable {
 struct Sink { const struct SinkTable {
   SHARED(Sink);
   HRESULT (CALL(SetScriptAnalysis))(Sink *, UINT32, UINT32, const Script *);
-  SKIP(4, 6);
+  SKIP(4, 4);
+  HRESULT (CALL(SetBidiLevel))(Sink *, UINT32, UINT32, UINT8, UINT8);
+  SKIP(6, 6);
 } *table; };
 struct Pen { const struct PenTable {
   SHARED(Pen);

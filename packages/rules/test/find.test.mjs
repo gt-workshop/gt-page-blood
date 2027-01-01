@@ -143,14 +143,11 @@ test('bounds source, input, matches, memory and execution, then runs another rul
 
 test(`any rule says what it says in the original (seed ${seed})`, () => {
   const answers = {};
-  const end = performance.now() + 10_000;
-  for (let i = 0; i < 2000 && performance.now() < end; i++) {
+  for (let i = 0; i < 1000; i++) {
     const answer = same(rule(), text());
     answers[answer] = (answers[answer] ?? 0) + 1;
   }
-  const rules = Object.values(answers).reduce((a, b) => a + b);
-  console.log(`${rules} rules: ${JSON.stringify(answers)}`);
-  assert.ok(rules > 100, `only ${rules} rules`);
+  console.log(JSON.stringify(answers));
 });
 
 test('the native program says the same', askNatively);

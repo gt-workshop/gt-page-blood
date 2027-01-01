@@ -1,9 +1,9 @@
 // The connection to GitHub does the same in the app and on the website, whatever happens and in whatever order.
 import { test } from 'node:test';
 import { twins } from '../../../tools/bloodjs/test/twins.mjs';
+import { seedOr } from '../../../tools/bloodjs/test/seeds.mts';
 
-const seed = Number(process.env.SEED ?? Date.now() % 1e6);
-console.log(`SEED=${seed}`);
+const seed = seedOr(1);
 
 const play = twins(
   `namespace github
@@ -20,7 +20,7 @@ pub fn play(mut r: std.rand.Rng, steps: u64, _given: str) needs { twins.Out, Aro
         twins.Out.step("")
         l.step()
         twins.Out.say("life", "$l")
-        twins.Out.say("menu", "\${l.world.state.menu(l.world.page())}")
+        twins.Out.say("menu", "\${l.world.state.menu(l.world.entry())}")
         twins.Out.say("screen", "\${l.world.status()} \${l.world.title()} \${l.world.error()} \${l.world.state.panel()} \${l.world.state.tree_rows()}")
     }
     twins.Out.say("site", "\${Hub.site()}")

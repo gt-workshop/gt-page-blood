@@ -1,0 +1,105 @@
+/// A window that is loaded again, or opened after the last one has closed, while the app goes on.
+namespace chatgpt
+
+test "a window that is loaded again knows the account without the keychain" { provide { Around } {
+    let w = World.start()
+    w.connect(true)
+    let count = host.Guard.reads()
+    w.reload()
+    w.show("one", [quickly()])
+    assert w.state.button() == Button { label: SETTINGS, title: EMAIL } && w.state.is_fixing()
+    // The one who was here last stays there too, and why they aren't any more.
+    w.grow_old(400, r#"{"error":"invalid_grant"}"#)
+    w.tell(.Press)
+    let over = Button { label: CONNECT, title: EMAIL, last_account: EMAIL, error: Trouble.Renew.problem().text() }
+    w.reload()
+    assert w.state.button() == over && host.Guard.reads() == count
+    w.tell(.Press)
+    w.reload()
+    assert w.state.button() == Button { error: "", ..over }
+    w.tell(.Press)
+    w.visit(visit_with("?state=${on_page("state") ?? ""}&error=access_denied"))
+    w.reload()
+    assert w.error() == Trouble.Declined.problem().text()
+    w.restart()
+    assert w.state.button() == Button { label: CONNECT } && host.Guard.reads() == count
+} }
+
+test "an account that has left is gone for every window, even if the computer still has it" { provide { Around } {
+    let w = World.start()
+    w.connect(true)
+    host.Stock.put(host.Turn.new(.Post, REVOKE, 400, ""))
+    host.Guard.lock(false, true)
+    w.sign_out()
+    w.reload()
+    assert w.state.button() == Button { label: CONNECT, title: EMAIL, last_account: EMAIL } && saved_text().contains("access")
+    host.Guard.lock(false, false)
+    w.connect(true)
+    w.held = ["SignOut"]
+    w.sign_out()
+    w.reload()
+    assert w.label() == CONNECT && w.error() == Trouble.Revoke.problem().text() && !saved_text().contains("access")
+} }
+
+test "a window that is loaded again can't send more than the last one could" { provide { Around } {
+    let w = World.start()
+    w.connect(true)
+    host.Stock.put(host.Turn.new(.Post, RESPONSES, 500, ""))
+    w.show("one", [quickly()])
+    w.wait(900)
+    for _ in 0..24u32 {
+        w.send()
+        w.tell(.Want(0))
+    }
+    assert asked_of(RESPONSES).len() == 24 && w.asked().is_empty() && w.has_timer("chatgpt room")
+    w.reload()
+    w.show("one", [quickly()])
+    w.wait(900)
+    assert w.asked().is_empty() && w.has_timer("chatgpt room")
+    w.wait(60000)
+    assert w.asked() == ["quickly"]
+} }
+
+/// The same servers, but far away. Who is stopped before their answer comes never hears it.
+priv layer Distant: host.Net needs { host.Net, std.tasks.Tasks } {
+    fn send(move request: host.Request) -> host.Response fails { host.NoAnswer } {
+        let answer = host.Net.send(move request)?
+        std.tasks.sleep(std.time.millis(200)) catch { std.tasks.Cancelled => fail .Unreachable { detail: "It was stopped" } }
+        answer
+    }
+}
+/// Waits until a server was asked so often.
+priv fn wait_until_asked(url: str, times: u64) needs { Around } { while asked_of(url).len() < times { std.tasks.sleep(std.time.millis(5)) ?? () } }
+priv fn said(is_connected: bool) -> host.Page { .{ body: if is_connected { "connected" } else { "not connected" } } }
+
+test "a window that is loaded again stops no renewal, and the next one waits for the new tokens" { provide { Around } {
+    let w = World.start()
+    w.connect(true)
+    w.grow_old(200, given([("access_token", .Some(json.text("renewed"))), ("refresh_token", .Some(json.text("rotated")))]))
+    let p = Memory.earlier().profile ?? fail Trouble.Failed
+    provide { Distant } {
+        let (_, next) = all {
+            race { { let _ = perform(.Renew(p.clone()), said) }, wait_until_asked(TOKENS, 2) }
+            { wait_until_asked(TOKENS, 2); perform(.Open(HERE), said) }
+        }
+        assert next is .Done(.Opened { profile: .Ok(own), .. }) && own.active is .Some(c) && c.access_token == "renewed"
+    }
+    assert asked_of(TOKENS).len() == 2 && saved_text().contains("rotated")
+} }
+
+test "a sign-in whose window closes before OpenAI answers leaves nothing behind" { provide { Around } {
+    let w = World.start()
+    w.held = ["Exchange"]
+    w.sign_in()
+    let i = w.jobs.find_index({ j => j.1 is .Exchange { .. } }) ?? fail Trouble.Failed
+    let .Some((_name, .Exchange { visit, profile, attempt, query })) = w.jobs.try_remove(i) else { fail Trouble.Failed }
+    provide { Distant } {
+        race {
+            { let _ = perform(.Exchange { visit, profile: profile.clone(), attempt: attempt.clone(), query: query.clone() }, said) }
+            wait_until_asked(TOKENS, 1)
+        }
+    }
+    assert tabs() == ["not connected"] && asked_of(REVOKE).len() == 1 && !saved_text().contains("access")
+    w.load(HERE)
+    assert w.state.button() == Button { label: CONNECT }
+} }

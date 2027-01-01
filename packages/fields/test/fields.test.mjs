@@ -1,22 +1,17 @@
 // Somebody presses keys, clicks, composes and pastes in Chrome's fields and in ours, and both hold the same after every step:
-// the text, what is selected, how far it is scrolled, and whether the program hears of it. Every run has sessions of its own.
-// To play them again: FIELDS_SEED=<the seed that was printed> node --test packages/fields/test/fields.test.mjs
+// the text, what is selected, how far it is scrolled, and whether the program hears of it.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { seedsOr } from '../../../tools/bloodjs/test/seeds.mts';
 import { compare } from './compared.mjs';
 
-const seed = Number(process.env.FIELDS_SEED ?? Math.floor(Math.random() * 1e9));
-const COUNT = 16;
-
-test(`${COUNT} sessions in random fields, from seed ${seed}`, async (t) => {
-  const { sessions, steps, differences } = await compare(
-    Array.from({ length: COUNT }, (_, i) => seed + i)
-  );
+test('sessions in random fields', { timeout: 600_000 }, async (t) => {
+  const { sessions, steps, differences } = await compare(seedsOr(126705, 16));
   t.diagnostic(`${steps} steps of ${sessions} sessions are the same`);
   const unknown = [];
   for (const difference of differences) {
     const { session, at, name, known, differs, was, theirs, ours } = difference;
-    const where = `session ${session.seed} ends with step ${at}, ${name}`;
+    const where = `SEED=${session.seed} ends with step ${at}, ${name}`;
     t.diagnostic(`${where}: ${known ?? `another ${differs.join(', ')}`}`);
     if (!known)
       unknown.push(

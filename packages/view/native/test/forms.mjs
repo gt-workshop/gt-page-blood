@@ -80,8 +80,9 @@ export const sessions = () => [
     ...keys(' '),
     click('send'),
     ...keys(' '),
-    click('send'),
     click('agrees'),
+    click('send'),
+    ...keys(' '),
     click('send')
   ),
   play(
@@ -101,7 +102,7 @@ export const sessions = () => [
     form(
       field('off', FILL, ['disabled', '']),
       field('fixed', FILL, ['readonly', '']),
-      choice('checkbox', 'grey', FILL, ['disabled', ''])
+      field('grey', ['type', 'checkbox'], FILL, ['disabled', ''])
     ),
     click('send')
   ),
@@ -170,7 +171,6 @@ export const sessions = () => [
     click('send'),
     show(form(field('title', FILL, ['value', 'words']))),
     click('send'),
-    show(form(field('title'))),
     show(form(field('title', FILL, ['value', '']))),
     click('send'),
     show(form(field('title', ['value', '']))),

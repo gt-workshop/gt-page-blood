@@ -31,6 +31,7 @@ function* thingsIn(journey) {
       card?.error ?? (card?.replacement === undefined ? `${card}` : 'a fix')
     );
   yield* journey.ours.timers.keys();
+  if (journey.ours.orphans.length) yield 'work without its window';
 }
 /** Something from each state of the screens. */
 const SCREENS = [
@@ -46,6 +47,8 @@ const SCREENS = [
   `${t.reload} (disabled)`,
   'another saved model',
   'giveUp',
+  'reload',
+  'work without its window',
 ];
 
 /** What somebody does most in each of the first rounds. See [[Journey]]. */

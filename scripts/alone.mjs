@@ -22,7 +22,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, delimiter, dirname, join } from 'node:path';
+import { basename, delimiter, dirname, join, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { layOut, lockWithout, useOurs } from '../tools/ui/ui.mjs';
 import { takeTurn } from './turns.mjs';
@@ -51,7 +51,6 @@ const needsTurn =
     args.includes('--test')) &&
   !process.env.GT_PAGE_HAS_TURN &&
   !process.env.CI;
-if (needsTurn) await takeTurn(join(cache, 'turns'));
 
 /** Each checkout of the repository has folders of its own. Those of the first clone on a machine need no name. */
 function checkout() {
@@ -67,6 +66,10 @@ function checkout() {
 }
 
 const folder = (name) => `packages/${name.replaceAll('.', '/')}`;
+function missing(name, where) {
+  console.error(`There is no package ${name} in ${where}`);
+  process.exit(1);
+}
 const git = (...args) =>
   execFileSync('git', args, { cwd: root, maxBuffer: 1 << 28 });
 const lines = (buffer) => buffer.toString().split('\n').filter(Boolean);
@@ -78,6 +81,10 @@ let hasUi = false;
 const packages = lines(
   git('ls-files', '-co', '--exclude-standard', 'packages/**/package.blood')
 ).map(dirname);
+// Whoever has mistyped a name hears that before the wait for a turn.
+for (const name of named)
+  if (!packages.includes(folder(name))) missing(name, folder(name));
+if (needsTurn) await takeTurn(join(cache, 'turns'));
 /** The packages to work on: the named ones and those inside them. */
 const own = packages
   .filter(
@@ -101,11 +108,7 @@ function add(name) {
   for (const [path, data] of now) content.set(path, data);
   const path = `${dir}/package.blood`;
   const manifest = content.get(path)?.toString();
-  if (!manifest) {
-    const where = named.includes(name) ? dir : `the last commit's ${dir}`;
-    console.error(`There is no package ${name} in ${where}`);
-    process.exit(1);
-  }
+  if (!manifest) missing(name, `the last commit's ${dir}`);
   for (const [dep, other] of manifest.matchAll(
     /Dep\s*\{[^}]*?name:\s*"([^"]+)"[^}]*/g
   ))
@@ -152,8 +155,39 @@ function put(path, data, mode) {
   writeFileSync(to, data, mode ? { mode } : undefined);
 }
 
+/**
+ * Tests borrow from those of other packages, such as a browser that is ready for them. These packages have to be there
+ * too, as they were last committed.
+ */
+function addBorrowed() {
+  const TEST = /\.test\.m?[jt]s$/;
+  const IMPORT = /\b(?:from |import |import\()'(\.[^']+)'/g;
+  const paths = own.flatMap((name) => [...wanted.get(name).keys()]);
+  const line = paths.filter((path) => TEST.test(path));
+  const seen = new Set(line);
+  // What they import is at the end of the line then, and what that imports after it.
+  for (const path of line)
+    for (const [, from] of contentOf(path).toString().matchAll(IMPORT)) {
+      const to = posix.join(posix.dirname(path), from);
+      const owner = ownerOf(to);
+      if (!owner || seen.has(to)) continue;
+      seen.add(to);
+      add(owner);
+      if (contentOf(to)) line.push(to);
+    }
+}
+/** The name of the package that a file is in, which is the innermost one. */
+function ownerOf(path) {
+  const dirs = packages.filter((dir) => path.startsWith(`${dir}/`));
+  const dir = dirs.toSorted((a, b) => b.length - a.length)[0];
+  return dir?.slice('packages/'.length).replaceAll('/', '.');
+}
+const contentOf = (path) => wanted.get(ownerOf(path)).get(path);
+
 // `js` is there for the tests that build a small program.
 for (const name of [...named, ...own, 'js']) add(name);
+// Blood looks at all packages that are there, and no test in Blood borrows anything.
+if (!['check', 'lint', 'test'].includes(command[0])) addBorrowed();
 const expected = new Set();
 for (const content of wanted.values())
   for (const [path, data] of content) {
@@ -185,9 +219,10 @@ const manifests = Array.from(wanted, ([name, content]) =>
 put('package.lock', Buffer.from(lockWithout(lock, manifests.join('\n'))));
 if (hasUi) layOut(join(stage, 'ui'));
 // Tests compare with the original's libraries, which are installed here, and take texts from all of these. A pattern
-// that finds no file is no error, so a folder that is missing here only makes them compare less.
+// that finds no file is no error, so a folder that is missing here only makes them compare less. Its link leads nowhere
+// then, and is there already the next time.
 for (const path of ['node_modules', 'apps', 'npm'])
-  if (!existsSync(join(stage, path)))
+  if (!lstatSync(join(stage, path), { throwIfNoEntry: false }))
     symlinkSync(join(root, path), join(stage, path));
 const toolchain = readFileSync(join(root, 'workspace.blood'), 'utf8').match(
   /toolchain: "[^"]+"/

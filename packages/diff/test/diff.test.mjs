@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { textChanges } from '../../../apps/page/src/editor/textChanges.ts';
 import { build } from '../../../tools/bloodjs/test/build.mjs';
+import { seedOr } from '../../../tools/bloodjs/test/seeds.mts';
 
 const { fast, checked } = await build(
   String.raw`
@@ -14,10 +15,7 @@ fn units(text: str, i: u64) -> f64 { chars.units(text[0..i].clone()).to_f64() }`
   ['chars', 'diff']
 );
 
-const seed =
-  Number(process.env.SEED ?? Math.floor(Math.random() * 2 ** 32)) >>> 0;
-console.log(`SEED=${seed}`);
-let state = seed;
+let state = seedOr(1);
 const below = (n) => {
   state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
   return Math.floor((state / 2 ** 32) * n);

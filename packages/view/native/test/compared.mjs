@@ -18,7 +18,7 @@ export function differences(theirs, ours) {
   say('focus-visible', theirs.isShown, ours.isShown);
   say('wrong', theirs.wrong, ours.wrong);
   say('open', theirs.open, ours.open);
-  say('log', theirs.log, ours.log);
+  say('log', once(theirs.log), once(ours.log));
   say('fields', theirs.fields, ours.fields);
   for (const kind of ['places', 'scrolled']) {
     const all = new Map(ours[kind].map((one) => [one.id, one]));
@@ -38,6 +38,9 @@ export function differences(theirs, ours) {
   }
   return out;
 }
+/** Chrome can say twice in a row how far something is scrolled, and ours once. */
+const once = (log) =>
+  log.filter((line, i) => !/ Scroll /.test(line) || line !== log[i - 1]);
 const placeOf = (one) =>
   one ? `${one.x} ${one.y} ${one.w} x ${one.h}` : 'nothing';
 
@@ -53,6 +56,8 @@ export function nameOf(step) {
       return `show ${step.lines.length}`;
     case 'ask':
       return `ask ${JSON.stringify(step.want)}`;
+    case 'swap':
+      return `show ${step.lines.length} and ask ${JSON.stringify(step.want)}`;
     default:
       return JSON.stringify(step);
   }
@@ -64,16 +69,15 @@ export function nameOf(step) {
  */
 export async function compare(
   sessions,
-  { atOnce = 4, seconds = 160, isKnown = () => false } = {}
+  { atOnce = 4, isKnown = () => false } = {}
 ) {
   const ours = player()(sessions);
-  const until = Date.now() + seconds * 1000;
   const found = { sessions: 0, steps: 0, differences: [] };
   const waiting = [...sessions.entries()];
   const chrome = await openChrome();
   const work = async () => {
     const page = await chrome.open();
-    while (waiting.length > 0 && Date.now() < until) {
+    while (waiting.length > 0) {
       const [n, session] = waiting.shift();
       let different = [];
       const theirs = await page.play(session, (seen, i) => {
