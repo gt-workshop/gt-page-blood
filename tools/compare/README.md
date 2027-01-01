@@ -49,7 +49,7 @@ Scenes are in [scenes](scenes), in one file for each part of the app. A file say
 ```
 
 - **Before it opens.** `size: [1280, 800]`, `phone: true`, `theme: 'dark'`, `media: { forcedColors: 'active' }`, `system: 'windows'`, `address: '/?safe=1'`, and `stored` with `documents`, `versions`, `rules` and `settings`, in the form in which the original keeps them. [documents.mjs](documents.mjs) makes documents. `stored: { space: 120_000 }` leaves room for that many bytes, and `slow: true` shows the page before its program is there.
-- **Steps** find things by role and name, as a person does. All of them are in [person.mjs](person.mjs). `{ in: ['dialog', 'Rename document'] }` says where to look if two things have the same name.
+- **Steps** find things by role and name, as a person does. All of them are in [person.mjs](person.mjs). `{ in: ['dialog', 'Rename document'] }` says where to look if two things have the same name. [programs.mjs](programs.mjs) has what other programs copy, for `paste`.
 - **Time.** The clock of the page stands still. After a step one second passes, in order and without waiting for it: timers, frames and animations that are due run one after the other, and each waits until the page is calm. `{ time: 0 }` shows what is there right after a step, and `wait(5000)` lets more time pass. There is no reason to sleep.
 - **Chance.** Random numbers are the same each time, and random ids are numbered.
 - **The world outside.** `sites` says what other addresses answer. Every address that isn't there is refused, and the capture says so. `hold(address)` keeps an answer back until `release(address)`, and `answer(address, { status: 503 })` gives another one from then on. An address may end with `*`.
