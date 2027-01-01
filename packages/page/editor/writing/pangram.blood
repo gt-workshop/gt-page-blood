@@ -1,0 +1,82 @@
+/// The check of Pangram beside our own. It reads the same text, and what it finds is marked like everything else. Only the
+/// app has it.
+namespace page.editor.writing
+
+/// What Pangram still has to hear about the document, and what the checks know of it.
+struct Service {
+    /// The document that Pangram knows.
+    id: str = ""
+    generation: u32 = 0
+    /// Whether the document was edited since Pangram heard of it, and whether its new text has been read.
+    is_edited: bool = false
+    is_read: bool = false
+    /// What the checks know of this text. An edit makes that worth nothing.
+    told: Option<pangram.Marks> = .None
+}
+
+/// What grading calls the check.
+pub const PANGRAM: str = "pangram.likelyAI"
+priv const ORANGE: str = "#FF6106"
+priv fn pangram_rule() -> grading.Rule {
+    grading.Rule { id: PANGRAM, name: pangram.ISSUE, description: pangram.advice(.None), color: ORANGE }
+}
+
+/// Notes that the document has changed.
+fn Service.edit(mut own: Service) {
+    own.is_edited = true
+    own.is_read = false
+    own.told = .None
+}
+
+/// Tells Pangram what has happened to the document, and the checks what Pangram says about it.
+priv fn follow_pangram(mut s: page.State, mut c: view.Commands<page.Msg, page.Job>) {
+    for msg in move news_for_pangram(mut s) { page.connections.pangram.on(mut s, move msg, mut c) }
+    let .Some(own) = s.pangram else { return }
+    let (is_on, marks) = (own.is_watching(), own.marks())
+    if is_on != (s.editor.writing.checks.service_rule() is .Some(_)) {
+        s.editor.writing.service.told = .None
+        tell(mut s, .Ask(if is_on { .Some(pangram_rule()) } else { .None }), mut c)
+    }
+    if !is_on || marks is .None || s.editor.writing.service.told == marks { return }
+    s.editor.writing.service.told = marks.clone()
+    if move marks is .Some(found) { tell(mut s, .Tell(opinion_of(found)), mut c) }
+}
+priv fn news_for_pangram(mut s: page.State) -> Vec<pangram.Msg> {
+    let out: Vec<pangram.Msg> = []
+    let .Some(o) = s.editor.open else { return out }
+    let own = std.mem.replace(mut s.editor.writing.service, .{})
+    if own.id != o.id || own.generation != o.generation {
+        out.push(.Open { document: "${o.id} ${o.generation}", barrier: .None })
+        own = Service { id: o.id.clone(), generation: o.generation, is_read: own.is_read }
+    }
+    if own.is_edited { out.push(.Edit) }
+    if own.is_read && s.editor.writing.checks.text() is .Some(read) {
+        out.push(.Read { text: read.text.clone(), gaps: [.{ from: range.start, to: range.end } for range in read.opaque] })
+    }
+    own.is_edited = false
+    own.is_read = false
+    s.editor.writing.service = own
+    out
+}
+priv fn opinion_of(marks: pangram.Marks) -> grading.Opinion {
+    grading.Opinion {
+        passages: [grading.Passage { start: p.from, end: p.to, advice: .Some(pangram.advice(p.confidence)) } for p in marks.passages]
+        waiting: if marks.is_checking { .Some([.{ start: span.from, end: span.to } for span in marks.waiting]) } else { .None }
+    }
+}
+
+/// The passages that Pangram still looks at, while it looks at anything. A document without any text has nothing to check.
+pub fn checking(s: page.State) -> Option<view Vec<grading.Span>> {
+    if s.editor.writing.checks.service_rule() is .None || !page.is_app() || !has_text(s) { return .None }
+    if s.editor.writing.checks.waiting is .Some(spans) { .Some(spans) } else { .None }
+}
+priv fn has_text(s: page.State) -> bool {
+    let .Some(o) = s.editor.open else { return false }
+    let found = false
+    o.pool.descendants(o.now.doc) { n, _, _, _ =>
+        let text = o.pool.text(n)
+        if !found { found = chars.any(text, 0, text.len(), { u => !chars.is_space(u) }) }
+        !found
+    }
+    found
+}
