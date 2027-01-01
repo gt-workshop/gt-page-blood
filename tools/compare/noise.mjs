@@ -76,6 +76,9 @@ export const noise = {
   /** Files that lie at another address in the new version, which gives all its files a hash. */
   moved: { '/assets/gt-logo.svg': '/gt-logo.svg' },
 
+  /** What the new version notes only for itself: the fonts that it loads first the next time. */
+  notes: ['localStorage gt-page-fonts'],
+
   /** Stores that don't count while they are empty, because the new version makes them when it needs them. */
   emptyStores: ['gt-page-rules rules'],
 

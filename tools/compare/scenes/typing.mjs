@@ -384,6 +384,32 @@ export const scenes = [
     },
   },
   {
+    name: 'Greek and Russian words in an English text',
+    stored: { documents: text() },
+    async play({ clickText, type, press, capture }) {
+      await clickText('past', { side: 'start' });
+      await type('мимо ');
+      await capture('a Russian word');
+      await press('Mod+i');
+      await type('Ταξίδι ');
+      await capture('a slanted Greek word');
+      await press('Mod+i');
+      await press('Backspace', { times: 12 });
+      await capture('only English again');
+    },
+  },
+  {
+    name: 'signs that not every font has',
+    stored: { documents: text() },
+    async play({ clickText, type, capture }) {
+      await clickText('mill.', { side: 'end' });
+      await type(
+        ' № 5, ₽20, x ∈ ℝ, H₂O, ⅔, ✓ ☐ ◐ ⌘K, x̂ and ṽ, Łódź, İzmir, Việt.'
+      );
+      await capture();
+    },
+  },
+  {
     name: 'text from right to left',
     stored: {
       documents: library({

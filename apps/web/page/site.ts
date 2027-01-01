@@ -158,14 +158,16 @@ export const site: Site = {
         html: (styles) => writePage({ ...head, styles }, lost),
       },
     ];
-    const scripts = (await made.embed('page/fonts.ts')) + made.script('editor');
+    const early =
+      head.early + made.early(join(import.meta.dirname, 'early.js'));
+    const scripts = made.script('editor');
     for (const { body, has } of await editor())
       pages.push({
         path: '/',
         also: EDITOR,
         has,
         styles: SHEETS,
-        html: (styles) => writePage({ ...head, styles, scripts }, body),
+        html: (styles) => writePage({ ...head, early, styles, scripts }, body),
       });
     return [...pages, ...(await around(made, head))];
   },

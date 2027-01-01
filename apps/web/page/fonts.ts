@@ -3,16 +3,23 @@
  * part of it. Two fonts don't know how close a letter of one can stand to a
  * letter of the other.
  */
-const taken = new Set<string>();
+const taken = new Map<string, Promise<void>>();
 
 /** The rules that name a file: that of the whole font, and then that of its first part. */
-const rulesOf = (file: string) =>
+export const rulesOf = (file: string) =>
   Array.from(document.styleSheets)
     .flatMap(({ cssRules }) => Array.from(cssRules))
     .filter((rule) => rule instanceof CSSFontFaceRule)
     .filter(({ style }) => style.getPropertyValue('src').includes(file));
 
-async function take(file: string) {
+/** Uses a font for all of its letters from now on, as soon as it's here. */
+export function take(file: string) {
+  const known = taken.get(file) ?? load(file);
+  taken.set(file, known);
+  return known;
+}
+
+async function load(file: string) {
   const [whole, part] = rulesOf(file);
   if (!whole || !part) return;
   const value = (name: string) => whole.style.getPropertyValue(name);
@@ -27,12 +34,19 @@ async function take(file: string) {
   sheet.deleteRule(Array.from(sheet.cssRules).indexOf(part));
 }
 
-// Safari has no event for a font that a page loads later.
-new PerformanceObserver((loaded) => {
-  for (const { name } of loaded.getEntries()) {
-    const [, file] = /\/fonts\/([^/]+\.woff2)$/.exec(name) ?? [];
-    if (!file || file.includes('-latin-') || taken.has(file)) continue;
-    taken.add(file);
-    void take(file);
-  }
-}).observe({ type: 'resource', buffered: true });
+export const isPart = (file: string) => file.includes('-latin-');
+
+/** Tells of every font that this page loads, and of those that it has loaded already. */
+export function onFont(act: (file: string) => void) {
+  // Safari has no event for a font that a page loads later.
+  new PerformanceObserver((loaded) => {
+    for (const { name } of loaded.getEntries()) {
+      const [, file] = /\/fonts\/([^/]+\.woff2)$/.exec(name) ?? [];
+      if (file) act(file);
+    }
+  }).observe({ type: 'resource', buffered: true });
+}
+
+onFont((file) => {
+  if (!isPart(file)) void take(file);
+});
