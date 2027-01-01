@@ -2,7 +2,9 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { createInterface } from 'node:readline';
+import { HERE } from '../systems.mjs';
 
 const PATIENCE = 60_000;
 /** What Settings says about the app and its grader. */
@@ -23,6 +25,20 @@ export const preferred = ({ forcedColors, colorScheme, reducedMotion }) => ({
   contrast: forcedColors === 'active' ? (colorScheme ?? 'light') : 'none',
   still: reducedMotion === 'reduce',
 });
+
+/**
+ * Where a window on Linux finds what draws it. A computer without a graphics card has no driver for one, and the app brings
+ * one along that draws with the processor. Here every window takes that, so that pictures are the same on all computers.
+ */
+function driverIn(resources) {
+  const folder = join(resources, 'vulkan');
+  const driver = join(folder, 'vk_swiftshader_icd.json');
+  return {
+    VK_DRIVER_FILES: driver,
+    VK_ICD_FILENAMES: driver,
+    LD_LIBRARY_PATH: folder,
+  };
+}
 
 export class NativeWindow {
   #waiting = [];
@@ -56,7 +72,13 @@ export class NativeWindow {
         ...(isSafe ? ['--safe'] : []),
         ...(isHeard ? ['--heard'] : []),
       ],
-      { env: { ...process.env, TZ: 'America/New_York' } }
+      {
+        env: {
+          ...process.env,
+          TZ: 'America/New_York',
+          ...(HERE === 'linux' && driverIn(resources)),
+        },
+      }
     );
     this.problems = '';
     this.child.stderr.on('data', (text) => (this.problems += text));

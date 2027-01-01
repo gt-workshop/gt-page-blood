@@ -3,6 +3,7 @@
 import { createRequire } from 'node:module';
 import { openClipboard } from '../clipboard.mjs';
 import { play } from '../play.mjs';
+import { HERE } from '../systems.mjs';
 import { withBars } from './bars.mjs';
 import { sixteenthsOf } from './person.mjs';
 import { read } from './read.mjs';
@@ -39,6 +40,13 @@ function countAsWindow({ mouse }) {
 }
 
 /**
+ * How letters lie on the pixels of a Linux desktop: as they are on a fine display, and a little straightened on others. A
+ * browser without a window would ask nobody, and straighten them as much as it can.
+ */
+const hinting = (scale) =>
+  `--font-render-hinting=${scale > 1 ? 'none' : 'slight'}`;
+
+/**
  * A browser that draws so many pixels for each point, such as two, as a Mac's own display has them. When it only pretends
  * to, which is what Playwright makes of a scale, letters have other edges. It has no scroll bars, or some that stay.
  */
@@ -55,6 +63,7 @@ export async function openBrowser(scale = 2, hasBars = false) {
       // Tabs as people have them in Chrome now. This browser is ahead of that, and its tabs go further.
       '--disable-blink-features=TabStopThresholdCh',
       '--host-resolver-rules=MAP localhost localhost, MAP * ~NOTFOUND',
+      ...(HERE === 'linux' ? [hinting(scale)] : []),
     ],
   });
   const clipboard = await openClipboard(browser);
@@ -240,8 +249,14 @@ export async function playInChrome(scene, app, opened, take = see) {
   };
   const side = { name: 'original', url: app.url, computer: app.computer };
   const { failure } = await play(
-    // The window shows animations that never end as they begin.
-    { ...scene, app: scene.app ?? {}, endless: 0, play: act },
+    {
+      ...scene,
+      system: HERE,
+      app: scene.app ?? {},
+      // The window shows animations that never end as they begin.
+      endless: 0,
+      play: act,
+    },
     side,
     opened
   );

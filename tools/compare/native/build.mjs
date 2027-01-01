@@ -4,12 +4,14 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { writeDriver } from '../../../apps/native/build/driver.ts';
 import {
   withPlainFonts,
   writeFonts,
 } from '../../../apps/native/build/fonts.ts';
 import { writePictures } from '../../../apps/native/build/pictures.ts';
 import { joined, STYLES } from '../../../apps/native/build/styles.ts';
+import { HERE } from '../systems.mjs';
 
 const root = fileURLToPath(new URL('../../..', import.meta.url));
 const folder = join(
@@ -26,7 +28,7 @@ const run = (...args) =>
 
 /** Where both are. */
 export const places = {
-  program: join(folder, 'trial'),
+  program: join(folder, HERE === 'windows' ? 'trial.exe' : 'trial'),
   resources: join(folder, 'resources'),
 };
 
@@ -40,6 +42,7 @@ export async function buildProgram() {
   for (const [name, paths] of Object.entries(STYLES))
     writeFileSync(join(resources, name), withPlainFonts(joined(paths)));
   run('packages/highlight/scripts/grammars.mjs', join(resources, 'grammars'));
+  if (HERE === 'linux') writeDriver(resources, `linux-${process.arch}`);
   run(
     'scripts/alone.mjs',
     'all',

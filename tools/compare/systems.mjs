@@ -1,4 +1,8 @@
 const CHROME = 'AppleWebKit/537.36 (KHTML, like Gecko) Chrome/161.0.0.0';
+/** What the computer is that plays, as one of these. A native window is always one of its system. */
+export const HERE = { darwin: 'mac', win32: 'windows', linux: 'linux' }[
+  process.platform
+];
 /** What the browser says about its computer. Shortcuts and the download depend on it, not on who runs the scene. */
 export const SYSTEMS = {
   mac: {
