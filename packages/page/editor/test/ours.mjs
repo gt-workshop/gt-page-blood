@@ -53,7 +53,7 @@ fn said(ask: page.editor.Ask) -> str {
         .Clipboard(.Copy) => "copy"
         .Clipboard(.Html(html)) => "html $html"
         .Clipboard(.Text(text)) => "text $text"
-        .Invite | .Resize(_) | .ReadPicture(_) | .Reveal(_) => "other"
+        _ => "other"
     }
 }
 /// The same. Says whether the document gets the focus.

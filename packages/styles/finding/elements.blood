@@ -3,19 +3,25 @@ namespace styles
 
 /// An element, or a place in the tree that holds something else, such as text. They are counted as in the tree, after the
 /// two that are around all of it.
-@derive(Copy)
+@derive(Copy, Eq, Show)
 struct Element {
     tag: view.Tag
-    /// What it is in, and the one before it in there.
+    /// What it is in, the one before it in there, and the last one in it.
     parent: u32
     before: u32 = view.NOWHERE
+    last: u32 = view.NOWHERE
     /// The first place after it and all that is inside of it.
     end: u32
     /// Its number in [[Page.kinds]].
     kind: u32 = 0
-    look: u32 = 0
+    /// The number of its look, or [[view.NOWHERE]] until somebody asks for it.
+    look: u32 = view.NOWHERE
+    /// Its number in [[Page.keys]].
+    key: u32 = view.NOWHERE
     /// The number in [[Page.rooms]] of how wide the container is that it is in, or that it is itself.
     room: u32 = 0
+    /// When its look or its room last changed, as counted by [[Page.turn]].
+    turn: u32 = 0
 }
 
 // The elements that no tree has, because they are the same for all of them.
@@ -24,7 +30,7 @@ priv const BODY: u32 = 1
 /// The element of the first node in a tree.
 priv const TOP: u32 = 2
 
-priv fn is_element(tag: view.Tag) -> bool { !(tag is .Text | .Window | .Document) }
+priv fn is_element(tag: view.Tag) -> bool { !(tag is .Text | .Window | .Document | .Inside) }
 
 /// A tree with what is going on in it.
 struct Scene {
@@ -32,28 +38,37 @@ struct Scene {
     now: Now = .{}
     /// The node that says what the whole document is given.
     document: u32 = view.NOWHERE
+    /// The elements in which something is going on, from the top: the pointer, the focus or an open popup is in them.
+    live: Vec<u32> = []
+    /// For each tie, the elements that it could look for, from the top.
+    wanted: Vec<Vec<u32>> = []
 }
 
-/// Lists the elements of a tree. Their kinds and looks come later.
-fn Scene.list(mut s: Scene, t: view.Tree) {
-    let end = t.nodes.len().to_u32() + TOP
-    s.document = view.NOWHERE
-    s.elements.clear()
-    s.elements.push(Element { tag: .Html, parent: view.NOWHERE, end })
-    s.elements.push(Element { tag: .Body, parent: ROOT_ELEMENT, end })
-    for i in 0..t.nodes.len() {
-        let n = t.nodes[i]
-        if n.tag is .Document { s.document = i.to_u32() }
-        s.elements.push(Element { tag: n.tag, parent: if n.parent == view.NOWHERE { BODY } else { n.parent + TOP }, end: n.end + TOP })
-    }
-    for at in TOP..end {
-        // What comes after it can look back at it, or at the one before when this is just text.
-        let e = s.elements[at.to_u64()]
-        if e.end < s.elements[e.parent.to_u64()].end { s.elements[e.end.to_u64()].before = if is_element(e.tag) { at } else { e.before } }
-    }
+/// Adds the next element in the order of the tree.
+fn Scene.add(mut s: Scene, e: Element) {
+    if e.parent == view.NOWHERE { s.elements.push(e); return }
+    let before = s.at(e.parent).last
+    if is_element(e.tag) { s.elements[e.parent.to_u64()].last = s.elements.len().to_u32() }
+    s.elements.push(Element { before, ..e })
 }
 
 fn Scene.at(s: Scene, at: u32) -> Element { s.elements[at.to_u64()] }
+
+/// Takes in what is going on now.
+fn Scene.turn_to(mut s: Scene, move now: Now) {
+    s.live.clear()
+    for node in [now.hover, now.press, now.focus] {
+        let at = if node == view.NOWHERE { view.NOWHERE } else { node + TOP }
+        while at != view.NOWHERE {
+            s.live.push(at)
+            at = s.at(at).parent
+        }
+    }
+    for node in now.open { s.live.push(node + TOP) }
+    s.live.sort()
+    s.live.dedup()
+    s.now = move now
+}
 
 /// The node that says what an element is given, or [[view.NOWHERE]].
 fn Scene.node(s: Scene, at: u32) -> u32 { if at >= TOP { at - TOP } else if at == ROOT_ELEMENT { s.document } else { view.NOWHERE } }
@@ -138,13 +153,7 @@ priv fn Scene.is_checked(s: Scene, t: view.Tree, at: u32) -> bool {
 
 priv fn Scene.is_last(s: Scene, at: u32) -> bool {
     let e = s.at(at)
-    if e.parent == view.NOWHERE { return true }
-    let next = e.end
-    while next < s.at(e.parent).end {
-        if is_element(s.at(next).tag) { return false }
-        next = s.at(next).end
-    }
-    true
+    e.parent == view.NOWHERE || s.at(e.parent).last == at
 }
 
 priv fn Scene.is_first_of_type(s: Scene, at: u32) -> bool {

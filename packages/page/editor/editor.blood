@@ -9,6 +9,9 @@ pub struct State {
     pub open: Option<Open> = .None
     /// What the selection allows and has.
     pub tools: Tools = .{}
+    /// The writing checks with their popup in the bar, and the notes beside the text.
+    pub writing: page.editor.writing.State = .{}
+    pub notes: page.editor.notes.State = .{}
     /// What the last command couldn't do.
     pub problem: str = ""
     pub links: page.editor.links.State = .{}
@@ -68,9 +71,11 @@ pub enum Msg {
     DismissProblem
     /// Gives the document the focus.
     Focus
+    Writing(page.editor.writing.Msg)
+    Notes(page.editor.notes.Msg)
+    Mdx(page.editor.mdx.Msg)
     /// The same, with everything in it selected.
     SelectEverything
-    Mdx(page.editor.mdx.Msg)
 }
 
 /// What only the view of the document can do. Each platform does it at once.
@@ -85,8 +90,12 @@ pub enum Ask {
     ReadPicture(view.File)
     /// Brings the block at this position to the top of what can be seen, out of everything that is folded around it.
     Reveal(u64)
-    Clipboard(page.editor.clipboard.Ask)
+    /// Scrolls to a passage unless all of it is in sight.
+    ShowPassage { from: u64, to: u64 }
+    /// Shows no selection any more, even if something else has the focus.
+    Unselect
     Mdx(page.editor.mdx.Ask)
+    Clipboard(page.editor.clipboard.Ask)
 }
 
 pub fn on(mut s: page.State, move msg: Msg, mut c: view.Commands<page.Msg, page.Job>) {
@@ -104,8 +113,10 @@ pub fn on(mut s: page.State, move msg: Msg, mut c: view.Commands<page.Msg, page.
         .Warn(problem) => s.editor.problem = problem
         .DismissProblem => s.editor.problem = ""
         .Focus => ask(mut c, .Focus)
-        .SelectEverything => select_everything(mut s, mut c)
+        .Writing(own) => page.editor.writing.on(mut s, move own, mut c)
+        .Notes(own) => page.editor.notes.on(mut s, own, mut c)
         .Mdx(own) => page.editor.mdx.on(mut s, move own, mut c)
+        .SelectEverything => select_everything(mut s, mut c)
     }
 }
 
@@ -126,16 +137,21 @@ priv fn edit(mut s: page.State, move tr: doc.Transaction, mut c: view.Commands<p
     let .Some(o) = move was else { return }
     let selected = o.now.selection
     if tr.scroll_into_view { o.scrolls += 1 }
-    if tr.doc_changed() { o.edited_at = now }
-    o.now.apply(mut o.pool, mut tr, now)
-    if page.editor.links.auto_link(o.now, mut o.pool, selected, tr) is .Some(link) { o.now.apply(mut o.pool, mut link, now) }
-    page.editor.mdx.follow(mut s.editor.mdx, o.pool, o.now, selected, tr)
+    o.apply(mut s.editor, mut tr, now, mut c)
+    if page.editor.links.auto_link(o.now, mut o.pool, selected, tr) is .Some(link) { o.apply(mut s.editor, mut link, now, mut c) }
+    if page.editor.mdx.follow(mut s.editor.mdx, o.pool, o.now, selected, tr) { c.at_once() }
     o.images = selected_images(o.pool, o.now)
     o.code.follow(o.pool, o.now.doc, tr, mut c)
     o.is_behind = true
     s.editor.open = .Some(move o)
     page.editor.links.follow(mut s, selected, tr, mut c)
     c.later(.Editor(.Settle))
+}
+priv fn Open.apply(mut o: Open, mut s: State, mut tr: doc.Transaction, now: u64, mut c: view.Commands<page.Msg, page.Job>) {
+    if tr.doc_changed() { o.edited_at = now }
+    o.now.apply(mut o.pool, mut tr, now)
+    s.writing.edit(o.pool, tr, mut c)
+    s.notes.edit(tr)
 }
 /// Makes an edit that a command gives, if it gives one. Says whether it does.
 pub fn carry_out(mut s: page.State, mut c: view.Commands<page.Msg, page.Job>, command: |doc.State, mut doc.Pool| -> Option<doc.Transaction>) -> bool {
@@ -185,7 +201,7 @@ pub fn follow(mut s: page.State, mut c: view.Commands<page.Msg, page.Job>) {
     if !s.editor.can_edit { s.editor.menu.open = .None }
     if s.editor.open is .Some(o) && o.id == s.files.active && o.generation == s.files.generation { return }
     if s.files.active.is_empty() || s.files.active == s.editor.unreadable { return }
-    s.editor.open = .None
+    if std.mem.take(mut s.editor.open) is .Some(_) { page.editor.writing.start(mut s, mut c) }
     s.editor.menu = .{}
     s.editor.links.panel = .None
     page.editor.clipboard.start_over(mut s.editor.clipboard)
@@ -202,6 +218,7 @@ pub fn follow(mut s: page.State, mut c: view.Commands<page.Msg, page.Job>) {
     if is_blank(o) { ask(mut c, .Invite) }
     o.code.start(mut c)
     s.editor.open = .Some(move o)
+    page.editor.writing.start(mut s, mut c)
     page.editor.mdx.start(mut s, mut c)
     settle(mut s, mut c)
 }

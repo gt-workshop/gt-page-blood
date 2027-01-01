@@ -79,6 +79,8 @@ export class Output {
       'config.json',
       json({
         version: 3,
+        // What Vercel keeps for the next build: our compiler takes minutes to make.
+        cache: ['.cache/**'],
         routes: [
           {
             src: '^/assets/.*$',
