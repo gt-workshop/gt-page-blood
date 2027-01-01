@@ -1,7 +1,5 @@
 // Shows pages in Chrome, and takes what it tells screen readers about them, with all that it takes to draw them.
-import { createRequire } from 'node:module';
-import { join } from 'node:path';
-import { root } from './ours.mjs';
+import { CHROME, playwright } from '../../../tools/bloodjs/test/chrome.mts';
 
 const STYLES = [
   ...['display', 'visibility', 'position', 'overflow-x', 'overflow-y'],
@@ -40,10 +38,7 @@ function show({ html, acts }) {
 }
 
 export async function openChrome() {
-  const { chromium } = createRequire(join(root, 'apps/desktop/package.json'))(
-    'playwright-core'
-  );
-  const browser = await chromium.launch({ channel: 'chrome' });
+  const browser = await playwright.chromium.launch({ executablePath: CHROME });
   const page = await browser.newPage();
   const devtools = await page.context().newCDPSession(page);
   await page.route('**/*', (route) =>
