@@ -276,7 +276,7 @@ export const PASTED = [
 ];
 
 /** What somebody can click. Links beside the document lead away from the page. */
-export const CONTROLS = [
+const CONTROLS = [
   'button',
   'select',
   'input:not([type=file])',
@@ -287,8 +287,7 @@ export const CONTROLS = [
   .map((one) => `${one}:visible`)
   .join(', ');
 /** What can be open in front of the page. */
-export const IN_FRONT =
-  'dialog[open], :popover-open, .menu:not([inert]):visible';
+const IN_FRONT = 'dialog[open], :popover-open, .menu:not([inert]):visible';
 
 export const shown = (text) => JSON.stringify(text).slice(0, 40);
 const percent = (part) => `${Math.round(part * 100)} %`;
@@ -317,7 +316,7 @@ const isOnNote = async ({ page }) =>
   );
 
 /** Clicks the element at this part of a list, also if it's disabled. Says what it was called. */
-export async function clickOne({ clickAt, page }, found, part, options) {
+async function clickOne({ clickAt, page }, found, part, options) {
   const all = await found.all();
   const one = all[Math.floor(part * all.length)];
   if (!one) return 'there is none';
@@ -355,6 +354,52 @@ function inMarked() {
     : undefined;
 }
 
+// What somebody does, with a mouse or with a finger. After each of these, `time` passes.
+export const typing = (text, time) => async (person) => {
+  const lines = text.split('\n');
+  for (const [i, line] of lines.entries()) {
+    if (i && (await isLeftBehind(person)))
+      return 'no Enter before a click into the text';
+    const isLast = i === lines.length - 1;
+    await person.type(i ? `\n${line}` : line, { time: isLast ? time : 0 });
+  }
+};
+export const pressing = (keys, times, time) => async (person) => {
+  for (let left = times; left > 0; left--) {
+    // Enter in a field, such as the font size, can lead into the text, so this is asked each time.
+    if (keys.endsWith('Enter') && (await isLeftBehind(person)))
+      return 'not before a click into the text';
+    await person.press(keys, { time: left > 1 ? KEY : time });
+  }
+};
+export const pasting = (content, options) => async (person) => {
+  if (await isLeftBehind(person)) return 'not before a click into the text';
+  if (await isOnNote(person)) return 'not from a note';
+  await person.paste(content, options);
+};
+/** Clicks at a place in the text, if there is any. */
+export const clicking = (spot, options) => async (person) => {
+  const point = await person.page.evaluate(locate, spot);
+  if (!point) return;
+  await person.clickAt(point.x, point.y, options);
+  clicked.add(person.page);
+};
+/** Clicks one of the elements that `among` gives. */
+export const clickingOne = (among, part, time) => async (person) =>
+  clickOne(person, await among(person), part, { time });
+/** Everything that can be clicked, or only what is in front of the page, if there is something. */
+export const controls =
+  (isInFront) =>
+  async ({ page }) => {
+    const open = page.locator(IN_FRONT).last();
+    const from = isInFront && (await open.count()) ? open : page;
+    return from.locator(CONTROLS);
+  };
+export async function loading({ page, reload }) {
+  await reload();
+  clicked.delete(page);
+}
+
 /** What somebody does, as `{ name, act }`. What `act` gives is added to the name. */
 function step(dice) {
   const time = dice.one([0, 50, 300, 1000, 1000, 1000]);
@@ -366,20 +411,7 @@ function step(dice) {
       8,
       () => {
         const text = dice.one(TYPED);
-        return {
-          name: `type ${shown(text)}`,
-          async act(person) {
-            const lines = text.split('\n');
-            for (const [i, line] of lines.entries()) {
-              if (i && (await isLeftBehind(person)))
-                return 'no Enter before a click into the text';
-              const isLast = i === lines.length - 1;
-              await person.type(i ? `\n${line}` : line, {
-                time: isLast ? time : 0,
-              });
-            }
-          },
-        };
+        return { name: `type ${shown(text)}`, act: typing(text, time) };
       },
     ],
     [
@@ -389,14 +421,7 @@ function step(dice) {
         const times = dice.upTo(most);
         return {
           name: `press ${keys}${times > 1 ? ` ${times} times` : ''}`,
-          async act(person) {
-            for (let left = times; left > 0; left--) {
-              // Enter in a field, such as the font size, can lead into the text, so this is asked each time.
-              if (keys.endsWith('Enter') && (await isLeftBehind(person)))
-                return 'not before a click into the text';
-              await person.press(keys, { time: left > 1 ? KEY : time });
-            }
-          },
+          act: pressing(keys, times, time),
         };
       },
     ],
@@ -412,12 +437,7 @@ function step(dice) {
         const how = ['', 'twice ', 'three times '][times - 1];
         return {
           name: `click ${how}${holding ? 'with Shift ' : ''}at ${where(spot)}`,
-          async act(person) {
-            const point = await at(person, spot);
-            if (!point) return;
-            await person.clickAt(point.x, point.y, { times, holding, time });
-            clicked.add(person.page);
-          },
+          act: clicking(spot, { times, holding, time }),
         };
       },
     ],
@@ -439,10 +459,11 @@ function step(dice) {
       4,
       () => ({
         name: 'the toolbar',
-        act: (person) =>
-          clickOne(person, person.find('toolbar').getByRole('button'), part, {
-            time,
-          }),
+        act: clickingOne(
+          ({ find }) => find('toolbar').getByRole('button'),
+          part,
+          time
+        ),
       }),
     ],
     [
@@ -467,12 +488,7 @@ function step(dice) {
         const what = content ? shown(content.html ?? content) : 'what is there';
         return {
           name: `paste ${what}${isPlain ? ' without its looks' : ''}`,
-          async act(person) {
-            if (await isLeftBehind(person))
-              return 'not before a click into the text';
-            if (await isOnNote(person)) return 'not from a note';
-            await person.paste(content, { plain: isPlain, time });
-          },
+          act: pasting(content, { plain: isPlain, time }),
         };
       },
     ],
@@ -480,13 +496,11 @@ function step(dice) {
       1,
       () => ({
         name: 'a note',
-        act: (person) =>
-          clickOne(
-            person,
-            person.find('region', 'Suggestions').getByRole('article'),
-            part,
-            { time }
-          ),
+        act: clickingOne(
+          ({ find }) => find('region', 'Suggestions').getByRole('article'),
+          part,
+          time
+        ),
       }),
     ],
     [
@@ -495,12 +509,7 @@ function step(dice) {
         const isInFront = dice.isLucky(0.8);
         return {
           name: 'anything',
-          async act(person) {
-            const { page } = person;
-            const open = page.locator(IN_FRONT).last();
-            const from = isInFront && (await open.count()) ? open : page;
-            return clickOne(person, from.locator(CONTROLS), part, { time });
-          },
+          act: clickingOne(controls(isInFront), part, time),
         };
       },
     ],
@@ -540,10 +549,7 @@ function step(dice) {
       1,
       () => ({
         name: 'load the page again',
-        async act({ page, reload }) {
-          await reload();
-          clicked.delete(page);
-        },
+        act: loading,
       }),
     ],
     [

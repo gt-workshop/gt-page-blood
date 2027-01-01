@@ -2,16 +2,20 @@
 // handles of what is marked, swipe, pinch, turn the device, and write on its screen or on keys that they have plugged in.
 import { DEVICES } from './devices.mjs';
 import {
-  clickOne,
+  clicking,
+  clickingOne,
   COMPOSED,
-  CONTROLS,
-  IN_FRONT,
+  controls,
   KEYS,
+  loading,
   locate,
   PASTED,
+  pasting,
+  pressing,
   randomScene,
   shown,
   TYPED,
+  typing,
   where,
 } from './random.mjs';
 
@@ -65,7 +69,7 @@ function touch(dice) {
     const times = dice.upTo(most);
     return {
       name: `press ${keys}${times > 1 ? ` ${times} times` : ''}`,
-      act: ({ press }) => press(keys, { times, time }),
+      act: pressing(keys, times, time),
     };
   };
   return dice.weighted([
@@ -73,10 +77,7 @@ function touch(dice) {
       9,
       () => {
         const text = dice.one(TYPED);
-        return {
-          name: `type ${shown(text)}`,
-          act: ({ type }) => type(text, { time }),
-        };
+        return { name: `type ${shown(text)}`, act: typing(text, time) };
       },
     ],
     [8, () => key(dice.weighted(ON_SCREEN.map((one) => [one[0], one])))],
@@ -102,7 +103,7 @@ function touch(dice) {
         const how = ['', 'twice ', 'three times '][times - 1];
         return {
           name: `tap ${how}at ${where(spot)}`,
-          act: there(({ clickAt }, { x, y }) => clickAt(x, y, { times, time })),
+          act: clicking(spot, { times, time }),
         };
       },
     ],
@@ -181,10 +182,11 @@ function touch(dice) {
       4,
       () => ({
         name: 'the toolbar',
-        act: (person) =>
-          clickOne(person, person.find('toolbar').getByRole('button'), part, {
-            time,
-          }),
+        act: clickingOne(
+          ({ find }) => find('toolbar').getByRole('button'),
+          part,
+          time
+        ),
       }),
     ],
     [
@@ -193,12 +195,7 @@ function touch(dice) {
         const isInFront = dice.isLucky(0.8);
         return {
           name: 'anything',
-          async act(person) {
-            const { page } = person;
-            const open = page.locator(IN_FRONT).last();
-            const from = isInFront && (await open.count()) ? open : page;
-            return clickOne(person, from.locator(CONTROLS), part, { time });
-          },
+          act: clickingOne(controls(isInFront), part, time),
         };
       },
     ],
@@ -206,13 +203,11 @@ function touch(dice) {
       2,
       () => ({
         name: 'a note',
-        act: (person) =>
-          clickOne(
-            person,
-            person.find('region', 'Suggestions').getByRole('article'),
-            part,
-            { time }
-          ),
+        act: clickingOne(
+          ({ find }) => find('region', 'Suggestions').getByRole('article'),
+          part,
+          time
+        ),
       }),
     ],
     [
@@ -222,7 +217,7 @@ function touch(dice) {
         const what = content ? shown(content.html ?? content) : 'what is there';
         return {
           name: `paste ${what}`,
-          act: ({ paste }) => paste(content, { time }),
+          act: pasting(content, { time }),
         };
       },
     ],
@@ -233,7 +228,7 @@ function touch(dice) {
         act: ({ press }) => press('Mod+z', { times: 12, time }),
       }),
     ],
-    [1, () => ({ name: 'load the page again', act: ({ reload }) => reload() })],
+    [1, () => ({ name: 'load the page again', act: loading })],
     [1, () => ({ name: 'wait', act: ({ wait }) => wait(3000) })],
   ])();
 }
