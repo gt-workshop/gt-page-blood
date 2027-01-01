@@ -63,11 +63,11 @@ export async function openChrome(scale = 2) {
       return page;
     },
     /** Shows the document for a seed. Gives it, as a question for ours, and where everything in it is. */
-    async show(page, seed) {
+    async show(page, seed, kind = 'random') {
       // ALL puts in what isn't done yet too.
       const question = await page.evaluate(
-        ([seed, hasAll]) => globalThis.tests.random(seed, hasAll),
-        [seed, Boolean(process.env.ALL)]
+        ([kind, seed, hasAll]) => globalThis.tests[kind](seed, hasAll),
+        [kind, seed, Boolean(process.env.ALL)]
       );
       return [question, await this.place(page, question)];
     },

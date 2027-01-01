@@ -18,33 +18,34 @@ priv fn usual(b: Block, p: doc.Pool, size: f64) -> Usual {
 }
 
 /// Guesses how high a block is that is new, or whose room has another width now. What is in it and isn't new keeps its
-/// height as long as the room is as wide as before. `size` is that of the letters around it. Lines and margins are as high
-/// as Chrome makes them, so that the guess is right wherever the number of lines is.
+/// height as long as the room is as wide as before. `size` is that of the letters around it, and there are `scale` pixels to
+/// a point. Lines and margins are as high as Chrome makes them, so that the guess is right wherever the number of lines is.
 fn Block.guess(mut b: Block, p: doc.Pool, room: f64, size: f64, scale: f64) {
     let is_as_wide = b.room == room
     if is_as_wide && !b.has_new { return }
     b.room = room
     b.has_new = false
+    b.is_exact = false
     b.left = 0.0
     b.at.w = room
     if b.is_whole() { return b.guess_whole(p, size, scale) }
     let edges = edges_of(b, size, scale)
-    let columns = if b.kind is .GoogleRow { std.num.max(b.inside.len(), 1).to_f64() } else { 1.0 }
-    let wide = std.num.max((room - edges.left - edges.right) / columns, 20.0)
+    let inner = std.num.max(room - edges.left - edges.right, 0.0)
+    let letters = if b.kind is .GoogleTable { size * 0.94 } else { size }
     for i in 0..b.inside.len() {
-        let own = b.inside[i].room
-        b.inside[i].guess(p, if is_as_wide && own > 0.0 { own } else { wide }, size, scale)
+        // The cells of a table can have another width although that has the same one.
+        let keeps = is_as_wide && b.inside[i].room > 0.0 && b.role is .None
+        b.inside[i].guess(p, if keeps { b.inside[i].room } else { b.room_for(i, inner, scale) }, letters, scale)
     }
-    if b.kind is .GoogleRow {
-        let most: f64 = 0.0
-        for c in b.inside { most = std.num.max(most, c.at.h) }
-        b.at.h = most
-        return
-    }
+    if b.role is .Row { .. } { return }
+    b.set_rows(inner, scale)
+    if b.role is .Cell { .. } { b.join_paragraphs() }
     let done = b.stack(edges.left, edges.top, Open { above: edges.top == 0.0, below: edges.bottom == 0.0 })
+    let own = margin(if b.kind is .GoogleTable { 1.2 * letters } else { 0.0 })
     b.at.h = edges.top + done.height + edges.bottom
-    b.over = done.over
-    b.under = done.under
+    b.over = own.and(done.over)
+    b.under = own.and(done.under)
+    b.keep_height()
 }
 /// The same for one without other blocks in it.
 priv fn Block.guess_whole(mut b: Block, p: doc.Pool, size: f64, scale: f64) {
@@ -67,10 +68,19 @@ priv fn edges_of(b: Block, size: f64, scale: f64) -> styles.Edges<f64> {
         .BulletList | .OrderedList => (0.0, 0.0, 0.0, cut(1.4 * size, scale))
         .MdxComponent if b.inside.is_empty() => (40.0, 17.0, 1.0, 17.0)
         .MdxComponent => (54.0, 17.0, 14.0, 17.0)
-        .GoogleCell => (6.0, 5.5, 6.0, 5.5)
+        .GoogleTable => (0.5, 0.5, 0.5, 0.5)
+        .GoogleCell => (0.35 * size + 0.5, 0.65 * size + 0.5, 0.35 * size + 0.5, 0.65 * size + 0.5)
         _ => (0.0, 0.0, 0.0, 0.0)
     }
     styles.Edges<f64> { top, right: side, bottom, left }
+}
+/// Paragraphs have no margins in a cell.
+priv fn Block.join_paragraphs(mut b: Block) {
+    for i in 0..b.inside.len() {
+        if !(b.inside[i].kind is .Paragraph) { continue }
+        b.inside[i].over = Margin {}
+        b.inside[i].under = Margin {}
+    }
 }
 /// About how many lines the text of a block has when so many letters go into each.
 priv fn lines_in(p: doc.Pool, n: doc.Node, wide: f64) -> f64 {
