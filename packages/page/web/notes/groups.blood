@@ -1,0 +1,265 @@
+/// Very many notes, which are in groups. For each key, a browser goes through all notes that are laid out, also those
+/// that nobody sees. So it leaves out the groups that are far from the window, as the page's stylesheet says for the
+/// class `far`, and is only told how high each of them is. Like the window of the app, this finds that out from a few
+/// notes that are there: most notes say what their check always says.
+namespace page.web.notes
+
+/// What is known of them, all counted from the top of their column.
+priv struct Many {
+    stage: Stage = .New
+    heights: page.editor.notes.Heights = page.editor.notes.Heights.new()
+    groups: Vec<Group> = []
+    /// Where the notes belong, the one that stays beside its line, and the room between two notes.
+    lines: Vec<f64> = []
+    selected: Option<u64> = .None
+    gap: f64 = 0.0
+    /// The room above each note, beside that.
+    rooms: Vec<f64> = []
+    /// Ends the wait until nobody scrolls any more, and what listens for that.
+    stop_waiting: Option<js.Fn<fn() -> ()>> = .None
+    stop_hearing: Option<js.Fn<fn() -> ()>> = .None
+}
+/// Whether the notes of a column have got their first places, or get them after the next frame.
+@derive(Copy, Eq)
+priv enum Stage { New, Due, Placed }
+/// The notes from one number up to another, and where they are.
+priv struct Group { name: str, node: js.Node, from: u64, to: u64, top: f64 = 0.0, height: f64 = 0.0 }
+
+/// Within how many windows above and below the one that people see all notes are laid out, and how far away a group has
+/// to be to be left out again. They are the same for the blocks of the document.
+priv const NEAR: f64 = 2.0
+priv const FAR: f64 = 3.0
+/// For how many milliseconds nobody may have scrolled before something is left out.
+priv const CALM: u32 = 300
+/// So many milliseconds may go by before the browser can draw the next frame.
+priv const MOMENT: u64 = 6
+/// So many groups are laid out at a time only to find out how high the notes of a check are.
+priv const ASKED: u64 = 2
+
+/// There is another column, or none.
+priv fn forget_groups(own: js.Ref<Notes>) {
+    let stops = own.use { mut n =>
+        let was = std.mem.replace(mut n.many, .{})
+        [was.stop_waiting, was.stop_hearing]
+    }
+    for stop in stops { if stop is .Some(stop) { stop.call() } }
+}
+
+/// Puts each note beside its line, or right below the note before it.
+priv fn place_groups(own: js.Ref<Notes>, v: doc.web.View, column: js.Node, move now: Placed) {
+    if own.use({ mut n => n.many.stage }) != .Placed { return place_later(own) }
+    if own.use({ mut n => n.placed == now }) { return }
+    let program = own.use { mut n => n.program }
+    let (places, selected, end) = program.look { s =>
+        own.use { mut n =>
+            let _ = n.many.heights.follow(s)
+            n.many.heights.set_width(s, now.notes)
+        }
+        page.editor.notes.places(s)
+    }
+    let named = program.look { s => s.editor.notes.groups() }
+    let nodes = [program.node(name) for (name, _) in named]
+    let tops = v.tops_at([std.num.min(at ?? 0, end) for at in places])
+    let lines = page.editor.notes.beside(places, tops, column.rect().top)
+    let (gap, is_list) = (gap_in(column), is_list(column))
+    own.use { mut n =>
+        n.many.group(named, nodes)
+        // In a narrow window they stand one right below the other.
+        n.many.lines = if is_list { [] } else { lines.clone() }
+        n.many.selected = selected
+        n.many.gap = gap
+        n.many.stack()
+        n.placed = now.clone()
+    }
+    bring(own)
+    hear_scrolls(own)
+    wait_for_calm(own)
+}
+/// Places all of them for the first time once the browser has shown the text that they are about. Both at once take
+/// long enough to feel it.
+priv fn place_later(own: js.Ref<Notes>) {
+    if own.use({ mut n => std.mem.replace(mut n.many.stage, .Due) }) == .Due { return }
+    let _ = js.after_paint { =>
+        own.use { mut n => n.many.stage = .Placed }
+        place(own)
+    }
+}
+/// Takes in which groups there are: the name of each, and how many notes it has.
+priv fn Many.group(mut m: Many, named: Vec<(str, u64)>, nodes: Vec<Option<js.Node>>) {
+    m.groups.clear()
+    let from: u64 = 0
+    for i in 0..named.len() {
+        let (name, count) = named[i]
+        if nodes[i] is .Some(node) { m.groups.push(Group { name: name.clone(), node, from, to: from + count }) }
+        from += count
+    }
+}
+/// Whether the notes are a list below the text with a scrollbar of its own, as in a narrow window.
+priv fn is_list(column: js.Node) -> bool { column.computed("overflow-y") == "auto" }
+priv fn hear_scrolls(own: js.Ref<Notes>) {
+    if own.use({ mut n => n.many.stop_hearing is .Some(_) }) { return }
+    // In the frame that shows it. Once something changes the page and measures it during the event itself, Safari no
+    // longer keeps what somebody reads in its place.
+    let stop = js.document().listen("scroll", true) { _ => let _ = js.next_frame { => look(own) } }
+    own.use { mut n => n.many.stop_hearing = .Some(stop) }
+}
+
+/// Finds out the room above each note, and where the groups are.
+priv fn Many.stack(mut m: Many) {
+    let heights: view Vec<f64> = m.heights.all
+    // The original finds out the room with heights in whole pixels.
+    m.rooms = if m.lines.len() != heights.len() { [0.0 for _ in heights] } else {
+        page.editor.notes.room_above(m.lines.clone(), [h.round() for h in heights], m.gap, m.selected)
+    }
+    let top: f64 = 0.0
+    for g in mut m.groups {
+        let end = top
+        for i in g.from..std.num.min(g.to, heights.len()) { end += m.rooms[i] + heights[i] + m.gap }
+        g.top = top
+        g.height = std.f64.max(end - top - m.gap, 0.0)
+        top = end
+    }
+}
+
+// Laying them out and leaving them out.
+
+/// Lets the browser lay out what has come near the window, and sees to what has gone away from it a moment later.
+priv fn look(own: js.Ref<Notes>) {
+    let .Some(column) = own.use({ mut n => n.column }) else { return }
+    let near = groups_near(own, column)
+    let has_come = own.use { mut n => near.any({ i => n.many.groups[i].node.has_class("far") }) }
+    if has_come { bring(own) }
+    if has_come || own.use({ mut n => n.many.stop_waiting is .None }) { wait_for_calm(own) }
+}
+/// Lays out the groups near the window with the room above each note, and leaves out those that are far away.
+priv fn bring(own: js.Ref<Notes>) {
+    let .Some(column) = own.use({ mut n => n.column }) else { return }
+    // Notes of which nobody knew the height move the others, and then more of them can be near.
+    for _ in 0..5 {
+        let near = groups_near(own, column)
+        for i in near {
+            fill(own, i)
+            let node = own.use { mut n => n.many.groups[i].node }
+            node.remove_class("far")
+            show(node)
+            leave_rooms(own, i)
+        }
+        if !learn(own, near) { break }
+    }
+    leave_out_others(own, column)
+}
+/// The numbers of the groups that have to be laid out: those near the window, the one with the selected note, and some
+/// with a note that says something new.
+priv fn groups_near(own: js.Ref<Notes>, column: js.Node) -> Vec<u64> {
+    let start = start_of(column)
+    own.use { mut n =>
+        let asked: Vec<u64> = []
+        if n.many.selected is .Some(at) { asked.push(at) }
+        for at in n.many.heights.unknown { if asked.len() <= ASKED { asked.push(at) } }
+        let out: Vec<u64> = []
+        for i in 0..n.many.groups.len() {
+            let g: view Group = n.many.groups[i]
+            if g.is_within(start, NEAR) || asked.any({ at => at >= g.from && at < g.to }) { out.push(i) }
+        }
+        out
+    }
+}
+/// Where the first note could begin in the window.
+priv fn start_of(column: js.Node) -> f64 { column.rect().top - column.scroll_top() }
+priv fn Group.is_within(g: Group, start: f64, windows: f64) -> bool {
+    let (top, height) = (start + g.top, js.window_height())
+    top + g.height > -windows * height && top < (windows + 1.0) * height
+}
+/// The program fills most of the groups a moment later. This one has to be there.
+priv fn fill(own: js.Ref<Notes>, i: u64) {
+    let (program, name) = own.use { mut n => (n.program, n.many.groups[i].name.clone()) }
+    program.fill(name)
+}
+priv fn leave_rooms(own: js.Ref<Notes>, i: u64) {
+    own.use { mut n =>
+        let g: view Group = n.many.groups[i]
+        for at in g.from..g.to { if note_in(g, at) is .Some(note) { leave_room(note, n.many.rooms[at]) } }
+    }
+}
+priv fn note_in(g: Group, at: u64) -> Option<js.Node> { g.node.child((at - g.from).to_u32()) }
+/// Takes in how high the notes of some groups are. Says whether one of them is higher or lower than it seemed.
+priv fn learn(own: js.Ref<Notes>, groups: Vec<u64>) -> bool {
+    let (program, turn) = own.use { mut n => (n.program, n.turn) }
+    let numbers: Vec<u64> = []
+    let now: Vec<f64> = []
+    own.use { mut n =>
+        for i in groups {
+            let g: view Group = n.many.groups[i]
+            for at in g.from..g.to {
+                let .Some(note) = note_in(g, at) else { break }
+                let (height, was) = (note.rect().height, n.many.heights.all[at])
+                numbers.push(at)
+                // Far down, a browser says a height less exactly.
+                now.push(if std.f64.abs(height - was) < 0.05 { was } else { height })
+            }
+        }
+    }
+    program.look { s =>
+        // Other notes will be there right away.
+        if s.editor.notes.turn != turn { return false }
+        own.use { mut n =>
+            let is_other = n.many.heights.learn(s, numbers, now)
+            if is_other { n.many.stack() }
+            is_other
+        }
+    }
+}
+/// Leaves out the groups that are far away, and says how high each of them is.
+priv fn leave_out_others(own: js.Ref<Notes>, column: js.Node) {
+    let (start, near) = (start_of(column), groups_near(own, column))
+    for i in 0..own.use({ mut n => n.many.groups.len() }) {
+        if near.contains(i) { continue }
+        let (node, height, stays) = own.use { mut n =>
+            let g: view Group = n.many.groups[i]
+            (g.node, g.height, is_laid_out(g.node) && g.is_within(start, FAR))
+        }
+        if stays {
+            leave_rooms(own, i)
+            continue
+        }
+        node.add_class("far")
+        write_height(node, height)
+        show(node)
+    }
+}
+priv fn is_hidden(group: js.Node) -> bool { group.attribute("hidden") is .Some(_) }
+priv fn show(group: js.Node) { if is_hidden(group) { group.remove_attribute("hidden") } }
+/// Whether the notes of a group are in the page with all that they need.
+priv fn is_laid_out(group: js.Node) -> bool { !is_hidden(group) && !group.has_class("far") && group.first() is .Some(_) }
+priv fn write_height(group: js.Node, px: f64) {
+    js.expr("(#0.noteHeight === #1 || #0.style.setProperty('--far-height', (#0.noteHeight = #1) + 'px'))")
+}
+
+// Once nobody scrolls.
+
+priv fn wait_for_calm(own: js.Ref<Notes>) { wait(own, js.after(CALM) { => tidy(own) }) }
+priv fn wait(own: js.Ref<Notes>, stop: js.Fn<fn() -> ()>) {
+    if own.use({ mut n => std.mem.replace(mut n.many.stop_waiting, .Some(stop)) }) is .Some(was) { was.call() }
+}
+priv fn tidy(own: js.Ref<Notes>) {
+    bring(own)
+    walk(own, 0)
+}
+/// Goes through the groups from one on, for a moment at a time. Those that are left out get the room above each note
+/// too, so that somebody who searches in the page comes to the right place. After that, a few notes say how high others
+/// are.
+priv fn walk(own: js.Ref<Notes>, from: u64) {
+    let (count, unknown) = own.use { mut n =>
+        n.many.stop_waiting = .None
+        (n.many.groups.len(), n.many.heights.unknown.len())
+    }
+    let end = js.now() + MOMENT
+    for i in from..count {
+        if js.now() >= end { return wait(own, js.after_paint { => walk(own, i) }) }
+        fill(own, i)
+        leave_rooms(own, i)
+    }
+    if unknown == 0 { return }
+    bring(own)
+    if own.use({ mut n => n.many.heights.unknown.len() }) < unknown { wait(own, js.after_paint { => walk(own, 0) }) }
+}

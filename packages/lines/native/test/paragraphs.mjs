@@ -389,10 +389,11 @@ export const endsOf = (text) =>
 /** The text in parts: some of it in elements with looks of their own, with boxes and line breaks between. */
 function partsOf(r, kinds, text, look, depth = 0) {
   const parts = [];
-  // Nobody makes half of an emoji bold, or an accent without its letter. Two Arabic letters that are drawn as one have no
-  // edge between them in Chrome when they are in two texts.
+  // Nobody makes half of an emoji bold, or an accent or the vowel of a syllable without its letter. Two Arabic letters that
+  // are drawn as one have no edge between them in Chrome when they are in two texts.
   const ends = endsOf(text).filter(
-    (end) => !/^ل[اأإآ]/.test(text.slice(end - 1))
+    (end) =>
+      !/^ل[اأإآ]/.test(text.slice(end - 1)) && !/^\p{M}/u.test(text.slice(end))
   );
   let from = 0;
   while (from < text.length) {

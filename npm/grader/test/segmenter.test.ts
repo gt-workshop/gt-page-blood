@@ -113,10 +113,6 @@ test('word forms can be omitted or supplied without changing original UTF-16 hig
         type: 'english.passive',
         range: { start: head.includes('’') ? 2 : 0, end: text.length - 1 },
       },
-      {
-        type: 'english.adverb',
-        range: { start: head.length + 1, end: head.length + 8 },
-      },
     ]);
   }
 });

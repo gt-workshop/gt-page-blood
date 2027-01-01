@@ -193,9 +193,10 @@ export function person({ open, keep, world, size, media }) {
     await window.ask({ ended: true });
   }
 
-  async function tellMouse(kind, button = 0) {
-    if (!isCarried)
-      return window.post(kind, held | (button << 16), ...sixteenthsOf(mouse));
+  /** `clicks` is how many came one after the other. A Mac counts them, and a browser is told. */
+  async function tellMouse(kind, button = 0, clicks = 1) {
+    const mods = held | (button << 16) | (kind === DOWN ? clicks << 24 : 0);
+    if (!isCarried) return window.post(kind, mods, ...sixteenthsOf(mouse));
     const at = [mouse.x, mouse.y, held];
     await window.ask(kind === UP ? { drop: at } : { over: at });
     if (kind === UP) await letGo();
@@ -219,7 +220,7 @@ export function person({ open, keep, world, size, media }) {
     await holding(names, async () => {
       await move(to);
       for (let i = 0; i < times; i++) {
-        await tellMouse(DOWN, BUTTONS[button]);
+        await tellMouse(DOWN, BUTTONS[button], i + 1);
         await tellMouse(UP, BUTTONS[button]);
       }
     });

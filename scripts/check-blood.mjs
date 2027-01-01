@@ -27,14 +27,16 @@ const EXCUSED = {
 };
 
 // The JavaScript tests in these compare a window of ours with Chrome on a Mac. Other systems have other fonts, keys and rules
-// for the mouse, and without a graphics processor Chrome scales pictures in another way.
+// for the mouse, and without a graphics processor Chrome scales pictures in another way. Or they try what only a Mac does.
 const ON_A_MAC = [
+  'packages/app/native/',
   'packages/doc/native/paper/',
   'packages/fields/',
   'packages/lines/',
   'packages/paint/native/photos/',
   'packages/spelling/',
   'packages/view/native/',
+  'tools/ui/',
 ];
 // These ask Chrome what keys and the mouse do on the system that they run on. Every check plays them on a Mac and on Ubuntu, and
 // Windows plays them at night.
@@ -60,7 +62,7 @@ function blood(...args) {
   const options = { cwd, env, encoding: 'utf8', maxBuffer: 1 << 28 };
   const run = spawnSync('blood', args, options);
   if (run.error)
-    throw new Error('Install Blood first: https://blood-lang.org', {
+    throw new Error('Install Blood first, as README.md says', {
       cause: run.error,
     });
   return run;
@@ -163,7 +165,11 @@ const steps = {
     const found = globSync(
       folders.length
         ? folders.map((path) => `${path}**/test/*.test.mjs`)
-        : ['tools/bloodjs/test/*.test.mjs', 'packages/**/test/*.test.mjs'],
+        : [
+            // Whether the patches of `ui` fit is a test of the checkout itself, with those of the other tools.
+            'tools/{bloodjs/test/*,ui/!(ui)}.test.mjs',
+            'packages/**/test/*.test.mjs',
+          ],
       { cwd }
       // Windows divides paths in its own way.
     ).map((path) => path.replaceAll('\\', '/'));

@@ -78,6 +78,26 @@ function mendEdges(view) {
     return parentOffset === (way === 'backward' ? 0 : parent.content.size);
   };
 }
+/**
+ * When nothing in the document was selected, the original leaves it to the browser where the cursor goes with the focus.
+ * Chrome then keeps it in front of whatever comes there next. So after a paste that the browser has made by itself, an
+ * input method writes in front of what was pasted. Ours puts the cursor there itself, and so does the original here.
+ */
+function mendFocus(view) {
+  const { focus } = view;
+  view.focus = () => {
+    const s = document.getSelection();
+    const isFirst = !view.dom.contains(s.anchorNode);
+    focus.call(view);
+    if (isFirst && view.dom.contains(s.anchorNode))
+      s.setBaseAndExtent(
+        s.anchorNode,
+        s.anchorOffset,
+        s.focusNode,
+        s.focusOffset
+      );
+  };
+}
 export const BROKEN = 'broken';
 /** How many features have decorations. */
 export const FEATURES = 3;
@@ -98,6 +118,7 @@ export class Theirs {
       ...(program && props(program)),
     });
     if (navigator.userAgent.includes('Firefox')) mendEdges(this.view);
+    mendFocus(this.view);
   }
   get dom() {
     return this.view.dom;

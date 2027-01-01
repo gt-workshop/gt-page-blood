@@ -1,32 +1,12 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { layOut } from './ui.mjs';
+import { linesOf } from './native.mjs';
 
 const PROGRAM = fileURLToPath(new URL('held-keys.m', import.meta.url));
-const FRAMEWORKS =
-  'Cocoa Metal QuartzCore CoreText ImageIO UniformTypeIdentifiers Carbon CoreVideo IOSurface'.split(
-    ' '
-  );
-
-/** Builds the program with our `ui`, runs it, and gives the lines that it prints. */
-function run(dir) {
-  layOut(join(dir, 'ui'));
-  const mac = join(dir, 'ui/ui/mac');
-  const out = join(dir, 'held-keys');
-  const sources = ['shell_mac.m', 'metal_mac.m', 'a11y_mac.m'];
-  execFileSync('xcrun', [
-    ...['clang', '-std=c23', '-fobjc-arc', '-Wall', '-Wextra', '-Werror'],
-    ...['-I', mac, PROGRAM, ...sources.map((name) => join(mac, name))],
-    ...FRAMEWORKS.flatMap((name) => ['-framework', name]),
-    ...['-o', out],
-  ]);
-  return execFileSync(out, { encoding: 'utf8' }).trim().split('\n');
-}
 
 test(
   'an accented letter comes for the one that a held key has written',
@@ -34,7 +14,7 @@ test(
   (t) => {
     const dir = mkdtempSync(join(tmpdir(), 'held-keys-'));
     t.after(() => rmSync(dir, { recursive: true }));
-    assert.deepEqual(run(dir), [
+    assert.deepEqual(linesOf(dir, [PROGRAM]), [
       'a letter: written "e" for 0, cursor at 1',
       'before the cursor: "e" at 0',
       'another one in its place: written "é" for 1, cursor at 1',
