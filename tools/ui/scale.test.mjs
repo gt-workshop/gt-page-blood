@@ -5,17 +5,16 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { layOut } from './ui.mjs';
+import { uiIn } from './native.mjs';
 
 // The desktop puts pixel on pixel when a picture has exactly as many as the window has on the screen, and makes it soft otherwise.
 test('a window on Wayland has as many pixels as on the screen', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'scale-'));
   t.after(() => rmSync(dir, { recursive: true }));
-  layOut(join(dir, 'ui'));
   const source = fileURLToPath(new URL('scale.c', import.meta.url));
   const program = join(dir, 'program');
   const warnings = ['-Wall', '-Wextra', '-Werror'];
-  const headers = join(dir, 'ui/ui/linux');
+  const headers = join(uiIn(dir), 'linux');
   execFileSync('clang', [
     ...['-std=c23', ...warnings, '-I', headers, source],
     ...['-lm', '-o', program],
