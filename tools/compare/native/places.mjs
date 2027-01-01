@@ -30,7 +30,8 @@ const THINGS = new Set(
 
 /**
  * The lines of ./read.mjs as a tree. Texts beside each other are one. `isSeen` says that somebody can see a thing itself,
- * and `holds` that there is such a thing in it. Only the original says what is drawn for an element.
+ * and `holds` that there is such a thing in it. Only the original says what is drawn for an element, so `isKnown` and
+ * `shows` are the same without that.
  */
 function grow(lines) {
   const tree = { tag: 'window', text: '', children: [] };
@@ -58,18 +59,19 @@ function grow(lines) {
       tag,
       text: tag ? classesOf(text).join(' ') : text,
       rect: rect ?? undefined,
-      isSeen: !tag || isDrawn || THINGS.has(tag),
+      isKnown: !tag || THINGS.has(tag),
       children: [],
     };
+    node.isSeen = node.isKnown || isDrawn;
     around.children.push(node);
     path.push(node);
   }
   takeControls(tree);
   (function look(node) {
     for (const child of node.children) look(child);
-    node.holds = inside(node).some(
-      (one) => (one.isSeen && one.rect) || one.holds
-    );
+    const all = inside(node);
+    node.holds = all.some((one) => (one.isSeen && one.rect) || one.holds);
+    node.shows = all.some((one) => (one.isKnown && one.rect) || one.shows);
   })(tree);
   return tree;
 }
@@ -230,8 +232,8 @@ export function comparePlaces(original, native, without = []) {
       }
       if (!one.tag && one.text !== two.text)
         say(`${called(two)} should be ${called(one)}`);
-      if (one.isSeen ? !one.rect !== !two.rect : one.holds !== two.holds) {
-        const isThere = one.isSeen ? one.rect : one.holds;
+      if (one.isSeen ? !one.rect !== !two.rect : one.shows !== two.shows) {
+        const isThere = one.isSeen ? one.rect : one.shows;
         differs(
           `${called(one)} can only be seen in ${isThere ? 'the original' : 'the native window'}`
         );

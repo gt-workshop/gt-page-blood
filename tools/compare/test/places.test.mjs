@@ -96,6 +96,20 @@ test('what only one of them shows', () => {
   );
 });
 
+test('what is only drawn, of which a window says no more than where it is', () => {
+  const needle = (at, isDrawn) => ['div', 'needle', at, [], isDrawn];
+  const gauge = (...given) => [box([0, 0, 99, 9], needle(...given))];
+  const at = [0, 0, 9, 9];
+  assert.deepEqual(compare(gauge(at, true), gauge(at)), {
+    said: [],
+    count: 1,
+    moved: 0,
+  });
+  assert.deepEqual(compare(gauge(at, true), gauge(undefined)).said, [
+    'div.needle can only be seen in the original',
+  ]);
+});
+
 test('the parts of a large library are no elements of their own', () => {
   const row = ['button', 'row', [0, 0, 99, 20], [hill(0)]];
   const list = (name, ...children) => ['div', name, [0, 0, 99, 99], children];
