@@ -5,6 +5,7 @@ import { Computer, COMPUTER, TOLD } from '../../../google/test/computer.mjs';
 import { whole } from '../../../google/test/theirs.mjs';
 import { steps } from '../../../grading/test/steps.mjs';
 import { PERSON } from '../../test/ours.mjs';
+import { inOrder } from './theirs.mjs';
 
 /** The documents that are on the computer. */
 const LOCAL = ['a', 'b'];
@@ -231,6 +232,8 @@ export class OurPage extends Computer {
         content: whole(content),
         written: whole(state.written),
         undone: [history.done.events, history.undone.events],
+        incoming: inOrder(state.incoming),
+        quoted: inOrder(state.quoted),
       }),
       ...(isCopy && { copied: whole(copied) }),
     };
