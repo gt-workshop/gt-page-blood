@@ -276,20 +276,20 @@ export class Screen {
 }
 
 /** These elements and all that are inside, in order. */
-const within = (nodes) =>
+export const within = (nodes) =>
   nodes.flatMap((node) =>
     typeof node === 'string' ? [] : [node, ...within(node.children)]
   );
 /** Nothing comes of a press on a choice that is already made. */
-const canPress = ({ tag, props }) =>
+export const canPress = ({ tag, props }) =>
   !props.disabled &&
   (props.role === 'switch' ||
     (props.type === 'radio' && !props.checked) ||
     (tag === 'button' && !!(props.onClick || props.type === 'submit')));
 /** What is written in an element. */
-const textOf = (node) =>
+export const textOf = (node) =>
   typeof node === 'string' ? node : node.children.map(textOf).join('');
-const eventOn = (target) => ({
+export const eventOn = (target) => ({
   target,
   currentTarget: target,
   preventDefault() {},

@@ -45,8 +45,14 @@ const once = {
 };
 
 let count = 0;
-/** Runs code that could be in this folder of the original. `define` says what some names stand for. */
-export async function original(contents, { folder = '.', define = {} } = {}) {
+/**
+ * Runs code that could be in this folder of the original. `define` says what some names stand for, and `plugins` of esbuild
+ * can let something else stand for a file or a library.
+ */
+export async function original(
+  contents,
+  { folder = '.', define = {}, plugins = [] } = {}
+) {
   const outfile = join(dir, `${count++}.mjs`);
   const resolveDir = join(SOURCE, folder);
   const sourcefile = join(resolveDir, 'test.tsx');
@@ -62,7 +68,7 @@ export async function original(contents, { folder = '.', define = {} } = {}) {
     logLevel: 'error',
     loader: { '.css': 'empty' },
     define,
-    plugins: [once],
+    plugins: [...plugins, once],
     // What a file imports and doesn't use is left out.
     tsconfigRaw: { compilerOptions: { verbatimModuleSyntax: false } },
   });
