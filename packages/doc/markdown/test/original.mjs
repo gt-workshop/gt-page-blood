@@ -14,7 +14,6 @@ const { readProps, tagAttributes } = await load('src/editor/mdxProps.ts');
 const mdxDocs = await load('src/editor/mdxDocs.ts');
 const mdxTabs = await load('src/editor/mdxTabs.ts');
 const mdxEdit = await load('src/editor/mdxEdit.ts');
-const page = await load('src/editor/pageDocument.ts');
 const { editorErrors } = await load('src/editor/errors.ts');
 const { userMessage } = await load('src/editor/locale.ts');
 // The same module that the app's own files load.
@@ -169,10 +168,3 @@ export function renderLine(json, selection, pos) {
   mdxEdit.renderLine({ state: before, dispatch }, target);
   return edit;
 }
-
-export const selectedImages = (json, selection) =>
-  page
-    .selectedImages(stateOf(json, selection))
-    .find()
-    .map(({ from }) => from);
-export const isBlankPage = (json) => page.isBlankPage(json);

@@ -1,6 +1,10 @@
 // Sessions in Chrome, each with a document and a seed of its own, which our rules play once more.
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { root } from '../../../lines/native/test/ours.mjs';
 import { schema } from '../../test/original.mjs';
-import { native } from '../../../../tools/bloodjs/test/native.mjs';
 import { STYLE } from '../../web/test/browsers.mjs';
 
 /** A new seed for every run, unless SEED says which. TIMES runs everything more often, and RARE puts more into documents. */
@@ -59,6 +63,28 @@ export async function sessionsOf(record) {
   return sessions;
 }
 
+/** What `doc.native.trial` says to sessions in JSON, each of which is one line. */
+function play(sessions) {
+  const dir = mkdtempSync(join(tmpdir(), 'sessions-'));
+  const [program, file] = [join(dir, 'trial'), join(dir, 'sessions.txt')];
+  try {
+    const args = ['build', 'doc.native.trial.main', '-o', program];
+    const stdio = ['ignore', 'ignore', 'inherit'];
+    execFileSync(process.env.BLOOD ?? 'blood', args, { cwd: root, stdio });
+    writeFileSync(file, sessions.join('\n'));
+    const said = execFileSync(program, [file], {
+      encoding: 'utf8',
+      maxBuffer: 1 << 30,
+    });
+    return said
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line));
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+}
+
 /** What there was before the step that went wrong, and two steps before it. */
 function tell(steps, said) {
   const at = Number(/^step (\d+)/.exec(said)?.[1] ?? 1);
@@ -82,11 +108,7 @@ function tell(steps, said) {
  * mostly beside empty components and Google's objects, so one session in 24 may differ unless it was asked for.
  */
 export function playAgain(sessions) {
-  const ask = native(
-    'fn answer(question: str) -> str { doc.native.trial.play(question) }',
-    ['doc.native.trial']
-  );
-  const answers = ask(sessions.map(({ steps }) => JSON.stringify(steps)));
+  const answers = play(sessions.map(({ steps }) => JSON.stringify(steps)));
   const wrong = answers
     .map(
       (said, i) =>

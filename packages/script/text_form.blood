@@ -2,7 +2,7 @@
 namespace script
 
 /// js: #0.toLowerCase()
-pub fn Text.lower(t: Text) -> Text { t.in_pieces({ piece => chars.lower(piece) }) }
+pub fn Text.lower(t: Text) -> Text { t.in_pieces({ piece => lower(piece) }) }
 /// js: #0.toUpperCase()
 pub fn Text.upper(t: Text) -> Text { t.in_pieces({ piece => upper(piece) }) }
 /// Unicode's normal forms: with the marks put together with their letters (C) or apart (D), and with K also every
@@ -34,6 +34,26 @@ priv fn Text.in_pieces(t: Text, change: |str| -> str) -> Text {
     out.plus_str(change(t.part(from, t.len()).to_str()))
 }
 
+/// A `Σ` becomes `ς` at the end of a word, as Unicode says it exactly. For `chars.lower` any letter goes on with a word,
+/// even one that has no upper and lower case.
+priv fn lower(text: str) -> str {
+    if !text.contains("Σ") { return chars.lower(text) }
+    let cased = script.search.find_property("Cased", "")
+    let ignored = script.search.find_property("Case_Ignorable", "")
+    let out = std.text.with_capacity(text.len())
+    let from: u64 = 0
+    while from < text.len() {
+        let i = chars.find_or_end(text, "Σ", from)
+        out.push(chars.lower(text[from..i]))
+        if i == text.len() { break }
+        from = i + 2
+        let before = chars.before(text, chars.skip_back(text, i, { c => ignored.has(c) }))
+        let after = chars.at(text, chars.skip(text, from, { c => ignored.has(c) }))
+        out.push(if cased.has(before) && !cased.has(after) { "ς" } else { "σ" })
+    }
+    out
+}
+
 /// Letters whose upper case is more than one letter, each followed by that, from Unicode's `SpecialCasing.txt`.
 priv const LONG_UPPER: str = """
     ß:SS ŉ:ʼN ǰ:J̌ ΐ:Ϊ́ ΰ:Ϋ́ և:ԵՒ ẖ:H̱ ẗ:T̈ ẘ:W̊ ẙ:Y̊ ẚ:Aʾ ὐ:Υ̓ ὒ:Υ̓̀ ὔ:Υ̓́ ὖ:Υ̓͂ ᾀ:ἈΙ ᾁ:ἉΙ ᾂ:ἊΙ ᾃ:ἋΙ
@@ -57,11 +77,64 @@ priv fn upper(text: str) -> str {
         if at < LONG_UPPER.len() {
             let start = at + letter.len() + 1
             let end = start
-            while !(LONG_UPPER.byte(end) is ' ' | '\n') { end += 1 }
+            while end < LONG_UPPER.len() && !(LONG_UPPER.byte(end) is ' ' | '\n') { end += 1 }
             out.push(LONG_UPPER[start..end])
         } else { out.push(letter.upper()) }
     }
     out
 }
 /// Every character as the plainest one that means the same.
-priv fn compatible(text: str) -> str { text.clone() }
+priv fn compatible(text: str) -> str {
+    let out = std.text.with_capacity(text.len())
+    let i: u64 = 0
+    while i < text.len() {
+        let c = chars.at(text, i)
+        let next = i + chars.width(c)
+        if c < 0xa0 || !push_plainer(mut out, c) { out.push(text[i..next]) }
+        i = next
+    }
+    out
+}
+/// Adds the plainer form of a character that has one. Answers whether it does.
+priv fn push_plainer(mut out: str, c: u32) -> bool {
+    let next: u32 = 0
+    for piece in PLAINER[place_in_table(c)..].split_whitespace() {
+        if piece.byte(0) == '^' {
+            next = character_at(piece)
+            if next > c { break }
+            continue
+        }
+        let first = chars.at(piece, 0)
+        let second = chars.width(first)
+        // Several that follow one another are written as `a..c`
+        let is_run = piece.len() > second + 2 && chars.has_at(piece, second, "..")
+        let count = if is_run { chars.at(piece, second + 2) - first + 1 } else { 1 }
+        if c < next + count {
+            if is_run { out.push_scalar(first + c - next) } else { out.push(piece.replace("␣", " ")) }
+            return true
+        }
+        next += count
+    }
+    false
+}
+/// Where the last `^` of [[PLAINER]] is whose character isn't behind `c`.
+priv fn place_in_table(c: u32) -> u64 {
+    let (low, high) = (0u64, PLAINER.len())
+    while low < high {
+        let middle = (low + high) / 2
+        let at = middle
+        while at < high && PLAINER.byte(at) != '^' { at += 1 }
+        if at < high && character_at(PLAINER[at..]) <= c { low = at + 1 } else { high = middle }
+    }
+    if low == 0 { 0 } else { low - 1 }
+}
+/// The character whose number follows a `^`.
+priv fn character_at(piece: str) -> u32 {
+    let c: u32 = 0
+    for i in 1..piece.len() {
+        let digit = piece.byte(i)
+        if digit < '0' || digit > '9' { break }
+        c = c * 10 + (digit - '0').to_u32()
+    }
+    c
+}

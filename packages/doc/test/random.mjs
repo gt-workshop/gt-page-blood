@@ -167,6 +167,14 @@ export const randomRange = (c, node, from, to) =>
   [randomPosition(c, node, from, to), randomPosition(c, node, from, to)].sort(
     (a, b) => a - b
   );
+/** The position before a random node in a document, one that `fits` if there is any. */
+export function randomNodePosition(c, doc, fits = () => true) {
+  const [all, fitting] = [[], []];
+  doc.descendants(
+    (node, pos) => void (all.push(pos), fits(node) && fitting.push(pos))
+  );
+  return c.pick(fitting.length ? fitting : all);
+}
 /** What is between two positions of a random node in a document: whole nodes, or nodes that are cut. */
 export function randomFragment(c, doc) {
   const nodes = [doc];
