@@ -129,7 +129,9 @@ pnpm compare:native --list     # which scenes there are, and why some can't be p
 
 GT Page in a native window has no browser in it: our own code finds the place of every element and draws it. This plays a scene in the original's app in Chrome and in such a window, which nobody sees, with the same steps and the same clock. For each moment that differs it says which elements and texts are at another place or have another size, and where the pixels differ. Letters and smoothed edges are never the same to the last bit, so only what somebody could see counts: [native/pictures.mjs](native/pictures.mjs) has the limits. Beside the three pictures, each such moment has the places of everything on both sides as text.
 
-It only works on a Mac so far. The first run builds [the program](../../packages/page/native/trial) and plays everything in Chrome, which takes some minutes. What Chrome showed is kept, as above. Scenes about accounts, Google Docs, a phone or a saved editor are left out.
+It only works on a Mac so far. The first run builds [the program](../../packages/page/native/trial) and plays everything in Chrome, which takes some minutes. What Chrome showed is kept, as above. Scenes about Google Docs, a phone or a saved editor are left out, and so are those that ask for something that only a browser page has.
+
+The world outside is the same as in scenes of the app: the same servers with the same accounts, and the same made-up keychain and browser. [native/world.mjs](native/world.mjs) is a small server on this computer that stands for all of it. The window sends its real requests there, and asks it for what a computer does, so nothing ever leaves the machine. [world.blood](../../packages/page/native/trial/world.blood) has the questions. An answer that a scene holds back keeps the window from being calm, so the server also says which questions it lets wait.
 
 | Option                                   | What it does                                                            |
 | ---------------------------------------- | ----------------------------------------------------------------------- |

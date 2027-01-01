@@ -26,6 +26,7 @@ import { NotPlayed, person } from './person.mjs';
 import { comparePictures } from './pictures.mjs';
 import { below, called, comparePlaces, rectsOf } from './places.mjs';
 import { NativeWindow } from './window.mjs';
+import { World } from './world.mjs';
 
 const root = fileURLToPath(new URL('../../..', import.meta.url));
 const { values: options, positionals: words } = parseArgs({
@@ -47,9 +48,11 @@ const without = (options.without ?? []).flatMap((list) => list.split(','));
 
 /** What a scene needs that a native window doesn't have yet, or never will. */
 const WORLDS = [
-  ...['phone', 'google', 'github', 'chatgpt', 'pangram', 'sites', 'system'],
-  ...['media', 'address', 'installers', 'holds', 'scale'],
+  ...['phone', 'google', 'system', 'media'],
+  ...['address', 'installers', 'scale'],
 ];
+/** What a scene says about the app that counts for a native window too. */
+const AROUND = ['files', 'hasBrowser', 'hasPort', 'isLocked'];
 function missing(scene) {
   const needs = WORLDS.find((name) => scene[name]);
   if (needs) return needs;
@@ -60,7 +63,7 @@ function missing(scene) {
     if (stored?.[name]) return `stored.${name}`;
   // An editor of somebody's own is a web page, which a native window can't show.
   if (scene.group.startsWith('saved editor')) return 'a saved editor';
-  return Object.keys(scene.app ?? {})[0];
+  return Object.keys(scene.app ?? {}).find((name) => !AROUND.includes(name));
 }
 
 const plain = (text) =>
@@ -115,19 +118,27 @@ const kept = await openKept(
   options.fresh
 );
 
-/** Plays a scene in a native window. Gives its captures, and why it ended early. */
+/** Plays a scene in a native window. Gives its captures, why it ended early, and what the program complained about. */
 async function playNatively(scene, folder) {
   const captures = [];
+  const windows = [];
   const stored =
     typeof scene.stored === 'function' ? await scene.stored() : scene.stored;
-  makeHome(folder, { ...scene, stored });
+  const world = await new World(scene).open();
+  const raw = { ...world.computer.settings, ...stored?.raw };
+  makeHome(folder, { ...scene, stored: { ...stored, raw } });
   const steps = person({
-    open: () =>
-      new NativeWindow({
+    world,
+    open() {
+      const window = new NativeWindow({
         ...built,
         home: folder,
         size: scene.size ?? [1280, 800],
-      }),
+        world: world.url,
+      });
+      windows.push(window);
+      return window;
+    },
     async keep(name = scene.name, window) {
       const path = join(folder, `${captures.length}.png`);
       const { places } = await window.ask({ places: true, picture: path });
@@ -142,8 +153,10 @@ async function playNatively(scene, folder) {
   } catch (error) {
     failure = error;
   }
-  steps.close();
-  return { captures, failure };
+  await steps.close();
+  world.close();
+  const problems = windows.map(({ problems }) => problems).join('');
+  return { captures, failure, problems };
 }
 
 /** Where everything is, as one text. */
@@ -231,9 +244,10 @@ async function compareScene(scene, browser, number) {
     moments.push(one);
     if (one.said.length) console.log(one.said.join('\n'));
   }
-  const { failure } = native;
-  if (!failure && !original.failure) return;
+  const { failure, problems } = native;
   const where = `${scene.group} › ${scene.name}`;
+  if (problems) console.log(`\n${where}\n  The program says: ${problems}`);
+  if (!failure && !original.failure) return;
   const isUnplayed = failure instanceof NotPlayed;
   const why = original.failure
     ? `The original stopped: ${original.failure.split('\n')[0]}`
