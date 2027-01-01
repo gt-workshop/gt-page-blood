@@ -46,7 +46,7 @@ rulePairs(
 // Some replacements need an object: "looked closely at" means "examined",
 // but "look closely" alone has no shorter form.
 function fitsContext(verb: string, adverb: string, next = ''): boolean {
-  if (/^look/u.test(verb))
+  if (verb.startsWith('look'))
     return adverb === 'angrily' || adverb === 'quickly' || next === 'at';
   if (/^h[eo]ld/u.test(verb)) return /^(?:to|on|onto)$/u.test(next);
   if (/^th(?:ink|ought)/u.test(verb)) return next === 'about';
