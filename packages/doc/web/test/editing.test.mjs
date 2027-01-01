@@ -126,7 +126,7 @@ async function editAll(browser, seeds, found, edit) {
 /** Edits this many random documents in both, and tells what came out differently. */
 async function compare(name, documents, edit) {
   const browser = await start(name);
-  const seeds = seedsOr(1, documents);
+  const seeds = seedsOr(2, documents);
   const count = seeds.length;
   const found = { broken: [], once: [], wrong: [] };
   await Promise.all(

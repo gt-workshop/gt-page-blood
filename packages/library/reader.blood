@@ -14,12 +14,15 @@ pub struct Reader {
 pub fn Reader.new() -> Reader { Reader {} }
 /// A block, as the editor has it and as it is saved, and what it says about the document.
 @derive(doc.Holder)
-struct Part { node: doc.Node, saved: json.Value, opening: Opening, has_jsx: bool }
+struct Part { node: doc.Node, saved: json.Value, opening: Opening, has_jsx: bool, has_headings: bool }
+/// Where the blocks are that were read, and whether a heading is in them or in those that stood there before.
+@derive(Copy)
+priv struct Change { from: u64, to: u64, has_headings: bool }
 
 /// Puts the page into its document after a change.
 pub fn Reader.follow(mut r: Reader, p: doc.Pool, page: doc.Node, mut e: Entry) {
-    let (was, kind) = (r.parts.len(), p.kind(page).to_owned())
-    let (from, to) = r.read(p, p.content(page))
+    let (was, kind, quiet) = (r.parts.len(), p.kind(page).to_owned(), e.quiet_changes)
+    let Change { from, to, has_headings } = r.read(p, p.content(page))
     let after = r.parts.len() - to
     // Unless somebody else has changed the document since then, it has all other blocks already.
     let is_known = r.kind is .Some(known) && known == kind && r.changes == e.changes
@@ -33,6 +36,7 @@ pub fn Reader.follow(mut r: Reader, p: doc.Pool, page: doc.Node, mut e: Entry) {
         is_mdx: p.kind(page) is .Doc { format: .Mdx }
         has_jsx: r.parts.any { part => part.has_jsx } && file_format(e.document) == .Some(.Md)
     })
+    if is_known && !has_headings { e.quiet_changes = quiet + 1 }
     r.kind = .Some(kind)
     r.changes = e.changes
 }
@@ -45,19 +49,21 @@ priv fn Reader.whole(r: Reader, p: doc.Pool, page: doc.Node) -> json.Value {
     content.done()
 }
 
-/// Reads the blocks that are new, and says from where to where they are. Most changes are in one place, between blocks that
-/// stay.
-priv fn Reader.read(mut r: Reader, p: doc.Pool, blocks: doc.Fragment) -> (u64, u64) {
+/// Reads the blocks that are new, and says where they are. Most changes are in one place, between blocks that stay.
+priv fn Reader.read(mut r: Reader, p: doc.Pool, blocks: doc.Fragment) -> Change {
     let (was, now) = (r.parts.len(), blocks.count())
     let most = std.num.min(was, now)
     let before: u64 = 0
     while before < most && r.parts[before].node == p.at(blocks, before) { before += 1 }
     let after: u64 = 0
     while after < most - before && r.parts[was - 1 - after].node == p.at(blocks, now - 1 - after) { after += 1 }
-    if was == now {
-        for i in before..now - after { r.parts[i] = read_part(p, p.at(blocks, i)) }
-        return (before, now - after)
-    }
+    let (to, had_headings) = (now - after, r.has_headings(before, was - after))
+    if was == now { for i in before..to { r.parts[i] = read_part(p, p.at(blocks, i)) } } else { r.move_parts(p, blocks, before, after) }
+    Change { from: before, to, has_headings: had_headings || r.has_headings(before, to) }
+}
+/// Reads the blocks between those at the start and at the end that stay, when there are more or fewer than before.
+priv fn Reader.move_parts(mut r: Reader, p: doc.Pool, blocks: doc.Fragment, before: u64, after: u64) {
+    let (was, now) = (r.parts.len(), blocks.count())
     let old = std.mem.replace(mut r.parts, [])
     let i: u64 = 0
     for part in move old {
@@ -66,7 +72,6 @@ priv fn Reader.read(mut r: Reader, p: doc.Pool, blocks: doc.Fragment) -> (u64, u
         i += 1
     }
     if before == was { r.add(p, blocks, before, now) }
-    (before, now - after)
 }
 priv fn Reader.add(mut r: Reader, p: doc.Pool, blocks: doc.Fragment, from: u64, to: u64) {
     for i in from..to { r.parts.push(read_part(p, p.at(blocks, i))) }
@@ -75,7 +80,20 @@ priv fn read_part(p: doc.Pool, node: doc.Node) -> Part {
     let saved = p.to_json(node)
     let opening = Opening {}
     opening.visit(saved)
-    Part { node, has_jsx: has_jsx(saved), opening, saved }
+    Part { node, has_jsx: has_jsx(saved), has_headings: has_headings(p, node), opening, saved }
+}
+/// Whether a block is a heading or has one in it.
+priv fn has_headings(p: doc.Pool, block: doc.Node) -> bool {
+    let t = p.type_of(block)
+    if t is .Title | .Heading { return true }
+    if t.is_textblock() { return false }
+    let inside = p.content(block)
+    for i in 0..inside.count() { if has_headings(p, p.at(inside, i)) { return true } }
+    false
+}
+priv fn Reader.has_headings(r: Reader, from: u64, to: u64) -> bool {
+    for i in from..to { if r.parts[i].has_headings { return true } }
+    false
 }
 
 /// Some of the blocks as they are saved. Nothing changes JSON once it is made, so JavaScript can use the same again.
