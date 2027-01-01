@@ -60,7 +60,7 @@ Open [localhost:9463](http://localhost:9463/) in your browser. The first start a
 | `pnpm dev:web`, `pnpm dev:docs`  | Start gt.page at localhost:9463 and the docs at [localhost:3012](http://localhost:3012/).                    |
 | `pnpm build`                     | Builds both websites for production and `gt-grader`.                                                         |
 | `pnpm preview`, `preview:docs`   | Serve what was built at the same addresses.                                                                  |
-| `pnpm browsers`                  | Installs the browsers for the tests, which also need Google Chrome.                                          |
+| `pnpm browsers`                  | Installs the browsers for the tests.                                                                         |
 | `pnpm check`                     | Checks all that has to be right before a merge. `pnpm check:changed` checks only what your change can break. |
 | `pnpm compare:app`               | Uses [gt.page and the original](#the-original) in the same way, and says where they differ.                  |
 | `pnpm bench:app`, `bench:grader` | Measure how fast the editor and `gt-grader` are.                                                             |

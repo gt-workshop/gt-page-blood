@@ -2,16 +2,11 @@
 // who runs this loses what they copied.
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
-import { fileURLToPath } from 'node:url';
 import { build } from '../../../../tools/bloodjs/test/build.mjs';
+import { CHROME, playwright } from '../../../../tools/bloodjs/test/chrome.mts';
 
-const root = fileURLToPath(new URL('../../../..', import.meta.url));
-const { chromium } = createRequire(join(root, 'apps/desktop/package.json'))(
-  'playwright-core'
-);
 const { folder } = await build(
   `
 pub fn save(name: str, kind: str, text: str) -> str {
@@ -27,7 +22,7 @@ pub fn give_up(id: u32) needs { std.tasks.Tasks } { provide { host.web.Clipboard
   { onlyFast: true }
 );
 
-const browser = await chromium.launch({ channel: 'chrome' });
+const browser = await playwright.chromium.launch({ executablePath: CHROME });
 after(() => browser.close());
 
 /** A page whose clipboard is `new`, `old`, as in browsers that take no promise, or `refused`. */
