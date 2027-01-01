@@ -1,0 +1,146 @@
+/// The parts of a value, such as `1px`, `solid` and `var(--line)`.
+namespace styles
+
+@derive(Eq, Show)
+enum Token {
+    /// A word, or a name that someone chose.
+    Word(str)
+    /// Text in quotation marks.
+    Quote(str)
+    Number(f64)
+    Amount { n: f64, unit: Unit }
+    Color(Color)
+    /// The start of a function, or a bracket when there is no name. [[Token.End]] closes it.
+    Call(str)
+    End
+    Comma
+    Slash
+    Plus
+    Minus
+    Times
+}
+
+/// What a number counts. Those that only differ by a factor are one.
+@derive(Copy, Eq, Show)
+enum Unit { Px, Em, Rem, Lh, Ch, WindowWidth, WindowHeight, ContainerWidth, Percent, Share, Degrees, Ms }
+
+/// The unit with this name, and how many of it make up one.
+priv fn unit_named(name: str) -> Option<(Unit, f64)> {
+    match name {
+        "px" => .Some((.Px, 1.0))
+        "em" => .Some((.Em, 1.0))
+        "rem" => .Some((.Rem, 1.0))
+        "lh" => .Some((.Lh, 1.0))
+        "ch" => .Some((.Ch, 1.0))
+        "vw" | "dvw" => .Some((.WindowWidth, 1.0))
+        "vh" | "dvh" => .Some((.WindowHeight, 1.0))
+        "cqw" | "cqi" => .Some((.ContainerWidth, 1.0))
+        "%" => .Some((.Percent, 1.0))
+        "fr" => .Some((.Share, 1.0))
+        "deg" => .Some((.Degrees, 1.0))
+        "turn" => .Some((.Degrees, 360.0))
+        "ms" => .Some((.Ms, 1.0))
+        "s" => .Some((.Ms, 1000.0))
+        _ => .None
+    }
+}
+
+/// Reads the value from `from` to `to`.
+priv fn read_tokens(text: str, from: u64, to: u64) -> Vec<Token> fails { Unknown } {
+    let out: Vec<Token> = []
+    let at = from
+    loop {
+        skip_space(text, mut at)
+        if at >= to { return out }
+        out.push(read_token(text, mut at)?)
+    }
+}
+
+/// Reads a value on its own, such as one that a program gives to an element.
+priv fn tokens_of(text: str) -> Vec<Token> fails { Unknown } { read_tokens(text, 0, text.len())? }
+
+priv fn read_token(text: str, mut at: u64) -> Token fails { Unknown } {
+    if starts_number(text, at) { return read_number(text, mut at)? }
+    let c = text.byte(at)
+    match c {
+        '\'' | '"' => return .Quote(read_quoted(text, mut at)?)
+        '#' => return read_hex(text, mut at)?
+        _ => ()
+    }
+    if is_name(c) && !(c == '-' && at + 1 < text.len() && is_space(text.byte(at + 1))) {
+        let name = read_name(text, mut at)?
+        return if take(text, mut at, "(") { .Call(name.lower()) } else { .Word(move name) }
+    }
+    at += 1
+    match c {
+        '(' => .Call("")
+        ')' => .End
+        ',' => .Comma
+        '/' => .Slash
+        '+' => .Plus
+        '-' => .Minus
+        '*' => .Times
+        _ => fail Unknown { what: "`${text[at - 1..at]}` has no meaning here", at: at - 1 }
+    }
+}
+
+priv fn is_digit_at(text: str, at: u64) -> bool { at < text.len() && text.byte(at) >= '0' && text.byte(at) <= '9' }
+priv fn starts_number(text: str, at: u64) -> bool {
+    let from = if text.byte(at) is '-' | '+' { at + 1 } else { at }
+    is_digit_at(text, from) || from < text.len() && text.byte(from) == '.' && is_digit_at(text, from + 1)
+}
+
+priv fn read_number(text: str, mut at: u64) -> Token fails { Unknown } {
+    let from = at
+    let sign = if text.byte(at) == '-' { -1.0 } else { 1.0 }
+    if text.byte(at) is '-' | '+' { at += 1 }
+    let n = read_digits(text, mut at, 0.0).0
+    if at < text.len() && text.byte(at) == '.' && is_digit_at(text, at + 1) {
+        at += 1
+        // All digits make up one whole number, so that the result is as exact as it can be.
+        let (whole, tens) = read_digits(text, mut at, n)
+        n = whole / tens
+    }
+    n *= sign
+    if take(text, mut at, "%") { return .Amount { n, unit: .Percent } }
+    let unit_from = at
+    while at < text.len() && text.byte(at) >= 'a' && text.byte(at) <= 'z' { at += 1 }
+    if at == unit_from { return .Number(n) }
+    let (unit, factor) = unit_named(text[unit_from..at]) ?? fail Unknown { what: "the unit of `${text[from..at]}` is unknown", at: from }
+    .Amount { n: n * factor, unit }
+}
+
+/// Adds the digits that come next to those in `n`, and says by how much one of them counts less than `n` did.
+priv fn read_digits(text: str, mut at: u64, n: f64) -> (f64, f64) {
+    let out = n
+    let tens: f64 = 1.0
+    while is_digit_at(text, at) {
+        out = out * 10.0 + (text.byte(at) - '0').to_f64()
+        tens *= 10.0
+        at += 1
+    }
+    (out, tens)
+}
+
+/// A color such as `#fff`, `#0002`, `#e5e6e8` or `#1018282a`.
+priv fn read_hex(text: str, mut at: u64) -> Token fails { Unknown } {
+    let from = at
+    let digits: Vec<u32> = []
+    at += 1
+    while at < text.len() && hex_digit(text.byte(at)) is .Some(d) {
+        digits.push(d)
+        at += 1
+    }
+    let n: u32 = 0
+    for d in digits { n = if digits.len() < 6 { n << 8 | d * 17 } else { n << 4 | d } }
+    match digits.len() {
+        3 | 6 => .Color(rgba(n << 8 | 255))
+        4 | 8 => .Color(rgba(n))
+        _ => fail Unknown { what: "`${text[from..at]}` isn't a color", at: from }
+    }
+}
+priv fn hex_digit(c: u8) -> Option<u32> {
+    if c >= '0' && c <= '9' { return .Some((c - '0').to_u32()) }
+    let low = c | 32
+    if low >= 'a' && low <= 'f' { .Some((low - 'a').to_u32() + 10) } else { .None }
+}

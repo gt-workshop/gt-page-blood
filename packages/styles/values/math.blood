@@ -1,0 +1,119 @@
+/// Works out lengths and numbers, with `calc()`, `min()`, `max()`, `clamp()` and `round()`.
+namespace styles
+
+@derive(Copy)
+struct Sum { n: Length, is_number: bool = false }
+
+fn Value.sum(mut v: Value) -> Sum fails { Odd } {
+    let out = v.product()?
+    loop {
+        if v.take(.Plus) { out = add(out, v.product()?, 1.0)? } else if v.take(.Minus) { out = add(out, v.product()?, -1.0)? } else { return out }
+    }
+}
+
+fn Value.product(mut v: Value) -> Sum fails { Odd } {
+    let out = v.term()?
+    loop {
+        if v.take(.Times) {
+            let other = v.term()?
+            out = if other.is_number { scale(out, other.n.px)? } else if out.is_number { scale(other, out.n.px)? } else { fail Odd {} }
+        } else if v.take(.Slash) {
+            let other = v.term()?
+            if !other.is_number || other.n.px == 0.0 { fail Odd {} }
+            out = scale(out, 1.0 / other.n.px)?
+        } else { return out }
+    }
+}
+
+fn Value.term(mut v: Value) -> Sum fails { Odd } {
+    if v.is_done() { fail Odd {} }
+    let out = match v.tokens[v.at] {
+        .Number(n) => Sum { n: px(n), is_number: true }
+        .Amount { n, unit: .Percent } => Sum { n: Length { part: n / 100.0 } }
+        .Amount { n, unit } => Sum { n: px(v.around.pixels(n, unit)?) }
+        .Call(name) => { let called: str = name.clone(); v.at += 1; return v.call(called)? }
+        _ => fail Odd {}
+    }
+    v.at += 1
+    out
+}
+
+fn Around.pixels(a: Around, n: f64, unit: Unit) -> f64 fails { Odd } {
+    match unit {
+        .Px => n
+        .Em => n * a.em
+        .Rem => n * a.rem
+        .Lh => n * a.line
+        .Ch => n * a.digit
+        .WindowWidth => n * a.window.width / 100.0
+        .WindowHeight => n * a.window.height / 100.0
+        .ContainerWidth => n * a.container / 100.0
+        .Percent | .Share | .Degrees | .Ms => fail Odd {}
+    }
+}
+
+/// What a function gives, whose name has been read.
+fn Value.call(mut v: Value, name: str) -> Sum fails { Odd } {
+    let out = v.sum()?
+    match name {
+        "" | "calc" => ()
+        "min" => while v.take(.Comma) { out = less(out, v.sum()?)? }
+        "max" => while v.take(.Comma) { out = more(out, v.sum()?)? }
+        "clamp" => {
+            v.comma()?
+            let middle = v.sum()?
+            v.comma()?
+            out = more(out, less(middle, v.sum()?)?)?
+        }
+        "round" => {
+            v.comma()?
+            let step = v.sum()?
+            if !out.n.is_fixed() || !step.n.is_fixed() || step.n.px == 0.0 { fail Odd {} }
+            out.n.px = (out.n.px / step.n.px + 0.5).floor() * step.n.px
+        }
+        _ => fail Odd {}
+    }
+    v.leave()?
+    out
+}
+
+priv fn add(a: Sum, b: Sum, sign: f64) -> Sum fails { Odd } {
+    if a.is_number != b.is_number || b.n.is_limited() && (sign < 0.0 || a.n.is_limited()) { fail Odd {} }
+    let out = Length { px: a.n.px + sign * b.n.px, part: a.n.part + sign * b.n.part }
+    if a.n.is_limited() {
+        out.most_px = a.n.most_px + sign * b.n.px
+        out.most_part = a.n.most_part + sign * b.n.part
+    } else if b.n.is_limited() {
+        out.most_px = a.n.px + b.n.most_px
+        out.most_part = a.n.part + b.n.most_part
+    }
+    Sum { n: out, is_number: a.is_number }
+}
+
+priv fn scale(a: Sum, by: f64) -> Sum fails { Odd } {
+    let n = Length { px: a.n.px * by, part: a.n.part * by }
+    if a.n.is_limited() {
+        if by < 0.0 { fail Odd {} }
+        n.most_px = a.n.most_px * by
+        n.most_part = a.n.most_part * by
+    }
+    Sum { n, is_number: a.is_number }
+}
+
+fn Length.is_limited(l: Length) -> bool { l.most_px != ENDLESS || l.most_part != 0.0 }
+
+/// The smaller one. When that depends on a box, both are kept.
+priv fn less(a: Sum, b: Sum) -> Sum fails { Odd } {
+    if a.is_number != b.is_number { fail Odd {} }
+    if a.n.is_fixed() && b.n.is_fixed() { return if a.n.px <= b.n.px { a } else { b } }
+    // `min(8px, 40%, 20px)` has become `min(40%, 8px)` by the time that 20px comes.
+    if a.n.is_limited() && a.n.most_part == 0.0 && b.n.is_fixed() { return Sum { n: Length { most_px: std.num.min(a.n.most_px, b.n.px), ..a.n } } }
+    if a.n.is_limited() || b.n.is_limited() { fail Odd {} }
+    let (first, second) = if a.n.is_fixed() { (b, a) } else { (a, b) }
+    Sum { n: Length { most_px: second.n.px, most_part: second.n.part, ..first.n } }
+}
+/// The larger one, which can't depend on a box.
+priv fn more(a: Sum, b: Sum) -> Sum fails { Odd } {
+    if a.is_number != b.is_number || !a.n.is_fixed() || !b.n.is_fixed() { fail Odd {} }
+    if a.n.px >= b.n.px { a } else { b }
+}

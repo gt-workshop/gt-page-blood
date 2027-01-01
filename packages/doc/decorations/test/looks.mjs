@@ -1,11 +1,5 @@
 // Decorations of the original with what GT Page writes in them, and ours for each.
-import { dirname, join } from 'node:path';
-import { realpathSync } from 'node:fs';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-
-const root = fileURLToPath(new URL('../../../..', import.meta.url));
-const view = realpathSync(join(root, 'apps/page/node_modules/prosemirror-view'));
-export const { Decoration, DecorationSet } = await import(pathToFileURL(join(view, 'dist/index.js')).href);
+import { Decoration } from './original.mjs';
 
 const toDOM = () => undefined;
 const inline = (attributes) => (from, to, spec) => Decoration.inline(from, to, attributes(spec), spec);

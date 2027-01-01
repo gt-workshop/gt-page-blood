@@ -11,6 +11,9 @@ pub fn answer(question: str) -> str {
             "style" => style(q)
             "read" => read(q)?
             "write" => write(q)?
+            "copy" => copy(q)?
+            "source" => source(q)
+            "paste" => paste(q)?
             _ => "no question"
         }
     } catch { e => "invalid $e" }
@@ -79,6 +82,35 @@ fn write(q: json.Value) -> str fails { doc.Invalid } {
     let p = doc.Pool.new()
     let n = p.from_json(field(q, "doc"))?
     doc.html.write(p, p.content(n))
+}
+/// What is on the clipboard after copying a slice.
+fn copy(q: json.Value) -> str fails { doc.Invalid } {
+    let p = doc.Pool.new()
+    let s = p.slice_from_json(field(q, "slice"))?
+    let c = doc.html.copy(mut p, s)
+    json.list([json.text(c.html), json.text(c.text)]).write()
+}
+/// The HTML that a browser has to read for something that is pasted.
+fn source(q: json.Value) -> str {
+    let asked = ""
+    let p = doc.Pool.new()
+    let empty = p.create(.Doc) ?? p.words("-")
+    let what = doc.html.Pasted { html: text(q, "html"), text: "" }
+    let _ = doc.html.paste(mut p, what, p.resolve(empty, 1)) { html =>
+        asked = html.clone()
+        doc.html.Tree.new("body")
+    }
+    asked
+}
+/// The slice that something on the clipboard becomes at a place in a document.
+fn paste(q: json.Value) -> str fails { doc.Invalid } {
+    let p = doc.Pool.new()
+    let n = p.from_json(field(q, "doc"))?
+    let at = p.resolve(n, p.from_units(n, number(field(q, "at"))))
+    let what = doc.html.Pasted { html: text(q, "html"), text: text(q, "text"), is_plain: yes(q, "plain") }
+    let t = if field(q, "nodes").is_null() { doc.html.Tree.new("body") } else { tree(field(q, "nodes")) }
+    let s = doc.html.paste(mut p, what, at) { _ => t.clone() } ?? { return "nothing" }
+    p.slice_to_json(s).write()
 }
 /// The rules for the elements with the same numbers.
 fn rules(mut p: doc.Pool, list: json.Value) -> Vec<Option<doc.html.Rule>> fails { doc.Invalid } {

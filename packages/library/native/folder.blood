@@ -1,0 +1,233 @@
+/// The documents in a folder on a person's computer. Each is a file with JSON, and so are its versions together.
+namespace library.native
+
+/// Keeps the documents in this folder, which is made with the first of them. Another program can use the same folder at
+/// the same time.
+pub layer Folder(folder: str): library.Store needs { std.sys.Fs, std.sys.Clock } {
+    let shelf: std.sync.Mutex<Shelf> = new_shelf(folder)
+    fn list() -> Vec<library.Entry> fails { library.NotKept } { shelf.with { mut s => s.entries()? } }
+    fn read(id: str) -> Option<library.Document> fails { library.NotKept } {
+        shelf.with { mut s => s.read(id)? }
+    }
+    fn save(document: library.Document) fails { library.NotKept } { shelf.with { mut s => s.save(document)? } }
+    fn remove(id: str, is_confirmed: bool, other: Option<library.Document>) -> library.Removal fails { library.NotKept } {
+        shelf.with { mut s => s.remove(id, is_confirmed, other)? }
+    }
+    fn versions(id: str) -> Vec<library.Document> fails { library.NotKept } {
+        shelf.with { mut s => s.versions(id)? }
+    }
+    fn snapshot(document: library.Document) -> bool fails { library.NotKept } { shelf.with { mut s => s.snapshot(document)? } }
+}
+
+struct Shelf {
+    places: Places
+    /// Whether the folder is there, and what was interrupted before this program was started is finished.
+    is_ready: bool = false
+    /// How long the list is, and how long it may get before it is written anew. Nobody knows that until it was read.
+    size: u64 = 0
+    most: u64 = std.u64.MAX
+}
+priv fn new_shelf(folder: str) -> std.sync.Mutex<Shelf> { std.sync.Mutex.new(Shelf { places: Places { folder: folder.clone() } }) }
+
+/// Keeps other programs away until this file is closed. The first time, it makes the folder. It also finishes what was
+/// interrupted there.
+priv fn Shelf.begin(mut s: Shelf) -> std.os.Fd needs { std.sys.Fs } fails { library.NotKept } {
+    if !s.is_ready { make_folder(s.places.all_versions())? }
+    let lock = open_lock(s.places.lock())?
+    errdefer std.sys.Fs.close_quiet(move lock)
+    if s.is_ready && is_idle(lock) { return lock }
+    s.is_ready = s.mend()?
+    if s.is_ready { set_idle(lock) }
+    lock
+}
+/// The same for a change of several files. Until `set_idle`, the lock says that it isn't finished, also when this program
+/// is stopped and another goes on.
+priv fn Shelf.begin_change(mut s: Shelf) -> std.os.Fd needs { std.sys.Fs } fails { library.NotKept } {
+    let lock = s.begin()?
+    errdefer std.sys.Fs.close_quiet(move lock)
+    set_busy(lock)?
+    lock
+}
+
+// Documents.
+
+priv fn Shelf.read(mut s: Shelf, id: str) -> Option<library.Document> needs { std.sys.Fs } fails { library.NotKept } {
+    let lock = s.begin()?
+    defer std.sys.Fs.close_quiet(move lock)
+    s.places.read(file_name(id)?)?
+}
+fn Places.read(p: Places, name: str) -> Option<library.Document> needs { std.sys.Fs } fails { library.NotKept } {
+    let text = read_text(p.document(name))?
+    if text is .Some(own) { .Some(read_saved(own)?) } else { .None }
+}
+fn read_saved(text: str) -> library.Document fails { library.NotKept } {
+    let v = json.parse(text) ?? fail library.NotKept.Unreadable
+    library.read_document(v) ?? fail library.NotKept.Unreadable
+}
+
+fn Shelf.save(mut s: Shelf, d: library.Document) needs { std.sys.Fs } fails { library.NotKept } {
+    // A document from the list doesn't have its content yet, and would lose it here.
+    if d.content.is_null() { fail library.NotKept.Refused { detail: "“${d.id}” has no content" } }
+    let lock = s.begin_change()?
+    defer std.sys.Fs.close_quiet(move lock)
+    s.put(d)?
+    set_idle(lock)
+}
+/// Writes a document. The list hears of it before it is in its place, so only its last line can be untrue, when this fails
+/// or is interrupted. Whoever begins next checks that line.
+priv fn Shelf.put(mut s: Shelf, d: library.Document) needs { std.sys.Fs } fails { library.NotKept } {
+    let name = file_name(d.id)?
+    let ready = prepare(s.places.document(name), json.encode(d))?
+    s.note(name, d.listed(library.Facts.of(d))) catch { n => { ready.give_up(); fail n } }
+    ready.put()?
+    s.shorten()
+}
+
+// Deleting one.
+
+/// A document that goes, and the one that takes its place. That changes several files, so it is written down first. If it
+/// is interrupted, whoever uses the folder next does the rest.
+@derive(json.Json)
+priv struct Swap { name: str, other: Option<library.Document> = .None }
+
+priv fn Shelf.remove(mut s: Shelf, id: str, is_confirmed: bool, other: Option<library.Document>) -> library.Removal needs { std.sys.Fs } fails { library.NotKept } {
+    let name = file_name(id)?
+    let lock = s.begin_change()?
+    defer std.sys.Fs.close_quiet(move lock)
+    let answer: library.Removal = if is_confirmed { .Removed } else { library.Removal.unconfirmed(s.places.read(name)?, exists(s.places.versions(name))?) }
+    let is_done = answer != .Removed || s.swap(Swap { name, other: other.clone() })?
+    if is_done { set_idle(lock) }
+    answer
+}
+/// Removes a document and saves the other, or takes back what was done. Afterwards it says whether nothing is left to do.
+priv fn Shelf.swap(mut s: Shelf, swap: Swap) -> bool needs { std.sys.Fs } fails { library.NotKept } {
+    let other = if swap.other is .Some(d) { file_name(d.id)? } else { "" }
+    let was_there = other.is_empty() || exists(s.places.document(other))?
+    try {
+        if !other.is_empty() || exists(s.places.versions(swap.name))? { replace(s.places.swap(), json.encode(swap))? }
+        s.carry_out(swap)?
+    } catch { n => {
+        remove(s.places.swap()) ?? ()
+        if !was_there { remove(s.places.document(other)) ?? () }
+        fail n
+    } }
+    let is_done = (try s.clean_up(swap.name)).is_ok()
+    s.shorten()
+    is_done
+}
+priv fn Shelf.carry_out(mut s: Shelf, swap: Swap) needs { std.sys.Fs } fails { library.NotKept } {
+    if swap.other is .Some(d) { s.put(d)? }
+    s.note(swap.name, "")?
+    remove(s.places.document(swap.name))?
+}
+/// Does the rest of one that was interrupted. The other document may have been edited since it was saved.
+priv fn Shelf.finish(mut s: Shelf, swap: Swap) needs { std.sys.Fs } fails { library.NotKept } {
+    let is_saved = if swap.other is .Some(d) { exists(s.places.document(file_name(d.id)?))? } else { false }
+    if is_saved { s.carry_out(Swap { name: swap.name.clone() })? } else { s.carry_out(swap)? }
+    s.clean_up(swap.name)?
+}
+priv fn Shelf.clean_up(s: Shelf, name: str) needs { std.sys.Fs } fails { library.NotKept } {
+    remove(s.places.versions(name))?
+    keep_names(s.places.all_versions())?
+    keep_names(s.places.folder)?
+    if !exists(s.places.swap())? { return }
+    remove(s.places.swap())?
+    keep_names(s.places.folder)?
+}
+
+// Versions.
+
+priv fn Shelf.versions(mut s: Shelf, id: str) -> Vec<library.Document> needs { std.sys.Fs } fails { library.NotKept } {
+    let lock = s.begin()?
+    defer std.sys.Fs.close_quiet(move lock)
+    newest((read_text(s.places.versions(file_name(id)?))? ?? "").lines(), library.MOST_VERSIONS)?
+}
+/// The last of some versions, the newest first. A line that broke off when the power failed isn't one.
+priv fn newest(lines: Vec<str>, most: u64) -> Vec<library.Document> fails { library.NotKept } {
+    let out: Vec<library.Document> = []
+    for i in 0..lines.len() {
+        if out.len() == most { break }
+        let v = json.parse(lines[lines.len() - 1 - i]) ?? continue
+        out.push(library.read_document(v) ?? fail library.NotKept.Unreadable)
+    }
+    out
+}
+
+priv fn Shelf.snapshot(mut s: Shelf, d: library.Document) -> bool needs { std.sys.Fs, std.sys.Clock } fails { library.NotKept } {
+    let path = s.places.versions(file_name(d.id)?)
+    let lock = s.begin()?
+    defer std.sys.Fs.close_quiet(move lock)
+    let lines = (read_text(path)? ?? "").lines()
+    let last = newest(lines, 1)?
+    if !last.is_empty() && library.is_same_draft(last[0], d) { return false }
+    let moment = library.version_moment(if last.is_empty() { .None } else { .Some(last[0].updated_at) })
+    let line = json.encode(library.Document { updated_at: moment, ..d.clone() })
+    // The oldest ones go together, when there are enough of them.
+    if lines.len() < 2 * library.MOST_VERSIONS { let _ = add_line(path, line)?; return true }
+    let kept = lines[lines.len() - library.MOST_VERSIONS + 1..].to_vec()
+    kept.push(line)
+    replace(path, "${std.text.join(kept, "\n")}\n")?
+    true
+}
+
+// The list.
+
+priv fn Shelf.entries(mut s: Shelf) -> Vec<library.Entry> needs { std.sys.Fs } fails { library.NotKept } {
+    let lock = s.begin()?
+    defer std.sys.Fs.close_quiet(move lock)
+    let text = read_text(s.places.list())? ?? ""
+    let known = read_known(text)
+    let out: Vec<library.Entry> = []
+    let list = ""
+    for name in s.places.names()? {
+        let line = known.lines.get_cloned(name) ?? ""
+        let entry = try { library.read_listed(line)? } catch { library.Unreadable {} => {
+            known.is_broken = true
+            line = s.places.describe(name)?
+            library.read_listed(line) ?? continue
+        } }
+        list.push("$name\t$line\n")
+        out.push(move entry)
+    }
+    if known.is_broken || text.len() > 2 * list.len() + ROOM { replace(s.places.list(), list)? }
+    s.most = 2 * list.len() + ROOM
+    library.sort_by_moment(mut out)
+    out
+}
+/// What the list has to say about the file of a document, or nothing when there is none.
+fn Places.describe(p: Places, name: str) -> str needs { std.sys.Fs } fails { library.NotKept } {
+    if p.read(name)? is .Some(d) { d.listed(library.Facts.of(d)) } else { "" }
+}
+
+/// Adds to the list what there is to say about a document now.
+priv fn Shelf.note(mut s: Shelf, name: str, line: str) needs { std.sys.Fs } fails { library.NotKept } {
+    s.size = add_line(s.places.list(), "$name\t$line")?
+}
+/// Writes the list anew when it got long, without what doesn't count any more. That has to wait until the last line is
+/// true. When it doesn't work, the long list stays as good as it was.
+priv fn Shelf.shorten(mut s: Shelf) needs { std.sys.Fs } {
+    if s.size > s.most { s.write_anew() ?? () }
+}
+priv fn Shelf.write_anew(mut s: Shelf) needs { std.sys.Fs } fails { library.NotKept } {
+    let list = ""
+    for (name, line) in read_known(read_text(s.places.list())? ?? "").lines.entries() { if !line.is_empty() { list.push("$name\t$line\n") } }
+    replace(s.places.list(), list)?
+    s.most = 2 * list.len() + ROOM
+}
+
+/// Finishes what was interrupted when a program or the computer stopped, and says whether nothing is left to do.
+priv fn Shelf.mend(mut s: Shelf) -> bool needs { std.sys.Fs } fails { library.NotKept } {
+    let is_done = true
+    if read_text(s.places.swap())? is .Some(text) && json.try_decode<Swap>(text) is .Some(swap) { is_done = (try s.finish(swap)).is_ok() }
+    let lines = (read_text(s.places.list())? ?? "").lines()
+    if lines.is_empty() { return is_done }
+    let last = lines[lines.len() - 1].split("\t")
+    if last.len() != 2 { return is_done }
+    match try s.places.describe(last[0]) {
+        .Ok(now) => if now != last[1] { s.note(last[0], now)? }
+        // Nobody can say more about one from a newer GT Page than the list does.
+        .Err(.Unreadable) => {}
+        .Err(n) => fail n
+    }
+    is_done
+}

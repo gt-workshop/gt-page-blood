@@ -1,0 +1,84 @@
+/// Languages that need others, and the limits.
+namespace highlight
+
+/// Code in JSON with the grammar of [[simple]].
+priv fn in_json(text: str) -> Block { Block { lang: "json", text: text.clone() } }
+priv fn with_json() -> Highlighter {
+    let h = Highlighter.new()
+    h.add("json", simple().file())
+    h
+}
+/// A text many times.
+priv fn times(text: str, count: u64) -> str { std.text.join([text.clone() for _ in 0..count], "") }
+/// Lines with a range in each of them.
+priv fn lines(count: u64) -> Block { in_json(times("1\n", count)) }
+/// How many ranges there are in a line of so many units, and a short one after it.
+priv fn in_line(mut h: Highlighter, units: u64) -> u64 { h.colors([in_json("let ${times("x", units - 4)}\n1")])[0].len() }
+
+test "A language says which grammars it needs" {
+    let h = Highlighter.new()
+    let blocks = [Block { lang: "html", text: "" }, Block { lang: "js", text: "" }, Block { lang: "unknown", text: "" }]
+    assert_same("with those it brings", std.text.join(h.missing(blocks), ", "), "javascript, css, html")
+    h.add("css", simple().file())
+    assert_same("but not one that was added", std.text.join(h.missing(blocks), ", "), "javascript, html")
+    assert_same("a part of others", h.missing([Block { lang: "vue-directives", text: "" }]).len(), 0)
+    std.test.assert_msg(h.colors(blocks).all { ranges => ranges.is_empty() }, "no colors without them")
+}
+
+test "A grammar includes others, and those include the first one" {
+    let h = Highlighter.new()
+    h.add("html", Small {
+        patterns: ["<style>", "</style>", "<js>", "</js>", r"<\w+>"]
+        outside: ["source.css", "source.js#number", "source.unknown"]
+        rules: [all([1, 2, 3]), span(0, 0, 1, [4]), span(0, 2, 3, [5, 6]), one(TAG, 4)]
+    }.file())
+    h.add("css", Small {
+        patterns: ["red", r"\{", r"\}"], outside: ["$$base"]
+        rules: [all([1, 2]), one(CONSTANT, 0), span(0, 1, 2, [3])]
+    }.file())
+    h.add("javascript", Small {
+        patterns: ["let", r"\d+"], entries: ["number"], starts: [2]
+        rules: [all([1, 2]), one(KEYWORD, 0), one(VARIABLE, 1)]
+    }.file())
+    let text = "<b>red<style>red{<i>red}<u></style><js>let 1</js>"
+    let ranges = h.colors([Block { lang: "html", text: text.clone() }])[0].clone()
+    assert_same("all of them", painted(ranges, text), "tag(<b>) constant(red) tag(<i>) variable(1)")
+}
+
+test "Methods of HTTP have colors of their own" {
+    let h = Highlighter.new()
+    let blocks = [Block { lang: "http", text: "GET POST PUT PATCH DELETE HEAD" }]
+    h.add("http", Small { patterns: [r"\b[A-Z]+\b"], rules: [all([1]), one(KEYWORD, 0)] }.file())
+    // What isn't a grammar counts as one without rules.
+    for name in h.missing(blocks) { h.add(name, "?") }
+    let ranges = h.colors(blocks)[0].clone()
+    let expected = [
+        "light-dark(hsl(142 76% 45%), hsl(118 38% 34%))", "light-dark(#3b82f6, #60a5fa)", "#f59e0b", "#f97316"
+        "light-dark(hsl(0 84% 60%), hsl(0 63% 51%))", "light-dark(#D73A49,#F97583)"
+    ]
+    for i in 0..expected.len() { assert_same("word $i", css(ranges[i].color), expected[i]) }
+    assert_same("as numbers", rgb(ranges[1].color), Color { day: 0x3b82f6, night: 0x60a5fa })
+}
+
+test "Long lines stay plain" {
+    let h = with_json()
+    assert_same("4,095 units", in_line(mut h, 4095), 2)
+    assert_same("4,096 units", in_line(mut h, 4096), 1)
+    assert_same("2,050 of two units", h.colors([in_json("let ${times("😀", 2050)}")])[0].len(), 0)
+}
+
+test "So many ranges, and no more" {
+    let h = with_json()
+    assert_same("one block", h.colors([lines(2048)])[0].len(), 2048)
+    assert_same("with one more", h.colors([lines(2049), lines(1)])[0].len(), 0)
+    assert_same("all of them", h.colors([lines(2048), lines(2048), lines(1)]).len(), 2)
+    assert_same("one that is too much", h.colors([lines(2048), lines(2000), lines(49), lines(1)]).len(), 2)
+}
+
+test "Blocks keep to the limits" {
+    std.test.assert_msg(fits([in_json(times("漢", LONGEST_BLOCK))]), "as long as can be")
+    std.test.assert_msg(!fits([in_json(times("😀", LONGEST_BLOCK / 2 + 1))]), "too long")
+    std.test.assert_msg(!fits([in_json("") for _ in 0..MOST_BLOCKS + 1]), "too many")
+    std.test.assert_msg(!fits([in_json(times("a", 1000)) for _ in 0..101u64]), "too much")
+    std.test.assert_msg(!fits([Block { lang: times("a", LONGEST_NAME + 1), text: "" }]), "a long name")
+}

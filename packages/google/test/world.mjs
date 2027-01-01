@@ -64,7 +64,7 @@ export class Google {
   file(id, odd) {
     const docs = new Docs(this.c, { odd, tabs: 1 + this.c.below(2), blocks: this.c.below(4) });
     const can = { canEdit: true, canCopy: true, canComment: true, canRename: true };
-    return { id, docs, title: 'Title of ' + id, seen: 1, ...can, hasRevision: true, isShort: this.c.is(0.8), before: undefined };
+    return { id, docs, title: 'Title of ' + id, seen: 1, ...can, hasRevision: true, isShort: this.c.is(0.8), before: undefined, threads: [] };
   }
   /** The document as its reader gets it: some may only look at it, and some documents take more than one request. */
   read({ id, docs, title, hasRevision, isShort }) {
@@ -110,7 +110,25 @@ export class Google {
     if (this.c.is(0.7)) file.seen = docs.version;
   }
 
-  /** What the session talks to. */
+  /** Someone else comments on a document, replies, or says that something is done. */
+  discuss(id) {
+    const { threads } = this.files[id];
+    const thread = threads.length && !this.c.is(0.3) ? this.c.pick(threads) : undefined;
+    const text = 'Text ' + this.c.below(9);
+    if (!thread) threads.push(this.post(text, this.c.is(0.5), { quote: this.c.pick(['', 'a', 'quote']), resolved: false, replies: [] }));
+    else if (this.c.is(0.5)) thread.replies.push(this.post(text, this.c.is(0.5)));
+    else if (this.c.is(0.7)) thread.resolved = !thread.resolved;
+    else threads.splice(threads.indexOf(thread), 1);
+  }
+  post = (text, mine, more) => ({ id: 'doco.' + ++this.posts, text, author: mine ? 'Me' : 'Ada', createdTime: 'then', mine, ...more });
+  posts = 0;
+  thread(file, id) {
+    const found = file.threads.find((thread) => thread.id === id);
+    if (!found) throw new GoogleError('missing');
+    return found;
+  }
+
+  /** What our code talks to. */
   client = {
     metadata: (id) =>
       this.#answer('metadata', [id], ({ docs, seen, canEdit, canCopy, canComment, canRename }, c) => ({
@@ -130,7 +148,35 @@ export class Google {
         this.change(file, requests);
         return c.is(0.9) ? file.docs.revision : undefined;
       }),
+    comments: (id) => this.#answer('comments', [id], ({ threads }) => threads),
+    createComment: (id, text, quote) => this.#answer('createComment', [id, text, quote ?? ''], (file) => this.#comment(file, text, quote)),
+    insertComment: (id, revision, range, text) =>
+      this.#answer('insertComment', [id, revision, range, text], (file) => {
+        if (revision !== file.docs.revision) throw new GoogleError('conflict');
+        return this.#comment(file, text, 'somewhere').id;
+      }),
+    reply: (id, thread, text) => this.#answer('reply', [id, thread, text], (file) => void this.thread(file, thread).replies.push(this.post(text, true))),
+    setResolved: (id, thread, isResolved) =>
+      this.#answer('setResolved', [id, thread, isResolved], (file) => void (this.thread(file, thread).resolved = isResolved)),
+    editComment: (id, thread, text, reply) =>
+      this.#answer('editComment', [id, thread, text, reply], (file) => {
+        const found = this.thread(file, thread);
+        const post = reply ? found.replies.find((one) => one.id === reply) : found;
+        if (!post) throw new GoogleError('missing');
+        post.text = text;
+      }),
+    deleteComment: (id, thread, reply) =>
+      this.#answer('deleteComment', [id, thread, reply], (file) => {
+        const found = this.thread(file, thread);
+        if (reply) found.replies = found.replies.filter((one) => one.id !== reply);
+        else file.threads = file.threads.filter((one) => one !== found);
+      }),
   };
+  #comment(file, text, quote = '') {
+    const thread = this.post(text, true, { quote, resolved: false, replies: [] });
+    file.threads.push(thread);
+    return thread;
+  }
   async #answer(kind, asked, act) {
     const c = new Chance(this.seed + 7 * this.log.length);
     this.log.push(JSON.stringify([this.time.now, kind, ...asked]));
