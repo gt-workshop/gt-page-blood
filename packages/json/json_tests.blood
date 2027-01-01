@@ -79,14 +79,26 @@ test "what an object has for a key, unless it is of another kind" {
 
 test "other items in a list of an object" {
     let all: Vec<Value> = [text("a,]"), parse(r#"{"b":[1,{"c":2}]}"#)?, number(3.0), list([])]
-    for count in 0..all.len() + 1 { for from in 0..count + 1 { for to in from..count + 1 { for new in 0..3u64 {
+    let paths: Vec<Vec<u64>> = [[], [0], [2, 1], [1, 0, 3]]
+    for count in 0..all.len() + 1 { for from in 0..count + 1 { for to in from..count + 1 { for new in 0..3u64 { for path in paths {
         let items = all[all.len() - new..].to_vec()
         let wanted = all[..from].to_vec()
         wanted.append_cloned(items)
         wanted.append_cloned(all[to..count].to_vec())
-        let (made, whole) = (page_of(all[..count].to_vec()).with_items("content", from, to, items), page_of(wanted))
+        let made = within(path, page_of(all[..count].to_vec())).with_items("content", path, from, to, items)
+        let whole = within(path, page_of(wanted))
         assert(made.write() == whole.write() && made.flat.inside == whole.flat.inside)
-    } } } }
+    } } } } }
+}
+/// An object inside of others, where a path leads to it.
+priv fn within(path: Vec<u64>, move inside: Value) -> Value {
+    for i in 0..path.len() {
+        let items = [number(k.to_f64()) for k in 0..path[path.len() - 1 - i]]
+        items.push(move inside)
+        items.push(object().done())
+        inside = page_of(move items)
+    }
+    inside
 }
 priv fn page_of(move items: Vec<Value>) -> Value {
     let o = object()
@@ -96,14 +108,40 @@ priv fn page_of(move items: Vec<Value>) -> Value {
     o.done()
 }
 
-test "the items of a list that somebody wants" {
-    let all = parse(r#"[{"type":"a"},{"more":{"type":"a"},"type":"b"},{"type":1},{"more":[1],"type":"\u0061"},[],"a",null,{}]"#)?
-    assert(named(all, "a") == r#"[{"type":"a"},{"more":[1],"type":"a"}]"#)
-    assert(named(all, "b") == r#"[{"more":{"type":"a"},"type":"b"}]"#)
-    assert(named(all, "") == r#"[{"type":1},[],"a",null,{}]"#)
-    assert(named(text("a"), "") == "[]" && named(object().done(), "") == "[]")
+test "a list that is filled in its object is the same as one that was complete" {
+    let o = object()
+    o.put("type", text("a"))
+    o.put_objects("none", 0, { _, _ => () })
+    o.put_objects("content", 3, { mut one, at =>
+        if at == 0 { one.put("\"[", number(1.5)) }
+        if at == 2 {
+            one.put_objects("content", 3, { mut inner, i => inner.put("[", number(i.to_f64())) })
+            one.put("last", null())
+        }
+    })
+    o.put("more", text("{"))
+    let made = o.done()
+    let whole = parse(
+        r#"{"type":"a","none":[],"content":[{"\"[":1.5},{},{"content":[{"[":0},{"[":1},{"[":2}],"last":null}],"more":"{"}"#
+    )?
+    assert(made.write() == whole.write() && made.flat.inside == whole.flat.inside)
 }
-priv fn named(all: Value, name: str) -> str { list(all.items_by("type", { one => one == name })).write() }
+
+test "looking into a value without a copy" {
+    let v = parse(r#"{"a":null,"b":[1,{"c":"é\"","d":[]},true],"b2":{"e":{"a":-2}}}"#)?
+    let p = v.part()
+    assert(p.is_object() && p.has("a") && !p.has("z") && p.get("a") is .None && p.get("z") is .None)
+    let items = p.items_at("b")
+    assert(items.len() == 3 && items[0].as_f64() == .Some(1.0) && items[2].as_bool() == .Some(true) && !items[2].has("c"))
+    assert(items[1].text_at("c") == .Some("é\"") && items[1].get("d") is .Some(d) && d.is_list() && d.items().is_empty())
+    assert(p.get("b2") is .Some(b) && b.get("e") is .Some(e) && e.number_at("a") == .Some(-2.0))
+    assert(p.flag_at("b") is .None && p.text_at("b2") is .None && p.items_at("b2").is_empty())
+    // A copy of a part is the same as one that was read by itself.
+    for text in [r#"[1,{"c":"é\"","d":[]},true]"#, r#"{"e":{"a":-2}}"#] {
+        let copies = [value.value() for (_, value) in p.entries() if value.value().write() == text]
+        assert(copies.len() == 1 && copies[0].flat.inside == parse(text)?.flat.inside)
+    }
+}
 
 test "a value within many others" {
     let text = "${"[".repeat(MOST_LEVELS)}${"]".repeat(MOST_LEVELS)}"
