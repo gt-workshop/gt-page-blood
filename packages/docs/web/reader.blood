@@ -7,8 +7,9 @@ pub struct Setup {
     pub origin: str
     /// The markup of the button that closes a window.
     pub close: str
-    /// Gets the search of a product ready, and then gives what opens it on top of the guide with this path.
-    pub load_search: js.Fn<fn(docs.Product) -> js.Promise<js.Fn<fn(str) -> ()>>>
+    /// Gets the search of a product ready, and then gives what opens it on top of the guide with this path. It also gets
+    /// the keys that someone has pressed in the meantime.
+    pub load_search: js.Fn<fn(docs.Product) -> js.Promise<js.Fn<fn(str, Vec<str>) -> ()>>>
     /// Gets gt-grader ready, and then gives what grades an example.
     pub load_grader: js.Fn<fn() -> js.Promise<js.Fn<fn(js.Node) -> ()>>>
 }
@@ -18,7 +19,8 @@ priv struct Reader { setup: Setup, mover: Mover, asked: js.Ref<Asked> }
 priv struct Asked {
     /// The Markdown of guides, by address.
     texts: Map<str, js.Promise<str>>
-    search: bool = false
+    /// The keys for the search, as long as that hasn't opened.
+    search: Option<Vec<str>> = .None
 }
 
 pub fn start(move s: Setup) needs { std.tasks.Tasks } {
@@ -60,6 +62,7 @@ priv const SEARCH: str = ".tools button:first-child"
 
 priv fn Reader.click(r: Reader, event: js.Event) needs { std.tasks.Tasks } {
     let at = event.target()
+    let _ = r.stop_search()
     if at.closest("button") is .Some(button) { return r.use_button(button) }
     if at.closest(".mobile-toc nav a") is .Some(link) && link.closest("details") is .Some(list) { list.remove_attribute("open") }
     if at.closest(WAY) is .Some(link) && event.button() == 0 && !(event.meta() || event.ctrl() || event.shift() || event.alt()) {
@@ -83,25 +86,34 @@ priv fn Reader.use_button(r: Reader, button: js.Node) needs { std.tasks.Tasks } 
 }
 
 priv fn Reader.press(r: Reader, event: js.Event) needs { std.tasks.Tasks } {
-    let key = event.key().lower()
-    if key == "meta" || key == "control" { let _ = r.setup.load_search.call1(product()) }
-    if key != "k" || !(event.meta() || event.ctrl()) { return }
+    let key = event.key()
+    if key == "Meta" || key == "Control" { let _ = r.setup.load_search.call1(product()) }
+    if !(event.meta() || event.ctrl()) { return r.keep_key(event) }
+    if key.lower() != "k" { return }
     event.prevent()
-    if r.asked.use({ mut a => std.mem.replace(mut a.search, false) }) || window_of("search-dialog") is .Some(_) {
-        close_window()
-    } else {
-        r.search()
-    }
+    if r.stop_search() is .Some(_) || window_of("search-dialog") is .Some(_) { close_window() } else { r.search() }
 }
 
 /// Opens the search as soon as it is there, unless someone has changed their mind by then.
 priv fn Reader.search(r: Reader) needs { std.tasks.Tasks } {
-    r.asked.use { mut a => a.search = true }
+    r.asked.use { mut a => a.search = .Some([]) }
     let open = try { r.setup.load_search.call1(product()).try_wait()? } catch { js.Error { .. } => return load_again() }
-    if !r.asked.use({ mut a => std.mem.replace(mut a.search, false) }) { return }
+    let .Some(keys) = r.stop_search() else { return }
     close_window()
     let here = path()
-    open.send(here[1..here.len()].clone())
+    open.send2(here[1..here.len()].clone(), keys)
+}
+/// The search doesn't have to open any more. Gives the keys for it if it was on its way.
+priv fn Reader.stop_search(r: Reader) -> Option<Vec<str>> { r.asked.use { mut a => std.mem.replace(mut a.search, .None) } }
+
+/// Keeps a key for the search that someone has asked for, and that isn't there yet.
+priv fn Reader.keep_key(r: Reader, event: js.Event) {
+    let .Some(keys) = r.stop_search() else { return }
+    event.prevent()
+    let key = event.key()
+    if key == "Escape" { return }
+    keys.push(key)
+    r.asked.use { mut a => a.search = .Some(keys.clone()) }
 }
 
 /// What the address of this page is as Markdown.

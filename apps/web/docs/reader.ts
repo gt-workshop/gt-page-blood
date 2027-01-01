@@ -23,7 +23,7 @@ void start({
       import('./search.ts'),
       index(product),
     ]);
-    return (here) => open(product, guides, here);
+    return (here, keys) => open(product, guides, here, keys);
   },
   loadGrader: async () => (await import('./grading.ts')).grade,
 });
