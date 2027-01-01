@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { both } from '../../test/both.mjs';
-import { root } from '../../test/program.mjs';
+import { library, root } from '../../test/program.mjs';
 import { chance, pick, seed } from '../../test/random.mjs';
 import { chrome } from './chrome.mjs';
 
@@ -64,7 +64,7 @@ fn World.carry_out(mut w: World, move acts: Vec<library.LinkAct>) {
             }
             .Add { document, hash } => {
                 w.calls.push("add \${document.id}")
-                w.docs.push(library.Open { id: document.id.clone(), source: document.markdown_url.clone() ?? "" })
+                w.docs.insert(0, library.Open { id: document.id.clone(), source: document.markdown_url.clone() ?? "" }) ?? ()
                 w.show(document.id, hash)
             }
             .ShowLive => w.calls.push("live")
@@ -153,7 +153,7 @@ fn World.after(mut w: World, name: str, what: str) -> Seen {
     }
 }
 `,
-  ['chars', 'host', 'json', 'library', 'segments', 'texts', 'urls']
+  library
 );
 
 const texts = [

@@ -7,6 +7,10 @@ import { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 export const root = fileURLToPath(new URL('../../..', import.meta.url));
+/** The package with everything that it uses. */
+export const library = [
+  ...['chars', 'doc', 'host', 'json', 'library', 'segments', 'texts', 'urls'],
+];
 const caps =
   '[.Fs, .Net, .Process, .Env, .Stdio, .Tty, .Clock, .Random, .Scheduler]';
 

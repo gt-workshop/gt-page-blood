@@ -1,0 +1,617 @@
+/// Puts tokens together into the parts of a source, in the steps of the npm package's parser: what belongs to what, without
+/// a look at whether it is valid.
+namespace yaml
+
+@derive(Copy, Eq)
+priv enum Form {
+    /// What a source consists of at the top. A `Stop` is `...` with what follows it on its line.
+    Document, Stop, Directive
+    /// A token that can't be where it is.
+    Error
+    Alias, Plain, Single, Double, Block
+    /// Collections by indent, and one in brackets.
+    Map, List, Flow
+}
+
+/// A part, with the tokens around it. Parts refer to each other by their place in the list of all of them, so that
+/// nothing has to go deep into nested ones.
+priv struct Part {
+    form: Form
+    from: u64
+    /// Where the text of a scalar ends. Collections and documents have none.
+    to: u64
+    indent: u64 = 0
+    /// What is before the value of a document, the header of a block and what follows it, the first bracket, or the token
+    /// of an error.
+    start: Vec<Token> = []
+    /// A document has its value as the only item.
+    items: Vec<Item> = []
+    /// What follows on the line, with the last bracket of a flow collection first.
+    end: Vec<Token> = []
+}
+
+/// Part of a collection. In a list only a value, and the same in brackets until something else shows that it is a pair.
+priv struct Item {
+    start: Vec<Token> = []
+    key: Option<u64> = .None
+    /// What is between the key and the value. It counts as present as soon as there is a key or a `:`.
+    sep: Vec<Token> = []
+    has_sep: bool = false
+    value: Option<u64> = .None
+    /// Whether a `?` is before the key.
+    is_explicit: bool = false
+}
+
+priv struct Parser {
+    parts: Vec<Part> = []
+    /// What isn't complete yet, from the outside in.
+    open: Vec<u64> = []
+    /// Documents, directives, errors and stops, in the order in which they were complete.
+    done: Vec<u64> = []
+    /// Whether only spaces and signs came in this line, which then count as its indent.
+    is_line_start: bool = true
+    indent: u64 = 0
+    /// Whether the line has a key, so that another one can't start in it.
+    on_key_line: bool = false
+}
+
+priv fn build(text: str) -> Parser {
+    let p = Parser {}
+    for token in tokens(text) { p.take(text, token) }
+    while !p.open.is_empty() { p.close() }
+    p
+}
+
+priv fn has(tokens: [Token], kind: Kind) -> bool { tokens.any { t => t.kind == kind } }
+priv fn is_gap(t: Token) -> bool { t.kind is .Space | .Comment | .Newline }
+/// Whether a token is the whole text of a scalar or an alias.
+priv fn form_of(kind: Kind) -> Option<Form> {
+    match kind {
+        .Alias => .Some(.Alias)
+        .Plain => .Some(.Plain)
+        .Single => .Some(.Single)
+        .Double => .Some(.Double)
+        _ => .None
+    }
+}
+
+priv fn Parser.add(mut p: Parser, move part: Part) -> u64 {
+    p.parts.push(part)
+    p.parts.len() - 1
+}
+/// Starts a part, which the next tokens belong to.
+priv fn Parser.start(mut p: Parser, move part: Part) {
+    let id = p.add(part)
+    p.open.push(id)
+}
+priv fn Parser.start_map(mut p: Parser, from: u64, indent: u64, move item: Item) {
+    p.start(Part { form: .Map, from, to: from, indent, items: [item] })
+}
+priv fn Parser.error(mut p: Parser, token: Token) -> u64 {
+    p.add(Part { form: .Error, from: token.from, to: token.to, start: [token] })
+}
+priv fn Parser.scalar(mut p: Parser, form: Form, token: Token) -> u64 {
+    p.add(Part { form, from: token.from, to: token.to, indent: token.indent })
+}
+
+priv fn Parser.take(mut p: Parser, text: str, lexed: Token) {
+    let token = Token { indent: p.indent, ..lexed }
+    let length = token.to - token.from
+    match token.kind {
+        .Unknown => {
+            let error = p.error(token)
+            p.put(error)
+        }
+        .Plain => {
+            p.is_line_start = false
+            p.step(token)
+        }
+        .Begin | .Break => p.step(token)
+        .Newline => {
+            p.step(token)
+            p.is_line_start = true
+            p.indent = 0
+        }
+        .Space => {
+            p.step(token)
+            if p.is_line_start && chars.at(text, token.from) == ' ' { p.indent += length }
+        }
+        .Dash | .Question | .Colon => {
+            p.step(token)
+            if p.is_line_start { p.indent += length }
+        }
+        _ => {
+            p.step(token)
+            p.is_line_start = false
+        }
+    }
+}
+
+/// Gives a token to the innermost part. Those that end before it are complete.
+priv fn Parser.step(mut p: Parser, token: Token) {
+    if token.kind is .Stop && !(p.innermost() is .Some(.Stop)) {
+        while !p.open.is_empty() { p.close() }
+        p.start(Part { form: .Stop, from: token.from, to: token.to })
+        return
+    }
+    while p.open.len() > 0 {
+        let id = p.open[p.open.len() - 1]
+        let is_over = match p.parts[id].form {
+            .Document => p.in_document(id, token)
+            .Alias | .Plain | .Single | .Double => p.in_scalar(id, token)
+            .Block => p.in_block(id, token)
+            .Map => p.in_map(id, token)
+            .List => p.in_list(id, token)
+            .Flow => p.in_flow(id, token)
+            .Stop => p.in_stop(id, token)
+            .Directive | .Error => true
+        }
+        if !is_over { return }
+        p.close()
+    }
+    p.outside(token)
+}
+priv fn Parser.innermost(p: Parser) -> Option<Form> {
+    if p.open.is_empty() { .None } else { .Some(p.parts[p.open[p.open.len() - 1]].form) }
+}
+
+priv fn Parser.close(mut p: Parser) { if p.open.try_pop() is .Some(id) { p.put(id) } }
+
+/// Puts a complete part where it belongs in the one around it.
+priv fn Parser.put(mut p: Parser, id: u64) {
+    loop {
+        if p.open.is_empty() {
+            p.done.push(id)
+            return
+        }
+        let around = p.open[p.open.len() - 1]
+        let form = p.parts[id].form
+        // A block is indented from the collection that it is in, and brackets at the top not at all.
+        if form is .Block || form is .Flow && p.parts[around].form is .Document { p.parts[id].indent = p.parts[around].indent }
+        if form is .Flow { p.turn_to_values(id) }
+        let last = p.parts[around].items.len()
+        match p.parts[around].form {
+            .Document => {
+                p.parts[around].items = [Item { value: .Some(id) }]
+                if p.take_gap(id) is .Some(gap) { p.parts[around].end = gap }
+            }
+            .Map => {
+                let item = p.parts[around].items[last - 1]
+                if item.value is .Some(_) {
+                    p.parts[around].items.push(Item { key: .Some(id), has_sep: true })
+                    p.on_key_line = true
+                } else if item.has_sep {
+                    p.parts[around].items[last - 1].value = .Some(id)
+                    if p.take_gap(id) is .Some(gap) { p.parts[around].items.push(Item { start: gap }) }
+                } else {
+                    p.on_key_line = !item.is_explicit
+                    p.set_key(around, id)
+                }
+            }
+            .List => {
+                if p.parts[around].items[last - 1].value is .Some(_) { p.parts[around].items.push(Item {}) }
+                p.set_value(around, id)
+                if p.take_gap(id) is .Some(gap) { p.parts[around].items.push(Item { start: gap }) }
+            }
+            .Flow => {
+                if last == 0 || p.parts[around].items[last - 1].value is .Some(_) { p.parts[around].items.push(Item {}) }
+                if p.parts[around].items[p.parts[around].items.len() - 1].has_sep { p.set_value(around, id) } else { p.set_key(around, id) }
+            }
+            .Block => p.extend(around, Token { kind: .Unknown, from: p.parts[id].from, to: p.parts[id].to })
+            _ => {
+                p.close()
+                continue
+            }
+        }
+        return
+    }
+}
+priv fn Parser.set_key(mut p: Parser, id: u64, key: u64) {
+    let last = p.parts[id].items.len() - 1
+    p.parts[id].items[last].key = .Some(key)
+    p.parts[id].items[last].has_sep = true
+}
+priv fn Parser.set_value(mut p: Parser, id: u64, value: u64) {
+    let last = p.parts[id].items.len() - 1
+    p.parts[id].items[last].value = .Some(value)
+}
+
+/// Takes the comments and empty lines after the last item of a collection from it, when they belong to what is around it.
+priv fn Parser.take_gap(mut p: Parser, id: u64) -> Option<Vec<Token>> {
+    let count = p.parts[id].items.len()
+    if count == 0 || !(p.parts[id].form is .Map | .List) { return .None }
+    let indent = p.parts[id].indent
+    let item = p.parts[id].items[count - 1]
+    if item.has_sep || item.value is .Some(_) || item.start.is_empty() { return .None }
+    let is_outside = item.start.all { t => is_gap(t) && (indent == 0 || t.kind != .Comment || t.indent < indent) }
+    if !is_outside { return .None }
+    let gap = std.mem.take(mut p.parts[id].items[count - 1].start)
+    p.parts[id].items.truncate(count - 1)
+    .Some(gap)
+}
+
+/// In `[a, b]` nothing shows that `a` and `b` aren't keys until the end, so there they become values.
+priv fn Parser.turn_to_values(mut p: Parser, id: u64) {
+    if p.parts[id].start[0].kind != .OpenList { return }
+    for i in 0..p.parts[id].items.len() {
+        let item = p.parts[id].items[i]
+        if !item.has_sep || item.value is .Some(_) || has(item.start, .Question) || has(item.sep, .Colon) { continue }
+        let key = item.key
+        let sep = std.mem.take(mut p.parts[id].items[i].sep)
+        p.parts[id].items[i].has_sep = false
+        p.parts[id].items[i].key = .None
+        p.parts[id].items[i].value = key
+        if key is .Some(value) && p.parts[value].form is .Alias | .Plain | .Single | .Double | .Flow {
+            p.parts[value].end.append_move(sep)
+        } else {
+            p.parts[id].items[i].start.append_move(sep)
+        }
+    }
+}
+
+/// Takes from the tokens before a value those that belong to the first key in it: what is after the last line break or
+/// sign.
+priv fn Parser.take_key_start(mut p: Parser, id: u64) -> Vec<Token> {
+    let last = p.parts[id].items.len()
+    match p.parts[id].form {
+        .Document => split_key(mut p.parts[id].start)
+        .Map if p.parts[id].items[last - 1].has_sep => split_key(mut p.parts[id].items[last - 1].sep)
+        .Map | .List => split_key(mut p.parts[id].items[last - 1].start)
+        _ => []
+    }
+}
+priv fn split_key(mut tokens: Vec<Token>) -> Vec<Token> {
+    let i = tokens.len()
+    while i > 0 && !(tokens[i - 1].kind is .Start | .Question | .Colon | .Dash | .Newline) { i -= 1 }
+    while i < tokens.len() && tokens[i].kind is .Space { i += 1 }
+    split_off(mut tokens, i)
+}
+priv fn split_off(mut tokens: Vec<Token>, i: u64) -> Vec<Token> {
+    let rest = tokens[i..].to_vec()
+    tokens.truncate(i)
+    rest
+}
+
+// The functions below say whether the part ends before the token.
+
+priv fn Parser.outside(mut p: Parser, token: Token) {
+    match token.kind {
+        .Begin => p.start(Part { form: .Document, from: token.from, to: token.from })
+        .Start => p.start(Part { form: .Document, from: token.from, to: token.from, start: [token] })
+        .Directive => {
+            let directive = p.add(Part { form: .Directive, from: token.from, to: token.to })
+            p.done.push(directive)
+        }
+        .ByteOrder | .Space | .Comment | .Newline => {}
+        _ => {
+            let error = p.error(token)
+            p.done.push(error)
+        }
+    }
+}
+
+priv fn Parser.in_document(mut p: Parser, id: u64, token: Token) -> bool {
+    if p.parts[id].items.len() > 0 { return p.at_end(id, token) }
+    let is_new = p.parts[id].start.all(is_gap)
+    match token.kind {
+        .Start if !is_new => return true
+        .Start | .Anchor | .Tag | .Space | .Comment | .Newline => p.parts[id].start.push(token)
+        _ => if !p.start_value(id, token) {
+            let error = p.error(token)
+            p.done.push(error)
+        }
+    }
+    false
+}
+
+priv fn Parser.in_stop(mut p: Parser, id: u64, token: Token) -> bool {
+    if token.kind is .Begin { return false }
+    p.parts[id].end.push(token)
+    if token.kind is .Newline { p.close() }
+    false
+}
+
+/// After a part, on the same line.
+priv fn Parser.at_end(mut p: Parser, id: u64, token: Token) -> bool {
+    match token.kind {
+        .Comma | .Start | .Stop | .CloseList | .CloseMap | .Colon => return true
+        .Newline => {
+            p.on_key_line = false
+            p.parts[id].end.push(token)
+            p.close()
+        }
+        _ => p.parts[id].end.push(token)
+    }
+    false
+}
+
+/// After a scalar. A `:` turns it into the first key of a map.
+priv fn Parser.in_scalar(mut p: Parser, id: u64, token: Token) -> bool {
+    if token.kind != .Colon { return p.at_end(id, token) }
+    let start = p.take_key_start(p.open[p.open.len() - 2])
+    let sep = std.mem.take(mut p.parts[id].end)
+    sep.push(token)
+    p.turn_to_map(id, start, sep)
+    false
+}
+priv fn Parser.turn_to_map(mut p: Parser, id: u64, move start: Vec<Token>, move sep: Vec<Token>) {
+    let (from, indent) = (p.parts[id].from, p.parts[id].indent)
+    p.on_key_line = true
+    p.open.truncate(p.open.len() - 1)
+    p.start_map(from, indent, Item { start, key: .Some(id), sep, has_sep: true })
+}
+
+/// Adds what follows the header of a block on its line.
+priv fn Parser.extend(mut p: Parser, id: u64, token: Token) {
+    p.parts[id].start.push(token)
+    p.parts[id].to = token.to
+}
+priv fn Parser.in_block(mut p: Parser, id: u64, token: Token) -> bool {
+    match token.kind {
+        .Space | .Comment | .Newline => p.extend(id, token)
+        .Plain => {
+            p.parts[id].to = token.to
+            p.is_line_start = true
+            p.indent = 0
+            p.close()
+        }
+        _ => return true
+    }
+    false
+}
+
+/// Takes what can stand between the items of a collection by indent, and says whether it did.
+priv fn Parser.takes_gap(mut p: Parser, id: u64, token: Token) -> bool {
+    if !is_gap(token) { return false }
+    let last = p.parts[id].items.len() - 1
+    let item = p.parts[id].items[last]
+    if item.value is .Some(value) {
+        // A line break after a comment that follows the value belongs to that.
+        let count = p.parts[value].end.len()
+        if token.kind is .Newline && count > 0 && p.parts[value].end[count - 1].kind is .Comment {
+            p.parts[value].end.push(token)
+        } else {
+            p.parts[id].items.push(Item { start: [token] })
+        }
+    } else if item.has_sep {
+        p.parts[id].items[last].sep.push(token)
+    } else {
+        // An indented comment belongs to the value before it.
+        let is_indented = token.kind is .Comment && token.indent > p.parts[id].indent
+        let is_next = last > 0 && item.start.all { t => t.kind is .Newline | .Space }
+        if is_indented && is_next && p.parts[id].items[last - 1].value is .Some(value) && p.has_end(value) {
+            let gap = std.mem.take(mut p.parts[id].items[last].start)
+            p.parts[value].end.append_move(gap)
+            p.parts[value].end.push(token)
+            p.parts[id].items.truncate(last)
+        } else {
+            p.parts[id].items[last].start.push(token)
+        }
+    }
+    true
+}
+priv fn Parser.has_end(p: Parser, id: u64) -> bool { p.parts[id].form is .Flow || !p.parts[id].end.is_empty() }
+
+priv fn Parser.in_map(mut p: Parser, id: u64, token: Token) -> bool {
+    if token.kind is .Newline { p.on_key_line = false }
+    if p.takes_gap(id, token) { return false }
+    let indent = p.parts[id].indent
+    if token.indent < indent { return true }
+
+    let last = p.parts[id].items.len() - 1
+    let item = p.parts[id].items[last]
+    let (key, has_sep, is_explicit) = (item.key, item.has_sep, item.is_explicit)
+    let has_value = item.value is .Some(_)
+    let at_indent = !p.on_key_line && token.indent == indent
+    let at_next = at_indent && (has_sep || is_explicit) && token.kind != .Dash
+    // After a key without a value, what follows an empty line belongs to the next item.
+    let start: Vec<Token> = if at_next && has_sep && !has_value { split_empty(mut p.parts[id].items[last].sep, indent) } else { [] }
+    match token.kind {
+        .Anchor | .Tag => {
+            if at_next || has_value {
+                start.push(token)
+                p.parts[id].items.push(Item { start })
+                p.on_key_line = true
+            } else if has_sep {
+                p.parts[id].items[last].sep.push(token)
+            } else {
+                p.parts[id].items[last].start.push(token)
+            }
+        }
+        .Question => {
+            if !has_sep && !is_explicit {
+                p.parts[id].items[last].start.push(token)
+                p.parts[id].items[last].is_explicit = true
+            } else if at_next || has_value {
+                start.push(token)
+                p.parts[id].items.push(Item { start, is_explicit: true })
+            } else {
+                p.start_map(token.from, token.indent, Item { start: [token], is_explicit: true })
+            }
+            p.on_key_line = true
+        }
+        .Colon => {
+            let is_second = has(p.parts[id].items[last].sep, .Colon)
+            if !has_sep {
+                if is_explicit && !has(p.parts[id].items[last].start, .Newline) {
+                    let first = split_key(mut p.parts[id].items[last].start)
+                    p.start_map(token.from, token.indent, Item { start: first, sep: [token], has_sep: true })
+                } else {
+                    p.parts[id].items[last].key = .None
+                    p.parts[id].items[last].sep = [token]
+                    p.parts[id].items[last].has_sep = true
+                }
+            } else if has_value || at_next && !is_explicit {
+                p.parts[id].items.push(Item { start, sep: [token], has_sep: true })
+            } else if is_second {
+                p.start_map(token.from, token.indent, Item { start, sep: [token], has_sep: true })
+            } else if is_explicit && p.can_end(key) && !has(p.parts[id].items[last].sep, .Newline) {
+                // `? a : b` has a map as its key.
+                let first = split_key(mut p.parts[id].items[last].start)
+                let sep = std.mem.take(mut p.parts[id].items[last].sep)
+                sep.push(token)
+                p.parts[id].items[last].key = .None
+                p.parts[id].items[last].has_sep = false
+                p.start_map(token.from, token.indent, Item { start: first, key, sep, has_sep: true })
+            } else {
+                p.parts[id].items[last].sep.append_move(start)
+                p.parts[id].items[last].sep.push(token)
+            }
+            p.on_key_line = true
+        }
+        .Alias | .Plain | .Single | .Double => {
+            let scalar = p.scalar(form_of(token.kind) ?? .Plain, token)
+            if at_next || has_value {
+                p.parts[id].items.push(Item { start, key: .Some(scalar), has_sep: true })
+                p.on_key_line = true
+            } else if has_sep {
+                p.open.push(scalar)
+            } else {
+                p.set_key(id, scalar)
+                p.on_key_line = true
+            }
+        }
+        .Dash | .Header | .OpenMap | .OpenList => {
+            if token.kind != .Dash {
+                if at_indent { p.parts[id].items.push(Item { start }) }
+            } else if !is_explicit && has_sep && !has(p.parts[id].items[last].sep, .Newline) {
+                // A list can't start on the line of its key.
+                let error = p.error(token)
+                p.put(error)
+                return false
+            }
+            let _ = p.start_value(id, token)
+        }
+        _ => return true
+    }
+    false
+}
+/// The part after the first of two or more line breaks with nothing between them but comments that aren't indented.
+priv fn split_empty(mut tokens: Vec<Token>, indent: u64) -> Vec<Token> {
+    let count: u64 = 0
+    let second: u64 = 0
+    for i in 0..tokens.len() {
+        let t = tokens[i]
+        match t.kind {
+            .Newline => {
+                count += 1
+                if count == 2 { second = i }
+            }
+            .Space => {}
+            .Comment if t.indent <= indent => {}
+            _ => count = 0
+        }
+    }
+    if count < 2 { [] } else { split_off(mut tokens, second) }
+}
+/// Whether tokens can follow a part on its line.
+priv fn Parser.can_end(p: Parser, id: Option<u64>) -> bool {
+    let .Some(i) = id else { return false }
+    p.parts[i].form is .Alias | .Plain | .Single | .Double | .Flow
+}
+
+priv fn Parser.in_list(mut p: Parser, id: u64, token: Token) -> bool {
+    if p.takes_gap(id, token) { return false }
+    let indent = p.parts[id].indent
+    let last = p.parts[id].items.len() - 1
+    let has_value = p.parts[id].items[last].value is .Some(_)
+    match token.kind {
+        .Anchor | .Tag if !has_value && token.indent > indent => {
+            p.parts[id].items[last].start.push(token)
+            return false
+        }
+        .Dash if token.indent == indent => {
+            if has_value || has(p.parts[id].items[last].start, .Dash) { p.parts[id].items.push(Item {}) }
+            let now = p.parts[id].items.len() - 1
+            p.parts[id].items[now].start.push(token)
+            return false
+        }
+        _ => {}
+    }
+    token.indent <= indent || !p.start_value(id, token)
+}
+
+priv fn Parser.in_flow(mut p: Parser, id: u64, token: Token) -> bool {
+    if token.kind is .Break {
+        loop {
+            p.close()
+            if !(p.innermost() is .Some(.Flow)) { return false }
+        }
+    }
+    if p.parts[id].end.len() > 0 { return p.after_flow(id, token) }
+    let count = p.parts[id].items.len()
+    let has_sep = count > 0 && p.parts[id].items[count - 1].has_sep
+    let has_value = count > 0 && p.parts[id].items[count - 1].value is .Some(_)
+    match token.kind {
+        .Comma | .Question => {
+            if count == 0 || has_sep { p.parts[id].items.push(Item {}) }
+            p.beside(id, false, token)
+        }
+        .Colon | .Space | .Comment | .Newline | .Anchor | .Tag => {
+            if count == 0 || has_value { p.parts[id].items.push(Item {}) }
+            p.beside(id, token.kind is .Colon, token)
+        }
+        .Alias | .Plain | .Single | .Double => {
+            let scalar = p.scalar(form_of(token.kind) ?? .Plain, token)
+            if has_sep && !has_value {
+                p.open.push(scalar)
+            } else {
+                if count == 0 || has_value { p.parts[id].items.push(Item {}) }
+                p.set_key(id, scalar)
+            }
+        }
+        .CloseMap | .CloseList => p.parts[id].end.push(token)
+        _ => return !p.start_value(id, token)
+    }
+    false
+}
+/// Adds a token before the key of the last item, or after it when there is one already. A `:` always is after it.
+priv fn Parser.beside(mut p: Parser, id: u64, is_sep: bool, token: Token) {
+    let last = p.parts[id].items.len() - 1
+    if is_sep { p.parts[id].items[last].has_sep = true }
+    if p.parts[id].items[last].has_sep { p.parts[id].items[last].sep.push(token) } else { p.parts[id].items[last].start.push(token) }
+}
+/// After the last bracket.
+priv fn Parser.after_flow(mut p: Parser, id: u64, token: Token) -> bool {
+    let around = p.open[p.open.len() - 2]
+    let form = p.parts[around].form
+    if form is .Map {
+        let count = p.parts[around].items.len()
+        let is_same = p.parts[around].indent == p.parts[id].indent
+        if token.kind is .Colon && is_same || token.kind is .Newline && !p.parts[around].items[count - 1].has_sep { return true }
+    }
+    if token.kind != .Colon || form is .Flow { return p.at_end(id, token) }
+    let start = p.take_key_start(around)
+    p.turn_to_values(id)
+    let sep = split_off(mut p.parts[id].end, 1)
+    sep.push(token)
+    p.turn_to_map(id, start, sep)
+    false
+}
+
+/// Starts the part that a token begins, and says whether it begins one.
+priv fn Parser.start_value(mut p: Parser, around: u64, token: Token) -> bool {
+    let (from, to, indent) = (token.from, token.to, token.indent)
+    match token.kind {
+        .Alias | .Plain | .Single | .Double => {
+            let scalar = p.scalar(form_of(token.kind) ?? .Plain, token)
+            p.open.push(scalar)
+        }
+        .Header => p.start(Part { form: .Block, from, to, indent, start: [token] })
+        .OpenMap | .OpenList => p.start(Part { form: .Flow, from, to, indent, start: [token] })
+        .Dash => p.start(Part { form: .List, from, to: from, indent, items: [Item { start: [token] }] })
+        .Question => {
+            p.on_key_line = true
+            let start = p.take_key_start(around)
+            start.push(token)
+            p.start_map(from, indent, Item { start, is_explicit: true })
+        }
+        .Colon => {
+            p.on_key_line = true
+            let start = p.take_key_start(around)
+            p.start_map(from, indent, Item { start, sep: [token], has_sep: true })
+        }
+        _ => return false
+    }
+    true
+}

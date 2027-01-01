@@ -14,6 +14,7 @@ import {
 } from '../../../apps/page/src/library/pageLinks.ts';
 import { sourceUrl } from '../../../apps/page/src/library/sourceUrl.ts';
 import { both } from './both.mjs';
+import { library } from './program.mjs';
 import { chance, line, pick, random, seed, some } from './random.mjs';
 import { defaultSettings, readSettings } from './settings.mjs';
 
@@ -44,7 +45,7 @@ fn starters() -> str {
     }
 }
 `,
-  ['chars', 'host', 'json', 'library', 'segments', 'texts', 'urls']
+  library
 );
 const rounds = 1500;
 

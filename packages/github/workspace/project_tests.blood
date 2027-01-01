@@ -1,0 +1,60 @@
+namespace github
+
+priv const PAGES: str = "{'truncated': false, 'tree': [{'type': 'blob', 'path': 'content/en/intro.md', 'mode': '100644'}, {'type': 'blob', 'path': 'content/en/setup.mdx', 'mode': '100644'}, {'type': 'blob', 'path': 'content/ja/setup.mdx', 'mode': '100644'}]}"
+/// The address of a page on a branch.
+priv fn page_at(path: str, branch: str) -> str { "$MANUAL/contents/$path?ref=${urls.encode(branch)}" }
+priv fn page_turn(path: str, branch: str) -> host.Turn { told(page_at(path, branch), described(path, same("1"), "# Page\\n\\nHello\\n".replace("\\n", "\n"))) }
+
+test "importing lists the paths, and a page is read when it opens" {
+    provide { host.Net.Stocked([told("$MANUAL/git/trees/main$WHOLE", PAGES), page_turn("content/en/intro.md", "main"), page_turn("content/en/setup.mdx", "main")]), host.Secrets.Brief, Session.Of("id"), std.sys.Clock.Fixed, std.sys.Random.Live } {
+        sign_in()?
+        let paths = project_files(project())?
+        assert paths == ["content/en/intro.md", "content/en/setup.mdx", "content/ja/setup.mdx"]
+        let first = open_project_file(project(), paths[0])?
+        assert project().covers(first) && first.github_access == .Some(.Private) && first.github_source == .Some("# Page\n\nHello\n") && first.github_dirty is .None
+        assert first.github_url == .Some("https://github.com/example/manual/blob/$DRAFTS/content/en/intro.md") && first.title == "intro" && first.import_format == .Some(.Md)
+        let next = find_project_page(paths, [], paths[0], "./setup.mdx#install")?
+        assert next == "content/en/setup.mdx"
+        let second = open_project_file(project(), next)?
+        assert second.import_format == .Some(.Mdx)
+        let drafts = project().drafts([library.Entry.of(first), library.Entry.of(library.Document { github_dirty: .Some(true), ..second })])
+        assert [d.is_dirty for d in drafts] == [false, true]
+        assert draft_at(drafts, next) is .Some(_) && draft_at(drafts, "content/ja/setup.mdx") is .None
+        assert asked() == ["Get $MANUAL/git/trees/main$WHOLE", "Get ${page_at("content/en/intro.md", "main")}", "Get ${page_at("content/en/setup.mdx", "main")}"]
+    }
+}
+
+test "a project reads its own branch once it has one" {
+    let branch = urls.encode(DRAFTS)
+    provide { host.Net.Stocked([told("$MANUAL/git/trees/$branch$WHOLE", PAGES), page_turn("content/en/intro.md", DRAFTS)]), host.Secrets.Brief, Session.Of("id"), std.sys.Clock.Fixed, std.sys.Random.Live } {
+        sign_in()?
+        let w = Workspace { base: .None, ..project() }
+        assert project_files(w)?.len() == 3
+        assert base_of(open_project_file(w, "content/en/intro.md")?) is .None
+        assert (try project_files(writing())) is .Err(.BadTarget)
+        assert (try open_project_file(writing(), "a.md")) is .Err(.BadTarget)
+    }
+}
+
+test "links also find files that GitHub doesn't have yet" {
+    let drafts = [Draft { path: "content/en/new.md", id: "b", is_dirty: true }]
+    assert find_project_page(["content/en/intro.md"], drafts, "content/en/intro.md", "./new")? == "content/en/new.md"
+    assert (try find_project_page(["content/en/intro.md"], drafts, "content/en/intro.md", "./other")) is .Err(.NoPage)
+}
+
+test "a link with the account tries longer branches only while there is none" {
+    let from = link("https://github.com/example/manual/blob/work/edits/docs/a.md") ?? fail Failure.BadLink
+    let turns: Vec<host.Turn> = [
+        refused(.Get, page_at("edits/docs/a.md", "work"), 404), told(page_at("docs/a.md", "work/edits"), described("docs/a.md", same("1"), "# A"))
+        told("$MANUAL/git/trees/work%2Fedits$WHOLE", "{'truncated': false, 'tree': [{'type': 'blob', 'path': 'docs/b.md', 'mode': '100644'}]}")
+    ]
+    provide { host.Net.Stocked(move turns), host.Secrets.Brief, Session.Of("id"), std.sys.Clock.Fixed, std.sys.Random.Live } {
+        sign_in()?
+        let d = open_with_account(from)?
+        assert d.github_url == .Some(from.url.clone()) && d.github_access == .Some(.Private) && d.github_target is .None
+        assert follow_with_account(from, "b")?.url == "https://github.com/example/manual/blob/work/edits/docs/b.md"
+        assert (try follow_with_account(from, "c")) is .Err(.NoPage)
+        host.Stock.put(refused(.Get, page_at("edits/docs/a.md", "work"), 403))
+        assert (try open_with_account(from)) is .Err(.Denied)
+    }
+}

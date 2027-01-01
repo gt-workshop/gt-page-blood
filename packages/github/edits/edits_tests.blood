@@ -1,0 +1,103 @@
+namespace github
+
+/// An edit that isn't from a draft.
+priv fn edit(path: str, original: str, text: str) -> Edit { Edit { id: path.clone(), path: path.clone(), original: .Some(original.clone()), text: text.clone(), content: json.null() } }
+priv fn draft(name: str, text: str, w: Workspace) -> library.Document needs { std.sys.Clock, std.sys.Random } fails { Failure } {
+    let d = draft_of(link("https://github.com/a/b/blob/main/$name") ?? fail .BadLink, text)?
+    library.Document { github_dirty: .Some(true), github_source: .None, ..w.attach(move d, name)? }
+}
+priv fn text_turn(path: str, branch: str, text: str) -> host.Turn { told(page_at(path, branch), described(path, same("a"), text)) }
+
+test "only edits for the workspace are pushed, and typing during a push stays" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live } {
+        let first = library.Document { github_source: .Some("# Old\n"), ..draft("first.md", "# Chapter\n", writing())? }
+        let all: Vec<library.Document> = [
+            first.clone(), draft("other.mdx", "Notes", writing())?, draft("wrong.md", "a", Workspace { branch: "main", ..writing() })?, draft("hidden.md", "a", Workspace { login: "other", ..writing() })?
+            library.Document { github_dirty: .Some(true), ..blank() }, library.Document { github_dirty: .None, ..draft("clean.md", "a", writing())? }
+        ]
+        let edits = edits_for(writing(), move all)?
+        assert [e.path.clone() for e in edits.list] == ["first.md", "other.mdx"] && edits.undone.is_empty()
+        assert edits.list[0].original == .Some("# Old\n") && edits.list[1].original is .None
+        let saved = edits.list[0].settle(first.clone())
+        assert saved.github_dirty == .Some(false) && saved.github_source == .Some("# Chapter\n") && base_of(saved) is .None
+        assert edits_for(writing(), [saved])?.list.is_empty()
+        let typed = edits.list[0].settle(library.Document { content: library.blank_page(), ..first })
+        assert typed.github_dirty == .Some(true) && typed.github_source == .Some("# Chapter\n")
+    }
+}
+
+test "edits that someone undid aren't pushed" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live } {
+        let d = library.Document { github_source: .Some("# Identical\n"), ..draft("book.md", "# Identical\n", writing())? }
+        let edits = edits_for(writing(), [d.clone()])?
+        assert edits.list.is_empty() && edits.undone.len() == 1
+        let saved = edits.undone[0].settle(move d)
+        assert saved.github_dirty == .Some(false) && base_of(saved) == .Some("main")
+    }
+}
+
+test "a push has its limits, and a path only one draft" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live } {
+        let big = draft("a.md", "é".repeat(524288), writing())?
+        assert (try edits_for(writing(), [big])) is .Err(.TooMuch)
+        let half = draft("a.md", "a".repeat(1000000), writing())?
+        let five = [writing().attach(half.clone(), "$i.md")? for i in 0..5u32]
+        assert edits_for(writing(), five[0..4].to_vec())?.list.len() == 4
+        assert (try edits_for(writing(), five)) is .Err(.TooMuch)
+        let page = draft("a.md", "a", writing())?
+        let many = [writing().attach(page.clone(), "$i.md")? for i in 0..51u32]
+        assert edits_for(writing(), many[0..50].to_vec())?.list.len() == 50
+        assert (try edits_for(writing(), many)) is .Err(.TooMuch)
+        assert (try edits_for(writing(), [page.clone(), page])) is .Err(.Duplicate)
+    }
+}
+
+test "a file that changed on GitHub stops the whole push, and an answer that got lost needs no second one" {
+    let w = Workspace { base: .None, ..writing() }
+    let both = [edit("a.md", "old", "new"), edit("b.md", "old", "new")]
+    provide { host.Net.Stocked([text_turn("a.md", DRAFTS, "old"), text_turn("b.md", DRAFTS, "incoming")]), host.Secrets.Brief, Session.Of("id") } {
+        sign_in()?
+        let .Err(why) = try push_edits(w, both, "message", true) else { assert false }
+        assert why == .Changed { path: "b.md" } && why.text().contains("“b.md”")
+        assert asked() == ["Get ${page_at("a.md", DRAFTS)}", "Get ${page_at("b.md", DRAFTS)}"]
+        for path in ["a.md", "b.md"] { host.Stock.put(text_turn(path, DRAFTS, "new")) }
+        assert push_edits(w, both, "message", true)? == "" && asked().len() == 4
+        // Without a branch of its own nothing can have arrived.
+        host.Stock.put(text_turn("a.md", "main", "new"))
+        assert (try push_edits(writing(), both, "message", true)) is .Err(.Changed { .. })
+        assert sent().is_empty()
+    }
+}
+
+test "some workspaces get nothing that nobody asked for" {
+    provide { host.Net.Stocked(open_manual()), host.Secrets.Brief, Session.Of("id") } {
+        sign_in()?
+        let edits = [edit("docs/notes.md", "old", "new")]
+        for w in [Workspace { interval: 5, ..reviewing() }, Workspace { interval: 1, ..project() }, Workspace { interval: 0, ..writing() }] { assert (try push_edits(w, edits, "Edit", true)) is .Err(.BadTarget) }
+        assert (try push_edits(writing(), [], "Edit", false)) is .Err(.BadTarget)
+        assert asked().is_empty()
+        // Where a pull request leads is looked up before anything else.
+        host.Stock.put(told("$MANUAL/pulls/57", FORK.replace("work/edits", "other")))
+        assert (try push_edits(reviewing(), edits, "Edit", false)) is .Err(.BadTarget)
+        assert (try push_edits(Workspace { base: .None, published: .Some(57), ..project() }, edits, "Edit", false)) is .Err(.BadTarget)
+        assert asked() == [PULL, PULL_LIST, PULL, PULL_LIST]
+    }
+}
+
+test "a reviewed push goes to the branch of the pull request" {
+    let turns = open_manual()
+    let fork = "/repos/writer/manual"
+    turns.push(told("$fork/contents/docs/notes.md?ref=work%2Fedits", described("docs/notes.md", same("a"), "Start")))
+    turns.push(told("$fork/git/ref/heads/work/edits", head_of("work/edits", same("d"))))
+    turns.push(told("$fork/git/commits/${same("d")}", "{'sha': '${same("d")}', 'tree': {'sha': '${same("e")}'}}"))
+    turns.push(told("$fork/git/trees/${same("e")}", tree(same("e"), [folder("docs", same("f"))])))
+    turns.push(told("$fork/git/trees/${same("f")}", tree(same("f"), ["{'path': 'notes.md', 'type': 'blob', 'mode': '100644', 'sha': '${same("a")}'}"])))
+    turns.push(replied(.Post, "$fork/git/trees", "{'sha': '${same("b")}'}"))
+    turns.push(replied(.Post, "$fork/git/commits", "{'sha': '${same("c")}'}"))
+    turns.push(replied(.Patch, "$fork/git/refs/heads/work/edits", head_of("work/edits", same("c"))))
+    provide { host.Net.Stocked(move turns), host.Secrets.Brief, Session.Of("id") } {
+        sign_in()?
+        assert push_edits(reviewing(), [edit("docs/notes.md", "Start", "Revised")], "Update notes", false)? == same("c")
+        assert sent().len() == 3 && asked()[0..3].to_vec() == [PULL, PULL_LIST, "Get $fork/contents/docs/notes.md?ref=work%2Fedits"]
+    }
+}

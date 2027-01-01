@@ -1,0 +1,223 @@
+/// What text without quotes stands for: nothing, a truth value, a number, a date, or just text.
+namespace yaml
+
+/// The value of text without a tag. YAML 1.1 has more words, more ways to write numbers, and dates.
+priv fn plain_value(move text: str, is_old: bool) -> Value {
+    let first = chars.at(text, 0)
+    // No word here is longer than this.
+    if text.len() <= 5 {
+        if text is "" | "~" | "null" | "Null" | "NULL" { return .Null }
+        if truth_of(text, is_old) is .Some(truth) { return .Bool(truth) }
+    }
+    if is_decimal(first) || first is '+' | '-' | '.' | 'e' | 'E' {
+        if (if is_old { old_number(text) } else { number(text) }) is .Some(n) { return .Number(n) }
+        if is_old && date_of(text) is .Some(time) { return .Date(time) }
+    }
+    .Text(text)
+}
+priv fn truth_of(text: str, is_old: bool) -> Option<bool> {
+    if text is "true" | "True" | "TRUE" { return .Some(true) }
+    if text is "false" | "False" | "FALSE" { return .Some(false) }
+    if !is_old { return .None }
+    if text is "y" | "Y" | "yes" | "Yes" | "YES" | "on" | "On" | "ON" { return .Some(true) }
+    if text is "n" | "N" | "no" | "No" | "NO" | "off" | "Off" | "OFF" { .Some(false) } else { .None }
+}
+
+/// The value of text with a tag. It stays text if it doesn't look like what the tag says.
+priv fn tagged_value(move text: str, tag: str, is_old: bool) -> Value {
+    let value = plain_value(text.clone(), is_old)
+    let fits = match value {
+        .Null => tag == "tag:yaml.org,2002:null"
+        .Bool(_) => tag == "tag:yaml.org,2002:bool"
+        .Number(_) => tag == (if is_whole(text) { "tag:yaml.org,2002:int" } else { "tag:yaml.org,2002:float" })
+        .Date(_) => tag == "tag:yaml.org,2002:timestamp"
+        .Text(_) => true
+    }
+    if fits { value } else { .Text(text) }
+}
+/// Whether the text of a number has no `.` and no exponent.
+priv fn is_whole(text: str) -> bool { !text.contains(".") && (text.contains("0x") || !text.contains("e") && !text.contains("E")) }
+
+priv fn is_decimal(c: u32) -> bool { c >= '0' && c <= '9' }
+/// The offset after a run of decimal digits.
+priv fn digits(text: str, i: u64) -> u64 { chars.skip(text, i, is_decimal) }
+
+/// Numbers as JSON has them, with a few more signs, and `0o17`, `0x1F`, `.inf` and `.nan`.
+priv fn number(text: str) -> Option<f64> {
+    let is_signed = chars.at(text, 0) is '+' | '-'
+    let from: u64 = if is_signed { 1 } else { 0 }
+    if !is_signed && text.len() > 2 {
+        if text.starts_with("0o") && chars.skip(text, 2, is_octal) == text.len() { return .Some(whole(text[2..text.len()], 3)) }
+        if text.starts_with("0x") && chars.skip(text, 2, is_hex) == text.len() { return .Some(whole(text[2..text.len()], 4)) }
+    }
+    if special(text) is .Some(n) { return .Some(n) }
+    let dot = digits(text, from)
+    let end = if chars.at(text, dot) == '.' { digits(text, dot + 1) } else { dot }
+    if dot == from && end < from + 2 { return .None }
+    if end == text.len() || has_exponent(text, end) { .Some(decimal(text)) } else { .None }
+}
+priv fn is_octal(c: u32) -> bool { c >= '0' && c <= '7' }
+/// Whether all that is left from `i` on is an exponent.
+priv fn has_exponent(text: str, i: u64) -> bool {
+    if !(chars.at(text, i) is 'e' | 'E') { return false }
+    let from = if chars.at(text, i + 1) is '+' | '-' { i + 2 } else { i + 1 }
+    from < text.len() && digits(text, from) == text.len()
+}
+priv fn special(text: str) -> Option<f64> {
+    match text {
+        ".inf" | ".Inf" | ".INF" | "+.inf" | "+.Inf" | "+.INF" => .Some(std.f64.INFINITY)
+        "-.inf" | "-.Inf" | "-.INF" => .Some(-std.f64.INFINITY)
+        ".nan" | ".NaN" | ".NAN" => .Some(std.f64.NAN)
+        _ => .None
+    }
+}
+
+/// js: parseFloat(#0)
+priv fn decimal(text: str) -> f64 { std.num.parse_f64(text) catch { std.Malformed { .. } => std.f64.NAN } }
+
+/// The number that digits with this many bits each say.
+/// js: parseInt(#0, 2 ** #1)
+priv fn whole(digits: str, bits: u64) -> f64 {
+    if digits.is_empty() { return std.f64.NAN }
+    // What no longer fits only decides how the rest is rounded.
+    let n: u64 = 0
+    let left_out: u64 = 0
+    for i in 0..digits.len() {
+        let digit = digit_of(chars.at(digits, i))
+        if n >> 58 == 0 { n = n << bits | digit } else {
+            left_out += bits
+            if digit > 0 { n |= 1 }
+        }
+    }
+    let out = n.to_f64()
+    for _ in 0..std.num.min(left_out, 1024) { out *= 2.0 }
+    out
+}
+
+/// Numbers of YAML 1.1, which can have `_` between digits, `:` between hours, minutes and seconds, and `0b`.
+priv fn old_number(written: str) -> Option<f64> {
+    if special(written) is .Some(n) { return .Some(n) }
+    let is_minus = chars.at(written, 0) == '-'
+    let from: u64 = if is_minus || chars.at(written, 0) == '+' { 1 } else { 0 }
+    let text = written[from..written.len()].clone()
+    let plain = text.replace("_", "")
+    let n = if text.len() > 2 && text.starts_with("0b") && chars.skip(text, 2, { c => c is '0' | '1' | '_' }) == text.len() {
+        whole(plain[2..plain.len()], 1)
+    } else if text.len() > 1 && text.starts_with("0") && chars.skip(text, 1, { c => is_octal(c) || c == '_' }) == text.len() {
+        whole(plain[1..plain.len()], 3)
+    } else if text.len() > 2 && text.starts_with("0x") && chars.skip(text, 2, { c => is_hex(c) || c == '_' }) == text.len() {
+        whole(plain[2..plain.len()], 4)
+    } else if is_old_decimal(text) {
+        decimal(plain)
+    } else {
+        hours(text, plain)?
+    }
+    .Some(if is_minus { -n } else { n })
+}
+/// The offset after a run of digits and `_`, which has to start with a digit.
+priv fn old_digits(text: str, i: u64) -> u64 {
+    if is_decimal(chars.at(text, i)) { chars.skip(text, i, { c => is_decimal(c) || c == '_' }) } else { i }
+}
+priv fn is_old_decimal(text: str) -> bool {
+    let i = old_digits(text, 0)
+    if chars.at(text, i) == '.' { i = chars.skip(text, i + 1, { c => is_decimal(c) || c == '_' }) }
+    i == text.len() && i > 0 || has_exponent(text, i)
+}
+/// The seconds in `1:30:00`, which can have a fraction.
+priv fn hours(text: str, plain: str) -> Option<f64> {
+    let i = old_digits(text, 0)
+    if i == 0 || chars.at(text, i) != ':' { return .None }
+    while chars.at(text, i) == ':' {
+        let end = digits(text, i + 1)
+        if end == i + 1 || end > i + 3 || end == i + 3 && chars.at(text, i + 1) > '5' { return .None }
+        i = end
+    }
+    if chars.at(text, i) == '.' { i = chars.skip(text, i + 1, { c => is_decimal(c) || c == '_' }) }
+    if i < text.len() { return .None }
+    let out: f64 = 0.0
+    for part in plain.split(":") { out = out * 60.0 + decimal(part) }
+    .Some(out)
+}
+
+/// The time of `2001-12-14` or `2001-12-14 21:59:43.10 -5`, in milliseconds since 1970.
+priv fn date_of(text: str) -> Option<f64> {
+    let d = Digits { text: text.clone() }
+    let year = d.take(4, 4)?
+    d.sign("-")?
+    let month = d.take(1, 2)?
+    d.sign("-")?
+    let day = d.take(1, 2)?
+    let days = days_before(year, month) + (day - 1).to_f64()
+    if d.at == text.len() { return .Some(days * 86400000.0) }
+
+    let next = if chars.at(text, d.at) is 't' | 'T' { d.at + 1 } else { chars.skip(text, d.at, is_blank) }
+    if next == d.at { return .None }
+    d.at = next
+    let hour = d.take(1, 2)?
+    d.sign(":")?
+    let minute = d.take(1, 2)?
+    d.sign(":")?
+    let second = d.take(1, 2)?
+    let thousandths: i64 = 0
+    if chars.at(text, d.at) == '.' {
+        let end = digits(text, d.at + 1)
+        if end == d.at + 1 { return .None }
+        // Further digits don't count.
+        for i in d.at + 1..d.at + 4 {
+            thousandths = thousandths * 10 + if i < end { digit_of(chars.at(text, i)).to_i64() } else { 0 }
+        }
+        d.at = end
+    }
+    let minutes = d.zone()?
+    let of_day = ((hour * 60 + minute) * 60 + second) * 1000 + thousandths
+    .Some(days * 86400000.0 + of_day.to_f64() - minutes.to_f64() * 60000.0)
+}
+/// The days from 1970 to the start of a month. Months after the twelfth are in later years, and JavaScript takes the
+/// years before 100 for those of the twentieth century.
+priv fn days_before(year: i64, month: i64) -> f64 {
+    let months = (if year < 100 { year + 1900 } else { year }) * 12 + month - 1
+    // From March on, so that a leap day is the last one of its year.
+    let (y, m) = ((months - 2) / 12, (months - 2) % 12)
+    (y * 365 + y / 4 - y / 100 + y / 400 + (m * 153 + 2) / 5 - 719468).to_f64()
+}
+
+/// Goes through a text that consists of digits and signs.
+priv struct Digits {
+    text: str
+    at: u64 = 0
+}
+/// Reads a number that has this many digits.
+priv fn Digits.take(mut d: Digits, least: u64, most: u64) -> Option<i64> {
+    let end = digits(d.text, d.at)
+    if end < d.at + least || end > d.at + most { return .None }
+    let out: i64 = 0
+    for i in d.at..end { out = out * 10 + digit_of(chars.at(d.text, i)).to_i64() }
+    d.at = end
+    .Some(out)
+}
+priv fn Digits.sign(mut d: Digits, sign: str) -> Option<()> {
+    if !chars.has_at(d.text, d.at, sign) { return .None }
+    d.at += sign.len()
+    .Some(())
+}
+/// Reads the time zone at the end, if there is one, and gives its minutes.
+priv fn Digits.zone(mut d: Digits) -> Option<i64> {
+    if d.at == d.text.len() { return .Some(0) }
+    d.at = chars.skip(d.text, d.at, is_blank)
+    let sign = chars.at(d.text, d.at)
+    if sign == 'Z' && d.at + 1 == d.text.len() { return .Some(0) }
+    if sign != '+' && sign != '-' { return .None }
+    d.at += 1
+    let is_long = digits(d.text, d.at) == d.at + 2
+    if is_long && chars.at(d.text, d.at) > '2' { return .None }
+    let out = d.take(1, 2)?
+    if d.at < d.text.len() {
+        d.sign(":")?
+        let minutes = d.take(2, 2)?
+        out = out * 60 + minutes
+    }
+    if d.at < d.text.len() { return .None }
+    // A small number is hours, even when it is written `0:20`.
+    if out < 30 { out *= 60 }
+    .Some(if sign == '-' { -out } else { out })
+}

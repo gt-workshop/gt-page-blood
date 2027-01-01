@@ -1,0 +1,88 @@
+/// Where the edits of an account go: a branch or a pull request of a repository.
+namespace github
+
+@derive(Eq, Show)
+pub struct Workspace {
+    /// Whose account it is.
+    pub login: str
+    /// The repository that the person chose.
+    pub source: library.Repo
+    /// The one that the branch is in, which is a fork for some pull requests.
+    pub repo: str
+    pub branch: str
+    /// The branch that a new one starts from, as long as the new one doesn't exist.
+    pub base: Option<str> = .None
+    pub pull: Option<library.Pull> = .None
+    /// Whether the repository was imported as a whole. It keeps its list of files when there is a pull request.
+    pub is_project: bool = false
+    /// The number of the pull request that was made from it.
+    pub published: Option<u32> = .None
+    /// How many minutes there are between two pushes that nobody has to ask for, or 0 when there are none.
+    pub interval: u32 = 0
+}
+
+/// What [[Workspace.interval]] can be.
+pub const INTERVALS: [u32; 4] = [0, 1, 5, 15]
+priv fn is_interval(minutes: u32) -> bool { for own in INTERVALS { if own == minutes { break true } } else { false } }
+
+/// Whether edits may go there. What someone else made, such as a pull request, never gets edits that nobody asked for.
+fn Workspace.is_sound(w: Workspace) -> bool {
+    if !is_named(w.source.name) || !is_named(w.repo) || w.source.branch.is_empty() || w.branch.is_empty() { return false }
+    if !is_interval(w.interval) { return false }
+    let is_own = is_writing_branch(w.login, w.branch)
+    if w.is_project || w.published is .Some {
+        if !w.is_project || w.pull is .Some || !is_own || w.interval != 0 { return false }
+        if w.published is .Some(number) && (number == 0 || w.base is .Some) { return false }
+    }
+    if w.pull is .Some(pull) { return pull.repo == w.source.name && pull.number > 0 && w.interval == 0 && w.base is .None }
+    w.repo == w.source.name && (w.base is .None || is_own && w.base == .Some(w.source.branch.clone()))
+}
+/// Whether a name has an owner and a repository. GitHub says whether they exist.
+priv fn is_named(name: str) -> bool { !name.is_empty() && repo_end(name, 0) == name.len() }
+
+/// The branch that has the files now. A new one has none until the first push.
+fn Workspace.reading_branch(w: Workspace) -> str { if w.base is .Some(base) { base.clone() } else { w.branch.clone() } }
+/// A file on it.
+fn Workspace.place(w: Workspace, path: str) -> Place { Place { repo: w.repo.clone(), branch: w.reading_branch(), path: path.clone() } }
+
+/// A new writing branch, such as `alex/gt-page/b95c3e01a62f`.
+pub fn generated_branch(login: str) -> str needs { std.sys.Clock, std.sys.Random } {
+    let digits = library.new_id().replace("-", "")
+    "${writing_prefix(login)}${digits[0..12]}"
+}
+
+/// Whether the edits of a document go there. A draft of a pull request stays apart from the same branch without one, which
+/// could push on its own. A link that someone pasted and a page of their own go nowhere.
+pub fn Workspace.covers(w: Workspace, d: library.Document) -> bool {
+    if d.github_target is .Some(t) { w.is_target(t) } else { false }
+}
+fn Workspace.is_target(w: Workspace, t: library.GitHubTarget) -> bool {
+    let is_whole = if t.project is .Some(own) { own && w.is_project } else { !w.is_project }
+    is_whole && t.login == w.login && t.repo == w.repo && t.branch == w.branch && is_same_pull(t.pull, w.pull) && library.is_markdown_file(t.path)
+}
+priv fn is_same_pull(a: Option<library.Pull>, b: Option<library.Pull>) -> bool {
+    match (a, b) {
+        (.Some(x), .Some(y)) => x.number == y.number && x.repo == y.repo
+        (.None, .None) => true
+        _ => false
+    }
+}
+
+/// Lets the edits of a document go to a file there.
+pub fn Workspace.attach(w: Workspace, move d: library.Document, path: str) -> library.Document fails { Failure } {
+    let link = link_to(Place { repo: w.repo.clone(), branch: w.branch.clone(), path: path.clone() })?
+    let target = library.GitHubTarget {
+        login: w.login.clone(), source: w.source.clone(), repo: w.repo.clone(), branch: w.branch.clone(), base: w.base.clone(), pull: w.pull.clone()
+        project: if w.is_project { .Some(true) } else { .None }, path: path.clone()
+    }
+    library.Document { github_target: .Some(target), github_access: .Some(.Private), github_url: .Some(link.url), ..d }
+}
+
+/// The path that a person typed for a new file. It becomes a Markdown file when it has no ending.
+pub fn new_path(text: str) -> str fails { Failure } {
+    let path = trimmed(text)
+    if !is_path(path) { fail .BadPath }
+    if library.is_markdown_file(path) { return path }
+    if path[last_from(path)..path.len()].contains(".") { fail .BadPath }
+    "$path.md"
+}

@@ -31,15 +31,24 @@ export async function difference(
       const height = Math.max(x.height, y.height);
       const at = ({ data, width }: ImageData, left: number, top: number) =>
         left < width
-          ? data
-              .subarray((top * width + left) * 4, (top * width + left) * 4 + 4)
-              .join()
-          : '';
+          ? data.subarray(
+              (top * width + left) * 4,
+              (top * width + left) * 4 + 4
+            )
+          : undefined;
+      // Chrome can round the color of an edge up in one picture and down in the next.
+      const isSame = (left: number, top: number) => {
+        const [a, b] = [at(x, left, top), at(y, left, top)];
+        return (
+          a?.length === b?.length &&
+          a?.every((part, i) => Math.abs(part - b![i]!) <= 1)
+        );
+      };
       const box: [number, number, number, number] = [width, height, 0, 0];
       let pixels = 0;
       for (let top = 0; top < height; top++)
         for (let left = 0; left < width; left++) {
-          if (at(x, left, top) === at(y, left, top)) continue;
+          if (isSame(left, top)) continue;
           pixels++;
           box[0] = Math.min(box[0], left);
           box[1] = Math.min(box[1], top);
