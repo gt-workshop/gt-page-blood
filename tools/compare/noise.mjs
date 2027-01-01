@@ -15,9 +15,13 @@ export const noise = {
 
   /**
    * Elements that count themselves, but not with what is in them. The new version fills a menu only when it opens,
-   * because that saves time with thousands of documents, and nobody can see or reach what is in a closed one.
+   * because that saves time with thousands of documents, and nobody can see or reach what is in a closed one. In the
+   * same way it leaves the bar of a tab's panel empty, which is never shown because the group has controls for it.
    */
-  contents: ['.menu[inert]'],
+  contents: [
+    '.menu[inert]',
+    '.jsx-tabs > .jsx-body > .jsx-block > .jsx-controls',
+  ],
 
   /** Attributes without a meaning of their own. `value`, `checked` and `selected` are read from the live field. */
   attributes: [
