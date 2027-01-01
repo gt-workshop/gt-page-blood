@@ -501,7 +501,13 @@ export const scenes = [
       await person.wait(1000);
       await person.capture('posted');
     },
-    calm
+    {
+      ...calm,
+      native: {
+        differs:
+          'Chrome shows a cursor in a field that can only be read since version 159, and Electron doesn’t',
+      },
+    }
   ),
   scene(
     'a comment cannot be posted',
