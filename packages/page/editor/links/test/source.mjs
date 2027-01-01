@@ -1,8 +1,7 @@
 // Ours, asked with texts in JSON.
-export const packages = [
-  ...['chars', 'diff', 'doc', 'doc.markdown', 'host', 'icons', 'json', 'library', 'markdown', 'page', 'script', 'segments'],
-  ...['site', 'texts', 'urls', 'view'],
-];
+import { withDeps } from '../../../../library/test/program.mjs';
+
+export const packages = withDeps('page');
 
 export const source = String.raw`
 pub fn answer(q: Vec<str>) -> str {

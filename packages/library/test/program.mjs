@@ -1,6 +1,13 @@
 // Builds small programs around the package, in a workspace of their own, which is there until the tests are done.
 import { execFileSync } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after } from 'node:test';
@@ -11,6 +18,18 @@ export const root = fileURLToPath(new URL('../../..', import.meta.url));
 export const library = [
   ...['chars', 'doc', 'host', 'json', 'library', 'segments', 'texts', 'urls'],
 ];
+const folder = (name) => name.replaceAll('.', '/');
+
+/** A package with everything that it uses, as its files say. */
+export function withDeps(name, found = new Set()) {
+  if (found.has(name)) return [...found];
+  found.add(name);
+  const file = join(root, 'packages', folder(name), 'package.blood');
+  const deps = readFileSync(file, 'utf8').matchAll(/Dep \{([^}]*)\}/g);
+  for (const [, dep] of deps)
+    if (!dep.includes('source:')) withDeps(dep.match(/name: "(.+?)"/)[1], found);
+  return [...found];
+}
 const caps =
   '[.Fs, .Net, .Process, .Env, .Stdio, .Tty, .Clock, .Random, .Scheduler]';
 
@@ -21,7 +40,6 @@ const caps =
 export function workspace(source, uses, main) {
   const dir = mkdtempSync(join(tmpdir(), 'library-'));
   after(() => rmSync(dir, { recursive: true }));
-  const folder = (name) => name.replaceAll('.', '/');
   for (const name of uses)
     cpSync(join(root, 'packages', folder(name)), join(dir, folder(name)), {
       recursive: true,
