@@ -4,14 +4,18 @@ namespace library.native
 
 priv const PLACE: str = "/documents"
 @derive(Copy, Eq, Show)
-priv enum Work { Begin, Add, Edit, Shorten, Rename, List, FirstVersion, Version, LastVersion, Delete, DeleteAlone, Replace, ReplaceAlone }
+priv enum Work { Begin, Add, Edit, Shorten, Rename, List, FirstVersion, Version, LastVersion, Delete, DeleteAlone, Replace, ReplaceAlone, TakeOver, TakeOverAgain }
 
-priv const ALL: [Work; 13] = [.Begin, .Add, .Edit, .Shorten, .Rename, .List, .FirstVersion, .Version, .LastVersion, .Delete, .DeleteAlone, .Replace, .ReplaceAlone]
+priv const ALL: [Work; 15] = [.Begin, .Add, .Edit, .Shorten, .Rename, .List, .FirstVersion, .Version, .LastVersion, .Delete, .DeleteAlone, .Replace, .ReplaceAlone, .TakeOver, .TakeOverAgain]
+/// The move from the Electron app has many more steps than the others.
+priv fn is_takeover(w: Work) -> bool { w is .TakeOver | .TakeOverAgain }
 priv fn is_removal(w: Work) -> bool { w is .Delete | .DeleteAlone | .Replace | .ReplaceAlone }
 
 priv fn begin_with(w: Work) needs { std.sys.Fs, std.sys.Clock } fails { library.NotKept } {
     if w == .Begin { return }
-    provide { Folder(PLACE, .None) } {
+    if w is .TakeOver | .TakeOverAgain { begin_with_electron()? }
+    if w == .TakeOver { return }
+    provide { Folder(PLACE, .Some(OLD)) } {
         library.Store.save(document("a", "old", 1.0))?
         if !(w is .Replace | .ReplaceAlone) { library.Store.save(document("b", "b", 2.0))? }
         if !(w is .FirstVersion | .DeleteAlone | .ReplaceAlone) {
@@ -23,6 +27,25 @@ priv fn begin_with(w: Work) needs { std.sys.Fs, std.sys.Clock } fails { library.
         replace("$PLACE/versions/a.jsonl", "${std.text.join(lines, "\n")}\n")?
     }
     if w == .List { remove("$PLACE/list")? }
+    // The app was stopped before all was there, and since then someone had a document open.
+    if w == .TakeOverAgain { for name in ["taken", "b.json"] { remove("$PLACE/$name")? } }
+}
+/// The app from before kept everything, and was closed long ago.
+priv fn begin_with_electron() needs { std.sys.Fs } fails { library.NotKept } {
+    try {
+        keep([row("a", "old", 1.0), row("b", "b", 2.0)], [version("a", "1", 1.0), version("a", "2", 2.0)])?
+        settle("/app")?
+    } catch { e => fail not_kept(e) }
+}
+/// Puts all that is in a folder on the disk.
+priv fn settle(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for entry in std.sys.Fs.list(path)? { if std.sys.Fs.stat("$path/${entry.name}")?.kind is .Dir { settle("$path/${entry.name}")? } else { sync("$path/${entry.name}")? } }
+    sync(path)?
+}
+priv fn sync(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move file)
+    std.sys.Fs.sync(file, .Stable)?
 }
 priv fn change(w: Work) needs { std.sys.Fs, std.sys.Clock } fails { library.NotKept } {
     if w == .Shorten {
@@ -30,14 +53,14 @@ priv fn change(w: Work) needs { std.sys.Fs, std.sys.Clock } fails { library.NotK
         s.save(document("a", "new", 3.0))?
         return
     }
-    provide { Folder(PLACE, .None) } { change_in(w)? }
+    provide { Folder(PLACE, .Some(OLD)) } { change_in(w)? }
 }
 priv fn change_in(w: Work) needs { library.Store } fails { library.NotKept } {
     match w {
         .Begin | .Edit | .Shorten => library.Store.save(document("a", "new", 3.0))?
         .Add => library.Store.save(document("c", "new", 3.0))?
         .Rename => library.Store.save(library.Document { title: "Title", ..document("a", "old", 3.0) })?
-        .List => { let _ = library.Store.list()? }
+        .List | .TakeOver | .TakeOverAgain => { let _ = library.Store.list()? }
         .FirstVersion | .Version | .LastVersion => { let _ = library.Store.snapshot(document("a", "new", 1.0))? }
         .Delete | .DeleteAlone => { let _ = library.Store.remove("a", true, .None)? }
         .Replace | .ReplaceAlone => { let _ = library.Store.remove("a", true, .Some(document("c", "new", 3.0)))? }
@@ -45,7 +68,7 @@ priv fn change_in(w: Work) needs { library.Store } fails { library.NotKept } {
 }
 
 /// All there is to see when the app starts again: the documents by what the list and their files say, and their versions.
-priv fn seen() -> str needs { std.sys.Fs, std.sys.Clock } fails { library.NotKept } { provide { Folder(PLACE, .None) } { look()? } }
+priv fn seen() -> str needs { std.sys.Fs, std.sys.Clock } fails { library.NotKept } { provide { Folder(PLACE, .Some(OLD)) } { look()? } }
 priv fn look() -> str needs { library.Store } fails { library.NotKept } {
     let out = ""
     for e in library.Store.list()? {
@@ -66,10 +89,12 @@ priv fn either(w: Work) -> (str, str) {
         .Add => ("b=b/b a=old/old a has 2 from 1 to 2 ", "c=new/new b=b/b a=old/old a has 2 from 1 to 2 ")
         .Edit | .Shorten => ("b=b/b a=old/old a has 2 from 1 to 2 ", "a=new/new b=b/b a has 2 from 1 to 2 ")
         .Rename => ("b=b/b a=old/old a has 2 from 1 to 2 ", "a=Title/old b=b/b a has 2 from 1 to 2 ")
-        .List => ("b=b/b a=old/old a has 2 from 1 to 2 ", "b=b/b a=old/old a has 2 from 1 to 2 ")
+        // Whoever starts the app always sees all of it.
+        .List | .TakeOver => ("b=b/b a=old/old a has 2 from 1 to 2 ", "b=b/b a=old/old a has 2 from 1 to 2 ")
         .FirstVersion => ("b=b/b a=old/old ", "b=b/b a=old/old a has 1 from new to new ")
         .Version => ("b=b/b a=old/old a has 2 from 1 to 2 ", "b=b/b a=old/old a has 3 from 1 to new ")
         .LastVersion => ("b=b/b a=old/old a has 25 from 26 to 50 ", "b=b/b a=old/old a has 25 from 27 to new ")
+        .TakeOverAgain => ("b=b/b a=old/old a has 4 from 1 to 2 ", "b=b/b a=old/old a has 4 from 1 to 2 ")
         .Delete => ("b=b/b a=old/old a has 2 from 1 to 2 ", "b=b/b ")
         .DeleteAlone => ("b=b/b a=old/old ", "b=b/b ")
         .Replace => ("a=old/old a has 2 from 1 to 2 ", "c=new/new ")
@@ -110,7 +135,7 @@ priv fn what_is_wrong(w: Work) -> str needs { std.sys.Fs, std.sys.Clock } fails 
     // What was mended stays as it is, and the folder can be used again.
     let again = seen()?
     if again != now { return "first there was $now, and then $again" }
-    provide { Folder(PLACE, .None) } {
+    provide { Folder(PLACE, .Some(OLD)) } {
         library.Store.save(document("z", "z", 9.0))?
         if names()?.starts_with("z") { "" } else { "nothing can be saved any more" }
     }
@@ -138,9 +163,15 @@ test "another document takes the place of the last or doesn't" { provide { std.s
 
 test "another document takes the place of the last without versions or doesn't" { provide { std.sys.Clock.Fixed, std.sim.SimDisk, std.sys.SimFs, Witness.First, Cuts(.ReplaceAlone, false) } { sweep()? } }
 
+test "the documents of the Electron app come whenever it works" { provide { std.sys.Clock.Fixed, std.sim.SimDisk, std.sys.SimFs, Witness.First, Cuts(.TakeOver, false) } { sweep()? } }
+
+test "the documents of the Electron app that are missing come later" { provide { std.sys.Clock.Fixed, std.sim.SimDisk, std.sys.SimFs, Witness.First, Cuts(.TakeOverAgain, false) } { sweep()? } }
+
 test "nothing breaks on a disk that only keeps the order" {
-    for w in ALL { provide { std.sys.Clock.Fixed, std.sim.SimDisk, std.sys.SimFs, Witness.First, Cuts(w, true) } { sweep()? } }
+    for w in ALL { if is_takeover(w) { continue }; provide { std.sys.Clock.Fixed, std.sim.SimDisk, std.sys.SimFs, Witness.First, Cuts(w, true) } { sweep()? } }
 }
+
+test "the move from the Electron app works on a disk that only keeps the order" { provide { std.sys.Clock.Fixed, std.sim.SimDisk, std.sys.SimFs, Witness.First, Cuts(.TakeOver, true) } { sweep()? } }
 
 // Failures.
 
@@ -183,7 +214,7 @@ priv fn try_failing(w: Work, f: Fault, then: Then) -> u64 needs { std.sys.Fs, st
     begin_again(w)?
     let from = if f == .Room { 0 } else { f.count()? }
     begin_again(w)?
-    provide { Folder(PLACE, .None) } { change_in(w)? }
+    provide { Folder(PLACE, .Some(OLD)) } { change_in(w)? }
     let to = if f == .Room { 400 } else { f.count()? }
     let failures: u64 = 0
     for n in from + 1..to + 1 {
@@ -199,7 +230,7 @@ priv fn begin_again(w: Work) needs { std.sys.Fs, std.sim.Disk, std.sys.Clock } f
 }
 priv fn fails_once(w: Work, n: u64, then: Then) -> bool needs { std.sys.Fs, std.sim.Disk, std.sys.Clock, std.test.Asserts } fails { library.NotKept } {
     let (before, after) = either(w)
-    provide { Folder(PLACE, .None) } {
+    provide { Folder(PLACE, .Some(OLD)) } {
         let result = try change_in(w)
         no_faults()
         let now = look()?
@@ -254,8 +285,8 @@ priv fn try_stopping(w: Work) -> u64 needs { std.sys.Fs, std.sim.Disk, std.sys.C
     let (before, after) = either(w)
     for n in 1..100 { for is_before in [true, false] {
         begin_again(w)?
-        provide { Folder(PLACE, .None) } {
-            if !(w is .Begin | .List) { let _ = library.Store.list()? }
+        provide { Folder(PLACE, .Some(OLD)) } {
+            if !(w is .Begin | .List | .TakeOver | .TakeOverAgain) { let _ = library.Store.list()? }
             if !stop_after(w, n, is_before)? { return n }
             let now = look()?
             if now != before { std.test.assert_eq("$w, stopped at $n", now, after) }
@@ -277,7 +308,7 @@ priv fn try_twice(w: Work, f: Fault) needs { std.sys.Fs, std.sim.Disk, std.sys.C
         let from = f.count()?
         begin_again(w)?
         let _ = stop_after(w, n, false)?
-        provide { Folder(PLACE, .None) } { library.Store.save(document("c", "later", 4.0))? }
+        provide { Folder(PLACE, .Some(OLD)) } { library.Store.save(document("c", "later", 4.0))? }
         let to = f.count()?
         for m in from + 1..to + 1 {
             begin_again(w)?
@@ -289,7 +320,7 @@ priv fn try_twice(w: Work, f: Fault) needs { std.sys.Fs, std.sim.Disk, std.sys.C
 }
 priv fn finish_later(w: Work, what: str) needs { std.sys.Fs, std.sim.Disk, std.sys.Clock, std.test.Asserts } fails { library.NotKept } {
     let (before, after) = either(w)
-    provide { Folder(PLACE, .None) } {
+    provide { Folder(PLACE, .Some(OLD)) } {
         // Someone can save something at once, and what is left to do must not undo it.
         let result = try library.Store.save(document("c", "later", 4.0))
         no_faults()
@@ -306,4 +337,7 @@ test "what is left unfinished twice is still finished" {
     // The others change one file.
     let works: [Work; 5] = [.Edit, .Shorten, .Delete, .Replace, .ReplaceAlone]
     provide { std.sys.Clock.Fixed, std.sim.SimDisk, std.sys.SimFs } { for w in works { for f in SOME { try_twice(w, f)? } } }
+}
+test "a move that is left unfinished twice is still finished" {
+    provide { std.sys.Clock.Fixed, std.sim.SimDisk, std.sys.SimFs } { for f in SOME { try_twice(.TakeOver, f)? } }
 }

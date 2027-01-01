@@ -118,6 +118,25 @@ priv fn while_open() -> str needs { std.sys.Fs, library.Store } fails { std.sys.
     try { names()? } catch { why => if why is .Refused { detail } { detail.clone() } else { "$why" } }
 }
 
+test "a folder that can't be read isn't an empty one" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Snapshot, std.sys.SystemFs } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move dir)
+        let app = electron.App { folder: dir.join("GT Page")? }
+        provide { Folder("${app.folder}/documents", .Some(app.clone())) } {
+            app.make("another", electron.Kept {})?
+            // A link that leads to itself is in the way.
+            let level = "${app.folder}/IndexedDB/gtpage_app_0.indexeddb.leveldb"
+            std.sys.Fs.rename(level, "$level.other")?
+            std.sys.Fs.symlink(level, level)?
+            assert (try names()) is .Err(.Refused { detail }) && detail.contains(level)
+            std.sys.Fs.remove(level)?
+            app.make("gt.page", electron.Kept { stores: [("documents", [row("a", "A", 1.0)])] })?
+            std.test.assert_eq("later", names()?, "A")
+        }
+    }
+}
+
 test "settings come once, and what is set here stays" {
     provide { std.sys.MemFs, host.Settings.Brief } {
         take_settings(OLD)
@@ -130,4 +149,25 @@ test "settings come once, and what is set here stays" {
         take_settings(OLD)
         assert host.Settings.get("theme") is .None
     }
+}
+
+test "writing rules come once, in the order of their names" {
+    provide { std.sys.MemFs, host.Files.Brief } {
+        take_rules(OLD)
+        assert host.Files.read(RULES)? is .None
+        OLD.make("gt-page-rules", electron.Kept { stores: [("rules", [rule("short"), rule("a-long-name"), rule("b")])] })?
+        take_rules(OLD)
+        let all = "[{\"id\":\"a-long-name\"},{\"id\":\"b\"},{\"id\":\"short\"}]"
+        std.test.assert_eq("rules", rules()?, all)
+        // Nobody asks for them again, whatever is there now.
+        for text in ["[]", all] {
+            host.Files.write(RULES, std.bytes.of_str(text))?
+            take_rules(OLD)
+            std.test.assert_eq("later", rules()?, text)
+        }
+    }
+}
+priv fn rule(id: str) -> (electron.Key, str) { (.Text(id.clone()), "{\"id\":\"$id\"}") }
+priv fn rules() -> str needs { host.Files } fails { host.NoFile } {
+    if host.Files.read(RULES)? is .Some(data) { std.text.from_utf8_lossy(data) } else { "none" }
 }
