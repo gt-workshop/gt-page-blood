@@ -7,11 +7,14 @@ import { root } from '../../../lines/native/test/ours.mjs';
 import { schema } from '../../test/original.mjs';
 import { STYLE } from '../../web/test/browsers.mjs';
 
-/** A new seed for every run, unless SEED says which. TIMES runs everything more often, and RARE puts more into documents. */
-const seed = Number(process.env.SEED ?? Math.floor(Math.random() * 2 ** 32));
-const times = Number(process.env.TIMES ?? 1);
-const [SESSIONS, AT_ONCE] = [process.env.SEED ? 1 : 24 * times, 4];
-console.log(`SEED=${seed}`);
+/**
+ * New seeds for every run, unless SEED says which one, or SEEDS which ones, as in SEEDS=7,8. TIMES runs everything more
+ * often, and RARE puts more into documents.
+ */
+const given = (process.env.SEEDS ?? process.env.SEED)?.split(',').map(Number);
+const [SESSIONS, AT_ONCE] = [24 * Number(process.env.TIMES ?? 1), 4];
+const first = Math.floor(Math.random() * 2 ** 32);
+console.log(given ? `SEEDS=${given}` : `SEED=${first}`);
 
 const OWN_STYLE = `
   .jsx-block { border: 1px solid; margin: 8px 0 } .jsx-block > .jsx-body { padding: 13px 16px } .jsx-body:empty { display: none }
@@ -50,10 +53,9 @@ export async function open(browser, script, own, c) {
 
 /** Records all sessions, a few at a time. */
 export async function sessionsOf(record) {
-  const seeds = Array.from(
-    { length: SESSIONS },
-    (_, i) => (seed + i * 7919) >>> 0
-  );
+  const seeds = given
+    ? [...given]
+    : Array.from({ length: SESSIONS }, (_, i) => (first + i * 7919) >>> 0);
   const sessions = [];
   const work = async () => {
     for (let own; (own = seeds.shift()) !== undefined; )
@@ -90,14 +92,9 @@ function tell(steps, said) {
   const at = Number(/^step (\d+)/.exec(said)?.[1] ?? 1);
   const told = steps
     .slice(Math.max(0, at - 3), at + 1)
-    .map(({ doc, selection, key, set, mouse, points }) => {
-      const act = set
-        ? `set ${JSON.stringify(set)}`
-        : key
-          ? JSON.stringify(key)
-          : mouse
-            ? JSON.stringify(mouse)
-            : 'the end';
+    .map(({ doc, selection, key, set, mouse, points, composed }) => {
+      const did = set ? { set } : (key ?? mouse ?? composed);
+      const act = did ? JSON.stringify(did) : 'the end';
       const found = mouse ? `\n    with ${JSON.stringify(points)}` : '';
       return `  ${schema.nodeFromJSON(doc)}\n  ${JSON.stringify(selection)} then ${act}${found}`;
     });
@@ -106,7 +103,7 @@ function tell(steps, said) {
 /**
  * Plays all of it once more, and fails if anything is different. Chrome does odd things that we leave alone in rare places,
  * mostly beside empty components and Google's objects. That is in one or two of 24 sessions, and a new mistake in far more,
- * so a sixth of them may differ unless one was asked for.
+ * so a sixth of them may differ unless somebody asked for these.
  */
 export function playAgain(sessions) {
   const answers = play(sessions.map(({ steps }) => JSON.stringify(steps)));
@@ -118,6 +115,6 @@ export function playAgain(sessions) {
     .filter(Boolean);
   if (!wrong.length) return;
   const said = `${wrong.length} of ${sessions.length} sessions:\n${wrong.join('\n\n')}`;
-  if (wrong.length > sessions.length / 6) throw new Error(said);
+  if (given || wrong.length > sessions.length / 6) throw new Error(said);
   console.log(said);
 }
