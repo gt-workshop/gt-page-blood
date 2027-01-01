@@ -35,6 +35,9 @@ export const noise = {
     'data-pm-slice',
     // Heroicons mark their drawings with it, for styles that GT Page doesn't have.
     'data-slot',
+    // Numbers what the writing checks have found. The original counts again for every grade, and the new version keeps
+    // the number of a finding, so that one more doesn't change all the marks after it.
+    'data-issue',
   ],
 
   /**

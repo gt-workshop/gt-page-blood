@@ -1,0 +1,125 @@
+namespace page.editor.clipboard
+
+/// Gives a command of the menu, and lets the computer do its work.
+priv fn gives(mut e: Editing, action: Action) needs { host.Clipboard, std.tasks.Tasks } {
+    e.s.editor.problem = ""
+    e.tell(.Editor(.Clipboard(.Do(action))))
+    e.works()
+}
+
+test "the view cuts and copies" {
+    let e = written("Hill")
+    provide { host.Clipboard.Brief, std.tasks.PoolTasks } {
+        gives(mut e, .Cut)
+        gives(mut e, .Copy)
+    }
+    assert e.asks() == "cut, copy" && e.s.editor.problem == ""
+    e.tell(.Editor(.Clipboard(.Refused(.Copy))))
+    assert e.s.editor.problem == "The selection wasn’t copied. Press ⌘C to copy."
+}
+
+test "Paste takes the HTML, and Paste without formatting the text" {
+    let e = written("A walk")
+    provide { host.Clipboard.Brief, std.tasks.PoolTasks } {
+        host.Board.put(host.Clip { text: "Hill", html: "<b>Hill</b>" })
+        gives(mut e, .Paste)
+        gives(mut e, .PastePlain)
+        host.Board.put(text("Hill"))
+        gives(mut e, .Paste)
+        assert e.asks() == "HTML: <b>Hill</b>, Text: Hill, Text: Hill" && e.s.editor.problem == ""
+        // Code is pasted as it is.
+        host.Board.put(host.Clip { text: "# Hill", html: "<b>Hill</b>", mdx: "**Hill**" })
+        let code = editing({ mut p => [p.node(.CodeBlock(""), [])] })
+        gives(mut code, .Paste)
+        assert code.asks() == "Text: # Hill"
+    }
+}
+
+test "Paste knows Markdown too, but not without formatting or in Google Docs" {
+    let e = written("A walk")
+    provide { host.Clipboard.Brief, std.tasks.PoolTasks } {
+        host.Board.put(text("**Read** "))
+        gives(mut e, .PastePlain)
+        e.s.editor.tools.is_linked = true
+        gives(mut e, .Paste)
+        assert e.asks() == "Text: **Read** , Text: **Read** "
+        e.s.editor.tools.is_linked = false
+        gives(mut e, .Paste)
+        // The code that reads it comes first.
+        assert e.asks() == "" && e.said() == "doc(paragraph(\"A walk\"))"
+        e.works()
+        assert e.said() == "doc(paragraph(\"A walk\", strong(\"Read\")))" && e.is_mdx()
+    }
+}
+
+test "nothing is pasted without the permission, or once the person has gone on" {
+    let e = written("A walk")
+    provide { host.Clipboard.Brief, std.tasks.PoolTasks } {
+        host.Board.put(text("Hill"))
+        for how in 0u32..4 {
+            e.s.editor.problem = ""
+            e.tell(.Editor(.Clipboard(.Do(.PastePlain))))
+            match how {
+                0 => e.selects_text(3, 3)
+                1 => assert e.types("!")
+                2 => e.s.editor.has_focus = false
+                _ => {
+                    e.s.editor.has_focus = true
+                    host.Board.refuse(true)
+                }
+            }
+            e.works()
+            assert e.s.editor.problem == "Nothing was pasted. Press ⇧⌘V to paste without formatting." && e.asks() == ""
+        }
+        host.Board.refuse(false)
+        host.Board.put(host.Clip {})
+        gives(mut e, .Paste)
+        assert e.s.editor.problem == "Nothing was pasted. Press ⌘V to paste."
+    }
+}
+
+test "the first Markdown waits for what reads it" {
+    provide { host.Clipboard.Brief, std.tasks.PoolTasks } {
+        for (clip, said, asked) in [
+            (text("<Tabs>\n  <Tab value=\"a\">One</Tab>\n  <Tab value=\"b\">Two</Tab>\n</Tabs>"), "doc(mdx_component(mdx_component(paragraph(\"One\")), mdx_component(paragraph(\"Two\"))))", "")
+            (host.Clip { text: "Other", mdx: "Use <Foo a={1}>**this**</Foo>." }, "doc(paragraph(\"Use \", mdx_span(strong(\"this\")), \".\"))", "")
+            (text("## Heading"), "doc(heading(\"Heading\"))", "")
+            (host.Clip { mdx: "<Broken>{", html: "<b>Fallback</b>" }, "doc(paragraph)", "HTML: <b>Fallback</b>")
+            (text("an *unclosed marker"), "doc(paragraph)", "Text: an *unclosed marker")
+        ] {
+            let e = written("")
+            assert e.pastes(clip) && e.said() == "doc(paragraph)" && e.asks() == ""
+            // An edit that changes neither the text nor the selection doesn't matter.
+            assert e.does({ now, _ => .Some(now.tr()) })
+            e.works()
+            assert e.said() == said && e.asks() == asked
+        }
+    }
+}
+
+test "what waits for that is only pasted where it was" {
+    provide { host.Clipboard.Brief, std.tasks.PoolTasks } {
+        for how in 0u32..3 {
+            let e = written("Text")
+            assert e.pastes(text("<Example />"))
+            match how {
+                0 => assert e.types("!")
+                1 => e.selects_text(3, 3)
+                _ => e.s.files.generation += 1
+            }
+            e.tell(.Nothing)
+            let before = e.said()
+            e.works()
+            assert e.said() == before && e.asks() == ""
+        }
+    }
+}
+
+test "without the code for Markdown, its source is pasted" {
+    let e = written("")
+    assert e.pastes(text("# Hill")) && e.pastes(text("# Lake")) && e.work.len() == 1
+    e.tell(.Editor(.Clipboard(.Loaded(.None))))
+    assert e.asks() == "Text: # Hill"
+    // The next time may be better.
+    assert e.pastes(host.Clip { markdown: "Lake" }) && e.work.len() == 2
+}

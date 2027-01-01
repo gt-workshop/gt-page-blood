@@ -12,17 +12,23 @@ const WORDS = [
   ...['example', '.org', 'https://', 'a', '(', '"', '“', '.', ')', ').', ',', '…', '’', '!'],
 ];
 const SPACES = [' ', ' ', ' ', '\u00a0', '\u3000', '\n', '  ', ' x', '\t'];
-const typed = (c) => c.pick([() => c.pick(WORDS), () => c.pick(WORDS), () => c.pick(SPACES), () => c.pick(SPACES), () => randomText(c)])();
+export const typed = (c) => c.pick([() => c.pick(WORDS), () => c.pick(WORDS), () => c.pick(SPACES), () => c.pick(SPACES), () => randomText(c)])();
 const HREFS = ['https://a.b', 'https://example.org/guide', 'mailto:a@b.cd', '#c', '../guide.md'];
 
-/** A document in which many words are links, and often someone has just typed an address. */
-function document(c) {
+/** A document in which many words are links. Some lead to its headings. */
+export function document(c) {
   let { tr } = EditorState.create({ doc: randomDocument(c) });
-  const link = () => schema.mark('link', { href: c.pick(HREFS), title: c.pick([null, null, 'A']) });
+  const hrefs = [...HREFS];
+  tr.doc.descendants((node) => {
+    if (node.type !== schema.nodes.heading && node.type !== schema.nodes.title) return;
+    const id = `#${node.textContent.trim().toLowerCase().replaceAll(' ', '-')}`;
+    hrefs.push(id, id, id);
+  });
+  const link = () => schema.mark('link', { href: c.pick(hrefs), title: c.pick([null, null, 'A']) });
   for (let i = c.below(4); i > 0; i--) tr = tr.addMark(...randomRange(c, tr.doc), link());
   return tr.doc;
 }
-function selection(c, doc) {
+export function selection(c, doc) {
   if (c.is(0.07)) return { type: 'all' };
   const near = (pos) => Selection.near(doc.resolve(pos), c.pick([-1, 1]));
   if (c.is(0.05)) return near(randomPosition(c, doc)).toJSON();
@@ -50,7 +56,7 @@ const ACTS = [
  * Whether a component is in a line. The original doesn't count where it starts and ends, and puts the link of an address
  * that someone types after it beside that address.
  */
-const hasComponent = (line) => line.children.some((node) => node.type === schema.nodes.mdx_span);
+export const hasComponent = (line) => line.children.some((node) => node.type === schema.nodes.mdx_span);
 
 /** A document, what is selected in it, and what someone does. */
 export function randomSession(c) {
