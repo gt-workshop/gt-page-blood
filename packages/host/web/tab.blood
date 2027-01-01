@@ -1,6 +1,68 @@
 namespace host.web
 
 /// The tab that the page is in.
-pub layer Tab: host.Window { fn reload() { reload_page() } }
+pub layer Tab: host.Window {
+    fn reload() { reload_page() }
+    fn address() -> str { address_now() }
+    fn show_address(address: str) fails { host.NotShown } {
+        try { replace_address(address)? } catch { js.Error { message, .. } => fail host.NotShown { detail: message } }
+    }
+    fn open_beside(url: str) { open_tab(url) }
+    fn save(name: str, kind: str, text: str) fails { host.NotSaved } {
+        try { download(name, kind, text)? } catch { js.Error { message, .. } => fail host.NotSaved { detail: message } }
+    }
+}
 
 priv fn reload_page() { js.expr("location.reload()") }
+priv fn address_now() -> str { js.expr("location.href") }
+priv fn replace_address(address: str) fails { js.Error } { js.expr("history.replaceState(history.state, '', #0)") }
+priv fn open_tab(url: str) { js.expr("window.open(#0, '_blank', 'noopener,noreferrer')") }
+/// The browser reads the file a moment later.
+priv fn download(name: str, kind: str, text: str) fails { js.Error } {
+    js.expr("((name, type, text) => { const link = document.createElement('a'); link.href = URL.createObjectURL(new Blob([text], { type })); link.download = name; link.click(); setTimeout(() => URL.revokeObjectURL(link.href), 1000); })(#0, #1, #2)")
+}
+
+/// The clipboard that a browser lets a page write to.
+pub layer Clipboard: host.Clipboard needs { std.tasks.Tasks } {
+    fn begin() -> u32 {
+        let copy = begin_copy()
+        copies().use { mut all =>
+            all.push(copy)
+            (all.len() - 1).to_u32()
+        }
+    }
+    fn finish(id: u32, text: str) fails { host.NotCopied } {
+        let copy = copies().use { mut all => all[id.to_u64()] }
+        try { copy.finish(text)? } catch { js.Error { message, .. } => fail host.NotCopied { detail: message } }
+    }
+    fn give_up(id: u32) { copies().use({ mut all => all[id.to_u64()] }).give_up() }
+}
+
+/// The copies so far, by their numbers.
+priv fn copies() -> js.Ref<Vec<Copying>> { js.once { => js.Ref.of(Vec.new<Copying>()) } }
+
+/// A text on its way to the clipboard. `give` says what it is, `drop` that there is none, and `done` ends with the copy.
+@derive(Copy)
+priv struct Copying { raw: u32 }
+/// Older browsers can't wait for a text, so there the copy only starts with it.
+priv fn begin_copy() -> Copying {
+    js.expr(r#"(() => {
+    const copy = {};
+    const text = new Promise((give, drop) => { copy.give = give; copy.drop = drop; });
+    const write = async () => {
+      if (typeof ClipboardItem === "undefined" || typeof navigator.clipboard.write !== "function") return navigator.clipboard.writeText(await text);
+      const blob = text.then((value) => new Blob([value], { type: "text/plain" }));
+      // A browser that refuses doesn't look at it, and then nobody hears that there is no text.
+      blob.catch(() => {});
+      return navigator.clipboard.write([new ClipboardItem({ "text/plain": blob })]);
+    };
+    copy.done = write();
+    copy.done.catch(() => {});
+    return copy;
+  })()"#)
+}
+/// It forgets the text afterwards, which can have large pictures in it.
+priv fn Copying.finish(c: Copying, text: str) needs { std.tasks.Tasks } fails { js.Error } {
+    js.expr("((copy, text) => { copy.give(text); copy.give = copy.drop = () => {}; return copy.done; })(#0, #1)", wait: true)
+}
+priv fn Copying.give_up(c: Copying) { js.expr("#0.drop(new Error('no text'))") }

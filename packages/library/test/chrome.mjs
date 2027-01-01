@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { after } from 'node:test';
-import { root } from '../../test/program.mjs';
+import { root } from './program.mjs';
 
 const require = createRequire(join(root, 'apps/desktop/package.json'));
 const { chromium } = require('playwright-core');

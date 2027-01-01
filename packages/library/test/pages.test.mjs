@@ -40,7 +40,7 @@ fn open(url: str, turns: Vec<Turn>) -> str {
 fn from_site(url: str) -> str needs { std.sys.Clock, std.sys.Random, host.Net, host.Asked } {
     provide { library.Downloads.Relayed } {
         let page = library.web_page(url) ?? return "null"
-        let got = try library.open_page(page)
+        let got = try library.open_page(page, { name, text => library.files.read_markdown(name, text) })
         let asked = ["\${if r.method == .Post { "POST" } else { "GET" }} \${r.url} \${r.body}" for r in host.Asked.requests() if r.method != .Head]
         json.encode(match got {
             .Ok(d) => Outcome { asked, title: d.title.clone(), format: d.import_format, url: d.markdown_url.clone(), content: .Some(d.content.clone()) }
@@ -49,7 +49,7 @@ fn from_site(url: str) -> str needs { std.sys.Clock, std.sys.Random, host.Net, h
     }
 }
 `,
-  ['library']
+  ['library.files']
 );
 
 const registry = createIntegrations();
@@ -91,12 +91,11 @@ const kinds = [
   ...['text/markdown', 'text/markdown; charset=utf-8', 'text/mdx', ''],
   ...['text/plain', 'text/html', 'application/x-mdx', 'application/json'],
 ];
-/** What a server answers, and the same for the original's `fetch`. */
-function reply() {
-  const body = pick(bodies);
+/** What a server answers with this text, and the same for the original's `fetch`. */
+function reply(body = pick(bodies)) {
   const isText = typeof body === 'string';
   return {
-    failed: chance(0.15) ? 'gone' : body === long ? 'long' : '',
+    failed: body === long ? 'long' : '',
     status: pick([200, 200, 200, 200, 404, 413, 500]),
     kind: pick(kinds),
     body: isText ? (body === long ? '' : body) : 'c\ufffd',
@@ -104,17 +103,18 @@ function reply() {
     original: body,
   };
 }
+const maybe = () => ({ ...reply(), ...(chance(0.15) && { failed: 'gone' }) });
 
 /** Our own server says itself what is too large. */
 function relayed() {
-  const turn = reply();
+  const turn = maybe();
   return turn.failed === 'long' ? { ...turn, status: 200, kind: '' } : turn;
 }
 
 test('where the Markdown of a page is found', async (t) => {
   const problems = new Map();
   for (let i = 0; i < 300; i++) {
-    const url = pick(sites) + pick(ways);
+    const url = pick(sites) + (i < bodies.length ? '/B.MDX' : pick(ways));
     const page = registry.resolve(url);
     const base = page.url.endsWith('/') ? page.url + 'index' : page.url;
     const urls = ['', '.md', '.mdx', '.markdown'].map((end) => base + end);
@@ -124,8 +124,11 @@ test('where the Markdown of a page is found', async (t) => {
         ? { ...reply(), failed: '', status: 404 }
         : chance(0.3)
           ? { ...reply(), failed: 'gone' }
-          : reply()),
+          : maybe()),
     }));
+    // Each of the texts is there at least once.
+    if (i < bodies.length)
+      Object.assign(turns[0], reply(bodies[i]), { status: 200, kind: '' });
     turns.push({ url: '/markdown', method: 'POST', ...relayed() });
     const asked = [];
     const mock = t.mock.method(globalThis, 'fetch', async (url, options) => {
