@@ -2,14 +2,9 @@
 // scenes in Blood, for all systems.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import { after, test } from 'node:test';
+import { CHROME, playwright } from '../../../tools/bloodjs/test/chrome.mts';
 import { isMac, keyOf, press } from './keys.mjs';
-
-const require = createRequire(
-  new URL('../../../apps/desktop/package.json', import.meta.url)
-);
-const { chromium } = require('playwright-core');
 
 const COLUMN = { darwin: 0, win32: 1, linux: 2 }[process.platform];
 const ESCAPES = { '\\n': '\n', '\\t': '\t', '\\u{a0}': '\u00a0' };
@@ -168,9 +163,7 @@ function write({ text, from, to, way }) {
 }
 
 /** What there is in Chrome after a scene, in an element of this kind. */
-async function play(context, { text, steps }, kind, isScrolled) {
-  const page = await context.newPage();
-  const devtools = await context.newCDPSession(page);
+async function play(page, devtools, { text, steps }, kind, isScrolled) {
   // Fields of a page share what can be undone.
   await page.goto('http://localhost/');
   const start = isScrolled ? readLines(text) : read(text);
@@ -221,7 +214,6 @@ async function play(context, { text, steps }, kind, isScrolled) {
     await nextFrame();
   }
   const seen = await page.evaluate(look);
-  await page.close();
   // Letters are less high than their line, and only their edges come to those of what is seen.
   return isScrolled ? `${Math.round((seen.top / LINE) * 2) / 2}` : write(seen);
 }
@@ -247,7 +239,8 @@ const TASKS = wanted.flatMap(([name, scenes]) => {
 const AT_ONCE = 8;
 
 test('scenes in Chrome', async (t) => {
-  const server = await chromium.launchServer({ channel: 'chrome' });
+  const { chromium } = playwright;
+  const server = await chromium.launchServer({ executablePath: CHROME });
   after(() => server.kill());
   const browser = await chromium.connect(server.wsEndpoint());
   const [left, found] = [[...TASKS], []];
@@ -258,9 +251,11 @@ test('scenes in Chrome', async (t) => {
     await context.route('**/*', (route) =>
       route.fulfill({ contentType: 'text/html', body: PAGE })
     );
+    const page = await context.newPage();
+    const devtools = await context.newCDPSession(page);
     for (let task; (task = left.shift()); ) {
       const { name, scene, kind, isScrolled } = task;
-      const is = await play(context, scene, kind, isScrolled);
+      const is = await play(page, devtools, scene, kind, isScrolled);
       if (is === scene.seen) continue;
       const [was, got, not] = [scene.text, is, scene.seen].map((text) =>
         JSON.stringify(text)
