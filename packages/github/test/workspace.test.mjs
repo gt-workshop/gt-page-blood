@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { build } from '../../../tools/bloodjs/test/build.mjs';
+import { AT } from './clock.mjs';
 import { inApp, library } from './app.mjs';
 import { random, seed } from './random.mjs';
 import { contents, paths, Server } from './server.mjs';
@@ -90,14 +91,7 @@ pub fn play(next: fn(move str) -> str, reply: js.Fn<fn(str) -> str>, keep: js.Fn
         }
     }
 }
-/// The time of \`Date.now\`, which the test sets.
-priv fn time() -> f64 { js.expr("Date.now()") }
-priv layer At: std.sys.Clock {
-    fn now() -> u64 { time().to_u64() * 1000000 }
-    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: time().to_i64() * 1000000 } }
-    fn zone_offset(_t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0 }
-    fn sleep(_d: std.time.Duration) {}
-}
+${AT}
 /// Settings that the test hears of.
 priv layer Kept(keep: js.Fn<fn(str, str) -> ()>): host.Settings {
     let kept: std.sync.Mutex<Map<str, str>> = std.sync.Mutex.new(Map.new<str, str>())
