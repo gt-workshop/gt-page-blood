@@ -45,8 +45,14 @@ export function read({ noise, without, within }) {
     const list = [];
     const say = (name, value) =>
       list.push(value === '' ? name : `${name}=${quote(value)}`);
+    const { sources } = noise;
     for (const { name, value } of element.attributes) {
       if (dropped.has(name) || name === 'class' || name === 'style') continue;
+      if (
+        sources.attributes.includes(name) &&
+        element.matches(sources.elements)
+      )
+        continue;
       // ../names.mjs compares these with the other version.
       if (name === 'id') say('id', isGenerated(value) ? '(made up)' : value);
       else if (references.has(name)) {

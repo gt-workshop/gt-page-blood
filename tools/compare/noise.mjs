@@ -54,6 +54,12 @@ export const noise = {
   ],
 
   /**
+   * Where the frame of a saved editor gets its page from, which is a file of the original's app and a text everywhere
+   * else. What is in the frame is compared itself, with its head.
+   */
+  sources: { elements: 'iframe.custom-frame', attributes: ['src', 'srcdoc'] },
+
+  /**
    * Attributes that name other elements by their id. What counts is which element they name, so ./names.mjs looks
    * for the same one in the other version.
    */
