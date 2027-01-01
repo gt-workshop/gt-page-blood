@@ -36,3 +36,5 @@ The limits are for ours alone. They leave room for the computers that run [our c
 ## gt-grader
 
 Its own benchmarks are in [scripts](../../scripts). `pnpm bench:grader` takes whole texts of up to 500,000 words, `pnpm bench:sessions` edits in a document, and `pnpm bench:compare --base npm:latest` says whether any of this became slower since another version.
+
+What grading costs in the editor, for the page and for its worker, has [a benchmark beside its tests](../../packages/grading/test/bench.mjs). That one also measures the native program.
