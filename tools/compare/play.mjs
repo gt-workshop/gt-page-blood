@@ -5,7 +5,7 @@ import { COMPANION, Host, isForHost } from './app/host.mjs';
 import { OpenAI } from './app/openai.mjs';
 import { Pangram } from './app/pangram.mjs';
 import { capture } from './capture.mjs';
-import { configure, Google } from './google.mjs';
+import { configure, Google, unset } from './google.mjs';
 import { isFrom, Outside } from './outside.mjs';
 import { bridge } from './page/app.mjs';
 import { read } from './page/read.mjs';
@@ -166,7 +166,7 @@ export async function play(
         ...scene.sites,
       },
       origin,
-      configure: google && !scene.app && configure,
+      configure: changeFor(scene),
     });
     const { context, page, devtools, outside, time } = app;
     const host =
@@ -250,6 +250,12 @@ export async function play(
     await Promise.all(contexts.map((context) => context.close()));
   }
   return { captures, failure };
+}
+
+/** What changes the scripts on their way. Scenes of the app have their settings from the build. */
+function changeFor({ app, google }) {
+  if (google === false) return unset;
+  return google && !app && configure;
 }
 
 /** Puts documents and settings into the browser before the app opens. */
