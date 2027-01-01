@@ -63,10 +63,10 @@ export async function openChrome(scale = 2) {
       return page;
     },
     /** Shows the document for a seed. Gives it, as a question for ours, and where everything in it is. */
-    async show(page, seed) {
+    async show(page, seed, kind = 'random') {
       const question = await page.evaluate(
-        (seed) => globalThis.tests.random(seed),
-        seed
+        ([kind, seed]) => globalThis.tests[kind](seed),
+        [kind, seed]
       );
       return [question, await this.place(page, question)];
     },
