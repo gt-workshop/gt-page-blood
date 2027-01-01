@@ -180,23 +180,17 @@ function packageOf(space) {
     if (existsSync(join(packages, folder(name), 'package.blood'))) return name;
 }
 
-/**
- * Keeps the tests that the program uses, as ordinary files whose names it can use too, and lets go of the others, which
- * need more than they have.
- */
+/** Takes along the tests that the program uses, as ordinary files whose names it can use too. */
 function takeTests(root, tests) {
-  for (const name of globSync('**/*_tests.blood', { cwd: root })) {
-    const path = join(root, name);
-    const isUsed = tests.some((own) => `${name}/`.startsWith(`${own}/`));
-    if (isUsed)
-      writeFileSync(
-        path.replace(/\.blood$/, '_too.blood'),
-        readFileSync(path, 'utf8')
-          .replaceAll(/^priv /gm, '')
-          // Threads do things in any order. These tasks do them one after another.
-          .replaceAll('std.tasks.PoolTasks', IN_ORDER)
-      );
-    rmSync(path);
+  for (const name of globSync('**/*_tests.blood', { cwd: packages })) {
+    if (!tests.some((own) => `${name}/`.startsWith(`${own}/`))) continue;
+    writeFileSync(
+      join(root, name.replace(/\.blood$/, '_too.blood')),
+      readFileSync(join(packages, name), 'utf8')
+        .replaceAll(/^priv /gm, '')
+        // Threads do things in any order. These tasks do them one after another.
+        .replaceAll('std.tasks.PoolTasks', IN_ORDER)
+    );
   }
 }
 
