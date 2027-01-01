@@ -233,6 +233,7 @@ export const ALL = {
   normal: true,
   rtl: true,
   bright: true,
+  paint: false,
 };
 
 function textOf(r, kinds) {
@@ -329,6 +330,29 @@ const alignOf = (r) =>
     [1, r.of([1, -1, 2, -3.5])],
   ]);
 
+const COLORS = [
+  [0, 0, 0],
+  [200, 30, 30],
+  [30, 90, 200],
+  [110, 110, 110],
+];
+/** The colors of an element, and the lines that it draws under and through its text. */
+const paintOf = (r) => ({
+  color: r.chance(0.3) ? r.of(COLORS) : null,
+  fill: r.chance(0.3) ? [225 + r.below(30), 235, 255 - r.below(30)] : null,
+  stroke: r.chance(0.6)
+    ? {
+        ...r.mostly([
+          [4, { under: true, through: false }],
+          [2, { under: false, through: true }],
+          [1, { under: true, through: true }],
+        ]),
+        offset: r.of([null, null, 2, 3, 4, 0, -1, 1.25]),
+        color: r.of(COLORS),
+      }
+    : null,
+});
+
 /** The text in parts: some of it in elements with looks of their own, with boxes and line breaks between. */
 function partsOf(r, kinds, text, look, depth = 0) {
   const parts = [];
@@ -358,6 +382,10 @@ function partsOf(r, kinds, text, look, depth = 0) {
         under: side(),
         marked: r.chance(0.2),
       };
+      if (kinds.paint && r.chance(0.7)) {
+        open.paint = paintOf(r);
+        open.marked = !!(open.paint.fill || open.paint.stroke);
+      }
       parts.push({ open }, ...partsOf(r, kinds, some, own, depth + 1), {
         close: true,
       });
@@ -429,8 +457,10 @@ export function paragraphOf(r, kinds = ALL) {
   );
   for (let n = 0; n < Math.min(boxes.length, 3); n++)
     questions.push({ span: r.of(boxes) });
+  const paint = kinds.paint ? { ...paintOf(r), fill: null } : undefined;
   return {
     width: Math.round(width * 100) / 100,
+    paint,
     rules: {
       align: kinds.aligns
         ? r.mostly([
