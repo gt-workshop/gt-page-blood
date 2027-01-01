@@ -23,6 +23,22 @@ pub fn press(s: page.State, name: str) -> Option<page.Msg> {
     }
     answer
 }
+/// The fields that someone can write in, by their names.
+pub fn fields(s: page.State) -> Vec<str> {
+    let t = tree_of(s)
+    let (from, end) = in_front(t)
+    [name_of(t, at) for at in from..end if can_write(t, at)]
+}
+/// What GT Page hears when someone writes this in a field, in place of what it says.
+pub fn write(s: page.State, name: str, text: str) -> Option<page.Msg> {
+    let t = tree_of(s)
+    let (from, end) = in_front(t)
+    let answer: Option<page.Msg> = .None
+    for at in from..end {
+        if can_write(t, at) && name_of(t, at) == name && listener_of(t, at, .Input) is .Some(i) { answer = .Some(told(s, i, .Value(text.clone()))) }
+    }
+    answer
+}
 /// The same when they press Escape in the dialog that is open.
 pub fn dismiss(s: page.State) -> Option<page.Msg> {
     let t = tree_of(s)
@@ -54,7 +70,7 @@ fn told(s: page.State, listener: u32, event: view.Event) -> page.Msg {
 fn press_of(t: view.Tree, at: u64) -> Option<(u32, view.Event)> {
     let n = t.nodes[at]
     if t.attr(at.to_u32(), .Disabled) is .Some(_) { return .None }
-    if t.attr(at.to_u32(), .Role) == .Some("switch") {
+    if t.attr(at.to_u32(), .Role) == .Some("switch") || t.attr(at.to_u32(), .Type) == .Some("checkbox") {
         let is_on = t.attr(at.to_u32(), .Checked) == .Some("true")
         return .Some((listener_of(t, at, .Change) ?? return .None, .On(!is_on)))
     }
@@ -70,6 +86,10 @@ fn press_of(t: view.Tree, at: u64) -> Option<(u32, view.Event)> {
     }
     .Some((listener_of(t, at, .Click) ?? return .None, .Plain))
 }
+fn can_write(t: view.Tree, at: u64) -> bool {
+    if t.attr(at.to_u32(), .Disabled) is .Some(_) { return false }
+    t.nodes[at].tag == .Textarea || t.nodes[at].tag == .Input && (t.attr(at.to_u32(), .Type) ?? "text") is "text" | "search" | "url"
+}
 fn listener_of(t: view.Tree, at: u64, kind: view.Event.Kind) -> Option<u32> {
     let n = t.nodes[at]
     for i in n.hears_from..n.hears_to { if t.hears[i.to_u64()] == kind { return .Some(i) } }
@@ -80,7 +100,7 @@ fn name_of(t: view.Tree, at: u64) -> str {
     if t.attr(at.to_u32(), .Id) is .Some(id) {
         for i in 0..t.nodes.len() { if t.attr(i.to_u32(), .For) == .Some(id.clone()) { return text_in(t, i) } }
     }
-    text_in(t, if t.nodes[at].tag == .Input { t.nodes[at].parent.to_u64() } else { at })
+    text_in(t, if t.nodes[at].tag is .Input | .Textarea { t.nodes[at].parent.to_u64() } else { at })
 }
 fn text_in(t: view.Tree, at: u64) -> str {
     let out = ""
