@@ -26,6 +26,12 @@ export const noise = {
     '.jsx-tabs > .jsx-body > .jsx-block > .jsx-controls',
   ],
 
+  /**
+   * Elements that count as the last ones in their parent. React puts them there from somewhere else, so in the original
+   * they come before or after the others by what was there first. CSS says where they are seen.
+   */
+  last: ['.stats-slot > .desktop-update'],
+
   /** Attributes without a meaning of their own. `value`, `checked` and `selected` are read from the live field. */
   attributes: [
     'value',
@@ -113,9 +119,9 @@ export const noise = {
 
   /**
    * What the app knows of an account before it reads the keychain. The new version keeps that with its settings, and the
-   * original in files of its own.
+   * original in files of its own. Neither shows what it remembers of Pangram's checks until it's closed.
    */
-  accounts: '^gt-page-(?:chatgpt|pangram-(?:account|automatic|client))$',
+  accounts: '^gt-page-(?:chatgpt|pangram-(?:account|automatic|checks|client))$',
 
   /**
    * Where the page asks the app around it. The original has an address for each service, and the new version one for

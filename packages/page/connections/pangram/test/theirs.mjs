@@ -24,9 +24,10 @@ export { createGradingPlugin };
 
 /** What the workspace and the page of a document show about Pangram. */
 export function Workspace({ paper }) {
-  const { key, canCopy, view, graded } = useSyncExternalStore(paper.listen, paper.read);
-  const { controls, check, progress } = usePangram(false, key, canCopy ? '' : texts.restricted);
-  const own = canCopy ? check : undefined;
+  const { key, isCustom, canCopy, view, graded } = useSyncExternalStore(paper.listen, paper.read);
+  const unavailable = isCustom ? texts.custom : canCopy ? '' : texts.restricted;
+  const { controls, check, progress } = usePangram(false, key, unavailable);
+  const own = unavailable ? undefined : check;
   useEffect(() => { if (view) updateExternalCheck(view, own); }, [view, own]);
   paper.isOn = controls.enabled;
   return <>
@@ -96,13 +97,16 @@ class Paper {
     this.#listeners.add(notify);
     return () => this.#listeners.delete(notify);
   };
-  open({ key, doc, canCopy }) {
+  /** Shows a document. GT Page doesn't read one that is in a custom editor. */
+  open({ key, doc, canCopy }, isCustom) {
     let { view } = this.#now;
-    if (key !== this.#now.key) {
+    if (isCustom || key !== this.#now.key) {
       view?.destroy();
-      view = new View(doc, () => this.#change({ graded: view.graded }));
+      view = undefined;
     }
-    this.#change({ key, canCopy, view, graded: view.graded });
+    if (!isCustom)
+      view ??= new View(doc, () => this.#change({ graded: view.graded }));
+    this.#change({ key, canCopy, isCustom, view, graded: view?.graded });
   }
   close() {
     this.#now.view?.destroy();
@@ -190,7 +194,7 @@ export class TheirComputer extends TheirMain {
     return names.find((name) => name.startsWith('Likely AI-generated'));
   }
   expand = () => this.grade.press(this.list);
-  open = (document) => this.paper.open(document);
+  open = (document, isCustom) => this.paper.open(document, isCustom);
   edit = (tr) => this.paper.read().view.dispatch(tr);
 
   /** It cuts a long quote anywhere, even in the middle of a character. Ours never does. */
@@ -202,6 +206,7 @@ export class TheirComputer extends TheirMain {
   /** What is marked in the document. */
   marks() {
     const { view } = this.paper.read();
+    if (!view) return [];
     const own = view.plugin.getState(view.state);
     return marksOf(own, own.issues);
   }
