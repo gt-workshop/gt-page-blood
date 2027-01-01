@@ -5,6 +5,7 @@ priv const CARD: str = "
     body { margin: 0; font-size: 16px; line-height: 20px }
     button { display: block; width: 40px; height: 20px; border: 0; padding: 0; font: inherit; background: #fff }
     p { margin: 0 }
+    .room { height: 300px; overflow: auto }
     .bar { padding: 5px 10px }
     .card:hover .go { background: #f00 }
     .card:focus-within .go { background: #0f0 }
@@ -12,11 +13,13 @@ priv const CARD: str = "
 "
 
 priv struct Dealt { pool: doc.Pool, view: View, clicks: u32 = 0 }
-priv fn dealt() -> Dealt {
+priv fn dealt(above: u32, below: u32) -> Dealt {
     let p = doc.Pool.new()
-    let (above, inside, below) = (paragraph(mut p, "above"), paragraph(mut p, "inside"), paragraph(mut p, "below"))
-    let card = p.node(.MdxComponent(doc.Element { name: "Card", open: "<Card>", close: "</Card>" }), [inside])
-    let d = p.node(.Doc(.Mdx), [above, card, below])
+    let all = [paragraph(mut p, "above") for _ in 0..above]
+    let inside = paragraph(mut p, "inside")
+    all.push(p.node(.MdxComponent(doc.Element { name: "Card", open: "<Card>", close: "</Card>" }), [inside]))
+    for _ in 0..below { all.push(paragraph(mut p, "below")) }
+    let d = p.node(.Doc(.Mdx), all)
     let v = View.new("document", p, Shown { doc: d, selection: .Text { anchor: 1, head: 1 } }, [], [
         doc.native.paper.Frame { of: .MdxComponent, class: "card", bar: "bar", body: "body" }
     ])
@@ -24,9 +27,11 @@ priv fn dealt() -> Dealt {
     Dealt { view: move v, pool: move p }
 }
 priv fn draw_dealt(d: Dealt, mut v: view.View<str>) {
-    v.div("") { mut v =>
-        v.name("document")
-        v.foreign()
+    v.div("room") { mut v =>
+        v.div("") { mut v =>
+            v.name("document")
+            v.foreign()
+        }
     }
     for bar in d.view.bars_to_draw() {
         v.el(.Inside, "") { mut v =>
@@ -54,13 +59,13 @@ priv fn answer_dealt(move ask: view.native.Ask<str>, mut d: Dealt, mut screen: v
 
 priv struct Table { program: view.native.Program<Dealt, str, str> }
 priv fn at_table(
-    scene: |mut Table| -> ()
+    above: u32, below: u32, scene: |mut Table| -> ()
 ) needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Fs, std.test.Asserts, ui.WindowHost } fails { styles.Refused } {
     let sheet = styles.read([styles.File { name: "a.css", text: CARD }])?
     let opened = paint.native.open(paint.native.Opening { title: "Trial", width: 400.0, height: 300.0, fonts: [], folder: "", is_hidden: true })
     let .Some(window) = move opened else { return std.test.skip("There are no windows here") }
     let app = view.native.App<Dealt, str, str> { draw: draw_dealt, on: hear_dealt }
-    let t = Table { program: view.native.Program.new(app, dealt(), move window, move sheet, ["Even"]) }
+    let t = Table { program: view.native.Program.new(app, dealt(above, below), move window, move sheet, ["Even"]) }
     t.step()
     scene(mut t)
 }
@@ -94,7 +99,7 @@ priv fn Table.color(t: Table) -> str {
 
 test "a component looks as if the mouse was on it while it is on the controls that the program draws there" {
     provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
-        at_table { mut t =>
+        at_table(1, 1) { mut t =>
             // A line, the two buttons with their padding, a line in the card, and a line.
             assert t.color() == "white"
             assert t.move_to(20, 35) == "red"
@@ -106,7 +111,7 @@ test "a component looks as if the mouse was on it while it is on the controls th
 }
 test "a component looks as if it had the focus while something in its controls has it" {
     provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
-        at_table { mut t =>
+        at_table(1, 1) { mut t =>
             t.mouse(ui.engine.EV_DOWN, 20, 35)
             t.mouse(ui.engine.EV_UP, 20, 35)
             assert t.color() == "blue"
@@ -120,7 +125,7 @@ test "a component looks as if it had the focus while something in its controls h
 }
 test "a press on controls only counts for what is around them, and a click there isn't one on the document" {
     provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
-        at_table { mut t =>
+        at_table(1, 1) { mut t =>
             t.mouse(ui.engine.EV_DOWN, 20, 55)
             assert t.move_to(20, 80) == "blue"
             assert t.move_to(20, 10) == "green"
@@ -132,4 +137,24 @@ test "a press on controls only counts for what is around them, and a click there
             assert t.program.desk.state.clicks == 1
         }?
     }
+}
+test "a page stays at its very top when a card there gets its controls" {
+    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+        at_table(0, 40) { mut t =>
+            t.step()
+            assert t.program.desk.state.view.y == 0.0
+            assert t.color() == "white"
+        }?
+    }
+}
+test "the window's selection is in a card only after somebody has been in the document" {
+    let d = dealt(1, 0)
+    let inside = d.pool.size(d.pool.child(d.view.drawn(), 0)) + 2
+    let shown = Shown { selection: .Text { anchor: inside, head: inside }, ..d.view.shown }
+    d.view.show(d.pool, shown, [], 0.0)
+    assert !d.view.components(d.pool)[0].has_cursor
+    d.view.set_focus(true, 0.0)
+    assert d.view.components(d.pool)[0].has_cursor
+    d.view.set_focus(false, 0.0)
+    assert d.view.components(d.pool)[0].has_cursor
 }
