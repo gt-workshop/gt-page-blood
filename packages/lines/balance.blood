@@ -1,0 +1,161 @@
+/// Lines that end earlier than they have to, because CSS asks for it with `text-wrap`. This follows Blink's
+/// `score_line_breaker.cc` and `paragraph_line_breaker.cc`.
+namespace lines
+
+/// What the lines of a paragraph do other than taking all that fits.
+@derive(Eq)
+struct Choice {
+    /// Where lines end, with the number of each.
+    stops: Vec<(u64, Stop)> = []
+    /// How much room the lines have, if that isn't all there is.
+    room: Option<i64> = .None
+}
+
+/// How many lines Blink balances, and how many at the end it makes pretty.
+const MOST_BALANCED: u64 = 6
+const MOST_PRETTY: u64 = 4
+
+/// Chooses how the lines end when they have `room`.
+fn Content.choose(mut c: Content, room: i64) -> Choice needs { Measure } {
+    match c.rules.balance {
+        .Auto => Choice {}
+        .Balance => match c.balanced(room) {
+            .Some(stops) => Choice { stops: move stops }
+            .None => Choice { room: c.least_room(room) }
+        }
+        .Pretty => Choice { stops: c.pretty(room) }
+    }
+}
+
+/// Weighs the lines until the first one that the text ends itself. Gives nothing if they can't be weighed.
+priv fn Content.balanced(mut c: Content, room: i64) -> Option<Vec<(u64, Stop)>> needs { Measure } {
+    if c.has_tabs() { return .None }
+    let most = c.rules.most_lines.to_u64()
+    let b = Breaker {}
+    let filled: Vec<Filled> = []
+    loop {
+        b.next_line(mut c, room, if filled.is_empty() { c.indent() } else { 0 })
+        if !b.may_be_weighed(c) { return .None }
+        filled.push(b.filled())
+        if b.is_last || filled.len() == most { break }
+        if filled.len() == MOST_BALANCED { return .None }
+    }
+    c.stops_of(filled, 0, room, true)
+}
+
+/// Weighs the last lines of each part that ends with a line break.
+priv fn Content.pretty(mut c: Content, room: i64) -> Vec<(u64, Stop)> needs { Measure } {
+    let out: Vec<(u64, Stop)> = []
+    if c.has_tabs() { return out }
+    let most = c.rules.most_lines.to_u64()
+    let b = Breaker {}
+    let filled: Vec<Filled> = []
+    let n: u64 = 0
+    let is_given_up = false
+    loop {
+        b.next_line(mut c, room, if n == 0 { c.indent() } else { 0 })
+        n += 1
+        if !b.may_be_weighed(c) { is_given_up = true }
+        if !is_given_up {
+            filled.push(b.filled())
+            let last = filled[filled.len() - std.num.min(filled.len(), MOST_PRETTY)..]
+            if (b.is_last || n == most) && c.can_be_prettier(b, last, room) {
+                for s in c.stops_of(last, n - last.len(), room, false) ?? [] { out.push(s) }
+            }
+        }
+        if b.now.item >= c.items.len() || n == most { return out }
+        if b.is_last {
+            filled.clear()
+            is_given_up = false
+        }
+    }
+}
+/// Whether the last line is short and has one word, or two lines before it end with hyphens.
+priv fn Content.can_be_prettier(c: Content, b: Breaker, filled: [Filled], room: i64) -> bool {
+    let n = filled.len()
+    if n < 2 { return false }
+    filled[n - 1].width < std.num.max(room, 0) / 3 && !b.may_end_inside(c)
+        || n > 2 && filled[n - 2].has_hyphen(c) && filled[n - 3].has_hyphen(c)
+}
+priv fn Filled.has_hyphen(f: Filled, c: Content) -> bool {
+    for i in 0..f.taken.len() {
+        let n = f.taken.len() - 1 - i
+        let t = f.taken[n]
+        if t.to > t.from || c.items[t.item].kind is .Gap { return f.hyphen == n.to_i64() }
+    }
+    false
+}
+/// Whether the line that was filled last could end earlier.
+priv fn Breaker.may_end_inside(b: Breaker, c: Content) -> bool {
+    for n in 0..b.taken.len() {
+        let t = b.taken[n]
+        let item = c.items[t.item]
+        if t.may_end_after && n + 1 < b.taken.len() { return true }
+        if !(item.kind is .Text) || !t.may_break_inside || t.to == t.from || !c.look(item.span).wraps { continue }
+        if c.end_after(t.from + chars.width(chars.at(c.text, t.from)), t.to) < t.to { return true }
+    }
+    false
+}
+
+/// The best stops for some lines, of which the first has the number `first`. Lines before the first change stay as they are.
+/// Gives nothing if Blink wouldn't choose any.
+priv fn Content.stops_of(
+    c: Content, filled: [Filled], first: u64, room: i64, is_balanced: bool
+) -> Option<Vec<(u64, Stop)>> needs { Measure } {
+    if filled.len() < 2 { return .None }
+    let stops = c.best_stops(filled, room, is_balanced)
+    if stops.is_empty() { return .None }
+    let out: Vec<(u64, Stop)> = []
+    let is_same = true
+    for i in 0..stops.len() {
+        let (s, next) = (stops[i], filled[i].next)
+        is_same = is_same && !s.is_after_text && s.item == next.item && s.at == next.at
+        if !is_same { out.push((first + i, s)) }
+    }
+    .Some(out)
+}
+
+/// Blink doesn't weigh lines that are too wide, or in which every space takes room.
+priv fn Breaker.may_be_weighed(b: Breaker, c: Content) -> bool {
+    !b.is_too_wide && !b.is_desperate && !b.taken.any({ t => c.look(c.items[t.item].span).space is .Break })
+}
+priv fn Content.has_tabs(c: Content) -> bool { c.items.any({ i => i.kind is .Tabs }) }
+fn Content.indent(c: Content) -> i64 { units(c.rules.indent, c.rules.scale) }
+
+/// How lines come out with other room: how many there are, how wide they are together, and where the next one starts.
+@derive(Copy)
+priv struct Tried { lines: u64 = 0, width: i64 = 0, next: Place = .{}, is_all: bool = false }
+
+/// A place that is never reached.
+const NOWHERE: Place = Place { item: 1 << 60 }
+
+/// The least room in which the text has as many lines as it has now, found by halves.
+priv fn Content.least_room(mut c: Content, room: i64) -> Option<i64> needs { Measure } {
+    let most = c.rules.most_lines.to_u64()
+    if room <= 0 || most == 1 || c.items.any({ i => i.kind is .Break }) { return .None }
+    let is_short = most > 0 && most <= MOST_BALANCED
+    let .Some(now) = c.try_room(room, if is_short { most } else { MOST_BALANCED }, NOWHERE) else { return .None }
+    if now.lines < 2 || !now.is_all && !is_short { return .None }
+    let until = if now.is_all { NOWHERE } else { now.next }
+    let (low, high) = (std.f64.round((in_pixels(now.width / now.lines.to_i64()) * 0.8f32 * 64.0f32).to_f64()).to_i64(), room)
+    let close = std.f64.ceil(c.rules.scale * 64.0).to_i64()
+    while low + close < high {
+        let middle = (low + high) / 2
+        let fits = if c.try_room(middle, now.lines, until) is .Some(t) { t.is_all } else { false }
+        if fits { high = middle } else { low = middle }
+    }
+    .Some(high)
+}
+/// Fills at most `most` lines, or those until a place. Gives nothing if one is too wide.
+priv fn Content.try_room(mut c: Content, room: i64, most: u64, until: Place) -> Option<Tried> needs { Measure } {
+    let b = Breaker {}
+    let t = Tried {}
+    loop {
+        b.next_line(mut c, room, if t.lines == 0 { c.indent() } else { 0 })
+        if b.is_too_wide || b.is_desperate { return .None }
+        t = Tried { lines: t.lines + 1, width: t.width + std.num.max(b.x, 0), next: b.now, ..t }
+        let is_there = b.now.item > until.item || b.now.item == until.item && b.now.at >= until.at
+        if is_there || b.now.item >= c.items.len() { return .Some(Tried { is_all: true, ..t }) }
+        if t.lines == most { return .Some(t) }
+    }
+}
