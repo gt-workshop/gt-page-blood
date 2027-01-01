@@ -1,5 +1,6 @@
 // What a Mac puts in the place of something that somebody types, as Chromium asks for it in render_widget_host_view_cocoa.mm:
 // the person's shortcuts, and quotes and dashes. Everything here belongs to the main thread.
+#import <objc/runtime.h>
 #import "spelling.h"
 
 // The settings that every app with a web view has for this, in the order of gt_spelling_flip.
@@ -15,7 +16,25 @@ static BOOL has_habit(unsigned habit) {
 void gt_spelling_flip(uint32_t habit) {
   if (habit < HABIT_COUNT) [NSUserDefaults.standardUserDefaults setBool:!has_habit(habit) forKey:HABITS[habit]];
 }
-void gt_spelling_show_substitutions(void) { [gt_spelling_checker().substitutionsPanel orderFront:nil]; }
+
+// The panel asks the view that has the focus what is on, and has it turn that on or off. It asks nobody behind the view, which is
+// the one that `ui` draws in and knows nothing of this.
+static void have_answers(Class view) {
+  SEL is_on[] = { @selector(isAutomaticQuoteSubstitutionEnabled), @selector(isAutomaticDashSubstitutionEnabled),
+                  @selector(isAutomaticTextReplacementEnabled) };
+  SEL flips[] = { @selector(toggleAutomaticQuoteSubstitution:), @selector(toggleAutomaticDashSubstitution:),
+                  @selector(toggleAutomaticTextReplacement:) };
+  for (unsigned habit = 0; habit < HABIT_COUNT; habit++) {
+    if ([view instancesRespondToSelector:is_on[habit]]) continue;
+    class_addMethod(view, is_on[habit], imp_implementationWithBlock(^BOOL(id me) { return (void)me, has_habit(habit); }), "c@:");
+    class_addMethod(view, flips[habit], imp_implementationWithBlock(^(id me, id sender) { (void)me, (void)sender, gt_spelling_flip(habit); }), "v@:@");
+  }
+}
+void gt_spelling_show_substitutions(void) {
+  NSResponder *focused = NSApp.mainWindow.firstResponder;
+  if ([focused isKindOfClass:NSView.class]) have_answers(focused.class);
+  [gt_spelling_checker().substitutionsPanel orderFront:nil];
+}
 
 static NSString *text_of(const uint8_t *bytes, size_t size) {
   return [[NSString alloc] initWithBytes:bytes length:size encoding:NSUTF8StringEncoding];

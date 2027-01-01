@@ -6,6 +6,7 @@ import { schema, state } from '../../test/original.mjs';
 import { Chance } from '../../test/random.mjs';
 import { start } from '../../web/test/browsers.mjs';
 import { bundle } from './build.mjs';
+import { isOdd } from './odd.mjs';
 import { open, playAgain, sessionsOf } from './sessions.mjs';
 
 const TEXTS = [
@@ -45,7 +46,7 @@ const around = ($pos, from = 1) =>
  * last one stands farther to the right. Of several cells in a table it empties each, and writes into the second one. Ours
  * does the same as for a letter that somebody types.
  */
-function isOdd(step) {
+function isOddOver(step) {
   if (step.selection.type !== 'text') return true;
   const { $from, $to } = selected(step);
   if ($from.sameParent($to)) return false;
@@ -115,13 +116,14 @@ async function record(browser, script, own, hasTables) {
   for (let i = 0; i < STEPS; i++) {
     const step = await page.evaluate(() => globalThis.tests.look());
     steps.push(step);
-    if (!last.text && (isOdd(step) || c.is(0.25)))
+    const leaves = !last.text && (isOddOver(step) || c.is(0.25));
+    const key = !last.text && !leaves && c.is(0.4) && c.pick(KEYS);
+    if (leaves || (key && isOdd(key, step)))
       step.set = await page.evaluate(
         (own) => globalThis.tests.select(own, true),
         c.below(2 ** 32)
       );
-    else if (!last.text && c.is(0.4)) {
-      const key = c.pick(KEYS);
+    else if (key) {
       step.key = keyOf(keyHere(key));
       await press(page, devtools, step.key);
     } else {
