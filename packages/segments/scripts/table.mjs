@@ -1,5 +1,5 @@
-// Writes table.blood: what Unicode's annex 29 and ICU's rules want to know about every character. It reads the data
-// files of the Unicode version that the Node running it has, so that native code and JavaScript agree:
+// Writes table.blood: what Unicode's annex 29 and ICU's rules, as Chromium has them, want to know about every character. It
+// reads the data files of the Unicode version that the Node running it has, so that native code and JavaScript agree:
 //
 //   node packages/segments/scripts/table.mjs            from unicode.org
 //   node packages/segments/scripts/table.mjs ~/ucd      from a folder that has the files
@@ -85,8 +85,16 @@ const WORDS = {
   MidNum: 'MidDigit',
   WSegSpace: 'Space',
 };
+/** What Chromium changes in ICU's rules: a full stop only joins digits, and a colon nothing. */
+const CHANGED = {
+  0x2e: 'MidDigit',
+  0xff0e: 'MidDigit',
+  0x3a: 'Other',
+  0xfe55: 'Other',
+  0xff1a: 'Other',
+};
 function wordClass(c) {
-  const own = WORDS[word[c]] ?? word[c];
+  const own = CHANGED[c] ?? WORDS[word[c]] ?? word[c];
   // $dictionaryCJK, which $ALetterPlus leaves out.
   if (c >= 0xac00 && c <= 0xd7a3) return 'Syllable';
   if (own === 'Katakana') return own;

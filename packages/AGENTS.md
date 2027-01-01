@@ -10,7 +10,7 @@ Read the Blood section of [the root instructions](../AGENTS.md) first. This page
 | `json`, `yaml`                                 | JSON into types and back, and YAML as a tree with positions and the errors of npm's `yaml` |
 | `texts`                                        | What people read: problems that say what to do next, numbers, dates, order of names        |
 | `urls`                                         | Web addresses, read as browsers read them                                                  |
-| `segments`                                     | Where the characters, words and sentences of a text begin and end                          |
+| `segments`                                     | Where characters, words and sentences begin and end, with dictionaries for Chinese or Thai |
 | `typing`                                       | What the keys of a computer do in a text: moving, deleting, words                          |
 | `fields`                                       | A text that somebody writes in a window, in one line or several, as Chrome has it          |
 | `diff`                                         | What changed between two texts                                                             |
