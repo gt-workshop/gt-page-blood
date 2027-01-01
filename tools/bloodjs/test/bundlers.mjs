@@ -1,7 +1,7 @@
 // Bundles built modules as a page would be, with each bundler that the workspace has.
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const page = createRequire(
@@ -14,11 +14,16 @@ const { rolldown } = await import(
   pathToFileURL(createRequire(page.resolve('vite')).resolve('rolldown')).href
 );
 
-/** The files of each bundler by name, with the imports between them. `first` is the entry's. */
+/**
+ * The files of each bundler by name, with the imports between them. Vite finds the files that workers start from, and
+ * the others get them as further entries, beside the page's.
+ */
 const bundlers = {
-  async rolldown(input, out) {
+  async rolldown(input, out, workers) {
     const bundle = await rolldown({
-      input,
+      input: Object.fromEntries(
+        [input, ...workers].map((file) => [basename(file, '.js'), file])
+      ),
       platform: 'browser',
       logLevel: 'silent',
     });
@@ -31,6 +36,7 @@ const bundlers = {
       configFile: false,
       logLevel: 'silent',
       base: './',
+      worker: { format: 'es' },
       build: {
         outDir: out,
         emptyOutDir: false,
@@ -40,9 +46,10 @@ const bundlers = {
     });
     return output;
   },
-  async esbuild(input, out) {
+  async esbuild(input, out, workers) {
     const { metafile, outputFiles } = await esbuild.build({
-      entryPoints: [input],
+      entryPoints: [input, ...workers],
+      entryNames: '[name]',
       outdir: out,
       bundle: true,
       splitting: true,
@@ -77,12 +84,19 @@ const bundlers = {
 export async function bundled(folder, code) {
   const input = join(folder, 'start.js');
   writeFileSync(input, code);
+  // The same worker can have a file beside each module that starts it.
+  const workers = new Map(
+    readdirSync(folder, { recursive: true })
+      .filter((file) => file.endsWith('.worker.js'))
+      .map((file) => [basename(file), join(folder, file)])
+  );
   const made = [];
   for (const [name, run] of Object.entries(bundlers)) {
     const out = join(folder, `with-${name}`);
-    const files = (await run(input, out)).filter(
-      (file) => file.type === 'chunk'
-    );
+    const files = (await run(input, out, [...workers.values()]))
+      .filter((file) => file.fileName.endsWith('.js'))
+      // Vite gives the bundle of a worker as a file it knows nothing about.
+      .map((file) => ({ imports: [], code: String(file.source), ...file }));
     const at = new Map(files.map((file) => [file.fileName, file]));
     const entry = files.find(
       (file) => file.isEntry && /^(assets\/)?start/.test(file.fileName)

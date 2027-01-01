@@ -1,0 +1,62 @@
+/// Which functions a worker can run, what its messages can hold, and the files it gets.
+namespace blood.js
+
+priv const WORKER_OF: str = """
+namespace std;
+pub enum Option<T> { None, Some(T) }
+pub struct Vec<T> { items: buf<T> }
+pub struct Map<K, V> { keys: buf<K>, values: buf<V> }
+pub struct Set<T> { items: buf<T> }
+namespace std.tasks;
+pub service Tasks {}
+namespace js;
+pub fn expr<R>(code: str) -> R requires false { expr(code) }
+@derive(Copy) pub struct Worker<In, Out> { priv raw: u32 }
+@derive(Copy) pub struct Port<In, Out> { priv raw: u32 }
+@derive(Copy) pub struct Node { priv raw: u32 }
+@derive(Copy) pub struct Value { priv raw: u32 }
+pub fn Worker.start<In, Out>(run: |Port<In, Out>| -> ()) -> Worker<In, Out> { expr("$$$$.startWorker(#0)") }
+pub fn Worker.here<In, Out>(run: |Port<In, Out>| -> ()) -> Worker<In, Out> { expr("$$$$.here(#0)") }
+pub fn Port.post<In, Out>(p: Port<In, Out>, move m: Out) { expr("#0.port.postMessage(#1)") }
+namespace notes.words;
+pub fn serve(page: js.Port<u32, u32>) { page.post(1) }
+namespace demo;
+"""
+priv fn worker_files_of(src: str, root: str) -> Output fails { blood.Rejected, blood.Unsupported } { files("$WORKER_OF$src", root)? }
+/// Why a worker with these messages is refused.
+priv fn refused_message(types: str, message: str) -> str fails { blood.Rejected, blood.Unsupported } {
+    let out = worker_files_of("$types\nfn run(page: js.Port<u32, $message>) {}\npub fn main() -> js.Worker<u32, $message> { js.Worker.start(run) }", "demo.main")?
+    if out.refused.len() == 0 { "" } else { out.refused[0].text.clone() }
+}
+
+test "js: a worker starts from a file beside the module that starts it, which alone names its function" {
+    let out = worker_files_of("pub fn main() -> js.Worker<u32, u32> { js.Worker.start(notes.words.serve) }", "demo.main")?
+    assert out.refused.len() == 0
+    assert file_in(out, "demo.js").contains("$$.startWorker(new Worker(new URL(\"./notes.words.serve.worker.js\", import.meta.url), { type: \"module\" }))")
+    assert !file_in(out, "demo.js").contains("words.js")
+    assert file_in(out, "notes.words.serve.worker.js").ends_with("import { work } from \"./blood-worker.js\";\nimport { serve } from \"./notes/words.js\";\n\nwork(serve);\n")
+    assert file_in(out, "blood-worker.js").contains("line(self)")
+}
+
+test "js: a block that only calls a function names it too, and the page's own run of it is an ordinary use" {
+    let out = worker_files_of("pub fn main() -> js.Worker<u32, u32> { let _ = js.Worker.here(notes.words.serve); js.Worker.start({ page => notes.words.serve(page) }) }", "demo.main")?
+    assert out.refused.len() == 0
+    assert file_in(out, "demo.js").contains("import { serve } from \"./notes/words.js\";") && file_in(out, "demo.js").contains("new Worker(")
+}
+
+test "js: what a worker runs has a name and needs nothing of the page" {
+    let block = worker_files_of("pub fn main(n: u32) -> js.Worker<u32, u32> { js.Worker.start({ page => page.post(n) }) }", "demo.main")?
+    assert block.refused[0].text.contains("write a function for it")
+    let service = worker_files_of("pub service Net { fn get() -> u32 }\nfn run(page: js.Port<u32, u32>) needs { Net } { page.post(Net.get()) }\npub fn main() -> js.Worker<u32, u32> needs { Net } { js.Worker.start(run) }", "demo.main")?
+    assert service.refused[0].text.contains("needs `demo.Net`") && service.refused[0].text.contains("inside of `demo.run`")
+}
+
+test "js: a message holds what a browser copies" {
+    assert refused_message("pub enum Kind { Word(str), Pair { left: u32, right: std.Option<f64> } }\npub struct Ask { kinds: std.Vec<Kind>, at: (u64, bool), more: js.Value }", "std.Option<Ask>")? == ""
+    assert refused_message("pub struct Tree { name: str, kids: std.Vec<Tree> }", "Tree")? == ""
+    assert refused_message("pub struct Ask { at: js.Node }", "std.Vec<Ask>")?.ends_with("`demo.Ask.at` is a `js.Node`; if the browser can copy it, send it as a `js.Value`")
+    assert refused_message("pub enum Kind { Counts(std.Map<str, u32>) }", "Kind")?.ends_with("`demo.Kind.Counts` is a `std.Map`; send a list of its entries")
+    assert refused_message("pub struct Box<T> { it: std.Option<T> }", "Box<u32>")? == ""
+    assert refused_message("pub struct Box<T> { it: std.Option<T> }", "Box<std.Option<u32>>")?.contains("`demo.Box.it` is an option of something that may be absent itself")
+    assert refused_message("", "std.Set<u32>")?.ends_with("a message is a `std.Set`; send a list of its items")
+}
