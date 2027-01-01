@@ -221,6 +221,20 @@ export const scenes = [
     await person.wait(1500);
     await person.capture();
   }),
+  // Elsewhere these addresses open what is behind them.
+  scene('addresses are pasted, and stay in the document', async (person) => {
+    await person.clickText('a week.', { side: 'end' });
+    await person.press('Enter');
+    await person.paste('https://docs.google.com/document/d/other/edit?tab=t.0');
+    await person.capture('one of a document in Google Docs');
+    await person.press('Enter');
+    await person.paste('https://example.com/rivers.md');
+    await person.select('boats');
+    await person.paste('https://github.com/ada/rivers/blob/main/docs/boats.md');
+    await person.capture('one of a file, and one over a word');
+    await person.wait(1500);
+    await person.capture('saved');
+  }),
   scene('someone else writes', async (person) => {
     await person.clickText('stayed in.', { side: 'end' });
     person.google.insert('river', 'very ', 'high');
