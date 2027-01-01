@@ -36,30 +36,25 @@ export function differenceOf(p, ours, chrome, scale = 2) {
 
 function differentLetter(p, ours, chrome, { sameRect, sameRects }) {
   const own = new Map(ours.chars);
+  // What was cut off still has rectangles in Chrome, and a text that ends with three dots has two for the same letter.
+  const isSeen = ([left, top, width, height]) =>
+    width > 0 &&
+    left < p.width &&
+    left + width > 0 &&
+    top + height / 2 < chrome.height;
   for (const [at, all] of chrome.chars) {
     const mine = own.get(at) ?? [];
     if (!chrome.cuts) {
       if (!sameRects(mine, all)) return { what: 'letter', at, mine, all };
       continue;
     }
-    // What was cut off still has rectangles in Chrome, and a text that ends with three dots has two for the same letter.
-    const isHidden = !mine.length || mine.every((rect) => rect[2] === 0);
-    if (isHidden) continue;
+    const shown = mine.filter(isSeen);
+    if (!shown.length) continue;
     const seen = all.filter(
       (rect, i) =>
-        rect[1] + rect[3] / 2 < chrome.height &&
-        rect[2] > 0 &&
-        rect[0] < p.width &&
-        rect[0] + rect[2] > 0 &&
-        !all.slice(0, i).some((other) => sameRect(other, rect))
+        isSeen(rect) && !all.slice(0, i).some((other) => sameRect(other, rect))
     );
-    if (
-      !sameRects(
-        mine.filter((rect) => rect[2] > 0),
-        seen
-      )
-    )
-      return { what: 'letter', at, mine, all: seen };
+    if (!sameRects(shown, seen)) return { what: 'letter', at, mine, all: seen };
   }
 }
 

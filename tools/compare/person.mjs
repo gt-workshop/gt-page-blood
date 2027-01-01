@@ -1,5 +1,8 @@
 // What a person does in a scene. They find things by what they are and what they're called, look at the page for a
 // second after each step, and use a real mouse, keyboard or finger.
+import { android } from './android.mjs';
+import { finger } from './finger.mjs';
+
 /** How long a person waits after a step, in the time of the page. */
 const PACE = 1000;
 /** The time between two keys of someone who types. */
@@ -87,6 +90,8 @@ export function person({
   outside,
   log,
   isApple,
+  hasFinger,
+  isComposing,
 }) {
   const { mouse, keyboard } = page;
   let files;
@@ -564,5 +569,9 @@ export function person({
     files = undefined;
   });
 
+  // In place of the steps above, so that the other ones that are made of these use a finger too.
+  const tools = { steps, place, word, after, asFinger, page, devtools, time };
+  if (hasFinger) Object.assign(steps, finger({ ...tools, pace: KEY }));
+  if (isComposing) Object.assign(steps, android({ ...tools, pace: KEY }));
   return steps;
 }
