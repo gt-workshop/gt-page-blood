@@ -15,7 +15,7 @@ Keep credentials, blind corpora, generated files and reports out of Git.
 
 ## Checks
 
-`pnpm check` runs all that has to be right before a merge and stops at the first mistake. `pnpm check types unit` runs only these parts, and `pnpm check:changed` only what your changes since `origin/main` can break. Add `--list` to see what that is.
+`pnpm check` runs all that has to be right before a merge and stops at the first mistake. `pnpm check types unit` runs only these parts, and `pnpm check:changed` only what your changes since `origin/main` can break. Add `--list` to see what that is. Before the first time, install the browsers for its tests with `pnpm browsers`, on Linux with `pnpm browsers --with-deps`.
 
 | Part       | What it checks                                                                                                                          | Time   |
 | ---------- | --------------------------------------------------------------------------------------------------------------------------------------- | ------ |

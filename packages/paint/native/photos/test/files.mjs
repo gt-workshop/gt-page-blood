@@ -193,3 +193,79 @@ const CHUNKS = {
 /** The file of a picture that also says this. */
 export const saying = (format, file, what, size) =>
   CHUNKS[format](file, what, size);
+
+/** Numbers of two or four bytes, the smaller half first. */
+const halves = (...all) =>
+  Buffer.concat(all.map((n) => Buffer.from([n & 255, (n >> 8) & 255])));
+const words = (...all) =>
+  Buffer.concat(all.map((n) => halves(n & 0xffff, n >>> 16)));
+
+/** A picture as in a BMP, with so many bits for each pixel, and behind it a mask that says where nothing is. */
+function bitmap(c, { width, height, pixels }, bits) {
+  const count = bits > 8 ? 0 : c.pick([1 << bits, 1 + c.below(1 << bits)]);
+  const colors = Array.from({ length: count * 4 }, (_, i) =>
+    i % 4 === 3 ? 0 : c.below(256)
+  );
+  // Old programs leave it to the mask what shines through.
+  const isOld = c.below(2) === 0;
+  const row = (y, size, numbersOf) => {
+    const numbers = Array.from({ length: width }, (_, x) =>
+      numbersOf(pixels.subarray((y * width + x) * 4))
+    ).flat();
+    const bytes = Buffer.alloc(Math.ceil((width * size) / 32) * 4);
+    if (size > 8) bytes.set(numbers);
+    else
+      numbers.forEach((n, x) => {
+        bytes[(x * size) >> 3] |= n << (8 - size - ((x * size) & 7));
+      });
+    return bytes;
+  };
+  const upwards = Array.from({ length: height }, (_, y) => height - 1 - y);
+  const all = upwards.map((y) =>
+    row(y, bits, ([red, green, blue, alpha]) =>
+      bits > 8
+        ? [blue, green, red, isOld ? 0 : alpha].slice(0, bits / 8)
+        : red % count
+    )
+  );
+  const mask = upwards.map((y) =>
+    row(y, 1, ([, , , alpha]) => (alpha < 128 ? 1 : 0))
+  );
+  const head = [
+    ...[words(40, width, height * 2), halves(1, bits), words(0, 0, 0, 0)],
+    words(count === 1 << bits ? 0 : count, 0),
+  ];
+  return Buffer.concat([...head, Buffer.from(colors), ...all, ...mask]);
+}
+/**
+ * An icon with these pictures, which are up to 256 pixels wide and high. Each is the file of a PNG, or is written as in a BMP.
+ * Some are the pointer of a mouse, which only has another number.
+ */
+export function icon(c, pictures) {
+  const all = pictures.map((picture) => {
+    const bits = c.pick([1, 4, 8, 24, 32, 32]);
+    const isPng = c.below(3) === 0;
+    return {
+      ...picture,
+      bits,
+      file: isPng ? picture.png : bitmap(c, picture, bits),
+    };
+  });
+  const isPointer = c.below(5) === 0;
+  let at = 6 + 16 * all.length;
+  const list = all.map(({ width, height, bits, file }) => {
+    const place = words(file.length, at);
+    at += file.length;
+    // Without the number of its bits, that of its colors counts.
+    const says = c.below(3) ? bits : 0;
+    const edges = Buffer.from([
+      width & 255,
+      height & 255,
+      bits > 8 ? 0 : 1 << bits,
+      0,
+    ]);
+    return Buffer.concat([edges, halves(1, says), place]);
+  });
+  const head = halves(0, isPointer ? 2 : 1, all.length);
+  return Buffer.concat([head, ...list, ...all.map(({ file }) => file)]);
+}
