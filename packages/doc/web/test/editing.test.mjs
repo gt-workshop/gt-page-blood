@@ -1,10 +1,10 @@
 // Lets a person type, press keys and use the mouse in our view and in the original's, at random, and compares them after
 // each step: the document, what is selected, and the page.
-import { describe, test } from 'node:test';
+import { after, describe, test } from 'node:test';
 import { setTimeout as pause } from 'node:timers/promises';
 import { seedsOr } from '../../../../tools/bloodjs/test/seeds.mts';
 import { Chance } from '../../test/random.mjs';
-import { open, start } from './browsers.mjs';
+import { launch, open } from './browsers.mjs';
 import { bundle } from './build.mjs';
 import {
   Both,
@@ -216,9 +216,18 @@ async function editAll(browser, seeds, found, edit) {
   }
   await both.close();
 }
+/** Each browser once for all tests, because Chrome takes a quarter of a minute to close. */
+const browsers = new Map();
+async function browserOf(name) {
+  if (!browsers.has(name)) browsers.set(name, launch(name));
+  return browsers.get(name);
+}
+after(async () => {
+  for (const browser of browsers.values()) await (await browser).close();
+});
 /** Edits this many random documents in both, and tells what came out differently. */
 async function compare(name, documents, edit) {
-  const browser = await start(name);
+  const browser = await browserOf(name);
   const seeds = seedsOr(1, documents);
   const count = seeds.length;
   const found = { broken: [], once: [], wrong: [] };
