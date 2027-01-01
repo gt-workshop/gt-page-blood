@@ -1,0 +1,132 @@
+/// Where the cursor goes before a browser moves it. Browsers go wrong beside what ProseMirror ignores, which are the pictures
+/// that it hides in a text and the controls of components. So it takes the cursor past them, and then to the nearest text.
+namespace doc.native
+
+fn Hands.step_aside(mut h: Hands, p: doc.Pool, now: Shown, way: doc.Side) {
+    let .Some(head) = (if way is .After { h.ends.past_ignored(p, now) } else { before_ignored(p, now.doc, h.ends.head) }) else { return }
+    let Ends { anchor, head: old, .. } = h.ends
+    if head == old { return }
+    // Nothing is selected any more if both ends look the same now.
+    let is_range = anchor != old && anchor.as_end(p, now.doc) != head.as_end(p, now.doc)
+    h.ends = if is_range { Ends { anchor, head, is_directed: true } } else { Ends { anchor: head, head } }
+}
+
+/// The place for the cursor if something is ignored after it.
+priv fn Ends.past_ignored(e: Ends, p: doc.Pool, now: Shown) -> Option<Stop> {
+    let d = now.doc
+    let pos = match e.head { .Inside(pos) => pos, .Ahead(inside) => inside - 1, _ => return .None }
+    // Where a program has put it, it is exactly there, and not at the other end of what looks the same.
+    if e.is_put && holds_text(p, d, now.selection.head()) { pos = now.selection.head() }
+    let at = p.resolve(d, pos)
+    if at.text_offset() > 0 || has_hidden(p, at) && e.is_before_marks(p, at) { return .None }
+    let (ending, _) = marks_beside(p, at)
+    let is_after_text = child_before(p, at) is .Some(n) && p.type_of(n).is_text()
+    // From the end of a text, of marks or of a component it goes on into what comes next.
+    let goes_on = is_after_text || e.is_put && ending > 0 || p.maybe_child(at.parent(), at.index(at.depth)) is .None
+    let behind: Stop = if has_hidden(p, at) { .Behind(pos) } else if goes_on { behind_ignored(p, d, pos)? } else { return .None }
+    if text_on(p, d, behind.pos(), .After) is .Some(start) { return .Some(.Inside(start)) }
+    if text_on(p, d, behind.pos(), .Before) is .Some(end) { return .Some(.Inside(end)) }
+    .Some(behind)
+}
+/// Whether the head is in front of the marks that start there, where Chrome never puts it by itself. ProseMirror hides its
+/// picture in them and doesn't find it from there. At the start of a block it puts the head into them as well, unless
+/// something in another block is selected too.
+priv fn Ends.is_before_marks(e: Ends, p: doc.Pool, at: doc.ResolvedPos) -> bool {
+    let anchor = e.anchor.pos()
+    if !e.is_put || at.parent_offset == 0 && at.start(at.depth) <= anchor && anchor <= at.end(at.depth) { return false }
+    let (ending, starting) = marks_beside(p, at)
+    // From the end of a mark it goes on into the next one.
+    starting > if ending > 0 { 1 } else { 0 }
+}
+/// The place right behind the last of what is ignored, on from the end of a text or of a component. The search goes over line
+/// breaks and pictures, but into nothing that has marks of its own.
+priv fn behind_ignored(p: doc.Pool, d: doc.Node, from: u64) -> Option<Stop> {
+    let found: Option<Stop> = .None
+    let pos = from
+    let at = p.resolve(d, from)
+    let marks = p.marks(child_before(p, at) ?? at.parent())
+    loop {
+        let at = p.resolve(d, pos)
+        if has_hidden(p, at) { found = .Some(.Behind(pos)) }
+        let .Some(n) = p.maybe_child(at.parent(), at.index(at.depth)) else {
+            if p.type_of(at.parent()).is_textblock() { return found }
+            marks = p.marks(at.parent())
+            pos = at.after(at.depth)
+            continue
+        }
+        if !is_within(p, n, marks) { return found }
+        match p.type_of(n) {
+            .HardBreak | .GoogleImage => {
+                marks = p.marks(n)
+                pos += 1
+            }
+            .MdxSpan => return .Some(.Inside(pos + 1))
+            _ => return found
+        }
+    }
+}
+
+/// The place for the cursor if something is ignored before it.
+priv fn before_ignored(p: doc.Pool, d: doc.Node, from: Stop) -> Option<Stop> {
+    let ahead: Stop = match from {
+        .Behind(pos) => .Inside(pos)
+        .Inside(pos) => ahead_of_ignored(p, d, pos)?
+        .Ahead(inside) => ahead_of_ignored(p, d, inside - 1)?
+        _ => return .None
+    }
+    // In front of the controls of a component, the text after them is out of reach.
+    let pos = if ahead is .Ahead(inside) { inside - 1 } else { ahead.pos() }
+    if !(ahead is .Ahead(_)) && text_on(p, d, pos, .After) is .Some(start) { return .Some(.Inside(start)) }
+    if text_on(p, d, pos, .Before) is .Some(end) { return .Some(.Inside(end)) }
+    .Some(ahead)
+}
+/// The place right in front of the first of what is ignored, back from the start of a component, and over line breaks and
+/// pictures before that.
+priv fn ahead_of_ignored(p: doc.Pool, d: doc.Node, from: u64) -> Option<Stop> {
+    let found: Option<Stop> = .None
+    let pos = from
+    let marks = p.marks(p.resolve(d, from).parent())
+    if p.resolve(d, from).parent_offset > 0 { return .None }
+    loop {
+        let at = p.resolve(d, pos)
+        if found is .Some(_) && has_hidden(p, at) { found = .Some(.Inside(pos)) }
+        let .Some(n) = child_before(p, at) else {
+            if p.type_of(at.parent()).is_textblock() { return found }
+            marks = p.marks(at.parent())
+            pos = at.before(at.depth)
+            found = .Some(.Ahead(pos + 1))
+            continue
+        }
+        if !(p.type_of(n) is .HardBreak | .GoogleImage) || !is_within(p, n, marks) { return found }
+        marks = p.marks(n)
+        pos -= 1
+    }
+}
+/// Whether something has no other marks than what it is beside, and so no element of its own around it.
+priv fn is_within(p: doc.Pool, n: doc.Node, marks: doc.Marks) -> bool {
+    let own = p.marks(n)
+    if own.count() > marks.count() { return false }
+    for i in 0..own.count() { if p.mark_at(own, i) != p.mark_at(marks, i) { break false } } else { true }
+}
+
+/// The start of the text after a position, or the end of the text before it, where nothing but line breaks and pictures is
+/// between them.
+priv fn text_on(p: doc.Pool, d: doc.Node, from: u64, way: doc.Side) -> Option<u64> {
+    let pos = from
+    loop {
+        let at = p.resolve(d, pos)
+        let next = if way is .After { p.maybe_child(at.parent(), at.index(at.depth)) } else { child_before(p, at) }
+        let .Some(n) = next else {
+            // Before the text of a component come its controls.
+            if p.type_of(at.parent()).is_textblock() || way is .Before { return .None }
+            pos = at.after(at.depth)
+            continue
+        }
+        match p.type_of(n) {
+            .Text => return .Some(pos)
+            .HardBreak | .GoogleImage => pos = if way is .After { pos + 1 } else { pos - 1 }
+            .MdxSpan if way is .Before && p.count(n) > 0 => pos -= 1
+            _ => return .None
+        }
+    }
+}
