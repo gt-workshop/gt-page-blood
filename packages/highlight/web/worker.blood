@@ -1,0 +1,49 @@
+/// The page's side: one worker for all code, which starts with the first question.
+namespace highlight.web
+
+/// Finds colors in a worker. `grammars` is the address of the folder that has the files of `scripts/grammars.mjs`.
+pub layer InWorker(grammars: str): highlight.Painter needs { std.tasks.Tasks } {
+    let line: js.Ref<Line> = js.Ref.of(Line {})
+    fn colors(move blocks: Vec<highlight.Block>) -> Vec<Vec<highlight.Range>> { ask(line, Question { grammars: grammars.clone(), blocks }) }
+}
+
+/// A worker that takes longer than this for an answer is ended, like one that is stopped by a bug. The next question
+/// starts another.
+priv const PATIENCE_MS: i64 = 10_000
+
+/// The worker, and the question that was asked last. Each question waits for the one before, so that a worker that has to
+/// be ended never takes others with it.
+priv struct Line {
+    worker: Option<js.Worker<Question, Vec<Vec<highlight.Range>>>> = .None
+    last: Option<js.Promise<Vec<Vec<highlight.Range>>>> = .None
+}
+
+/// Asks, and waits for the answer. Somebody who stops waiting doesn't stop the worker.
+priv fn ask(line: js.Ref<Line>, move q: Question) -> Vec<Vec<highlight.Range>> needs { std.tasks.Tasks } {
+    let before = line.use { mut l => l.last }
+    let question = js.Ref.of(q)
+    let found = js.start { =>
+        if before is .Some(other) { let _ = other.wait() }
+        answer(line, question)
+    }
+    line.use { mut l => l.last = .Some(found) }
+    found.wait()
+}
+/// What the worker says, or nothing when it can't.
+priv fn answer(line: js.Ref<Line>, question: js.Ref<Question>) -> Vec<Vec<highlight.Range>> needs { std.tasks.Tasks } {
+    with_timeout(std.time.millis(PATIENCE_MS)) { worker_of(line)?.ask(question.take())? } catch {
+        std.tasks.Timeout => give_up(line)
+        js.Error { .. } => give_up(line)
+    }
+}
+priv fn worker_of(line: js.Ref<Line>) -> js.Worker<Question, Vec<Vec<highlight.Range>>> needs { std.tasks.Tasks } fails { js.Error } {
+    if line.use({ mut l => l.worker }) is .Some(there) { return there }
+    let worker = js.Worker.start(serve)?
+    line.use { mut l => l.worker = .Some(worker) }
+    worker
+}
+priv fn give_up(line: js.Ref<Line>) -> Vec<Vec<highlight.Range>> {
+    if line.use({ mut l => l.worker }) is .Some(worker) { worker.end() }
+    line.use { mut l => l.worker = .None }
+    []
+}
