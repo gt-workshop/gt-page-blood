@@ -5,7 +5,9 @@ import { SIZE, waysAt } from './touching.mjs';
 const { fast } = await build(
   `/// A hand on a glass like that of the page. Chrome has a screen of 800 by 600 points when nobody sees it.
 pub fn start() -> fingers.Hand {
-    fingers.Hand.new(fingers.Glass { width: ${SIZE.width}.0, height: ${SIZE.height}.0, diagonal: 1000.0 })
+    let h = fingers.Hand.new()
+    h.glass = .{ width: ${SIZE.width}.0, height: ${SIZE.height}.0, diagonal: 1000.0 }
+    h
 }
 /// What comes of a finger, and how far it has scrolled then.
 pub fn touch(mut h: fingers.Hand, name: str, f: fingers.Finger, across: bool, down: bool, with_two: bool) -> Vec<str> {
