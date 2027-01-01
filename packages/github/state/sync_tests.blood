@@ -1,0 +1,138 @@
+namespace github
+
+test "edits wait for their time, which doesn't begin anew with each of them" { provide { Around, Session.Of(APP), library.Store.Brief([]) } {
+    let w = at_work()
+    w.wait(200)
+    w.write("One two.", "One two three.")
+    w.write("three.", "three four.")
+    assert w.running() == [("github push", 100)] && w.status() == WAITING_TO_PUSH
+    w.wait(99)
+    assert writes() == 0
+    w.wait(1)
+    assert w.status() == SAVED_TO_GITHUB && on_github(heads()[1].0, "guide.md") == "# Guide\n\nOne two three four.\n" && w.running() == [("github push", 300)]
+    let before = host.Asked.requests().len()
+    // Without edits nothing is asked.
+    w.wait(900)
+    assert host.Asked.requests().len() == before
+} }
+
+test "nothing is pushed on its own while someone is asked something" { provide { Around, Session.Of(APP), library.Store.Brief([]) } {
+    let w = at_work()
+    w.write("One two.", "One two three.")
+    w.is_asking = true
+    w.wait(300)
+    w.is_asking = false
+    w.go(.Settings)
+    w.wait(300)
+    assert writes() == 0 && w.status() == WAITING_TO_PUSH
+    w.tell(.Close)
+    w.wait(300)
+    assert writes() > 0 && w.status() == SAVED_TO_GITHUB
+} }
+
+test "there is one push at a time, and typing meanwhile waits for the next one" { provide { Around, Session.Of(APP), library.Store.Brief([]) } {
+    let w = at_work()
+    w.write("One two.", "One two three.")
+    w.held = ["Push"]
+    w.wait(300)
+    assert w.status() == PUSHING_CHANGES && w.state.is_pushing() && w.state.is_at_work() && w.state.connection().is_disabled
+    w.write("three.", "three four.")
+    w.wait(300)
+    assert w.jobs.len() == 1
+    w.let_go("Push")
+    let branch = heads()[1].0.clone()
+    assert on_github(branch, "guide.md") == "# Guide\n\nOne two three.\n" && w.status() == WAITING_TO_PUSH && !w.state.is_pushing()
+    w.wait(300)
+    assert on_github(branch, "guide.md") == "# Guide\n\nOne two three four.\n" && w.status() == SAVED_TO_GITHUB && heads().len() == 2
+} }
+
+test "disconnecting before the last answer prevents a push" { provide { Around, Session.Of(APP), library.Store.Brief([]) } {
+    let w = at_work()
+    w.write("One two.", "One two three.")
+    w.held = ["Prepare"]
+    w.wait(300)
+    let late = w.answer("Prepare")
+    w.tell(.Disconnect)
+    w.tell(late)
+    assert writes() == 0 && w.page().github_dirty == .Some(true) && !w.state.is_pushing() && w.status() == SAVED_LOCALLY && w.running().is_empty()
+} }
+
+test "a draft that doesn't hear of its push is pushed again, which changes nothing" { provide { Around, Session.Of(APP), library.Store.Brief([]) } {
+    let w = at_work()
+    w.write("One two.", "One two three.")
+    w.wait(300)
+    w.write("three.", "three four.")
+    w.held = ["Push"]
+    w.wait(300)
+    let late = w.answer("Push")
+    w.tell(.Disconnect)
+    w.tell(late)
+    let (branches, before) = (heads(), writes())
+    assert on_github(branches[1].0, "guide.md") == "# Guide\n\nOne two three four.\n"
+    assert w.page().github_dirty == .Some(true) && !w.state.is_pushing() && w.status() == SAVED_LOCALLY && w.running().is_empty()
+    w.held = []
+    w.sign_in_to(.Settings)
+    w.tell(.Close)
+    w.wait(300)
+    assert w.status() == SAVED_TO_GITHUB && heads() == branches && writes() == before && w.state.sync.last.is_empty()
+} }
+
+test "another workspace stops a push and starts without its error" { provide { Around, Session.Of(APP), library.Store.Brief([]) } {
+    let w = at_work()
+    someone_writes("main", "guide.md", "# Guide\n\nMine.\n")
+    w.write("One two.", "One two three.")
+    w.wait(300)
+    assert w.state.saved(w.page()) is .Some(own) && own.status == PUSH_FAILED && own.has_failed
+    assert w.state.connection().status == Failure.Changed { path: "guide.md" }.text()
+    w.held = ["Push", "Prepare"]
+    w.wait(300)
+    assert w.status() == PUSHING_CHANGES && w.has_job("Prepare")
+    w.go(.Settings)
+    w.do(.Kind(.Existing))
+    w.do(.Submit)
+    assert !w.has_job("Prepare") && !w.state.is_pushing() && w.state.connection().status.is_empty() && w.running().is_empty()
+    assert w.title() == "example/manual" && w.status() == SAVED_LOCALLY && w.page().github_dirty == .Some(true)
+} }
+
+test "GitHub has a push even when the settings can't be saved" { provide { Around, Session.Of(APP), library.Store.Brief([]) } {
+    let w = at_work()
+    w.write("One two.", "One two three.")
+    Disk.fill()
+    w.wait(300)
+    assert w.state.workspace is .Some(own) && own.base is .None
+    assert w.status() == SAVED_TO_GITHUB && w.state.connection().status == Failure.text(.NotSaved) && heads().len() == 2
+    let before = writes()
+    w.wait(900)
+    assert writes() == before
+} }
+
+test "a draft that says what its file says is at rest after the next time" { provide { Around, Session.Of(APP), library.Store.Brief([]) } {
+    let w = at_work()
+    w.write("One two.", "One two three.")
+    w.write("One two three.", "One two.")
+    assert w.page().github_dirty == .Some(true)
+    w.wait(300)
+    assert w.page().github_dirty == .Some(false) && writes() == 0 && w.status() == SAVED_LOCALLY && w.state.sync.last.is_empty()
+} }
+
+test "a push also has the drafts that were only listed" { provide { Around, Session.Of(APP), library.Store.Brief([]) } {
+    let w = at_work()
+    w.write("One two.", "One two three.")
+    library.Store.save(w.page())?
+    // The library leaves out the content of documents that aren't open.
+    w.docs[0].is_whole = false
+    w.docs[0].document.content = json.null()
+    w.wait(300)
+    assert w.status() == SAVED_TO_GITHUB && on_github(heads()[1].0, "guide.md") == "# Guide\n\nOne two three.\n"
+    assert w.docs[0].document.content.write().contains("One two three.")
+} }
+
+test "a draft that begins with another version since a push isn't marked" { provide { Around, Session.Of(APP), library.Store.Brief([]) } {
+    let w = at_work()
+    w.write("One two.", "One two three.")
+    w.held = ["Push"]
+    w.wait(300)
+    w.docs[0].change { mut d => d.github_source = .Some("# Guide\n\nAnother one.\n") }
+    w.let_go("Push")
+    assert w.page().github_dirty == .Some(true) && w.page().github_source == .Some("# Guide\n\nAnother one.\n")
+} }

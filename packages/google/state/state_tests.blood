@@ -1,0 +1,255 @@
+/// Google Docs as a person uses it in GT Page. `test/state.test.mjs` compares all of it with the original in random lives.
+namespace google
+
+priv const GUIDE: str = "https://docs.google.com/document/d/guide/edit?tab=t.0"
+
+test "a person signs in, chooses a document and it opens" {
+    let g = guest()
+    g.tell(.Open)
+    assert g.asked() == "sign in" && g.s.is_signing_in() && g.s.is_busy()
+    g.grants(.None, .None)
+    assert g.s.is_connected() && !g.s.is_busy() && g.asked() == ""
+    g.tell(.Open)
+    assert g.asked() == "pick" && !g.s.is_signing_in()
+    g.grants(.Some("one"), .None)
+    g.reads(["Hello"])
+    assert g.told() == "show" && !g.s.is_busy() && g.s.status() == .Saved
+    assert g.asked() == "revision, read comments"
+}
+
+test "signing in can be given up, and what goes wrong with it is said" {
+    let g = guest()
+    g.tell(.Open)
+    g.tell(.CancelSignIn)
+    assert g.told() == "stop google sign-in" && !g.s.is_busy() && g.s.notice() is .None
+    g.tell(.Open)
+    g.grants(.None, .Some(.Browser))
+    assert g.s.notice() == .Some(.Trouble(.Browser)) && g.s.has_error() && !g.s.is_connected()
+    g.tell(.Dismiss)
+    assert g.s.notice() is .None
+}
+
+test "what goes wrong is said in the settings when it began there" {
+    let g = guest()
+    g.signs_in()
+    g.tell(.Settings)
+    g.tell(.Recent)
+    assert g.asked() == "list" && g.s.dialog() is .Some(d) && d.is_busy
+    g.answer { job => .Listed { tag: tag_of(job), files: .Err(.Unavailable) } }
+    assert g.window() == "settings: ${Trouble.Unavailable.text()}" && g.s.notice() is .None
+    // Google's window covers the settings, which come back once nothing else is in front.
+    g.tell(.Open)
+    assert g.window() == ""
+    g.tell(.Covered(true))
+    g.grants(.None, .Some(.Load))
+    assert g.window() == ""
+    g.tell(.Covered(false))
+    assert g.window() == "settings: ${Trouble.Load.text()}"
+}
+priv fn tag_of(job: Job) -> u32 {
+    match job.work {
+        .Ask { tag, .. } | .Revoke(tag) | .Recent(tag) | .Create { tag, .. } | .Copy { tag, .. } => tag
+        _ => 0
+    }
+}
+
+test "a document is made only once, even if it can't be opened yet" {
+    let g = guest()
+    g.signs_in()
+    g.tell(.New)
+    g.tell(.Dialog(.Submit))
+    assert g.window() == "new" && g.asked() == ""
+    g.tell(.Dialog(.Type(" Plan ")))
+    g.tell(.Dialog(.Submit))
+    assert g.asked() == "create Plan"
+    g.answer { job => .Created { tag: tag_of(job), id: .Err(.Unavailable) } }
+    assert g.window() == "new: ${Notice.CreateUnconfirmed.text()}"
+    g.tell(.Dialog(.Submit))
+    g.answer { job => .Created { tag: tag_of(job), id: .Ok("plan") } }
+    g.fails(.Missing)
+    assert g.window() == "new: ${Notice.CreatedOnly.text()}"
+    g.tell(.Dialog(.Type("Another")))
+    g.tell(.Dialog(.Submit))
+    assert g.asked() == "access"
+    g.reads([""])
+    assert g.window() == "" && g.told() == "show"
+}
+
+test "a document gets another name once everything is saved" {
+    let g = guest_with(["Hello"])
+    g.types("p(Hello you)")
+    g.tell(.Rename)
+    assert g.window() == "" && g.s.is_busy()
+    g.gives("r1", ["Hello"])
+    g.gives("r2", ["Hello you"])
+    assert g.window() == "rename"
+    g.tell(.Dialog(.Submit))
+    assert !(g.asked().contains("rename"))
+    g.tell(.Dialog(.Type("Letter")))
+    g.tell(.Dialog(.Submit))
+    assert g.asked().contains("rename one Letter")
+    g.session_says { _ => .Renamed(.Ok("Letter")) }
+    assert g.window() == "" && g.s.session.file is .Some(f) && f.document.title == "Letter"
+}
+
+test "a document closes once everything is saved, and not at all while a comment isn't posted" {
+    let g = guest_with(["Hello"])
+    g.types("p(Hello you)")
+    g.tell(.Leave(7))
+    assert g.told() == "" && g.s.is_read_only()
+    g.gives("r1", ["Hello"])
+    g.gives("r2", ["Hello you"])
+    assert g.told() == "left 7" && g.s.session.file is .None
+    g = guest_with(["Hello"])
+    g.tell(.Comments(.Write(.Some(Draft { text: "Why?", aim: .Comment { quote: "", place: .None } }))))
+    g.tell(.Leave(8))
+    assert g.told() == "" && g.s.has_panel() && g.s.notice() == .Some(.Unsent)
+    g.tell(.Comments(.Write(.None)))
+    assert g.s.notice() is .None
+    g.tell(.Leave(8))
+    assert g.told() == "left 8"
+}
+
+test "a copy takes the place of the document once it is kept" {
+    let g = guest_with(["Hello"])
+    g.jobs = []
+    g.tell(.Copy)
+    assert g.asked() == "copy Notes (local copy)" && g.s.is_busy()
+    g.answer { job => .Copied { tag: tag_of(job), document: .Err(.Full) } }
+    assert g.s.notice() == .Some(.NotKept(.Full)) && g.s.session.file is .Some(_)
+    g.jobs = []
+    g.tell(.Copy)
+    let copy = provide { std.sys.Clock.Fixed, std.sys.Random.Live } { library.new_document("A copy", json.null()) }
+    g.answer { job => .Copied { tag: tag_of(job), document: .Ok(copy.clone()) } }
+    assert g.told() == "copy A copy" && g.s.session.file is .None
+}
+
+test "nothing goes on after the access has ended, until the person signs in again" {
+    let g = guest_with(["Hello"])
+    g.reads(["Hello"])
+    g.now += 3600000.0
+    g.types("p(Hello you)")
+    assert g.s.notice() == .Some(.Trouble(.Expired)) && g.s.status() == .Changed && g.timers.is_empty()
+    g.jobs = []
+    g.tell(.Reconnect)
+    g.grants(.None, .None)
+    assert g.asked() == "access" && g.s.is_busy()
+    g.reads(["Hello"])
+    assert !g.s.is_busy() && g.s.notice() is .None && g.s.status() == .Saving
+}
+
+// Looking for news.
+
+test "news are looked for from the start of each request, never twice at once, and right away when somebody looks again" {
+    let g = guest_with(["Hello"])
+    g.now += 240.0
+    g.gives("r1", ["Hello"])
+    g.wait(109.0)
+    assert g.looks() == 0
+    g.wait(1.0)
+    assert g.looks() == 1
+    g.wait(1000.0)
+    assert g.looks() == 1
+    g.gives("r1", ["Hello"])
+    g.wait(0.0)
+    assert g.looks() == 1
+    g.tell(.Visible(false))
+    g.gives("r1", ["Hello"])
+    g.wait(60000.0)
+    assert g.looks() == 0
+    g.tell(.Visible(true))
+    assert g.looks() == 1
+}
+test "the next look comes later after a changed document, which takes two requests" {
+    let g = guest_with(["Hello"])
+    g.gives("r2", ["Hello", "you"])
+    g.wait(499.0)
+    assert g.looks() == 0
+    g.wait(1.0)
+    assert g.looks() == 1
+}
+/// How many times the session asks Google for news now.
+pub fn Guest.looks(g: Guest) -> u64 {
+    let n: u64 = 0
+    for (_, job) in g.jobs { if job.work is .Session(_) { n += 1 } }
+    n
+}
+pub fn Guest.types(mut g: Guest, text: str) {
+    let n = page(mut g.p, text)
+    g.tell(.Edit(n))
+}
+
+// Links.
+
+pub fn Guest.follows(mut g: Guest, text: str) {
+    let .Some(link) = read_link(text) else { return }
+    g.tell(.Link(.Open { link, turn: 1 }))
+}
+
+test "a link waits for a click before signing in, and opens without choosing when that is enough" {
+    let g = guest()
+    g.follows(GUIDE)
+    assert g.told() == "link 1 asks Connect Google Docs/" && g.asked() == ""
+    g.tell(.Link(.Proceed(1)))
+    assert g.asked() == "sign in"
+    g.grants(.None, .None)
+    g.reads(["Hello"])
+    assert g.told() == "link 1 is open"
+    assert g.s.session.file is .Some(f) && f.document.id == "guide" && f.tab().id == "t.0"
+}
+test "a link waits until the person signs in again when the access has ended" {
+    let g = guest()
+    g.signs_in()
+    g.follows(GUIDE)
+    g.fails(.Expired)
+    assert g.told() == "link 1 asks Connect Google Docs/" && g.asked() == ""
+    g.tell(.Link(.Proceed(1)))
+    g.grants(.None, .None)
+    g.reads(["Hello"])
+    assert g.told() == "link 1 is open"
+}
+test "only the document of the link is offered, even after another one was chosen or none" {
+    let g = guest()
+    g.signs_in()
+    g.follows(GUIDE)
+    g.fails(.Missing)
+    assert g.told() == "link 1 asks Choose in Google Drive/"
+    g.tell(.Link(.Proceed(1)))
+    assert g.asked() == "pick guide"
+    g.grants(.Some("another"), .None)
+    assert g.told() == "link 1 asks Choose in Google Drive/${WRONG_FILE.text()}"
+    g.tell(.Link(.Proceed(1)))
+    g.answer { job => .Granted { tag: tag_of(job), grant: Grant {} } }
+    assert g.told() == "link 1 asks Choose in Google Drive/" && g.asked() == ""
+    g.tell(.Link(.Proceed(1)))
+    g.grants(.Some("guide"), .None)
+    g.reads(["Hello"])
+    assert g.told() == "link 1 is open"
+}
+test "a document that is chosen after the link was given up opens nothing" {
+    let g = guest()
+    g.signs_in()
+    g.follows(GUIDE)
+    g.fails(.Denied)
+    g.tell(.Link(.Proceed(1)))
+    let late = g.jobs.try_remove(0) ?? return assert false
+    g.tell(.Link(.Stop))
+    let what: Upshot = .Granted { tag: tag_of(late.1), grant: Grant { file: .Some("guide") } }
+    g.tell(.Done(Done { account: late.1.account, what: move what }))
+    assert g.told() == "link 1 asks Choose in Google Drive/, stop google link" && g.asked() == ""
+}
+test "what goes wrong with a link is said without asking for a document" {
+    let g = Guest { p: doc.Pool.new(), s: State.start(false) }
+    g.follows(GUIDE)
+    assert g.told() == "link 1: ${Trouble.Setup.text()}"
+    g = guest()
+    g.signs_in()
+    g.follows(GUIDE)
+    g.fails(.Unavailable)
+    assert g.told() == "link 1: ${Trouble.Unavailable.text()}" && g.asked() == ""
+    // There are edits that aren't saved yet.
+    g = guest_with(["Hello"])
+    g.types("p(Hello you)")
+    g.follows(GUIDE)
+    assert g.told() == "link 1: ${Trouble.Conflict.text()}"
+}

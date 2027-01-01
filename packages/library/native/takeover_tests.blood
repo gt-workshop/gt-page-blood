@@ -1,0 +1,133 @@
+namespace library.native
+
+priv const OLD: electron.App = electron.App { folder: "/app" }
+priv fn row(id: str, text: str, moment: f64) -> (electron.Key, str) {
+    (.Text(id.clone()), json.encode(document(id, text, moment)))
+}
+priv fn version(id: str, text: str, moment: f64) -> (electron.Key, str) {
+    (.List([.Text(id.clone()), .Number(moment)]), json.encode(document(id, text, moment)))
+}
+priv fn keep(documents: Vec<(electron.Key, str)>, versions: Vec<(electron.Key, str)>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    OLD.make("gt.page", electron.Kept { stores: [("documents", documents.clone()), ("versions", versions.clone())] })?
+}
+/// What nobody could read, if the documents were taken over.
+priv fn lost() -> str needs { std.sys.Fs } { std.sys.Fs.read_text("$AT/taken") ?? "not yet" }
+
+test "the documents of the Electron app are there when this app starts" {
+    provide { std.sys.Clock.Fixed, std.sys.MemFs } {
+        keep([row("a", "A", 1.0), row("b", "B", 3.0), row("C d", "C", 2.0)], [version("a", "old", 5.0), version("b", "1", 9.0), version("b", "2", 10.0), version("b", "3", 200.0)])?
+        let old = all_files("/app/IndexedDB")?
+        provide { Folder(AT, .Some(OLD)) } {
+            std.test.assert_eq("names", names()?, "B,C,A")
+            std.test.assert_eq("versions", (versions_of("a")?, versions_of("b")?, versions_of("C d")?), ("old", "3,2,1", ""))
+            std.test.assert_eq("text", text_of("C d")?, "C")
+            // From then on, they are like all others.
+            library.Store.save(document("a", "New", 4.0))?
+            assert library.Store.remove("b", true, .None)? == .Removed
+        }
+        assert lost() == "" && all_files("/app/IndexedDB")? == old
+        // What was deleted or edited since then doesn't come back, and nobody needs the old files.
+        for before in [Option.Some(OLD), .None] { provide { Folder(AT, before) } { std.test.assert_eq("later", names()?, "New,C") } }
+        std.sys.Fs.write("/app/IndexedDB/gtpage_app_0.indexeddb.leveldb/CURRENT", b"nonsense")?
+        provide { Folder(AT, .Some(OLD)) } { std.test.assert_eq("without", names()?, "New,C") }
+    }
+}
+/// The bytes of all files in a folder, with their paths.
+priv fn all_files(path: str) -> Vec<(str, Vec<u8>)> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<(str, Vec<u8>)> = []
+    for file in std.sys.Fs.list(path)? {
+        let at = "$path/${file.name}"
+        if std.sys.Fs.stat(at)?.kind is .Dir { out.append_move(all_files(at)?) } else { out.push((at, std.sys.Fs.read(at)?)) }
+    }
+    out
+}
+
+test "someone who never had the Electron app begins with nothing" {
+    provide { std.sys.Clock.Fixed, std.sys.MemFs } {
+        provide { Folder(AT, .Some(OLD)) } {
+            assert names()? == "" && lost() == "not yet"
+            library.Store.save(document("a", "A", 1.0))?
+        }
+        // The documents of another computer can still come, for example with a backup.
+        keep([row("b", "B", 2.0)], [])?
+        provide { Folder(AT, .Some(OLD)) } { std.test.assert_eq("names", names()?, "B,A") }
+    }
+}
+
+test "all that was in a document stays in its file" {
+    let content = "{\"type\":\"doc\",\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"Text\"}]}]}"
+    // One has something that only a later GT Page knows. The other is of the first form, with its title outside.
+    let later = "{\"id\":\"a\",\"title\":\"\",\"content\":$content,\"createdAt\":1,\"updatedAt\":2,\"formatVersion\":4,\"later\":[1,{\"a\":null}]}"
+    let first = "{\"id\":\"b\",\"title\":\"First\",\"content\":$content,\"createdAt\":1,\"updatedAt\":1}"
+    provide { std.sys.Clock.Fixed, std.sys.MemFs } {
+        keep([(.Text("a"), later.clone()), (.Text("b"), first.clone())], [(.List([.Text("a"), .Number(1.0)]), first.clone())])?
+        provide { Folder(AT, .Some(OLD)) } {
+            std.test.assert_eq("names", names()?, "Text,First")
+            assert text_of("b")?.starts_with("First") && text_of("b")?.ends_with("Text")
+        }
+        std.test.assert_eq("later", std.sys.Fs.read_text("$AT/a.json")?, later)
+        std.test.assert_eq("first", std.sys.Fs.read_text("$AT/b.json")?, first)
+        std.test.assert_eq("version", std.sys.Fs.read_text("$AT/versions/a.jsonl")?, "$first\n")
+    }
+}
+
+test "what nobody can read doesn't keep the rest away" {
+    provide { std.sys.Clock.Fixed, std.sys.MemFs } {
+        let long = "é".repeat(100)
+        keep(
+            [row("a", "A", 1.0), (.Text("b"), "[1]"), (.Number(5.0), "{}"), row(long, "Long", 1.0), row("", "Empty", 1.0), (.Text("c"), "{\"id\":\"c\",\"formatVersion\":99}")],
+            [version("a", "1", 2.0), version("gone", "1", 1.0), (.Text("a"), "{}"), (.List([.Text("a")]), "{}"), (.List([.Number(1.0), .Text("a")]), "{}")],
+        )?
+        provide { Folder(AT, .Some(OLD)) } { std.test.assert_eq("names", names()?, "A"); std.test.assert_eq("versions", versions_of("a")?, "1") }
+        std.test.assert_eq("lost", lost(), "\nb\nc\n$long\n")
+    }
+}
+
+test "a move that was interrupted begins again and leaves alone what is newer" {
+    provide { std.sys.Clock.Fixed, std.sys.MemFs } {
+        keep([row("a", "A", 1.0), row("b", "B", 2.0), row("c", "C", 3.0)], [version("a", "1", 1.0), version("b", "1", 1.0)])?
+        provide { Folder(AT, .Some(OLD)) } {
+            assert names()? == "C,B,A"
+            library.Store.save(document("a", "Newer", 4.0))?
+            assert library.Store.snapshot(document("a", "2", 1.0))?
+        }
+        // As if the app had been stopped then, with one document that is only half there.
+        std.sys.Fs.remove("$AT/taken")?
+        std.sys.Fs.write("$AT/b.json", b"{\"id\":\"b\",")?
+        std.sys.Fs.remove("$AT/versions/b.jsonl")?
+        provide { Folder(AT, .Some(OLD)) } {
+            std.test.assert_eq("names", names()?, "Newer,C,B")
+            std.test.assert_eq("versions", (versions_of("a")?, versions_of("b")?), ("2,1", "1"))
+        }
+    }
+}
+
+test "while the Electron app is open, this one says so and waits" {
+    provide { std.sys.Clock.Fixed, std.sys.MemFs } {
+        keep([row("a", "A", 1.0)], [])?
+        provide { Folder(AT, .Some(OLD)) } {
+            std.test.assert_eq("open", while_open()?, "The GT Page from before is still open")
+            std.test.assert_eq("closed", names()?, "A")
+        }
+    }
+}
+priv fn while_open() -> str needs { std.sys.Fs, library.Store } fails { std.sys.IoError } {
+    let lock = std.sys.Fs.open("/app/IndexedDB/gtpage_app_0.indexeddb.leveldb/LOCK", .ReadWrite)?
+    defer std.sys.Fs.close_quiet(move lock)
+    std.sys.Fs.lock(lock, .Exclusive)?
+    try { names()? } catch { why => if why is .Refused { detail } { detail.clone() } else { "$why" } }
+}
+
+test "settings come once, and what is set here stays" {
+    provide { std.sys.MemFs, host.Settings.Brief } {
+        take_settings(OLD)
+        OLD.make("gt.page", electron.Kept { settings: [("gt-page-theme", "dark"), ("gt-page-width", "300"), ("another", "1"), ("gt-page-document-order", "[\"é\"]")] })?
+        host.Settings.set("width", "400")?
+        take_settings(OLD)
+        let now = [host.Settings.get(name) ?? "-" for name in ["theme", "width", "another", "document-order"]]
+        std.test.assert_eq("settings", now, ["dark", "400", "-", "[\"é\"]"])
+        host.Settings.remove("theme")
+        take_settings(OLD)
+        assert host.Settings.get("theme") is .None
+    }
+}

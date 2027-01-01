@@ -50,12 +50,16 @@ const server = createServer(({ url }, response) => {
 await new Promise((done) => server.listen(0, 'localhost', done));
 const address = `http://localhost:${server.address().port}/grammars`;
 
-// Nobody waits ten seconds here.
+// Nobody waits ten seconds here for what never comes: the next `short` of these waits end early. All others are as long as
+// they should be, because a worker can need a while on a busy computer.
 const later = globalThis.setTimeout;
 const waits = [];
+let short = 0;
 globalThis.setTimeout = (run, ms, ...rest) => {
   waits.push(ms);
-  return later(run, ms === 10_000 ? 300 : ms, ...rest);
+  const ends = ms === 10_000 && short > 0;
+  if (ends) short--;
+  return later(run, ends ? 300 : ms, ...rest);
 };
 
 after(async () => {
@@ -104,6 +108,7 @@ test('a worker that takes too long is ended, and the questions after it get anot
   const { colors } = await open();
   silent.add('typescript');
   waits.length = 0;
+  short = 1;
   const first = colors([ts]);
   const others = [colors([json]), colors([js])];
   assert.deepEqual(await first, []);
@@ -119,6 +124,7 @@ test('a worker that never comes doesn’t stop the next', async () => {
   const { colors } = await open();
   const file = join(folder, 'highlight/highlight.web.serve.worker.js');
   renameSync(file, `${file}.gone`);
+  short = 1;
   assert.deepEqual(await colors([js]), []);
   assert.equal(alive(), 0);
   renameSync(`${file}.gone`, file);

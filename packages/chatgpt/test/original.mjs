@@ -36,9 +36,3 @@ export const { createChatGPT } =
 export const { appOrigin, companionOrigin } = await import(
   page + 'library/platform.ts'
 );
-export const {
-  cachedChatGPTFixes,
-  chatGPTAccount,
-  chatGPTFixes,
-  chatGPTModels,
-} = await import(page + 'library/chatgpt.ts');

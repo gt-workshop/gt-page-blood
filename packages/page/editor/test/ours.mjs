@@ -34,8 +34,9 @@ fn does(mut s: page.State, move msg: page.Msg, usual: |u64| -> Option<f64>) -> D
         for command in c.now { if command is .Next(.Link(_)) { out.is_opening = true } }
         for work in move c.work {
             match move work {
-                .Run(job) | .RunAs { job, .. } => if note(mut s, mut out, move job, usual) is .Some(msg) { next.push(msg) }
-                .Stop(_) => ()
+                .Run(job) => if begin(mut s, mut out, move job, usual) is .Some(msg) { next.push(msg) }
+                .RunAs { job, .. } => if job is .Link(.Read { .. }) { out.is_opening = true }
+                _ => ()
             }
         }
         next.append_move(move c.late)
@@ -43,12 +44,14 @@ fn does(mut s: page.State, move msg: page.Msg, usual: |u64| -> Option<f64>) -> D
     page.editor.measure(mut s, usual)
     out
 }
-/// Notes the work that it asks for. Only how large a text becomes is answered at once.
-fn note(mut s: page.State, mut out: Done, move job: page.Job, usual: |u64| -> Option<f64>) -> Option<page.Msg> {
+/// Does what the view can do at once, and remembers the rest.
+fn begin(mut s: page.State, mut out: Done, move job: page.Job, usual: |u64| -> Option<f64>) -> Option<page.Msg> {
     match move job {
-        .Document(ask) => if ask is .Resize(change) { return page.editor.resize(mut s, change, usual) } else { out.asks.push(said(ask)) }
+        .Document(ask) => {
+            if ask is .Resize(change) { return page.editor.resize(mut s, change, usual) }
+            out.asks.push(said(ask))
+        }
         .Clipboard(own) => out.jobs.push(.Clipboard(move own))
-        .Link(own) => if own is .Read { .. } { out.is_opening = true }
         _ => ()
     }
     .None

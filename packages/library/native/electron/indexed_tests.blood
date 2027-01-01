@@ -1,0 +1,173 @@
+namespace library.native.electron
+
+priv const APP: App = App { folder: "/GT Page" }
+priv const LEVEL: str = "/GT Page/IndexedDB/gtpage_app_0.indexeddb.leveldb"
+/// All that is in a store, in a few words.
+priv fn all_in(app: App, database: str, store: str) -> str needs { std.sys.Fs } fails { NotRead } {
+    let d = Database.open(app, database)? ?? return "no database"
+    defer d.close()
+    std.text.join(["${words(row.key)}=${d.value(row)? ?? "damaged"}" for row in d.rows(store)?], " ")
+}
+priv fn documents() -> str needs { std.sys.Fs } fails { NotRead } { all_in(APP, "gt.page", "documents")? }
+priv fn words(k: Key) -> str {
+    match k {
+        .Text(text) => text.clone()
+        .Number(n) => "${n.to_i64()}"
+        .List(all) => std.text.join([words(one) for one in all], "/")
+    }
+}
+/// A log in which there is already a database with this store.
+priv fn begun(rows: Vec<(Key, str)>) -> Log {
+    let l = Log {}
+    l.put(with_names(b"\0\0\0\0\xc9", ["gtpage_app_0@1", "gt.page"]), [1])
+    l.put_store(1, "documents", rows)
+    l
+}
+priv fn key_of(name: str) -> Vec<u8> { row_key(1, .Text(name.clone())) }
+priv fn joined(a: [u8], b: [u8]) -> Vec<u8> {
+    let out = a.to_vec()
+    out.push_bytes(b)
+    out
+}
+
+test "a database has stores, and a store has rows" {
+    provide { std.sys.MemFs } {
+        std.test.assert_eq("nothing", documents()?, "no database")
+        let documents: Vec<(Key, str)> = [(.Text("é 👋"), "[true,null,\"ü\"]"), (.Text("a"), "{\"id\":\"a\",\"n\":1}")]
+        let versions: Vec<(Key, str)> = [(.List([.Text("a"), .Number(1700000000000.0)]), "{}"), (.List([.Text("a"), .Number(2.0)]), "\"x\"")]
+        APP.make("gt.page", Kept { stores: [("documents", documents), ("versions", versions)] })?
+        std.test.assert_eq("documents", all_in(APP, "gt.page", "documents")?, "a={\"id\":\"a\",\"n\":1} é 👋=[true,null,\"ü\"]")
+        std.test.assert_eq("versions", all_in(APP, "gt.page", "versions")?, "a/2=\"x\" a/1700000000000={}")
+        std.test.assert_eq("no store", all_in(APP, "gt.page", "others")?, "")
+        std.test.assert_eq("another name", all_in(APP, "gt", "documents")?, "no database")
+        std.test.assert_eq("another page", all_in(App { page: "http://localhost:3000", ..APP }, "gt.page", "documents")?, "no database")
+    }
+}
+test "a page has its own files" {
+    std.test.assert_eq("app", APP.site(), "gtpage_app_0")
+    std.test.assert_eq("server", App { page: "http://localhost:3000", ..APP }.site(), "http_localhost_3000")
+}
+test "a store or a database can have a large number" {
+    std.test.assert_eq("small", prefix(1, 2, 3), [0, 1, 2, 3])
+    std.test.assert_eq("large", prefix(300, 70000, 1), [1 << 5 | 2 << 2, 44, 1, 0x70, 0x11, 1, 1])
+}
+
+test "a large value is compressed or in a file" {
+    provide { std.sys.MemFs } {
+        let l = begun([])
+        let text = "\"${"long ".repeat(1000)}\""
+        let value: Vec<u8> = [0xff, 0x15, 0xff, 0x10]
+        put_value(mut value, json.parse(text)?)
+        let small = joined(b"\xff\x11\x02", snappy.compress(value)?)
+        assert small.len() < 1000
+        l.put(key_of("a"), joined([1], small))
+        // The second file of a value, which is not compressed, and the only one of another, which is.
+        for (name, index, files) in [("b", 1u8, b"\0\x05\0\x09\0\x86\x0a\0\x09".to_vec()), ("c", 0u8, b"\0\x07\0\x09".to_vec())] {
+            let key = key_of(name)
+            l.put(key, [1, 0xff, 0x11, 1, 9, index])
+            key[3] = 3
+            l.put(key, files)
+        }
+        l.save(LEVEL)?
+        std.test.assert_eq("no files", documents()?, "a=$text b=damaged c=damaged")
+        make_folders("/GT Page/IndexedDB/gtpage_app_0.indexeddb.blob/1/05")?
+        make_folders("/GT Page/IndexedDB/gtpage_app_0.indexeddb.blob/1/00")?
+        std.sys.Fs.write("/GT Page/IndexedDB/gtpage_app_0.indexeddb.blob/1/05/506", value)?
+        std.sys.Fs.write("/GT Page/IndexedDB/gtpage_app_0.indexeddb.blob/1/00/7", small)?
+        std.test.assert_eq("files", documents()?, "a=$text b=$text c=$text")
+    }
+}
+
+/// How the keys begin that say which transactions there are, and how to take back what they did.
+priv fn about(transaction: u8) -> Vec<u8> { [0, 0, 0, 0, 0x32, 1, transaction] }
+priv fn step(transaction: u8, order: u8) -> Vec<u8> { [0, 0, 0, 0, 0x32, 2, transaction, 0, 0, 0, 0, 0, 0, 0, 0, order] }
+/// A message with one field of some bytes, and one with two.
+priv fn field(number: u8, content: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = [number * 8 + 2]
+    put_counted(mut out, content)
+    out
+}
+priv fn two(first: [u8], second: [u8]) -> Vec<u8> { joined(field(1, first), field(2, second)) }
+priv fn value_of(text: str) -> Vec<u8> {
+    let out: Vec<u8> = [2, 0xff, 0x15, 0xff, 0x10]
+    put_value(mut out, json.parse(text) ?? json.null())
+    out
+}
+
+test "a transaction that wasn't finished is taken back" {
+    for is_finished in [false, true] { provide { std.sys.MemFs } {
+        let l = begun([(.Text("a"), "1"), (.Text("b"), "1"), (.Text("c"), "1"), (.Text("d"), "1")])
+        let keys = [key_of(name) for name in ["a", "b", "c", "d", "e", "f"]]
+        // It has a lock until it is finished.
+        l.put(about(1), if is_finished { b"\x10\x01".to_vec() } else { field(1, b"lock") })
+        // First `a` is changed twice, then `b` is removed, and `d`, `e` and `f` are written. Each has how to take it back.
+        l.put(step(1, 9), field(1, two(keys[0], value_of("1"))))
+        l.put(keys[0], value_of("2"))
+        l.put(step(1, 8), field(1, two(keys[0], value_of("2"))))
+        l.put(keys[0], value_of("3"))
+        l.put(step(1, 7), field(1, two(keys[1], value_of("1"))))
+        l.remove(keys[1])
+        l.put(step(1, 6), field(2, field(1, keys[4])))
+        l.put(keys[4], value_of("4"))
+        l.put(step(1, 5), field(1, two(keys[3], value_of("1"))))
+        l.put(step(1, 4), field(3, two(keys[3], key_of("z"))))
+        l.put(keys[3], value_of("5"))
+        l.put(keys[5], value_of("5"))
+        // Another transaction has nothing to do with it, and one is damaged.
+        l.put(about(2), b"\x10\x01")
+        l.put(step(2, 9), field(2, field(1, keys[2])))
+        l.put(about(3), b"\x0a\x20")
+        l.save(LEVEL)?
+        std.test.assert_eq("finished $is_finished", documents()?, if is_finished { "a=3 c=1 d=5 e=4 f=5" } else { "a=1 b=1 c=1 d=1" })
+    } }
+}
+
+test "settings are texts by their names" {
+    provide { std.sys.MemFs } {
+        assert local_storage(APP)?.is_empty()
+        APP.make("gt.page", Kept { settings: [("gt-page-theme", "dark"), ("gt-page-folders", "{\"é\":\"👋\"}")] })?
+        assert local_storage(APP)? == [("gt-page-folders", "{\"é\":\"👋\"}"), ("gt-page-theme", "dark")]
+        assert local_storage(App { page: "http://localhost:3000", ..APP })?.is_empty()
+        // A name with two bytes for each character, a text with one, and two that are damaged.
+        let l = Log {}
+        l.put(b"_gtpage://app\0\0\xac\x20", b"\x01h\xe9")
+        l.put(b"_gtpage://app\0\x01a", b"\x05a")
+        l.put(b"_gtpage://app\0\x01b", b"")
+        l.put(b"VERSION", b"1")
+        l.save("/GT Page/Local Storage/leveldb")?
+        assert local_storage(APP)? == [("€", "hé")]
+    }
+}
+
+test "a part that is damaged costs nothing else" {
+    provide { std.sys.MemFs } {
+        begun([(.Text("a"), "1"), (.Text("b"), "1")]).save(LEVEL)?
+        // Without a manifest that says something, all files count. One with other bytes isn't a table.
+        std.sys.Fs.write("$LEVEL/MANIFEST-000001", b"nonsense")?
+        std.sys.Fs.write("$LEVEL/000005.ldb", Vec.filled(100, 7))?
+        std.sys.Fs.write("$LEVEL/notes.txt", b"nonsense")?
+        std.test.assert_eq("manifest", documents()?, "a=1 b=1")
+        // A row with a key or a value that nobody knows.
+        let l = begun([(.Text("a"), "1")])
+        l.put([0, 1, 1, 1, 9], value_of("1"))
+        l.put(key_of("b"), [1, 0xff])
+        l.save(LEVEL)?
+        std.test.assert_eq("rows", documents()?, "a=1 b=damaged")
+        std.sys.Fs.remove("$LEVEL/MANIFEST-000001")?
+        assert (try documents()) is .Err(.Failed { detail }) && detail.contains("MANIFEST-000001")
+    }
+}
+
+test "nobody reads what an open app may change" {
+    provide { std.sys.MemFs } {
+        begun([(.Text("a"), "1")]).save(LEVEL)?
+        std.test.assert_eq("open", while_open()?, "busy")
+        std.test.assert_eq("closed", documents()?, "a=1")
+    }
+}
+priv fn while_open() -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let lock = std.sys.Fs.open("$LEVEL/LOCK", .ReadWrite)?
+    defer std.sys.Fs.close_quiet(move lock)
+    std.sys.Fs.lock(lock, .Exclusive)?
+    try { documents()? } catch { NotRead.Busy => "busy", NotRead.Failed { detail } => detail.clone() }
+}

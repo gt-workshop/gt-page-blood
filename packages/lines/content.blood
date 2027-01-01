@@ -1,0 +1,112 @@
+/// The text of a paragraph as it is shown, divided into the items that lines are made of.
+namespace lines
+
+/// A paragraph that is ready to be put into lines.
+@derive(Eq)
+struct Content {
+    /// The text without the spaces that CSS takes away.
+    text: str
+    items: Vec<Item>
+    spans: Vec<Span>
+    /// The span around each of them.
+    outers: Vec<u32>
+    boxes: Vec<Box>
+    rules: Rules
+    gone: Vec<Gone>
+    /// How far it is from each character to the next one, in 65,536ths of a pixel of the screen.
+    steps: Vec<i32> = []
+    /// What is known about each place: see [[MAY_END]].
+    marks: Vec<u8> = []
+    /// The font of each span.
+    metrics: Vec<Metrics> = []
+    /// Words that are broken in the lines now, whose steps are not those of the whole words.
+    altered: Vec<Altered> = []
+}
+@derive(Copy, Eq, Show)
+struct Altered { span: u32, from: u64, to: u64 }
+
+@derive(Copy, Eq, Show)
+struct Item {
+    kind: ItemKind
+    /// Which way it is written, by annex 9: from the right when this is odd.
+    level: u8 = 0
+    /// The span that it is in, or that it opens or closes.
+    span: u32
+    /// The number of its box.
+    box: u32 = 0
+    from: u64
+    to: u64
+    /// The sum of its steps.
+    width: i64 = 0
+}
+@derive(Copy, Eq, Show)
+enum ItemKind {
+    Text, Open, Close, Box
+    /// One or more tabs.
+    Tabs
+    /// The end of a line that the text asks for.
+    Break
+    /// A place where a line may end, whatever stands there.
+    Gap
+    /// A character that takes no room.
+    Nothing
+}
+
+/// Spaces that aren't shown: `count` units of the text that was written, from `from` on, would stand at `at`.
+@derive(Copy, Eq, Show)
+struct Gone { at: u64, from: u64, count: u64 }
+
+/// Puts the white space of a paragraph in order, as CSS says, and divides it into items.
+fn Content.of(move p: Paragraph) -> Content {
+    let r = Reader { is_same: p.spans.all({ s => s.look.space.keeps_spaces() }) }
+    let open: Vec<u32> = [0]
+    let outers: Vec<u32> = [0]
+    let from: u64 = 0
+    for part in p.parts {
+        let span = open[open.len() - 1]
+        match part.kind {
+            .Text => r.read_text(p.text[from..part.to], span, p.spans[span.to_u64()].look)
+            .Break => r.read_break(p.text[from..part.to], span, p.spans[span.to_u64()].look.space)
+            .Box => r.read_box(p.text[from..part.to], span, part.of)
+            .Open => {
+                r.add(.Open, "", part.of)
+                open.push(part.of)
+                outers.push(span)
+            }
+            .Close => {
+                if open.len() > 1 { open.truncate(open.len() - 1) }
+                r.add(.Close, "", part.of)
+            }
+        }
+        from = part.to
+    }
+    r.drop_last_space()
+    let text = if r.is_same { move p.text } else { move r.text }
+    Content { text, items: move r.items, spans: move p.spans, outers: move outers, boxes: move p.boxes, rules: p.rules, gone: move r.gone }
+}
+
+/// The place in the text that is shown for one in the text that was written.
+fn Content.shown(c: Content, at: u64) -> u64 {
+    let less: u64 = 0
+    for g in c.gone {
+        if at <= g.from { break }
+        if at < g.from + g.count { return g.at }
+        less += g.count
+    }
+    std.num.min(at - less, c.text.len())
+}
+/// The other way round. Where spaces are gone, `is_end` asks for the place before them.
+fn Content.written(c: Content, at: u64, is_end: bool) -> u64 {
+    let more: u64 = 0
+    for g in c.gone {
+        if at < g.at || at == g.at && is_end { break }
+        more += g.count
+    }
+    at + more
+}
+
+/// The span around a span.
+fn Content.outer(c: Content, span: u32) -> u32 { c.outers[span.to_u64()] }
+
+@inline
+fn Content.look(c: Content, span: u32) -> Look { c.spans[span.to_u64()].look }

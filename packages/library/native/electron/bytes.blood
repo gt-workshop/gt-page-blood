@@ -1,0 +1,62 @@
+/// Numbers and texts in the bytes of a file.
+namespace library.native.electron
+
+/// Bytes that don't say what they should, because a file is damaged or of a kind that nobody here knows.
+@derive(Copy, Eq, Show)
+struct Broken {}
+
+/// A number that takes as many bytes as it needs, with seven bits in each and the lowest first.
+fn varint(mut r: std.bytes.Reader) -> u64 fails { Broken } {
+    let (all, shift) = (0u64, 0u64)
+    while shift < 64 {
+        let byte = (r.u8() ?? fail Broken {}).to_u64()
+        all |= (byte & 0x7f) << shift
+        if byte < 0x80 { return all }
+        shift += 7
+    }
+    fail Broken {}
+}
+/// A number in all of these bytes, the lowest first.
+fn number(bytes: [u8]) -> u64 fails { Broken } {
+    if bytes.is_empty() || bytes.len() > 8 { fail Broken {} }
+    let all: u64 = 0
+    for i in 0..bytes.len() { all |= bytes[i].to_u64() << (8 * i) }
+    all
+}
+
+/// The same number in as few bytes as it needs, but at least one.
+fn bytes_of(number: u64) -> Vec<u8> {
+    let out: Vec<u8> = [(number & 0xff).to_u8()]
+    let rest = number >> 8
+    while rest > 0 {
+        out.push((rest & 0xff).to_u8())
+        rest >>= 8
+    }
+    out
+}
+
+fn taken(mut r: std.bytes.Reader, count: u64) -> Vec<u8> fails { Broken } { (r.take(count) ?? fail Broken {}).to_vec() }
+/// The bytes after a number that says how many they are.
+fn counted(mut r: std.bytes.Reader) -> Vec<u8> fails { Broken } { taken(mut r, varint(mut r)?)? }
+/// The same, for a text with two bytes in each of its parts.
+fn counted_text(mut r: std.bytes.Reader) -> str fails { Broken } {
+    let count = varint(mut r)?
+    if count > r.remaining() { fail Broken {} }
+    wide_text(taken(mut r, 2 * count)?, .High)
+}
+
+/// Which of two bytes comes first.
+@derive(Copy)
+enum First { High, Low }
+/// A text in UTF-16. Half a character, which JavaScript allows, becomes `\u{fffd}`.
+fn wide_text(bytes: [u8], first: First) -> str {
+    let units: Vec<u16> = [if first is .High { std.bytes.load_u16_be(bytes, 2 * i) } else { std.bytes.load_u16_le(bytes, 2 * i) } for i in 0..bytes.len() / 2]
+    std.utf16.utf16_to_utf8_lossy(units)
+}
+/// A text in Latin-1, which has a byte for each character.
+fn narrow_text(bytes: [u8]) -> str {
+    if std.bytes.is_ascii(bytes) { return std.text.from_utf8_lossy(bytes) }
+    let out = ""
+    for byte in bytes { out.push_scalar(byte.to_u32()) }
+    out
+}

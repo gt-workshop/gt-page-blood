@@ -1,0 +1,151 @@
+/// Dragging a picture to another place in the document. Browsers shrink or fade what they show of something that is
+/// dragged, so a copy in full size follows the pointer instead, and a line marks the gap where the picture lands.
+namespace page.web
+
+/// A picture that somebody has pressed on, or drags.
+priv struct Carried {
+    picture: js.Node
+    /// Where it is in the document, and where it was in the window.
+    from: u64
+    area: view.Bounds
+    /// Where the pointer was then.
+    press: (f64, f64)
+    /// What scrolls around the document.
+    window: js.Node
+    /// The copy and the line, once it is dragged.
+    lifted: Option<(js.Node, js.Node)> = .None
+    /// The gap where it lands if somebody lets go of it now.
+    gap: Option<u64> = .None
+}
+
+/// Does what a press on a picture is for, and says whether there is nothing else to do.
+priv fn hear_picture(paper: js.Ref<Paper>, program: view.dom.Running<page.State, page.Msg, page.Job>, event: js.Event) -> bool {
+    match event.name() {
+        "pointerdown" => {
+            pick_up(paper, program, event)
+            false
+        }
+        "mousedown" => select_held(paper, program, event)
+        _ => false
+    }
+}
+
+/// Follows the pointer that has just pressed on a picture. A finger doesn't drag one, so that it can still scroll.
+priv fn pick_up(paper: js.Ref<Paper>, move program: view.dom.Running<page.State, page.Msg, page.Job>, event: js.Event) {
+    let .Some(v) = view_of(paper) else { return }
+    if paper.use({ mut p => p.stop_carrying is .Some(_) }) || !v.is_editable() { return }
+    if event.button() != 0 || event.ctrl() || event.shift() || !event.is_primary() || event.is_touch() { return }
+    let picture = event.target()
+    let .Some(from) = position_of(v, picture) else { return }
+    let (part, window) = scroller(v.dom())
+    let c = js.Ref.of(Carried { picture, from, area: view.dom.bounds_of(picture), press: (event.x(), event.y()), window })
+    let stop = view.dom.track(picture, event, part, window, js.on { what => follow_pointer(paper, program, v, c, what) })
+    paper.use { mut p => p.stop_carrying = .Some(stop) }
+}
+/// Where a picture is in the document, or nothing for an element that isn't one of its pictures.
+priv fn position_of(v: doc.web.View, n: js.Node) -> Option<u64> {
+    if n.tag() != "img" { return .None }
+    let at = v.pos_at(n, 0)?
+    if v.node_at(at)?.same(n) { .Some(at) } else { .None }
+}
+/// What scrolls around an element, after the part of it that the element is in.
+priv fn scroller(n: js.Node) -> (js.Node, js.Node) {
+    let part = n
+    while part.parent() is .Some(around) && around.is_element() {
+        if around.computed("overflow-y") is "auto" | "scroll" { return (part, around) }
+        part = around
+    }
+    (n, js.page())
+}
+
+/// Selects the picture that somebody has pressed on, and keeps the browser from dragging it or from selecting text.
+priv fn select_held(paper: js.Ref<Paper>, program: view.dom.Running<page.State, page.Msg, page.Job>, event: js.Event) -> bool {
+    let .Some(v) = view_of(paper) else { return false }
+    if event.target().tag() != "img" || paper.use({ mut p => p.stop_carrying is .None }) { return false }
+    event.prevent()
+    let .Some(at) = v.pos_at(event.target(), 0) else { return true }
+    v.focus()
+    let found = program.look { s => page.editor.drag.press(s, at) }
+    if move found is .Some(msg) { program.send(move msg) }
+    true
+}
+
+/// Takes the picture along with the pointer, and puts it where somebody lets go of it.
+priv fn follow_pointer(
+    paper: js.Ref<Paper>, program: view.dom.Running<page.State, page.Msg, page.Job>, v: doc.web.View, c: js.Ref<Carried>, what: view.dom.Tracked
+) {
+    if what is .Over { x, y, inside } { return carry(program, v, c, (x, y), inside) }
+    paper.use { mut p => p.stop_carrying = .None }
+    let (from, gap) = c.use { mut c => c.put_down(v); (c.from, c.gap) }
+    if !(what is .Drop) || !v.is_editable() { return }
+    let .Some(to) = gap else { return }
+    let found = program.reach { mut s => page.editor.drag.drop(mut s, from, to) }
+    let .Some(msg) = move found else { return }
+    v.focus()
+    program.send(move msg)
+}
+/// Lets go of the picture that somebody drags, and leaves it where it is.
+priv fn stop_carrying(paper: js.Ref<Paper>) { if paper.use({ mut p => p.stop_carrying }) is .Some(stop) { stop.call() } }
+
+priv fn carry(program: view.dom.Running<page.State, page.Msg, page.Job>, v: doc.web.View, c: js.Ref<Carried>, at: (f64, f64), inside: bool) {
+    let (from, window, line) = c.use { mut c => (c.from, c.window, c.move_to(v, at)) }
+    let gap: Option<u64> = if inside { gap_below(program, v, from, at) } else { .None }
+    c.use { mut c => c.gap = gap }
+    let .Some(gap) = gap else { return }
+    let found: Option<page.editor.drag.Line> = program.look { s =>
+        let .Some(o) = s.editor.open else { return .None }
+        page.editor.drag.line_at(o.pool, o.now.doc, gap, view.dom.bounds_of(window)) { pos => block_bounds(v, pos) }
+    }
+    let .Some(l) = found else { return }
+    line.set_style("width", "${l.width}px")
+    line.set_style("translate", "${l.left}px ${l.top}px")
+    line.remove_attribute("hidden")
+}
+/// The gap below the pointer that takes the picture, unless it is there already.
+priv fn gap_below(program: view.dom.Running<page.State, page.Msg, page.Job>, v: doc.web.View, from: u64, at: (f64, f64)) -> Option<u64> {
+    let (x, y) = page.editor.drag.nearest_point(view.dom.bounds_of(v.dom()), at.0, at.1)
+    let hit = v.pos_at_point(x, y)?
+    program.look { s =>
+        let .Some(o) = s.editor.open else { return .None }
+        let gap = page.editor.drag.gap_at(o.pool, o.now.doc, hit.pos, hit.inside, at.1) { pos => block_bounds(v, pos) }
+        if gap is .Some(to) && page.editor.drag.can_move(o.pool, o.now.doc, from, to) { gap } else { .None }
+    }
+}
+/// Where the block that starts at a position is in the window.
+priv fn block_bounds(v: doc.web.View, pos: u64) -> Option<view.Bounds> {
+    let n = v.node_at(pos)?
+    if n.is_element() { .Some(view.dom.bounds_of(n)) } else { .None }
+}
+
+/// Moves the copy to where the pointer is, and hides the line, which this gives.
+priv fn Carried.move_to(mut c: Carried, v: doc.web.View, at: (f64, f64)) -> js.Node {
+    let (copy, line) = c.lifted ?? c.lift(v)
+    copy.set_style("translate", "${at.0 - c.press.0 + c.area.left}px ${at.1 - c.press.1 + c.area.top}px")
+    line.set_attribute("hidden", "")
+    line
+}
+/// Makes the copy and the line, at the end of the page and so in front of everything.
+priv fn Carried.lift(mut c: Carried, v: doc.web.View) -> (js.Node, js.Node) {
+    let (copy, line) = (js.Node.new("img"), js.Node.new("div"))
+    for (name, value) in [("src", address_of(c.picture)), ("alt", ""), ("class", "image-ghost")] { copy.set_attribute(name, value) }
+    copy.set_style("width", "${c.area.right - c.area.left}px")
+    copy.set_style("height", "${c.area.height()}px")
+    line.set_attribute("class", "image-drop")
+    js.body().insert(copy, .None)
+    js.body().insert(line, .None)
+    let picture = c.picture
+    v.unwatched { => picture.set_attribute(DRAGGING, "") }
+    c.lifted = .Some((copy, line))
+    (copy, line)
+}
+priv fn Carried.put_down(mut c: Carried, v: doc.web.View) {
+    let .Some((copy, line)) = c.lifted else { return }
+    copy.remove()
+    line.remove()
+    let picture = c.picture
+    if !v.is_gone() { v.unwatched { => picture.remove_attribute(DRAGGING) } }
+}
+/// What marks the picture in the document while its copy is dragged.
+priv const DRAGGING: str = "data-dragging"
+/// The address of what a picture shows.
+priv fn address_of(picture: js.Node) -> str { js.expr("(#0.currentSrc || #0.src)") }
