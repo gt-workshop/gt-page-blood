@@ -19,22 +19,28 @@ priv const OPEN: Then = Then { next: ALL, sure: false }
 pub fn Pattern.compile(mut p: Pattern, mut out: Programs) -> u32 {
     let at = out.here()
     if !p.tree.groups.is_empty() { out.add([UNSEEN, 2 * p.tree.groups.len().to_u32()]) }
-    let whole = p.tree.members[0]
-    if p.tree.called[0] {
-        p.call(0, mut out)
-        out.add([MATCH])
-        p.addresses[0] = out.here()
-        p.write(whole, OPEN, mut out)
-        out.add([RETURN, p.own_registers()])
-    } else {
-        p.write(whole, DONE, mut out)
-        out.add([MATCH])
-    }
+    p.around = if p.tree.called[0] { 1 } else { 0 }
+    p.write(p.tree.members[0], DONE, mut out)
+    out.add([MATCH])
+    p.around = 0
+    for group in 0..p.tree.called.len() { if p.tree.called[group] { p.write_called(group, mut out) } }
     for i in 0..p.calls.len() / 2 {
         let group = p.calls[2 * i + 1]
-        out.code[p.calls[2 * i].to_u64()] = p.addresses[group.to_u64()]
+        out.code[p.calls[2 * i].to_u64() + 1] = p.addresses[group.to_u64()]
     }
     at
+}
+
+/// Writes a group once more for those who call it, with a way back. It may come to call itself, so that what it keeps in
+/// registers is put aside at each call in it.
+priv fn Pattern.write_called(mut p: Pattern, group: u64, mut out: Programs) -> () {
+    p.addresses[group] = out.here()
+    p.first = p.registers
+    let calls = p.calls.len() / 2
+    let id = p.tree.members[group]
+    if group == 0 { p.write(id, OPEN, mut out) } else { p.write_own(p.tree.at(id), OPEN, mut out) }
+    out.add([RETURN, p.staying(id)])
+    for i in calls..p.calls.len() / 2 { out.code[p.calls[2 * i].to_u64() + 3] = p.registers }
 }
 
 fn Pattern.write(mut p: Pattern, id: u32, then: Then, mut out: Programs) -> () {
@@ -131,37 +137,40 @@ priv fn write_edge(edge: bool, before: u32, next: u32, mut out: Programs) -> () 
     }
 }
 
+/// Writes a group where it stands. In a group that is called, those that are called too only get a call.
 priv fn Pattern.write_group(mut p: Pattern, n: Node, then: Then, mut out: Programs) -> () {
+    if !p.tree.called[n.value.to_u64()] { p.write_own(n, then, mut out); return }
+    if p.first != 0 { p.call(n.value, mut out); return }
+    p.around += 1
+    p.write_own(n, then, mut out)
+    p.around -= 1
+}
+/// Writes what a group matches, and remembers its place if someone asks for it.
+priv fn Pattern.write_own(mut p: Pattern, n: Node, then: Then, mut out: Programs) -> () {
+    let part = p.tree.only(n)
+    if !p.kept[n.value.to_u64()] { p.write(part, then, mut out); return }
     let called = p.tree.called[n.value.to_u64()]
-    if !called && !p.kept[n.value.to_u64()] { p.write(p.tree.only(n), then, mut out); return }
-    let over = NONE
-    if called {
-        p.call(n.value, mut out)
-        over = out.add_open([JUMP])
-        p.addresses[n.value.to_u64()] = out.here()
-    }
     let r = p.register_of(n.value)
     out.add([SAVE, 2 * n.value])
     if r != NONE { out.add([SEEN, r, 1]) }
-    p.write(p.tree.only(n), if called { OPEN } else { then }, mut out)
+    p.write(part, then, mut out)
     out.add([if called { CLOSE } else { SAVE }, if called { 2 * n.value } else { 2 * n.value + 1 }])
     if r != NONE { out.add(if called { [SEEN, r, 2] } else { [SEEN, r + 1, 1] }) }
-    if !called { return }
-    out.add([RETURN, p.own_registers()])
-    out.close(over)
 }
 /// The first of the two registers of a group that the pattern looks at later, or [[NONE]] for the others.
 priv fn Pattern.register_of(p: Pattern, group: u32) -> u32 {
     for i in 0..p.tree.groups.len() { if p.tree.groups[i] == group { return REGISTERS + 2 * i.to_u32() } }
     NONE
 }
-/// The first register after those of groups.
-priv fn Pattern.own_registers(p: Pattern) -> u32 { REGISTERS + 2 * p.tree.groups.len().to_u32() }
-/// Calls a group, whose address may not be known yet.
+/// Calls a group. Its address is filled in when all groups are written, and the last register when this one is.
 fn Pattern.call(mut p: Pattern, group: u32, mut out: Programs) -> () {
-    p.calls.push(out.add_open([CALL]))
+    p.calls.push(out.here())
     p.calls.push(group)
-    out.add([p.own_registers()])
+    out.add([CALL, 0, p.first, 0, p.around])
+}
+/// The last number of `CUT` and `RESET` for a part.
+fn Pattern.staying(p: Pattern, part: u32) -> u32 {
+    if p.keeps(part) { REGISTERS + 2 * p.tree.groups.len().to_u32() } else { 0 }
 }
 
 priv fn Pattern.write_atomic(mut p: Pattern, n: Node, mut out: Programs) -> () {
@@ -172,7 +181,7 @@ priv fn Pattern.write_atomic(mut p: Pattern, n: Node, mut out: Programs) -> () {
     let r = p.register(3)
     out.add([KEEP, r])
     p.write(part, DONE, mut out)
-    out.add([CUT, r, if p.keeps(part) { 1 } else { 0 }])
+    out.add([CUT, r, p.staying(part)])
 }
 
 /// Sets registers aside, and gives the first of them.

@@ -1,0 +1,129 @@
+/// Writes loops.
+namespace script.code
+
+priv fn loop_statement(mut k: Maker, t: script.syntax.Tree, node: u64, move names: Vec<str>) -> () {
+    match t.nodes[node] {
+        .While { condition, body } => while_loop(mut k, t, move names, condition, body, false)
+        .DoWhile { body, condition } => while_loop(mut k, t, move names, condition, body, true)
+        .For { start, condition, step, body } => for_loop(mut k, t, node, move names, start, condition, step, body)
+        .ForIn { target, object, body } => for_each(mut k, t, node, move names, target, object, body, .Keys)
+        .ForOf { target, list, body, is_await } => {
+            for_each(mut k, t, node, move names, target, list, body, if is_await { .Later } else { .Values })
+        }
+        _ => {}
+    }
+}
+/// The body of a loop, which `break` and `continue` leave.
+priv fn loop_body(
+    mut k: Maker, t: script.syntax.Tree, move names: Vec<str>, body: u64, next: u64, end: u64, state: u32
+) -> () {
+    if state != NONE { k.around.push(Around { kind: .Walk, state }) }
+    k.around.push(Around { kind: .Loop, names, end, next })
+    statement(mut k, t, body)
+    let _ = k.around.try_pop()
+    if state != NONE { let _ = k.around.try_pop() }
+}
+
+priv fn while_loop(
+    mut k: Maker, t: script.syntax.Tree, move names: Vec<str>, condition: u64, body: u64, starts_with_body: bool
+) -> () {
+    let top = new_label(mut k)
+    let next = new_label(mut k)
+    let end = new_label(mut k)
+    if !starts_with_body { jump(mut k, .Jump, next, 0, 0) }
+    set_label(mut k, top)
+    loop_body(mut k, t, move names, body, next, end, NONE)
+    set_label(mut k, next)
+    k.at = t.start(condition)
+    jump_on(mut k, t, condition, true, top)
+    set_label(mut k, end)
+}
+
+priv fn for_loop(
+    mut k: Maker, t: script.syntax.Tree, node: u64, move names: Vec<str>, start: Option<u64>, condition: Option<u64>
+    step: Option<u64>, body: u64
+) -> () {
+    open_scope(mut k, t, node)
+    if start is .Some(first) {
+        let mark = k.next
+        if t.nodes[first] is .Variables { kind, items } {
+            for item in items { variable_statement(mut k, t, item, kind) }
+        } else { effect(mut k, t, first) }
+        k.next = mark
+    }
+    let top = new_label(mut k)
+    let next = new_label(mut k)
+    let check = new_label(mut k)
+    let end = new_label(mut k)
+    renew_scope(mut k, node)
+    if condition is .Some { jump(mut k, .Jump, check, 0, 0) }
+    set_label(mut k, top)
+    loop_body(mut k, t, move names, body, next, end, NONE)
+    set_label(mut k, next)
+    renew_scope(mut k, node)
+    if step is .Some(s) {
+        let mark = k.next
+        effect(mut k, t, s)
+        k.next = mark
+    }
+    set_label(mut k, check)
+    if condition is .Some(c) { jump_on(mut k, t, c, true, top) } else { jump(mut k, .Jump, top, 0, 0) }
+    set_label(mut k, end)
+}
+
+/// What a loop goes through.
+@derive(Copy, Eq)
+priv enum Walk { Keys, Values, Later }
+/// `for (.. in ..)` and `for (.. of ..)`.
+priv fn for_each(
+    mut k: Maker, t: script.syntax.Tree, node: u64, move names: Vec<str>, target: u64, source: u64, body: u64
+    walk: Walk
+) -> () {
+    let scope = (k.plan.scope_of[node] - 1).to_u64()
+    take_scope(mut k, scope)
+    if has_checked(k, node) { start_scope(mut k, scope) }
+    if t.nodes[target] is .Variables { kind: .Var, items } { old_start(mut k, t, items) }
+    // The fourth register is for an error.
+    let state = take_row(mut k, 4)
+    let mark = k.next
+    let from = evaluate(mut k, t, source)
+    k.next = mark
+    let item = take(mut k)
+    let top = new_label(mut k)
+    let end = new_label(mut k)
+    k.at = t.start(source)
+    put(mut k, match walk { .Keys => .IterateKeys, .Values => .Iterate, .Later => .IterateLater }, state, from, 0)
+    set_label(mut k, top)
+    jump(mut k, if walk == .Keys { .StepKeys } else { .Step }, end, state, item)
+    let start = here(k)
+    start_scope(mut k, scope)
+    each_target(mut k, t, target, item)
+    let stop = new_label(mut k)
+    let (leaves_to, open) = if walk == .Keys { (end, NONE) } else { (stop, state) }
+    loop_body(mut k, t, move names, body, top, leaves_to, open)
+    if walk != .Keys { close_after_error(mut k, start, state) }
+    jump(mut k, .Jump, top, 0, 0)
+    set_label(mut k, stop)
+    if walk != .Keys { put(mut k, .Close, state, 0, 0) }
+    set_label(mut k, end)
+}
+/// The value in the head of `for (var a = 1 in b)`, which old programs can have.
+priv fn old_start(mut k: Maker, t: script.syntax.Tree, items: Vec<u64>) -> () {
+    for item in items {
+        if t.nodes[item] is .Variable { value: .Some, .. } { variable_statement(mut k, t, item, .Var) }
+    }
+}
+/// Gives the target of a loop its next value.
+priv fn each_target(mut k: Maker, t: script.syntax.Tree, target: u64, item: u32) -> () {
+    let mark = k.next
+    if t.nodes[target] is .Variables { kind, items } {
+        for declared in items {
+            let .Variable { target: name, .. } = t.nodes[declared] else { continue }
+            if !(t.nodes[name] is .Name) { take_apart(mut k, t, name, item, kind != .Var) }
+                else if kind == .Var { write_name(mut k, t, name, item) }
+                else { start_variable(mut k, variable_of(k, name), item) }
+        }
+    } else if t.nodes[target] is .ObjectPattern | .ArrayPattern { take_apart(mut k, t, target, item, false) }
+        else { assign_to(mut k, t, target, item) }
+    k.next = mark
+}
