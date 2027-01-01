@@ -1,0 +1,135 @@
+/// A card with a button that the program draws, in a window that nobody sees. The card stands between two lines of text.
+namespace doc.native
+
+priv const CARD: str = "
+    body { margin: 0; font-size: 16px; line-height: 20px }
+    button { display: block; width: 40px; height: 20px; border: 0; padding: 0; font: inherit; background: #fff }
+    p { margin: 0 }
+    .bar { padding: 5px 10px }
+    .card:hover .go { background: #f00 }
+    .card:focus-within .go { background: #0f0 }
+    .card:hover:focus-within .go { background: #00f }
+"
+
+priv struct Dealt { pool: doc.Pool, view: View, clicks: u32 = 0 }
+priv fn dealt() -> Dealt {
+    let p = doc.Pool.new()
+    let (above, inside, below) = (paragraph(mut p, "above"), paragraph(mut p, "inside"), paragraph(mut p, "below"))
+    let card = p.node(.MdxComponent(doc.Element { name: "Card", open: "<Card>", close: "</Card>" }), [inside])
+    let d = p.node(.Doc(.Mdx), [above, card, below])
+    let v = View.new("document", p, Shown { doc: d, selection: .Text { anchor: 1, head: 1 } }, [], [
+        doc.native.paper.Frame { of: .MdxComponent, class: "card", bar: "bar", body: "body" }
+    ])
+    v.name_bars("bar-")
+    Dealt { view: move v, pool: move p }
+}
+priv fn draw_dealt(d: Dealt, mut v: view.View<str>) {
+    v.div("") { mut v =>
+        v.name("document")
+        v.foreign()
+    }
+    for bar in d.view.bars_to_draw() {
+        v.el(.Inside, "") { mut v =>
+            v.name(bar)
+            v.button("go") { mut _v => }
+            v.button("other") { mut _v => }
+        }
+    }
+}
+/// The names of the controls of all components.
+priv fn View.bars_to_draw(v: View) -> Vec<str> { [v.name_of_bar(one.id) for one in v.paper.components(doc.native.paper.EVERYWHERE)] }
+priv fn hear_dealt(mut _d: Dealt, move _msg: str, mut _out: view.Commands<str, str>) {}
+priv fn answer_dealt(move ask: view.native.Ask<str>, mut d: Dealt, mut screen: view.native.Screen) -> view.native.Answer<str> needs { lines.Measure, std.sys.Fs } {
+    match move ask {
+        .Height { place, width } => return .Height(d.view.fit(d.pool, mut screen, place, width))
+        .Paint(place) => d.view.paint(d.pool, mut screen, place)
+        .Hear { input: .Down(at), .. } => d.view.note_press(Pointer { x: at.x, y: at.y }, at.within)
+        .Hear { input: .Move(_) | .Leave, .. } => d.view.follow_mouse(d.pool, mut screen)
+        .Hear { input: .Up(at), .. } => if d.view.clicked(screen, Pointer { x: at.x, y: at.y }) is .Some(_) { d.clicks += 1 }
+        .Work(job) => return .Back(move job)
+        .Awake | .Changed | .Drawing | .Painted | .Find { .. } | .Hear { .. } => ()
+    }
+    .Done
+}
+
+priv struct Table { program: view.native.Program<Dealt, str, str> }
+priv fn at_table(
+    scene: |mut Table| -> ()
+) needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Fs, std.test.Asserts, ui.WindowHost } fails { styles.Refused } {
+    let sheet = styles.read([styles.File { name: "a.css", text: CARD }])?
+    let opened = paint.native.open(paint.native.Opening { title: "Trial", width: 400.0, height: 300.0, fonts: [], folder: "", is_hidden: true })
+    let .Some(window) = move opened else { return std.test.skip("There are no windows here") }
+    let app = view.native.App<Dealt, str, str> { draw: draw_dealt, on: hear_dealt }
+    let t = Table { program: view.native.Program.new(app, dealt(), move window, move sheet, ["Even"]) }
+    t.step()
+    scene(mut t)
+}
+priv fn Table.step(mut t: Table) needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
+    let _ = t.program.step(0.0) { move ask, mut desk, mut screen => answer_dealt(move ask, mut desk.state, mut screen) }
+}
+priv fn Table.mouse(mut t: Table, kind: u32, x: i32, y: i32) needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
+    let _ = t.program.screen.window.ui.post_event(kind, 0, x * 16, y * 16)
+    t.step()
+}
+/// Moves the mouse, and says what color the button has then.
+priv fn Table.move_to(mut t: Table, x: i32, y: i32) -> str needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Fs, ui.WindowHost } {
+    t.mouse(ui.engine.EV_MOVE, x, y)
+    t.color()
+}
+priv fn Table.color(t: Table) -> str {
+    let out = ""
+    for mark in t.program.screen.canvas.marks {
+        if mark is .Fill(f) && f.color.a > 0.0 && f.at.holds(20.0, 35.0) {
+            out = match (f.color.r > 0.5, f.color.g > 0.5, f.color.b > 0.5) {
+                (true, true, true) => "white"
+                (true, false, false) => "red"
+                (false, true, false) => "green"
+                (false, false, true) => "blue"
+                _ => "another one"
+            }
+        }
+    }
+    out
+}
+
+test "a component looks as if the mouse was on it while it is on the controls that the program draws there" {
+    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+        at_table { mut t =>
+            // A line, the two buttons with their padding, a line in the card, and a line.
+            assert t.color() == "white"
+            assert t.move_to(20, 35) == "red"
+            assert t.move_to(20, 10) == "white"
+            assert t.move_to(20, 80) == "red"
+            assert t.move_to(20, 100) == "white"
+        }?
+    }
+}
+test "a component looks as if it had the focus while something in its controls has it" {
+    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+        at_table { mut t =>
+            t.mouse(ui.engine.EV_DOWN, 20, 35)
+            t.mouse(ui.engine.EV_UP, 20, 35)
+            assert t.color() == "blue"
+            assert t.move_to(20, 100) == "green"
+            // The document takes it back.
+            t.mouse(ui.engine.EV_DOWN, 20, 100)
+            t.mouse(ui.engine.EV_UP, 20, 100)
+            assert t.color() == "white"
+        }?
+    }
+}
+test "a press on controls only counts for what is around them, and a click there isn't one on the document" {
+    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+        at_table { mut t =>
+            t.mouse(ui.engine.EV_DOWN, 20, 55)
+            assert t.move_to(20, 80) == "blue"
+            assert t.move_to(20, 10) == "green"
+            assert t.move_to(20, 35) == "blue"
+            t.mouse(ui.engine.EV_UP, 20, 35)
+            assert t.program.desk.state.clicks == 0
+            t.mouse(ui.engine.EV_DOWN, 20, 35)
+            t.mouse(ui.engine.EV_UP, 20, 80)
+            assert t.program.desk.state.clicks == 1
+        }?
+    }
+}

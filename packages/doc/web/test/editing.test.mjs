@@ -48,15 +48,34 @@ const PLAIN = node('doc', [
 ]);
 /** Goes on typing before the program has what reads a pasted text. */
 async function typeEarly(browser, both, own) {
-  await both.show({ json: PLAIN, isMarked: false });
+  await both.show({ json: PLAIN });
   const deeds = ['type', 'click', 'early', 'early'];
   await use(both, new Chance(own), deeds, STEPS);
+}
+const LINES = node('doc', [
+  text('paragraph', 'first line\nsecond line\nthird line'),
+  text('paragraph', 'after'),
+]);
+/**
+ * Does that in a text with line breaks. Where somebody types, the view reads the whole text from the page, with a space
+ * for each of them. In the original, the pasted text has already cut off a part of it then, which keeps its own. That
+ * would change what the next click hits, so every scene gets a new document.
+ */
+async function typeInLines(browser, both, own) {
+  both.plain = (text) =>
+    text.replace(/\n(<br class="ProseMirror-trailingBreak">)?|\\n/g, ' ');
+  const c = new Chance(own);
+  for (let i = 0; i < STEPS / 2; i++) {
+    await both.show({ json: LINES });
+    await use(both, c, ['click'], 1);
+    await use(both, c, ['early'], 1);
+  }
 }
 /** Drops something before the program has what reads it, while somebody writes, goes on or leaves. */
 async function dropEarly(browser, both, own) {
   // Only the original selects every node that was dropped, which leaves this behind.
-  both.ignored = ' class=""';
-  await both.show({ json: PLAIN, isMarked: false });
+  both.plain = (text) => text.replaceAll(' class=""', '');
+  await both.show({ json: PLAIN });
   const deeds = ['drop, type', 'drop, leave'];
   if (OTHERS[browser.name]?.includes('compose'))
     deeds.push('drop, write', 'write, drop');
@@ -122,6 +141,8 @@ describe('a person at random', () => {
     test(name, () => compare(name, DOCUMENTS, edit));
     test(`${name}, typing before a paste is there`, () =>
       compare(name, Math.ceil(DOCUMENTS / 4), typeEarly));
+    test(`${name}, typing between line breaks before a paste is there`, () =>
+      compare(name, Math.ceil(DOCUMENTS / 8), typeInLines));
     test(`${name}, going on before a drop is there`, () =>
       compare(name, Math.ceil(DOCUMENTS / 4), dropEarly));
   }
