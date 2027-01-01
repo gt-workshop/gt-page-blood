@@ -5,8 +5,9 @@ namespace doc.web.far
 /// that reach out of it.
 @derive(Copy, Eq)
 priv struct Room { height: f64, above: f64, below: f64 }
-/// What was measured the last time, and when. The gaps belong to the blocks beside it too, and with other decorations the
-/// text is cut into other pieces, for which some browsers need more room.
+/// What was measured the last time, and when, which is in no turn once nobody knows any more how much room that is. The
+/// gaps belong to the blocks beside it too, and with other decorations the text is cut into other pieces, for which some
+/// browsers need more room.
 @derive(Copy)
 priv struct Measured {
     turn: u32
@@ -21,10 +22,19 @@ priv struct Measured {
 priv fn measured(t: doc.web.Part) -> Option<Measured> { room_of(t.dom()) }
 priv fn room_of(block: js.Node) -> Option<Measured> { js.expr("#0.docRoom") }
 priv fn set_room(block: js.Node, m: Option<Measured>) { js.expr("#0.docRoom = #1") }
-priv fn forget_room(block: js.Node) { set_room(block, .None) }
 priv fn note_room(t: doc.web.Part, turn: u32, room: Room, stays: bool) {
     let (block, node, looks) = (t.dom(), t.node(), t.looks())
     set_room(block, .Some(Measured { turn, node, looks, before: block.previous(), after: block.next(), room, stays }))
+}
+priv const NO_TURN: u32 = 0
+/// Forgets how much room a block takes, and those beside it, whose gaps depend on it. What each of them shows stays known,
+/// so that the next change is noticed too.
+priv fn forget_rooms(tree: doc.web.Part, i: u64) {
+    for near in blocks_beside(tree, i) { if measured(near) is .Some(m) { note_room(near, NO_TURN, m.room, false) } }
+}
+/// A block and those right before and after it.
+priv fn blocks_beside(tree: doc.web.Part, i: u64) -> Vec<doc.web.Part> {
+    [tree.child(k) for k in i - std.num.min(i, 1)..std.num.min(i + 2, tree.count())]
 }
 
 /// Lets the browser lay out some blocks again. Says whether each of them takes the room now that it was left out with.
@@ -50,13 +60,10 @@ priv fn bring(own: js.Ref<Following>, blocks: Vec<doc.web.Part>) -> bool {
 /// and a document that is too short for a moment would scroll up.
 priv fn bring_changed(v: doc.web.View) {
     let .Some(tree) = v.tree() else { return }
-    let all = [tree.child(i) for i in 0..tree.count()]
-    let changed = [i for i in 0..all.len() if has_changed(all[i])]
+    let changed = [i for i in 0..tree.count() if has_changed(tree.child(i))]
     for i in changed {
-        for near in [i - std.num.min(i, 1), i, std.num.min(i + 1, all.len() - 1)] {
-            all[near].dom().remove_class("far")
-            forget_room(all[near].dom())
-        }
+        for near in blocks_beside(tree, i) { near.dom().remove_class("far") }
+        forget_rooms(tree, i)
     }
 }
 /// Whether a block isn't the one that was measured any more, or has other blocks beside it. What nobody has measured
@@ -203,11 +210,17 @@ priv fn measure(own: js.Ref<Following>, tree: doc.web.Part, blocks: Blocks) {
             // left out.
             leave_out(all[i], turn, room, rects[i - 1..i + 2].any { r => r.height == 0.0 })
         }
-        if were_out[0] { leave_out_beside(all[0], .None, .Some(rects[1].top - rects[0].bottom)) }
-        if were_out[last] { leave_out_beside(all[last], .Some(rects[last].top - rects[last - 1].bottom), .None) }
+        if were_out[0] { leave_out_beside(all[0], .None, .Some(rects[1].top - rects[0].bottom)) } else { note_shown(all[0]) }
+        if were_out[last] {
+            leave_out_beside(all[last], .Some(rects[last].top - rects[last - 1].bottom), .None)
+        } else { note_shown(all[last]) }
         has_moved
     }
     own.use { mut k => k.has_news = k.has_news || has_news || has_moved }
+}
+/// Notes what a block shows that nobody has measured, because the gaps of those beside it change with that.
+priv fn note_shown(t: doc.web.Part) {
+    if measured(t) is .None { note_room(t, NO_TURN, Room { height: 0.0, above: 0.0, below: 0.0 }, false) }
 }
 priv fn leave_out(t: doc.web.Part, turn: u32, room: Room, stays: bool) {
     let block = t.dom()
