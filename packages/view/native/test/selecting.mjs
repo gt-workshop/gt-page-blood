@@ -118,8 +118,9 @@ const tick = (depth, look = '') =>
 const field = (depth, look = '', ...more) =>
   given(depth, 'input', look, ...more);
 const long = (depth, text) => given(depth, 'textarea', '', ['value', text]);
-const choice = (depth, look = '') => [
-  given(depth, 'select', look),
+/** It looks as it does by itself in a browser, where it is neither a block nor an inline block. */
+const choice = (depth) => [
+  given(depth, 'select', ''),
   part(depth + 1, 'option', 'One'),
   part(depth + 1, 'option', 'Two'),
 ];
@@ -150,7 +151,6 @@ const BETWEEN = [
   ...around((depth) => long(depth, 'a\nb\n')),
   ...around((depth) => long(depth, '')),
   ...around((depth) => choice(depth)),
-  ...around((depth) => choice(depth, 'line')),
   ...around((depth) => part(depth, 'button', 'Press')),
   ...around((depth) => part(depth, 'button', 'Press', { class: 'line' })),
   ...around((depth) => part(depth, 'button', 'Press', { class: 'none' })),
@@ -495,7 +495,7 @@ const thing = (r, depth, look) =>
     () => tick(depth, look),
     () => field(depth, look, IN_A_FIELD),
     () => picture(depth, look, r.of(['', 'A house'])),
-    () => choice(depth, look),
+    () => choice(depth),
     () => part(depth, 'button', r.of(['', 'Press']), { class: look }),
   ])();
 
