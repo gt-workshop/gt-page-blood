@@ -1,0 +1,117 @@
+/// What a Mac is told about a document that people write in, as Chrome tells it about the same elements.
+namespace access.mac
+
+/// A document with a list, and a paragraph with two lines after it, or only one of these two.
+priv fn part_of_document(number: u32) -> view.Tree {
+    let t = view.draw<u32>({ mut v => v.div("") { mut v =>
+        v.role("textbox")
+        v.attr(.AriaMultiline, "true")
+        v.attr(.Contenteditable, "true")
+        v.label("Document body")
+        if number != 2 {
+            v.el(.Ul, "") { mut v => for name in ["First item", "Deep"] { v.el(.Li, "") { mut v => v.text("• "); v.say(.P, "", name) } } }
+        }
+        if number != 1 { v.p("") { mut v => v.text("And"); v.el(.Br, "") { _v => () }; v.text("so on") } }
+    } })
+    for i in 0..t.nodes.len() { if t.nodes[i].text == "• " { t.give(i.to_u32(), view.Given { name: .Role, value: "listmarker" }) } }
+    t
+}
+priv fn read_plain(t: view.Tree, now: access.Now = .{}) -> access.Things { access.read(t, [access.plain_look(n.tag) for n in t.nodes], now) }
+
+/// A window with the whole document in it.
+priv fn document() -> Window {
+    let t = part_of_document(0)
+    let w = Window { title: "Trial" }
+    let _ = w.register.show(t, read_plain(t, .{ focus: 0 }), 0)
+    w
+}
+/// The same, but shown by a guest that tells it in two parts.
+priv fn document_of_guest() -> Window {
+    let t = view.draw<u32>({ mut v => v.div("") { mut v => v.foreign() } })
+    let guest = read_plain(part_of_document(0)).all[0].clone()
+    let w = Window { title: "Trial" }
+    let _ = w.register.show(t, read_plain(t, .{ focus: 0, guest: .Some(move guest) }), 0)
+    let c = access.live.Content {}
+    for number in [1u32, 2] {
+        let tree = part_of_document(number)
+        let found = read_plain(tree)
+        c.order.push(access.live.Standing { section: number, x: 0.0, y: 0.0 })
+        c.told.push(access.live.Told { section: number, tree: move tree, found: move found })
+    }
+    let _ = w.register.visit(access.live.Visit { content: .Some(move c) })
+    w
+}
+/// The thing that says a text.
+priv fn Window.saying(w: Window, text: str) -> u32 {
+    for at in 0..w.register.entries.len().to_u32() { if w.register.has(at) && w.says(.Thing(at), "AXValue") == "\"$text\"" { return at } }
+    view.NOWHERE
+}
+
+test "a document has the ends of its paragraphs in its value, but doesn't count them" {
+    let w = document()
+    let body = w.first("AXTextArea")
+    assert w.says(body, "AXValue") == "\"• First item\\n• Deep\\nAnd\\nso on\"" && w.says(body, "AXNumberOfCharacters") == "29.0"
+    // Only what somebody wrote ends a line, and the last one goes on as far as the value does.
+    assert w.asks(body, "AXRangeForLine", [0.0]) == "{\"range\":[0,22]}" && w.asks(body, "AXRangeForLine", [1.0]) == "{\"range\":[22,7]}"
+    assert w.asks(body, "AXRangeForLine", [2.0]) == "{\"range\":[0,0]}"
+    assert w.asks(body, "AXLineForIndex", [21.0]) == "0.0" && w.asks(body, "AXLineForIndex", [28.0]) == "1.0"
+    assert w.asks(body, "AXLineForIndex", [29.0]) == "9223372036854775807"
+    assert w.asks(body, "AXStringForRange", [12.0, 7.0]) == "\"• DeepA\"" && w.asks(body, "AXStringForRange", [22.0, 6.0]) == "null"
+    assert w.asks(body, "AXStyleRangeForIndex", [3.0]) == "{\"range\":[0,29]}"
+    assert w.asks(body, "AXAttributedStringForRange", [12.0, 4.0]) == "{\"styled\":[[\"• \",{}],[\"De\",{}]]}"
+}
+
+test "what is in a document has no lines and no place for its dots" {
+    let w = document()
+    let (dot, text) = (w.saying("• "), w.saying("so on"))
+    assert w.says(.Thing(dot), "AXRole") == "\"AXListMarker\"" && w.asks(.Thing(dot), "AXBoundsForRange", [0.0, 1.0]) == "{\"rect\":[0.0,0.0,0.0,0.0]}"
+    assert w.asks(.Thing(text), "AXLineForIndex", [0.0]) == "9223372036854775807"
+    assert w.asks(.Thing(text), "AXRangeForLine", [0.0]) == "{\"range\":[0,0]}" && w.asks(.Thing(text), "AXStringForRange", [0.0, 2.0]) == "\"so\""
+    assert w.is_editable(text) && w.attributes(.Thing(text)).contains("AXEditableAncestor")
+}
+
+test "what is selected from one paragraph to another" {
+    let w = document()
+    let body = w.first("AXTextArea")
+    let (first, last) = (w.saying("First item"), w.saying("so on"))
+    let (from, to) = (w.register.entry(first).node, w.register.entry(last).node)
+    // Backwards, from "so" to the second word of the list.
+    w.register.select(access.live.Selection { anchor: access.live.Point { of: to, at: 2 }, head: access.live.Point { of: from, at: 6 } })
+    assert w.says(body, "AXSelectedText") == "\"item• DeepAnd\\nso\"" && w.says(body, "AXSelectedTextRange") == "{\"range\":[8,16]}"
+    let marks = "${Item.Thing(last).number()},2,0,${Item.Thing(first).number()},6,0"
+    assert w.says(.Page, "AXSelectedTextMarkerRange") == "{\"markers\":[$marks]}"
+    assert w.says(body, "AXInsertionPointLineNumber") == "9223372036854775807"
+    w.register.select(access.live.select_in(to, 2, 2))
+    assert w.says(body, "AXSelectedText") == "\"\"" && w.says(body, "AXInsertionPointLineNumber") == "1.0"
+}
+
+test "a search finds dots and the ends of lines, and comes to the end of a table" {
+    let w = document()
+    let words = "{\"AXSearchKey\":\"AXStaticTextSearchKey\"}"
+    assert w.search(.Page, words).len() == 7
+    let w = window(.{}) { mut v => v.el(.Table, "") { mut v => for row in [["River", "Length"], ["Rhine", "1,230 km"]] {
+        v.el(.Tr, "") { mut v => for name in row { v.say(.Th, "", name) } }
+    } } }
+    // The page, the table with two rows, four cells and what they say, and then its columns and its headings.
+    let all = w.search(.Page, "{}")
+    assert all.len() == 15 && all[14] is .Headings { .. }
+    let back = w.search(.Page, "{\"AXDirection\":\"AXDirectionPrevious\",\"AXStartElement\":${all[14].number()}}")
+    back.reverse()
+    assert back == all[0..14].to_vec()
+}
+
+test "a document that a guest tells in parts is one document" {
+    let (w, own) = (document_of_guest(), document())
+    assert w.outline() == own.outline()
+    let (body, same) = (w.first("AXTextArea"), own.first("AXTextArea"))
+    for name in ["AXValue", "AXNumberOfCharacters", "AXVisibleCharacterRange"] { assert w.says(body, name) == own.says(same, name) }
+    for at in [0.0f64, 5.0, 21.0, 28.0] { assert w.asks(body, "AXLineForIndex", [at]) == own.asks(same, "AXLineForIndex", [at]) }
+    for at in [0.0f64, 1.0] { assert w.asks(body, "AXRangeForLine", [at]) == own.asks(same, "AXRangeForLine", [at]) }
+    assert w.asks(body, "AXStringForRange", [12.0, 7.0]) == "\"• DeepA\""
+    assert w.search(.Page, "{}").len() == own.search(.Page, "{}").len()
+    // What somebody wants to do with it says in which part that is, and the window itself has none.
+    let (first, far) = (w.saying("First item"), access.live.Point { of: 4, at: 2, section: 2 })
+    assert w.register.target(first).section == 1 && w.register.target(w.saying("so on")) == access.live.Target { node: 4, section: 2 }
+    assert w.give(body, "AXSelectedTextRange", [4.0, 20.0], "") == .Some(.Select { from: w.register.point_in(first, 2), to: far })
+    assert w.give(body, "AXValue", [], "New") is .Some(.Write { in: access.live.Target { section, .. }, .. }) && section == view.NOWHERE
+}

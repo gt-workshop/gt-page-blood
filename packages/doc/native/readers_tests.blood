@@ -1,0 +1,163 @@
+/// A document in a window that nobody sees, used with a screen reader: what somebody hears of it, and what they can do there.
+namespace doc.native
+
+/// Gives the keys to the document.
+priv fn Trial.give_keys(mut t: Trial) needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Clock.TestControl, std.sys.Fs, ui.WindowHost } {
+    t.raw.screen.focus_on("document", false)
+    t.raw.desk.state.view.set_focus(true, 0.0)
+    t.step(0)
+}
+priv fn Trial.write(mut t: Trial, text: str) needs { access.native.System, host.Clipboard, lines.Measure, std.sys.Clock, std.sys.Clock.TestControl, std.sys.Fs, ui.WindowHost } {
+    t.raw.desk.state.write(text)
+    t.raw.screen.repaint()
+    t.step(0)
+}
+priv fn PageAround.write(mut p: PageAround, text: str) {
+    let outcome = p.view.write(mut p.pool, text)
+    p.take(move outcome)
+}
+
+/// What happens in a document: somebody selects, writes or takes letters away, splits a paragraph, or another one comes from
+/// somewhere else.
+priv enum Turn { Choose(u64, u64), Write(str), Erase(u64, u64), Split(u64), Add(u64, str) }
+priv fn PageAround.turn(mut p: PageAround, move what: Turn) -> () fails { doc.ReplaceError } {
+    let tr = p.shown.tr()
+    match move what {
+        .Choose(from, to) => {
+            p.shown = Shown { selection: .Text { anchor: from, head: to }, ..p.shown }
+            p.view.show(p.pool, p.shown, [], 0.0)
+            return
+        }
+        .Write(text) => {
+            p.write(text)
+            return
+        }
+        .Erase(from, to) => tr.delete(mut p.pool, from, to)?
+        .Split(at) => tr.split(mut p.pool, at)?
+        .Add(at, text) => {
+            let one = block(mut p.pool, text)
+            let nodes = p.pool.fragment([one])
+            tr.insert(mut p.pool, at, nodes)?
+        }
+    }
+    p.take(.Edit(move tr))
+}
+
+/// What somebody has told about the window so far, line by line.
+priv fn outline(link: access.native.Link) -> str {
+    link.look({ w =>
+        let out: Vec<str> = []
+        list(w.register, view.NOWHERE, 0, mut out)
+        std.text.join(out, "\n")
+    }) ?? ""
+}
+priv fn list(r: access.live.Register, up: u32, depth: u64, mut out: Vec<str>) {
+    for at in r.children(up) {
+        out.push("${std.text.repeat("  ", depth)}${r.thing(at).role} ${r.thing(at).name}")
+        list(r, at, depth + 1, mut out)
+    }
+}
+/// What the system has heard by itself since the last time.
+priv fn heard(link: access.native.Link) -> str {
+    let posts = link.posted()
+    link.look({ w => std.text.join(["${if p.item is .Thing(at) { w.register.thing(at).name.clone() } else { "page" }} ${p.name}" for p in posts], ", ") }) ?? ""
+}
+/// What the system has heard of the document since the last time, with the letters that went and came and their places in it.
+/// The page says the same once more.
+priv fn told(link: access.native.Link) -> str {
+    let all: Vec<str> = []
+    for p in link.posted() {
+        if p.item is .Page { continue }
+        let more = json.parse(p.more) catch { json.Bad { .. } => json.null() }
+        let edits = [edit_in_words(one) for one in more.items_at("AXTextChangeValues")]
+        let why = if more.get("AXTextStateChangeType") is .Some(v) { v.as_f64() ?? 0.0 } else { 0.0 }
+        all.push(match p.name {
+            "AXValueChanged" => std.text.join(edits, ", ")
+            "AXSelectedTextChanged" => if why == 1.0 { "edited" } else { "selected" }
+            _ => p.name.clone()
+        })
+    }
+    std.text.join(all, "; ")
+}
+priv fn edit_in_words(one: json.Value) -> str {
+    let number = one.get("AXTextEditType") ?? json.null()
+    let kind = match (number.as_f64() ?? 0.0).to_i64() {
+        1 => "delete"
+        2 => "insert"
+        _ => "type"
+    }
+    let place = (one.get("AXTextChangeValueStartMarker") ?? json.null()).items_at("marker")
+    "$kind '${(one.get("AXTextChangeValue") ?? json.null()).as_str() ?? ""}' at ${(place[1].as_f64() ?? -1.0).to_i64()}"
+}
+/// The number of the document.
+priv fn body(link: access.native.Link) -> u64 {
+    link.look({ w => for at in 0..w.register.entries.len().to_u32() {
+        if w.register.has(at) && w.register.thing(at).role is .TextField { return access.mac.Item.Thing(at).number() }
+    }; 0u64 }) ?? 0
+}
+
+test "somebody hears what is in a document, and what is written there" {
+    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+        let .Some(t) = open_around("p { margin: 0 }", "One two|> Said") else { return std.test.skip("There are no windows here") }
+        let link = t.raw.screen.rehearse()
+        t.step(0)
+        let document = "  Role.Paragraph \n    Role.Text One two\n  Role.Blockquote \n    Role.Paragraph \n      Role.Text Said"
+        assert outline(link) == "Role.Generic \n  Role.Text row 0\nRole.TextField Document body\n$document"
+        let _ = link.posted()
+        t.give_keys()
+        let moved = "Document body AXSelectedTextChanged, page AXSelectedTextChanged"
+        assert heard(link) == "$moved, Document body AXFocusedUIElementChanged"
+        t.write("x")
+        assert heard(link) == "$moved, xOne two AXTitleChanged, Document body AXValueChanged, page AXValueChanged"
+        // Nothing is said of what nobody has done.
+        t.raw.screen.repaint()
+        t.step(0)
+        assert heard(link) == ""
+    }
+}
+
+test "what somebody selects or writes with a screen reader comes to the document" {
+    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+        let .Some(t) = open_around("p { margin: 0 }", "One two|Three") else { return std.test.skip("There are no windows here") }
+        let link = t.raw.screen.rehearse()
+        t.step(0)
+        t.give_keys()
+        let of = body(link)
+        let _ = link.ask(access.native.Question { ask: .Set, item: of, name: "AXSelectedTextRange", numbers: [4.0, 5.0] })
+        t.step(0)
+        assert t.raw.desk.state.shown.selection == .Text { anchor: 5, head: 12 }
+        assert link.ask(access.native.Question { ask: .Get, item: of, name: "AXSelectedText" }) == "\"twoTh\""
+        let _ = link.ask(access.native.Question { ask: .Set, item: of, name: "AXValue", words: "New\nwords" })
+        t.step(0)
+        assert link.ask(access.native.Question { ask: .Get, item: of, name: "AXValue" }) == "\"New\\nwords\""
+        assert outline(link).contains("Role.LineBreak")
+    }
+}
+
+test "what comes and goes in a document is told as Chrome tells it" {
+    provide { access.native.System, host.Clipboard.Brief, lines.Measure.Even, std.sys.Clock.Test, std.sys.SystemFs, ui.WindowHost } {
+        let .Some(t) = open_around("p { margin: 0 }", "Head|One two|Item") else { return std.test.skip("There are no windows here") }
+        let link = t.raw.screen.rehearse()
+        t.step(0)
+        t.give_keys()
+        let _ = link.posted()
+        // The same steps in an editor of Chrome 156 gave the same words.
+        let steps: Vec<(Turn, str)> = [
+            (.Choose(11, 14), "selected")
+            (.Write("x"), "edited; AXTitleChanged; delete 'two' at 8, type 'x' at 8")
+            (.Write("y"), "edited; AXTitleChanged; type 'y' at 9")
+            (.Erase(12, 13), "edited; AXTitleChanged; delete 'y' at 9")
+            (.Write(" zap"), "edited; AXTitleChanged; insert ' zap' at 9")
+            (.Split(16), "edited; type '\n' at 13")
+            (.Write("n"), "edited; delete '\n' at 13, type 'n' at 13")
+            (.Choose(2, 2), "selected")
+            (.Add(6, "By others"), "insert 'By others' at 4")
+        ]
+        for (what, words) in move steps {
+            t.raw.desk.state.turn(move what)?
+            t.raw.screen.repaint()
+            t.step(0)
+            assert told(link) == words
+        }
+    }
+}

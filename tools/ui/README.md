@@ -16,7 +16,7 @@ GT Page's window is drawn with `ui`, Blood's own library for windows. Some thing
 - `access.patch` (Mac): the view that shows a window lets somebody else answer what screen readers ask, which is `packages/access/native`. Blood's `ui` has answers of its own, but it knows about a dozen kinds of things, and no links, boxes to tick, menus, tables or texts with lines.
 - `drops.patch` (Mac): the view that shows a window lets somebody else hear of what is dragged over it, which is `packages/drops/native`. Blood's `ui` takes nothing from other programs.
 - `gnome.patch` (Linux): on a desktop that gives the windows of Wayland no frame, as GNOME does, or no other pointers than the arrow, the window is one of X11. Otherwise it would have no title there, and nothing to move it or to close it with.
-- `hands.patch` (all systems): the pointer can be a hand, open over what somebody can take and move, and closed while they do. Blood's `ui` has neither. Windows doesn't either, so it stays the arrow there.
+- `hands.patch` (all systems): the pointer can be a hand, open over what somebody can take and move, and closed while they do. Blood's `ui` has neither. Windows doesn't either, so it stays the arrow there. On a Mac there can also be no pointer at all, as over a film that runs.
 - `held-keys.patch` (Mac): somebody who holds a key and picks an accented letter gets that one in the place of the first. Blood's `ui` doesn't tell the system which letter stands before the cursor, and doesn't pass on that one goes, so that both are there afterwards. `held-keys.m` tries it in a window that nobody sees.
 - `menu-bar.patch` (Windows): the system's menu bar is seen in a window. Blood's `ui` opens its windows without a surface for what the system itself draws into the frame, and the bar stays empty. The Alt key alone leads to the bar, as everywhere on Windows, which `ui` prevents because its own windows have none.
 - `menu-key.patch` (all systems): the key that opens menus, as most keyboards for Windows and Linux have it. Blood's `ui` doesn't tell about it.
@@ -53,5 +53,32 @@ git diff > .../gt-page/tools/ui/colors.patch
 ```
 
 The folder has a Git commit for Blood's own version and for each patch that went in.
+
+## Screen readers on Windows and Linux
+
+Only the Mac has somebody who answers them, `packages/access/native/mac`. On the other two a screen reader finds a window with nothing in it. This is what they would need. None of it is a patch of `ui`.
+
+What a window has for a screen reader is known on every system: `access`, `access.live`, `access.texts`, `access.seen` and `access.doc` know what each thing is, what it is called and holds, where its lines, words and letters are, what is selected, and what has changed since the last time. `access.mac` says that in the words of the Mac, and `access.native` passes it on. So each system needs a package like `access.mac`, and the functions of `access/native/other/access.c`. They ask `gt_access_asked` for one thing at a time, and get JSON. What somebody wants to be done comes out of `Link.wishes`, and the loop of the window already does it.
+
+**Windows** asks through UI Automation.
+
+- `ui` has a provider (`win/uia_win.c`). It knows 14 roles, which become 12 control types, with a name, a help text, a value, and whether they are on, switched off or have the focus. Headings are texts without a level, and there are no links, menus, tabs, trees, tables, sliders, landmarks, nor anything that opens, and no text with lines.
+- Ours can answer first: `blood_win_hwnd_for_host(host)` gives the window, and whoever subclasses it gets `WM_GETOBJECT` before `ui` does. Nobody has asked before that message comes. Providers that say `ProviderOptions_UseComThreading`, as those of `ui` do, are called on the thread of the window, where the box can be opened.
+- Each thing is an `IRawElementProviderSimple` and an `IRawElementProviderFragment`, and the page is an `IRawElementProviderFragmentRoot`. What they can do are the patterns Invoke, Toggle, Value, RangeValue, ExpandCollapse, Selection, SelectionItem, Grid, GridItem, Table, TableItem and ScrollItem.
+- Fields and the document need `ITextProvider2` and `ITextRangeProvider`, with the units letter, word, line, paragraph and document. `access.texts` has all of these.
+- The events are those for the focus, for properties, for the structure, `Text_TextChanged`, `Text_TextSelectionChanged`, `LiveRegionChanged`, and `UiaRaiseNotificationEvent` for what is announced.
+- What Chrome gives for each element there is in its `ui/accessibility/platform/ax_platform_node_win.cc`, and in `ax_platform_node_textrangeprovider_win.cc` for texts.
+
+**Linux** asks through AT-SPI, on D-Bus.
+
+- What `ui` has (`linux/a11y_linux.c`) is switched off with `UI_LINUX_A11Y_ENABLED`. It sends a few signals on the session's bus, in a form that nobody reads, and has no objects that somebody could ask.
+- `org.a11y.Bus.GetAddress` on the session's bus tells where the bus for this is. `IsEnabled` and `ScreenReaderEnabled` of `org.a11y.Status` say whether anybody wants to know something, so nothing has to happen before.
+- Then the app registers with `org.a11y.atspi.Socket.Embed`, and has an object for each thing with the interfaces `Accessible` and `Component`. Some have `Action`, `Value`, `Text`, `EditableText`, `Selection`, `Table`, `TableCell`, `Hypertext`, `Hyperlink` or `Document` too. `Cache` gives all of them at once.
+- The signals are those of `org.a11y.atspi.Event.Object`, such as `StateChanged`, `TextChanged`, `TextCaretMoved`, `TextSelectionChanged`, `ChildrenChanged`, `PropertyChange` and `Announcement`.
+- `Window.watch_fd` of `ui` wakes the loop when something comes in, so the answers can come from the thread of the window.
+- Nobody knows where a window is on a screen with Wayland. Places can only be told within the window there.
+- What Chrome gives is in its `ui/accessibility/platform/ax_platform_node_auralinux.cc`. GTK 4 talks to the bus without another library, in `gtk/a11y`.
+
+Both can be checked as the Mac is: the program asks its own window for everything, and that is compared with what Chrome gives for the same page on that system. `packages/access/native/trial` does it on the Mac.
 
 Blood and `ui` are under the [MIT license](https://github.com/anomalyco/blood/blob/main/LICENSE).

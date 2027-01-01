@@ -1,8 +1,10 @@
 // Plays films with the system's player. Only the main thread asks, and all times are in seconds.
 #import <AVFoundation/AVFoundation.h>
+#import <AVKit/AVKit.h>
+#import <Cocoa/Cocoa.h>
 #import <QuartzCore/QuartzCore.h>
 
-@interface GTFilm : NSObject {
+@interface GTFilm : NSObject <AVPictureInPictureControllerDelegate> {
  @public
   AVPlayer *player;
   AVPlayerItemVideoOutput *output;
@@ -18,13 +20,52 @@
   // When the system could play it, and what was told of it since.
   double ready_at, time;
   BOOL is_turning, is_told, is_waiting, has_failed;
+  // What lets it float, the view that the system takes it from, and whether anybody was told that it floats.
+  AVPictureInPictureController *floating;
+  NSView *behind;
+  BOOL is_afloat, is_told_afloat;
 }
 @property(atomic) BOOL is_over, is_broken;
 @end
+
+// Lets whoever waits for events look around. A film that floats can have something to say while nothing happens in its window.
+static void wake(void) {
+  [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined location:NSZeroPoint modifierFlags:0 timestamp:0
+                                  windowNumber:0 context:nil subtype:0 data1:0 data2:0] atStart:NO];
+}
+
 @implementation GTFilm
 - (void)dealloc {
   for (id one in observers) [NSNotificationCenter.defaultCenter removeObserver:one];
   CVPixelBufferRelease(shown);
+}
+- (void)land {
+  is_afloat = NO;
+  floating.delegate = nil;
+  floating = nil;
+  [behind removeFromSuperview];
+  behind = nil;
+}
+// The system's window has buttons of its own.
+- (void)noticeRate { if (floating) wake(); }
+- (void)pictureInPictureControllerDidStartPictureInPicture:(__unused AVPictureInPictureController *)own {
+  is_afloat = YES;
+  wake();
+}
+- (void)pictureInPictureControllerDidStopPictureInPicture:(__unused AVPictureInPictureController *)own {
+  [self land];
+  wake();
+}
+- (void)pictureInPictureController:(__unused AVPictureInPictureController *)own
+    failedToStartPictureInPictureWithError:(__unused NSError *)problem {
+  [self land];
+}
+// Somebody wants to have it back where it was, so they have to see that.
+- (void)pictureInPictureController:(__unused AVPictureInPictureController *)own
+    restoreUserInterfaceForPictureInPictureStopWithCompletionHandler:(void (^)(BOOL))done {
+  [NSApp activateIgnoringOtherApps:YES];
+  [behind.window makeKeyAndOrderFront:nil];
+  done(YES);
 }
 @end
 
@@ -45,15 +86,20 @@ static AVPlayerItemVideoOutput *new_output(void) {
     (id)kCVPixelBufferMetalCompatibilityKey : @YES,
   }];
 }
-static id observe(NSNotificationName name, AVPlayerItem *item, void (^hear)(void)) {
-  return [NSNotificationCenter.defaultCenter addObserverForName:name object:item queue:nil
+static id observe(NSNotificationName name, id whose, void (^hear)(void)) {
+  return [NSNotificationCenter.defaultCenter addObserverForName:name object:whose queue:nil
                                                      usingBlock:^(__unused NSNotification *note) { hear(); }];
+}
+
+// An address, or the path of a file.
+static NSURL *url_of(const uint8_t *address, size_t size) {
+  NSString *text = [[NSString alloc] initWithBytes:address length:size encoding:NSUTF8StringEncoding];
+  return [text hasPrefix:@"/"] ? [NSURL fileURLWithPath:text] : text.length ? [NSURL URLWithString:text] : nil;
 }
 
 uint64_t gt_videos_open(const uint8_t *address, size_t size, uint32_t is_silent) {
   @autoreleasepool {
-    NSString *text = [[NSString alloc] initWithBytes:address length:size encoding:NSUTF8StringEncoding];
-    NSURL *url = text.length ? [NSURL URLWithString:text] : nil;
+    NSURL *url = url_of(address, size);
     if (!url) return 0;
     GTFilm *film = [GTFilm new];
     film->speed = 1;
@@ -70,6 +116,7 @@ uint64_t gt_videos_open(const uint8_t *address, size_t size, uint32_t is_silent)
     film->observers = @[
       observe(AVPlayerItemDidPlayToEndTimeNotification, item, ^{ own.is_over = YES; }),
       observe(AVPlayerItemFailedToPlayToEndTimeNotification, item, ^{ own.is_broken = YES; }),
+      observe(AVPlayerRateDidChangeNotification, film->player, ^{ [own noticeRate]; }),
     ];
     if (!films) films = [NSMutableDictionary dictionary];
     films[@(++last_film)] = film;
@@ -80,9 +127,28 @@ void gt_videos_close(uint64_t number) {
   @autoreleasepool {
     GTFilm *film = films[@(number)];
     if (!film) return;
+    [film->floating stopPictureInPicture];
+    [film land];
     [film->player pause];
     [film->player replaceCurrentItemWithPlayerItem:nil];
     [films removeObjectForKey:@(number)];
+  }
+}
+
+// The system puts the file into a folder of its own first, so nobody finds half of one.
+void gt_videos_save(const uint8_t *address, size_t size, const uint8_t *path, size_t path_size) {
+  @autoreleasepool {
+    NSURL *from = url_of(address, size), *to = url_of(path, path_size);
+    if (!from || !to.fileURL) return;
+    [[NSURLSession.sharedSession downloadTaskWithURL:from completionHandler:^(NSURL *file, NSURLResponse *answer, __unused NSError *problem) {
+      NSInteger status = [answer isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)answer).statusCode : 200;
+      if (!file || status < 200 || status > 299) return;
+      NSFileManager *files = NSFileManager.defaultManager;
+      // The system lets nobody else read it.
+      [files setAttributes:@{NSFilePosixPermissions : @0644} ofItemAtPath:file.path error:nil];
+      [files removeItemAtURL:to error:nil];
+      [files moveItemAtURL:file toURL:to error:nil];
+    }] resume];
   }
 }
 
@@ -108,7 +174,45 @@ static void go_on(GTFilm *film) {
     });
   }];
 }
-enum { PLAY, PAUSE, SEEK, VOLUME, SPEED };
+
+// Only who wants that waits until the system has found what it needs for it.
+static Class floating_kind(void) {
+  static Class kind;
+  if (!kind) {
+    [[NSBundle bundleWithPath:@"/System/Library/Frameworks/AVKit.framework"] load];
+    kind = NSClassFromString(@"AVPictureInPictureController");
+  }
+  return kind;
+}
+// It takes the system a moment to see that it could. After two seconds it stays as it was.
+static void start_floating(GTFilm *film, AVPictureInPictureController *own, int tries) {
+  if (film->floating != own) return;
+  if (own.pictureInPicturePossible) { [own startPictureInPicture]; return; }
+  if (!tries) { [film land]; return; }
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 20), dispatch_get_main_queue(), ^{
+    start_floating(film, own, tries - 1);
+  });
+}
+// The system can only take a film out of a layer. So there is one behind all that the window shows, where the video is.
+void gt_videos_float(uint64_t number, double x, double y, double width, double height) {
+  @autoreleasepool {
+    GTFilm *film = films[@(number)];
+    if (!film || film->floating) return;
+    if (film->is_silent) { film->is_afloat = YES; return; }
+    NSView *root = NSApp.keyWindow.contentView;
+    if (!root || ![floating_kind() isPictureInPictureSupported]) return;
+    AVPlayerLayer *layer = [AVPlayerLayer playerLayerWithPlayer:film->player];
+    layer.frame = CGRectMake(x, root.bounds.size.height - y - height, width, height);
+    film->behind = [[NSView alloc] initWithFrame:root.bounds];
+    film->behind.wantsLayer = YES;
+    [film->behind.layer addSublayer:layer];
+    [root addSubview:film->behind positioned:NSWindowBelow relativeTo:nil];
+    film->floating = [[floating_kind() alloc] initWithPlayerLayer:layer];
+    film->floating.delegate = film;
+    start_floating(film, film->floating, 40);
+  }
+}
+enum { PLAY, PAUSE, SEEK, VOLUME, SPEED, LAND };
 void gt_videos_tell(uint64_t number, uint32_t wish, double amount) {
   @autoreleasepool {
     GTFilm *film = films[@(number)];
@@ -121,6 +225,10 @@ void gt_videos_tell(uint64_t number, uint32_t wish, double amount) {
       case SPEED:
         film->speed = amount;
         if (film->runs) film->player.rate = (float)amount;
+        break;
+      case LAND:
+        if (film->floating) [film->floating stopPictureInPicture];
+        else film->is_afloat = NO;
         break;
     }
   }
@@ -151,7 +259,7 @@ static void turn(GTFilm *film, AVPlayerItem *item) {
   }
 }
 
-enum { NOTHING, READY, AT, THERE, OVER, WAITING, FAILED };
+enum { NOTHING, READY, AT, THERE, OVER, WAITING, FAILED, AFLOAT, RUNNING };
 static uint64_t news_of(GTFilm *film, double *out) {
   AVPlayerItem *item = film->player.currentItem;
   if (film.is_broken || item.status == AVPlayerItemStatusFailed) {
@@ -181,6 +289,15 @@ static uint64_t news_of(GTFilm *film, double *out) {
   if (is_waiting != film->is_waiting) { film->is_waiting = is_waiting; out[0] = is_waiting; return WAITING; }
   if (film.is_over && film->runs) { film->runs = NO; return OVER; }
   double time = CMTimeGetSeconds(film->player.currentTime);
+  if (film->is_afloat != film->is_told_afloat) { film->is_told_afloat = film->is_afloat; out[0] = film->is_afloat; return AFLOAT; }
+  // The system's window has let it run or stop. At the end it stops by itself, which is told above.
+  BOOL runs = film->player.rate != 0;
+  if (film->floating && runs != film->runs && (runs || time < CMTimeGetSeconds(item.duration) - 0.1)) {
+    film->runs = runs;
+    film.is_over = NO;
+    out[0] = runs;
+    return RUNNING;
+  }
   if (time == film->time || film->is_on_the_way) return NOTHING;
   film->time = out[0] = time;
   return AT;

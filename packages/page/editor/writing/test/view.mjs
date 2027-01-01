@@ -17,11 +17,11 @@ export class EditorView {
   constructor(_, props) {
     this.#props = props;
     this.state = props.state;
+    // The page keeps its view to itself. The plugins begin with it, and one of them starts a worker.
+    EditorView.last = this;
     this.#plugins = this.state.plugins.flatMap(({ spec }) =>
       spec.view ? [spec.view(this)] : []
     );
-    // The page keeps its view to itself.
-    EditorView.last = this;
   }
   get editable() {
     return this.#props.editable();

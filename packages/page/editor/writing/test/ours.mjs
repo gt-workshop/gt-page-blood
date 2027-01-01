@@ -38,10 +38,7 @@ pub fn listed(reader: chatgpt.Reader) -> page.Msg {
     .Chatgpt(.Done(.Listed { reader, token: "access", models: .Ok(models) }))
 }
 pub fn kept() -> page.Msg { .Chatgpt(.Done(.Kept)) }
-pub fn says_offline() -> str {
-    let why: chatgpt.Trouble = .Connection
-    why.problem().text()
-}
+pub fn says(why: chatgpt.Trouble) -> str { why.problem().text() }
 pub fn suggested(id: u32, replies: Vec<chatgpt.Reply>) -> page.Msg {
     .Chatgpt(.Done(.Suggested { id, token: "access", replies: .Ok(replies.clone()) }))
 }
@@ -126,8 +123,9 @@ pub fn close_popup(s: page.State) -> page.Msg {
   { onlyFast: true }
 );
 
-/** What a person reads when ChatGPT can't be reached. */
-export const OFFLINE = fast.saysOffline();
+/** What a person reads when ChatGPT can't be reached, and when it takes too long. */
+export const OFFLINE = fast.says('Connection');
+export const STOPPED = fast.says('Stopped');
 const client = { clientId: 'oaiapp_example', subject: 'abc', email: null };
 const PROFILE = JSON.stringify({
   hostId: 'urn:uuid:1',

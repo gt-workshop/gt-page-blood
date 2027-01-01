@@ -39,9 +39,9 @@ pub enum What {
 @derive(Copy, Eq, Show)
 pub struct Change { pub thing: u32, pub what: What }
 
-/// How a field got its new text: at a place in that text, in bytes, `new` stands instead of `gone`.
+/// How a field got its new text: from a place on, `new` stands instead of `gone`. That place is in the field, or in a text in it.
 @derive(Eq, Show)
-pub struct Edit { pub thing: u32, pub at: u64 = 0, pub gone: str = "", pub new: str = "" }
+pub struct Edit { pub thing: u32, pub start: Point = .{}, pub gone: str = "", pub new: str = "" }
 
 /// All that has happened since somebody asked last.
 pub struct News {
@@ -53,39 +53,67 @@ pub struct News {
 }
 pub fn Register.take_news(mut r: Register) -> News { std.mem.replace(mut r.news, News {}) }
 
-/// Notes what is different now. `before` has the things from before under their numbers, `numbers` those that are there now in
-/// their order, and `gone` the others.
-fn Register.note(mut r: Register, before: [Entry], numbers: [u32], gone: [u32]) {
+/// Notes what is different since a tree was told. `is_first` says that nobody knew it before.
+fn Register.note(mut r: Register, turn: Turn, is_first: bool) {
     let found: Vec<Change> = []
-    for at in numbers {
-        let was: view Entry = before[at.to_u64()]
-        if was.node == view.NOWHERE { r.note_new(at, mut found) } else { r.note_kept(at, was, mut found) }
-        if r.selects(at) != (was.thing.state.selected is .Yes) && r.around(at, holds_choices) is .Some(list) {
+    for i in 0..turn.numbers.len() {
+        let (at, was) = (turn.numbers[i], turn.was[i])
+        let selected: access.Answer = .Never
+        if was == view.NOWHERE { r.note_new(at, is_first, mut found) } else {
+            let before: view Entry = turn.before[was.to_u64()]
+            selected = before.thing.state.selected
+            r.note_kept(at, before, mut found)
+        }
+        if r.selects(at) != (selected is .Yes) && r.around(at, holds_choices) is .Some(list) {
             found.push(Change { thing: list, what: .Selected })
         }
-        let thing: view access.Thing = r.thing(at)
-        if thing.role.is_text_field() && thing.value != was.thing.value { r.news.edits.push(edit_of(at, was.thing.value, thing.value)) }
+        if !r.thing(at).role.is_text_field() { continue }
+        let text = if was == view.NOWHERE { "" } else { turn.before[was.to_u64()].thing.value.clone() }
+        if r.thing(at).value != text { r.news.edits.push(edit_of(at, text, r.thing(at).value)) }
     }
-    let order: Vec<u32> = Vec.filled(r.entries.len(), 0)
-    for i in 0..numbers.len() { order[numbers[i].to_u64()] = i.to_u32() }
-    found.sort_by({ a, b => (order[a.thing.to_u64()], a.what).cmp((order[b.thing.to_u64()], b.what)) })
+    if found.len() > 1 {
+        let order: Map<u32, u64> = Map.new()
+        for i in 0..turn.numbers.len() { order.insert(turn.numbers[i], i) }
+        found.sort_by({ a, b => (order.lookup(a.thing) ?? 0, a.what).cmp((order.lookup(b.thing) ?? 0, b.what)) })
+    }
     for i in 0..found.len() {
         if i > 0 && found[i] == found[i - 1] { continue }
         // What has just come is told as a whole.
         if found[i].what is .Live && found.any({ one => one.thing == found[i].thing && one.what is .Alert | .LiveBegins }) { continue }
         r.news.changes.push(found[i])
     }
-    for at in gone { if before[at.to_u64()].thing.role is .Menu { r.news.closed += 1 } }
+    for i in 0..turn.before.len() {
+        if turn.before[i].thing.role is .Menu && !turn.was.contains(i.to_u32()) { r.news.closed += 1 }
+    }
+}
+/// The same for the text of the guest, which has another one from this section on.
+fn Register.note_text(mut r: Register, first: u64, was: str, now: str) {
+    let whole = r.guest.whole
+    if whole == view.NOWHERE { return }
+    r.news.changes.push(Change { thing: whole, what: .Written })
+    if was == now { return }
+    let found = edit_of(whole, was, now)
+    let (left, start) = (found.start.at, Point { of: whole })
+    for slot in r.guest.order[first..] {
+        for at in r.sections[slot.to_u64()].top {
+            if r.point_after(at, mut left) is .Some(p) {
+                r.news.edits.push(Edit { start: p, ..found })
+                return
+            }
+        }
+    }
+    r.news.edits.push(Edit { start, ..found })
 }
 
-priv fn Register.note_new(r: Register, at: u32, mut found: Vec<Change>) {
+priv fn Register.note_new(r: Register, at: u32, is_first: bool, mut found: Vec<Change>) {
     let t = r.thing(at)
     if is_alert(t) {
         found.push(Change { thing: at, what: .Alert })
     } else if t.state.live is .Silent { r.note_live(at, mut found) } else { found.push(Change { thing: at, what: .LiveBegins }) }
     // The menus of a window that nobody knew before don't open now.
-    if t.role is .Menu && !r.bones.is_empty() { found.push(Change { thing: at, what: .Opened }) }
-    if t.role.is_text_field() { found.push(Change { thing: at, what: .Written }) }
+    if t.role is .Menu && !is_first { found.push(Change { thing: at, what: .Opened }) }
+    // A guest says itself what is written in it.
+    if t.role.is_text_field() && at != r.guest.whole { found.push(Change { thing: at, what: .Written }) }
 }
 
 priv fn Register.note_kept(r: Register, at: u32, before: Entry, mut found: Vec<Change>) {
@@ -163,6 +191,6 @@ fn edit_of(thing: u32, was: str, now: str) -> Edit {
         i -= chars.width(chars.before(was, i))
         j -= chars.width(chars.before(now, j))
     }
-    Edit { thing, at: b, gone: was[a..i].clone(), new: now[b..j].clone() }
+    Edit { thing, start: Point { of: thing, at: b }, gone: was[a..i].clone(), new: now[b..j].clone() }
 }
 priv fn is_same(a: u32, b: u32) -> bool { a == b || chars.is_space(a) && chars.is_space(b) }

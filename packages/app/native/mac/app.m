@@ -245,6 +245,7 @@ void gt_app_front(uint64_t number) {
 }
 // Nobody does while it is in the Dock, hidden, on another desktop or behind other windows.
 bool gt_app_is_seen(uint64_t number) { return (gt_app_window(number).occlusionState & NSWindowOcclusionStateVisible) != 0; }
+bool gt_app_fills_screen(uint64_t number) { return (gt_app_window(number).styleMask & NSWindowStyleMaskFullScreen) != 0; }
 // Only a Mac's own menus do these.
 void gt_app_minimize(uint64_t number) { [gt_app_window(number) miniaturize:nil]; }
 void gt_app_maximize(uint64_t number) { [gt_app_window(number) zoom:nil]; }
