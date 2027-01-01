@@ -84,6 +84,13 @@ export async function bundle(
   return { files, scripts };
 }
 
+/**
+ * Lets Chrome compile a whole script while it arrives. Otherwise it compiles
+ * each function when it is called first, which is when somebody waits for it.
+ * https://v8.dev/blog/explicit-compile-hints
+ */
+const COMPILE_ALL = '//# allFunctionsCalledOnLoad';
+
 /** `inside` are the workers that are being bundled at this moment, the innermost last. */
 async function bundleOne(
   name: string,
@@ -115,6 +122,8 @@ async function bundleOne(
     },
     entryFileNames: 'assets/[name]-[hash].js',
     chunkFileNames: 'assets/[name]-[hash].js',
+    postBanner: (made) =>
+      made.name === name && !inside.length ? COMPILE_ALL : '',
     assetFileNames: 'assets/[name]-[hash][extname]',
   });
   await build.close();

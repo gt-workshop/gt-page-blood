@@ -32,15 +32,17 @@ const WORDS = [
   '\n',
   'incomprehensibilities',
 ];
-/** The same document with longer texts, so that lines break. Some words are read from right to left. */
+/** Some of them are read from right to left. */
+export const randomWords = (c, count) =>
+  Array.from({ length: count }, () =>
+    c.pick(c.is(0.7) ? WORDS.slice(0, 5) : WORDS)
+  ).join(' ');
+/** The same document with longer texts, so that lines break. */
 function longer(c, node) {
   if (node.isText) {
     if (c.is(0.6)) return node;
-    const words = Array.from({ length: 1 + c.below(40) }, () =>
-      c.pick(c.is(0.7) ? WORDS.slice(0, 5) : WORDS)
-    );
     return node.type.schema.text(
-      words.join(' ') + c.pick(['', ' ']),
+      randomWords(c, 1 + c.below(40)) + c.pick(['', ' ']),
       node.marks
     );
   }

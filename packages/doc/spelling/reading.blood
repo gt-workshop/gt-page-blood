@@ -1,0 +1,64 @@
+/// A part of a document as one text, as Chrome reads it from the page to check its spelling, and where its letters are.
+namespace doc.spelling
+
+struct Reading { text: str = "", runs: Vec<Run> = [], blocks: Vec<Block> = [] }
+/// Letters that stand together: `size` of them start at `at` in the text, and at `pos` in the document. Where there are none,
+/// the cursor can be there all the same.
+@derive(Copy)
+struct Run { at: u64, pos: u64, size: u64 }
+/// A textblock, where its content starts in the document, and which part of the text it is.
+@derive(Copy)
+struct Block { node: doc.Node, pos: u64, at: spelling.Part }
+fn Run.end(r: Run) -> u64 { r.pos + r.size }
+
+/// Reads all textblocks that reach between two positions. The source of components isn't checked.
+fn read(p: doc.Pool, d: doc.Node, from: u64, to: u64) -> Reading {
+    let r = Reading {}
+    let gap = ""
+    p.nodes_between(d, from, to) { n, pos, _, _ =>
+        let t = p.type_of(n)
+        if t.is_textblock() && !(t is .MdxBlock) {
+            r.text.push(gap)
+            r.add_block(p, n, pos + 1)
+            // Chrome reads one line more behind a paragraph, because of the space below it.
+            gap = if t is .Paragraph { "\n\n" } else { "\n" }
+        }
+        !t.is_textblock()
+    }
+    r
+}
+priv fn Reading.add_block(mut r: Reading, p: doc.Pool, block: doc.Node, start: u64) {
+    let from = r.text.len()
+    r.runs.push(Run { at: from, pos: start, size: 0 })
+    p.nodes_between(block, 0, p.content(block).size()) { n, pos, _, _ =>
+        if p.type_of(n).is_text() { r.add_letters(start + pos, p.text(n)) } else {
+            r.text.push(if p.type_of(n) is .HardBreak { "\n" } else { "\u{FFFC}" })
+            r.runs.push(Run { at: r.text.len(), pos: start + pos + 1, size: 0 })
+        }
+        true
+    }
+    r.blocks.push(Block { node: block, pos: start, at: spelling.Part { from, to: r.text.len() } })
+}
+/// Adds letters to those before them, whatever they look like, or begins another run.
+priv fn Reading.add_letters(mut r: Reading, pos: u64, text: str) {
+    let run = Run { at: r.text.len(), pos, size: 0 }
+    if r.runs.try_pop() is .Some(last) { if last.end() == run.pos { run = last } else { r.runs.push(last) } }
+    r.runs.push(Run { size: run.size + text.len(), ..run })
+    r.text.push(text)
+}
+
+/// Where a position of the document is in the text.
+fn Reading.offset(r: Reading, pos: u64) -> Option<u64> {
+    for n in r.runs { if n.pos <= pos && pos <= n.end() { break .Some(n.at + pos - n.pos) } } else { .None }
+}
+/// Where a part of the text is in the document. It is in several places when something else stands in it.
+fn places(runs: Vec<Run>, at: spelling.Part) -> Vec<spelling.Part> { [spelling.Part { from: n.pos, to: n.end() } for n in cut(runs, at)] }
+/// The runs in a part of the text, and where they are in that part.
+fn cut(runs: Vec<Run>, at: spelling.Part) -> Vec<Run> {
+    let out: Vec<Run> = []
+    for n in runs {
+        let (from, to) = (std.num.max(n.at, at.from), std.num.min(n.at + n.size, at.to))
+        if from < to { out.push(Run { at: from - at.from, pos: n.pos + from - n.at, size: to - from }) }
+    }
+    out
+}

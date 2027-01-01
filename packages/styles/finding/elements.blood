@@ -38,6 +38,10 @@ pub struct Scene {
     /// The first node that is shown, and its element. Those before it are around all nodes.
     priv first: u32 = 0
     priv top: u32 = 2
+    /// How many nodes are shown. The elements after them are those in [[Scene.grafts]].
+    priv count: u32 = 0
+    /// What is around parts of the tree that stand in another one. See [[Page.graft]].
+    priv grafts: Vec<Graft> = []
     priv now: Now = .{}
     /// The node that says what the whole document is given.
     priv document: u32 = view.NOWHERE
@@ -78,7 +82,9 @@ fn Scene.at(s: Scene, at: u32) -> Element { s.elements[at.to_u64()] }
 /// Takes in what is going on now.
 fn Scene.turn_to(mut s: Scene, move now: Now) {
     s.live.clear()
-    for node in [now.hover, now.press, now.focus] {
+    let innermost: Vec<u32> = [now.hover, now.press, now.focus]
+    innermost.append_cloned(now.open)
+    for node in innermost {
         let at = s.element(node)
         // What goes on around the tree is known already.
         while at != view.NOWHERE && at.to_u64() >= s.outside.len() {
@@ -86,7 +92,6 @@ fn Scene.turn_to(mut s: Scene, move now: Now) {
             at = s.at(at).parent
         }
     }
-    for node in now.open { if s.element(node) != view.NOWHERE { s.live.push(s.element(node)) } }
     s.live.sort()
     s.live.dedup()
     s.now = move now
@@ -94,27 +99,39 @@ fn Scene.turn_to(mut s: Scene, move now: Now) {
 
 /// The element of a node, or [[view.NOWHERE]] when that isn't shown here.
 fn Scene.element(s: Scene, node: u32) -> u32 {
-    if node < s.first || (node - s.first).to_u64() >= s.elements.len() - s.top.to_u64() { view.NOWHERE } else { node - s.first + s.top }
+    if node < s.first || node - s.first >= s.count { view.NOWHERE } else { node - s.first + s.top }
 }
-/// The node that says what an element is given, or [[view.NOWHERE]].
+/// The node that an element is in the tree for, or [[view.NOWHERE]].
 fn Scene.node(s: Scene, at: u32) -> u32 {
+    if at >= s.top + s.count { return s.node_in_stem(at) }
     if at >= s.top { at - s.top + s.first } else if at == ROOT_ELEMENT && s.outside.is_empty() { s.document } else { view.NOWHERE }
 }
 
+/// All that an element is given.
+fn Scene.all_given(s: Scene, t: view.Tree, at: u32) -> [view.Given] {
+    if s.known(at) is .Some(about) { return about.given }
+    let node = s.node(at)
+    if node == view.NOWHERE { return t.given[0..0] }
+    let n = t.nodes[node.to_u64()]
+    t.given[n.given_from.to_u64()..n.given_to.to_u64()]
+}
 /// What an element is given under a name.
 fn Scene.given(s: Scene, t: view.Tree, at: u32, name: view.Attr) -> Option<view str> {
-    if s.known(at) is .Some(out) { return out.attr(name) }
-    let node = s.node(at)
-    if node == view.NOWHERE { return .None }
-    let n = t.nodes[node.to_u64()]
-    for i in n.given_from..n.given_to { if t.given[i.to_u64()].name == name { return .Some(t.given[i.to_u64()].value) } }
+    for g in s.all_given(t, at) { if g.name == name { return .Some(g.value) } }
     .None
 }
 
 /// Whether the element of a node is this one, or is somewhere inside of it.
 priv fn Scene.holds(s: Scene, at: u32, node: u32) -> bool {
     let inner = s.element(node)
-    inner != view.NOWHERE && at <= inner && inner < s.at(at).end
+    while inner != view.NOWHERE {
+        let part = s.graft_around(inner)
+        // What is around a part in the tree isn't around it on the screen.
+        let first = if part is .Some(g) { s.element(g.node) } else { 0 }
+        if at >= first && at <= inner && inner < s.at(at).end { return true }
+        inner = if part is .Some(g) { s.element(g.host) } else { view.NOWHERE }
+    }
+    false
 }
 
 // States.

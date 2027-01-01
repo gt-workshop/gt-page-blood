@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { chromium, type Browser, type Page } from 'playwright-core';
 import { dist } from '../build/folders.ts';
+import { styles } from '../compare/styles.ts';
 import { visit } from './visit.ts';
 
 const assets = join(dist, 'page/static/assets');
@@ -35,6 +36,36 @@ async function open(prepare?: (page: Page) => Promise<unknown>) {
   await page.waitForSelector('.ProseMirror p');
   return { page, asked };
 }
+
+test('the first half of the page already looks right', async () => {
+  const sent = await (await fetch(origin)).text();
+  // Without its script, it stays as it is.
+  const whole = sent.replace(/<script type="module".*?<\/script>/, '');
+  const half = whole.slice(0, whole.indexOf('<script type="text/css">'));
+  assert.ok(half.length < whole.length * 0.6, `${half.length} bytes`);
+  const page = await browser.newPage({ reducedMotion: 'reduce' });
+  let body = '';
+  await page.route(`${origin}/`, (route) =>
+    route.fulfill({ contentType: 'text/html', body })
+  );
+  const look = async (html: string) => {
+    body = html;
+    await page.goto(origin);
+    return page.evaluate(styles);
+  };
+  for (const colorScheme of ['light', 'dark'] as const)
+    for (const width of [360, 700, 1000, 1440]) {
+      await page.emulateMedia({ colorScheme });
+      await page.setViewportSize({ width, height: 800 });
+      const first = await look(half);
+      const then = await look(whole);
+      assert.ok(first.length > 100, `${first.length} elements`);
+      assert.equal(first.length, then.length);
+      for (const [i, one] of first.entries())
+        assert.equal(one, then[i], `${colorScheme}, ${width} wide`);
+    }
+  await page.close();
+});
 
 test('a browser that allows no workers grades in the page', async () => {
   const { page, asked } = await open((page) =>
