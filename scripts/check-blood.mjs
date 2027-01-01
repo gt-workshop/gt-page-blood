@@ -62,7 +62,7 @@ function blood(...args) {
   const options = { cwd, env, encoding: 'utf8', maxBuffer: 1 << 28 };
   const run = spawnSync('blood', args, options);
   if (run.error)
-    throw new Error('Install Blood first: https://blood-lang.org', {
+    throw new Error('Install Blood first, as README.md says', {
       cause: run.error,
     });
   return run;

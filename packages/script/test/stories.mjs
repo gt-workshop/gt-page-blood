@@ -17,9 +17,12 @@ export const SHOW = String.raw`const show = (v, depth = 0) => {
     return String(key) + marks + ':' + (p.get || p.set ? 'computed' : show(p.value, depth + 1));
   }).join() + '}';
 };`;
-/** What every program begins with: `log` writes down, and `tick` stops a program that goes on for too long. */
+/**
+ * What every program begins with: `log` writes down, and `tick` stops a program that goes on for too long. With more fuel, some
+ * would nest more calls of library functions than our machine can.
+ */
 const START = String.raw`const out = [];
-let fuel = 100;
+let fuel = 60;
 const tick = () => { if (--fuel < 0) throw RangeError('no fuel') };
 ${SHOW}
 const log = (...all) => {
@@ -648,11 +651,16 @@ export class Stories {
   }
   statement(depth) {
     const d = Math.min(depth, 2);
+    const logged = () => `log(${this.value('any', d)})`;
     const simple = [
       () => this.declaration(d),
       () => this.declaration(d),
       () => `log(${this.value('any', d)}, ${this.value('any', d)});`,
-      () => `log(${this.value('any', d)});`,
+      () => `${logged()};`,
+      // Nobody wants these values, but what happens on the way has to happen.
+      () =>
+        `;(${this.value('any', d)} ${this.one('??', '||', '&&', ',')} ${logged()});`,
+      () => `;(${this.value('boolean', d)} ? ${logged()} : ${logged()});`,
       () =>
         `;${this.assignment(d).replace(/^(\{|function|class)[^]*$/, '($&)')};`,
       () => `;${held(this.call(d))};`,

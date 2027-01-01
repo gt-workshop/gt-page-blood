@@ -127,6 +127,17 @@ static Found *styled(Family *family, uint32_t weight, uint32_t style) {
   return found;
 }
 
+Font *font_called(const char *name, size_t size) {
+  WCHAR wide[LF_FACESIZE] = { 0 };
+  const int length = MultiByteToWideChar(CP_UTF8, 0, name, (int)size, wide, LF_FACESIZE - 1);
+  Family *family = length ? family_called(wide) : NULL;
+  Found *found = family ? styled(family, NORMAL, UPRIGHT) : NULL;
+  Font *font = found ? font_of(found) : NULL;
+  RELEASE(family);
+  RELEASE(found);
+  return font;
+}
+
 // The face with a font among those that were found before, or a new one.
 static Face *keep(Face *face, Font *font, bool is_thickened, bool is_leaned) {
   if (!font) return NULL;
