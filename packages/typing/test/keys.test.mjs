@@ -163,9 +163,10 @@ test('keys do in Chrome what they do here', async (t) => {
   const browser = await chromium.launch({ channel: 'chrome', args });
   after(() => browser.close());
   const answers = ask(KEYS);
-  const found = await Promise.all(
-    PLACES.map((place) => differences(browser, place, answers))
-  );
+  const found = [];
+  // One after another, because all pages have the same clipboard.
+  for (const place of PLACES)
+    found.push(...(await differences(browser, place, answers)));
   t.diagnostic(`${KEYS.length} keys at ${PLACES.length} places`);
-  assert.deepEqual(found.flat(), []);
+  assert.deepEqual(found, []);
 });

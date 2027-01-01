@@ -5,7 +5,7 @@
 //   pnpm check:blood lint              one step: check, lint, test or js
 //   pnpm check:blood test json view    only these packages and the ones inside them
 //   pnpm check:blood js --shard 1/3    the first third of the tests in JavaScript
-//   pnpm check:blood js --mac          only those that need a Mac
+//   pnpm check:blood js --mac          only those that say something about a Mac
 //
 // It works in the folder that `pnpm alone all` lays out, because that has `ui` with our changes.
 import { spawnSync } from 'node:child_process';
@@ -14,6 +14,7 @@ import { availableParallelism, homedir } from 'node:os';
 import { delimiter } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { isGiven, seedOr } from '../tools/bloodjs/test/seeds.mts';
 import { lint as lintScripts } from './lint.mjs';
 
 // Blood can't see that the JavaScript in the body of a binding waits or throws.
@@ -25,14 +26,18 @@ const EXCUSED = {
 };
 
 // The JavaScript tests in these compare a window of ours with Chrome on a Mac. Other systems have other fonts, keys and rules
-// for the mouse.
+// for the mouse, and without a graphics processor Chrome scales pictures in another way.
 const ON_A_MAC = [
   'packages/doc/native/',
   'packages/fields/',
+  'packages/paint/native/photos/',
   'packages/spelling/',
   'packages/view/native/',
 ];
-const needsMac = (path) => ON_A_MAC.some((folder) => path.startsWith(folder));
+// These ask Chrome what it does on the system that they run on, which should be a Mac and another.
+const ON_EACH = ['packages/typing/'];
+const isIn = (folders) => (path) => folders.some((f) => path.startsWith(f));
+const needsMac = isIn(ON_A_MAC);
 const isMac = process.platform === 'darwin';
 
 // Each file of tests builds programs, which takes several cores, and others may use this machine too.
@@ -73,6 +78,27 @@ function isBinding(advice) {
   const [path, line] = advice.split(':');
   const text = readFileSync(`${cwd}${path}`, 'utf8').split('\n');
   return BINDING.test(text.slice(Number(line) - 1).join('\n'));
+}
+
+/** Blood gives a test that takes a seed those from 0 to 7. This plays only these tests, with the ones that somebody asks for. */
+function tryOtherSeeds() {
+  const places = folders.length ? folders : ['packages/'];
+  const tests = globSync(
+    places.map((path) => `${path}**/*.blood`),
+    { cwd }
+  ).flatMap((path) => {
+    const text = readFileSync(`${cwd}${path}`, 'utf8');
+    const [, namespace] = /^namespace (\S+)/m.exec(text) ?? [];
+    return Array.from(
+      text.matchAll(/^test "(.*)" \(seed: /gm),
+      ([, name]) => `${namespace}.${name}`
+    );
+  });
+  if (!tests.length) return;
+  const seeds = isGiven
+    ? ['--seed', `${seedOr(0)}`]
+    : ['--seeds', `${seedOr(0)}:8`];
+  pass('test', blood('test', ...seeds, ...tests));
 }
 
 const STEPS = ['check', 'lint', 'test', 'js'];
@@ -116,6 +142,7 @@ const steps = {
     }
   },
   test() {
+    if (env.SEED || env.SEEDS) return tryOtherSeeds();
     const tested = names.filter((_, i) =>
       globSync(`${folders[i]}**/*.blood`, { cwd }).some((path) =>
         /^test "/m.test(readFileSync(`${cwd}${path}`, 'utf8'))
@@ -138,7 +165,8 @@ const steps = {
     const elsewhere = found.filter((path) => !needsMac(path));
     if (!values.mac && !isMac && onMac.length)
       console.log(`Only a Mac can run ${onMac.join(', ')}`);
-    const tests = values.mac ? onMac : isMac ? found : elsewhere;
+    const aboutMac = [...onMac, ...found.filter(isIn(ON_EACH))];
+    const tests = values.mac ? aboutMac : isMac ? found : elsewhere;
     if (!tests.length) return;
     const options = ['--test', AT_ONCE];
     if (values.shard) options.push(`--test-shard=${values.shard}`);

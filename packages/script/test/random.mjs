@@ -1,10 +1,8 @@
 // Random numbers from a seed.
 
-/** A new seed for every run, unless SEED says which. */
-export const seed = Number(
-  process.env.SEED ?? Math.floor(Math.random() * 2 ** 32)
-);
-console.log(`SEED=${seed}`);
+import { seedOr } from '../../../tools/bloodjs/test/seeds.mts';
+
+export const seed = seedOr(1);
 
 /** Chance that can be repeated. `pick` takes one of a list, and `below` a whole number. */
 export class Chance {

@@ -12,6 +12,7 @@ import {
   defaultPlugins,
   sentenceDifficulty,
 } from 'gt-grader-typescript/plugins';
+import { seedOr } from '../../../tools/bloodjs/test/seeds.mts';
 
 const root = fileURLToPath(new URL('../../..', import.meta.url));
 const dir = mkdtempSync(join(tmpdir(), 'grader-'));
@@ -29,11 +30,7 @@ const fast = await build('fast', '--fast');
 // It runs what native code runs, and counts bytes as that does.
 const checked = await build('checked');
 
-/** A new seed for every run, unless SEED says which. */
-const seed =
-  Number(process.env.SEED ?? Math.floor(Math.random() * 2 ** 32)) >>> 0;
-console.log(`SEED=${seed}`);
-let state = seed;
+let state = seedOr(1);
 const below = (n) => {
   state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
   return Math.floor((state / 2 ** 32) * n);

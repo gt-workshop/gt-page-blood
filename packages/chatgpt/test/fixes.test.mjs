@@ -12,6 +12,7 @@ import {
 } from '../../../apps/page/src/remix/errors.ts';
 import * as prompts from '../../../apps/page/src/remix/prompts.server.ts';
 import { build } from '../../../tools/bloodjs/test/build.mjs';
+import { below, pick, seed } from './random.mjs';
 
 const { checked, fast } = await build(
   `
@@ -26,14 +27,6 @@ pub fn prompts() -> Vec<str> { [chatgpt.DRAFTING.clone(), chatgpt.REVIEWING.clon
 pub fn text_of(t: chatgpt.Trouble) -> str { t.problem().text() }`,
   ['chatgpt']
 );
-
-const seed = Date.now();
-let state = seed % 2147483647;
-const below = (n) => {
-  state = (state * 48271) % 2147483647;
-  return state % n;
-};
-const pick = (list) => list[below(list.length)];
 
 test('the instructions, the advice and the texts are the same', () => {
   assert.deepEqual(fast.prompts(), [prompts.fixes, prompts.review]);

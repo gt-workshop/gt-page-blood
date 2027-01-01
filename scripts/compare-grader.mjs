@@ -1,27 +1,20 @@
 // Compares the built gt-grader with version 0.0.1, the last one written in TypeScript, on whole texts, on sessions
 // with random edits, and on sessions with checks that take time. Each result of a session also has to equal a fresh
-// grade of the same text. Every run uses new texts and edits. A difference is cut down to the shortest text that shows
-// it.
+// grade of the same text. A difference is cut down to the shortest text that shows it.
 //
-//   pnpm compare:grader                    for 10 seconds
-//   pnpm compare:grader --seconds 300
-//   pnpm compare:grader --seed 101         the same texts and edits again
+//   pnpm compare:grader                       the same texts and edits each time
+//   SEEDS=new TIMES=10 pnpm compare:grader    ten times as many new ones, see tools/bloodjs/test/seeds.mts
+//   SEED=101 pnpm compare:grader              those of a seed that it has named
 import { join, resolve } from 'node:path';
-import { isDeepStrictEqual, parseArgs } from 'node:util';
+import { isDeepStrictEqual } from 'node:util';
 import * as original from 'gt-grader-typescript';
 import { corpus, MARKS, WORDS } from '../packages/grader/test/texts.mjs';
+import { isGiven, seedsOr } from '../tools/bloodjs/test/seeds.mts';
 import { compareSlowChecks } from './compare-slow-checks.mjs';
 
 const root = resolve(import.meta.dirname, '..');
 const ours = await import(join(root, 'npm/grader/dist/index.js'));
-const { values } = parseArgs({
-  options: {
-    seed: { type: 'string' },
-    seconds: { type: 'string', default: '10' },
-  },
-});
-const first = Number(values.seed ?? Math.floor(Math.random() * 1e9));
-const until = performance.now() + Number(values.seconds) * 1000;
+const seeds = seedsOr(1, 20);
 
 /** Numbers that are the same for the same seed (mulberry32). */
 function dice(seed) {
@@ -170,9 +163,8 @@ function compareSession(seed, roll, text, texts) {
 
 const real = corpus();
 const counts = { seeds: 0, texts: 0, sessions: 0 };
-console.log(`Comparing from seed ${first}`);
-if (!values.seed) for (const text of real) compareText(first, text);
-for (let seed = first; ; seed++) {
+if (!isGiven) for (const text of real) compareText(seeds[0], text);
+for (const seed of seeds) {
   const roll = dice(seed);
   const texts = Array.from({ length: 400 }, () =>
     roll(4) ? jumble(roll) : real[roll(real.length)].slice(0, 400)
@@ -190,7 +182,7 @@ for (let seed = first; ; seed++) {
   counts.seeds += 1;
   counts.texts += texts.length;
   counts.sessions += 12 + 40;
-  if (values.seed || performance.now() > until || problems.size > 20) break;
+  if (problems.size > 20) break;
 }
 console.log(
   `${counts.texts} texts and ${counts.sessions} sessions of ${counts.seeds} seeds: ${problems.size} differences`

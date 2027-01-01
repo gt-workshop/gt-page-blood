@@ -15,7 +15,6 @@ import { hasGivenUp } from '../../test/patience.mjs';
 import { line } from '../../test/texts.mjs';
 import * as random from './patterns.mjs';
 
-console.log(`SEED=${seed}`);
 const rounds = 4000 * Number(process.env.TIMES ?? 1);
 
 const folder = mkdtempSync(join(tmpdir(), 'regex-'));

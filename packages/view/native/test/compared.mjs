@@ -64,16 +64,15 @@ export function nameOf(step) {
  */
 export async function compare(
   sessions,
-  { atOnce = 4, seconds = 160, isKnown = () => false } = {}
+  { atOnce = 4, isKnown = () => false } = {}
 ) {
   const ours = player()(sessions);
-  const until = Date.now() + seconds * 1000;
   const found = { sessions: 0, steps: 0, differences: [] };
   const waiting = [...sessions.entries()];
   const chrome = await openChrome();
   const work = async () => {
     const page = await chrome.open();
-    while (waiting.length > 0 && Date.now() < until) {
+    while (waiting.length > 0) {
       const [n, session] = waiting.shift();
       let different = [];
       const theirs = await page.play(session, (seen, i) => {

@@ -37,7 +37,7 @@ const PARTS = {
     run: () => [
       pnpm('--filter', 'gt-grader', 'check'),
       pnpm('check:package'),
-      ['node', 'scripts/compare-grader.mjs', '--seconds', '10'],
+      ['node', 'scripts/compare-grader.mjs'],
     ],
   },
   web: {

@@ -2,9 +2,10 @@
 // chance and time, is the same in both.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { seedOr } from './seeds.mts';
 import { IN_ORDER, twins } from './twins.mjs';
 
-const seed = Math.floor(Math.random() * 1e6);
+const seed = seedOr(1);
 
 const chance = twins(
   `namespace demo
@@ -35,7 +36,7 @@ pub fn play(mut r: std.rand.Rng, steps: u64, _: str) needs { twins.Out, std.sys.
   { layers: `std.sys.Clock.Test, ${IN_ORDER}` }
 );
 
-test(`chance, time and tasks are the same in both, SEED=${seed}`, () =>
+test('chance, time and tasks are the same in both', () =>
   chance({ seed, steps: 50 }));
 
 const parts = twins(`namespace demo

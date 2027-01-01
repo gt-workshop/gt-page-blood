@@ -21,7 +21,7 @@ export async function bundle(entry) {
   const built = await require('esbuild').build({
     entryPoints: [here(`page/${entry}`)],
     alias: { app: join(app, 'src') },
-    define: { 'process.env.SEED': '"1"' },
+    define: { 'process.env': '{}' },
     plugins: [inPage],
     // One of the libraries is only installed beside those that use it.
     nodePaths: [

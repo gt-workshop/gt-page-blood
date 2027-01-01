@@ -19,7 +19,6 @@ import { ours } from './both.mjs';
 import { Chance, seed } from './chance.mjs';
 import { files, samples } from './texts.mjs';
 
-console.log(`SEED=${seed}`);
 const times = Number(process.env.TIMES ?? 1);
 
 const folder = mkdtempSync(join(tmpdir(), 'highlight-'));
