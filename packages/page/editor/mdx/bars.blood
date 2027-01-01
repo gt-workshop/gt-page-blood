@@ -1,0 +1,111 @@
+/// The bar of a component, with its controls.
+namespace page.editor.mdx
+
+// What the platform and the program call the elements of a component with this number.
+
+/// The bar, which the platform has and the program fills.
+pub fn bar_name(id: u32) -> str { "mdx-$id-bar" }
+/// A tab, and the panel with what is in it.
+pub fn tab_id(id: u32, tab: u64) -> str { "mdx-$id-tab-$tab" }
+pub fn panel_id(id: u32, tab: u64) -> str { "mdx-$id-panel-$tab" }
+priv fn menu_name(id: u32) -> str { "mdx-$id" }
+priv fn field_name(id: u32) -> str { "mdx-$id-field" }
+
+priv fn does(id: u32, move what: Control) -> page.Msg { .Editor(.Mdx(.Control { id, what: move what })) }
+
+/// Fills the bars of all components. The tabs of a group have none that anybody sees.
+priv fn bars(mut v: view.View<page.Msg>, s: page.State) {
+    let .Some(o) = s.editor.open else { return }
+    for c in s.editor.mdx.components { if !c.is_lost && !c.is_panel { v.inside(bar_name(c.id)) { mut v => bar(mut v, s, o.pool, c) } } }
+}
+
+priv fn bar(mut v: view.View<page.Msg>, s: page.State, p: doc.Pool, c: Component) {
+    match p.kind(c.node) { .MdxComponent(element) | .MdxSpan(element) => controls(mut v, s, c, element, c.open_tab(p)), _ => () }
+}
+priv fn controls(mut v: view.View<page.Msg>, s: page.State, c: Component, element: doc.Element, open_tab: u64) {
+    match c.look {
+        .Word => {
+            v.button("") { mut v =>
+                v.title(element.open)
+                v.label(SOURCE)
+                v.on_click(does(c.id, .Source))
+                v.text(shown_name(element))
+            }
+            return
+        }
+        .Tag => {
+            grip(mut v, c.id)
+            tag(mut v, c.id, element)
+            v.button("jsx-code") { mut v =>
+                v.title(SOURCE)
+                v.label(SOURCE)
+                v.on_click(does(c.id, .Source))
+                icons.show(mut v, icons.CODE_XML, 16)
+            }
+        }
+        .Tabs(tabs) => tab_row(mut v, c, tabs, open_tab)
+        .Docs(block) => docs_header(mut v, s, c, block)
+    }
+    menu(mut v, s, c, open_tab)
+}
+priv fn shown_name(element: doc.Element) -> str { if element.name.is_empty() { FRAGMENT } else { element.name.clone() } }
+
+/// Selects the component when someone presses it, so that they can drag it along.
+priv fn grip(mut v: view.View<page.Msg>, id: u32) {
+    v.button("jsx-grip") { mut v =>
+        v.attr(.Draggable, "true")
+        v.title(SELECT)
+        v.label(SELECT)
+        v.on_pointer(.MouseDown) { p => if p.button == 0 { .Send(does(id, .Select)) } else { .Pass } }
+        v.on_pointer(.Click) { p => .Send(if p.keyboard { does(id, .Select) } else { .Editor(.Focus) }) }
+        icons.show(mut v, icons.GRIP_VERTICAL, 16)
+    }
+}
+/// The opening tag, without its brackets.
+priv fn tag(mut v: view.View<page.Msg>, id: u32, element: doc.Element) {
+    v.button("jsx-name") { mut v =>
+        v.title(element.open)
+        v.on_click(does(id, .Source))
+        v.text(shown_name(element))
+        let attributes = attributes_in(element)
+        if !attributes.is_empty() { v.say(.Span, "", attributes) }
+    }
+}
+priv fn attributes_in(element: doc.Element) -> str {
+    let end = element.open.len()
+    if element.open.ends_with(">") { end -= if element.open.ends_with("/>") { 2 } else { 1 } }
+    library.trim(element.open[std.num.min(1 + element.name.len(), end)..end])
+}
+
+priv fn menu(mut v: view.View<page.Msg>, s: page.State, c: Component, open_tab: u64) {
+    let in_margin = c.look is .Docs(.Files | .Accordions | .Cards | .Video { .. })
+    // A file is a button of its own, which opens its menu.
+    let file: Option<str> = if c.typing is .None && c.look is .Docs(.File { name }) { .Some(name.clone()) } else { .None }
+    let own = page.ui.Menu {
+        name: menu_name(c.id), label: if file is .Some(name) { name.clone() } else { ACTIONS }, class: if in_margin { "jsx-gutter" } else { "" }, right: !in_margin, within: "scroll-page"
+    }
+    page.ui.dropdown(mut v, s.ui, own, { mut v =>
+        if file is .Some(name) {
+            icons.show(mut v, icons.FILE, 15)
+            v.say(.Span, "", name)
+        } else { icons.show(mut v, if in_margin && c.typing is .None { icons.ELLIPSIS_VERTICAL } else { icons.ELLIPSIS }, 16) }
+    }) { mut v => items(mut v, c, open_tab) }
+}
+priv fn items(mut v: view.View<page.Msg>, c: Component, open_tab: u64) {
+    let (rename, remove) = if c.look is .Tabs(_) { (RENAME_TAB, DELETE_TABS) } else { (page.ui.RENAME, page.ui.DELETE) }
+    if can_rename(c.look) { page.ui.item(mut v, icons.PEN_LINE, rename, does(c.id, .Edit(.Label))) }
+    page.ui.item(mut v, icons.CODE_XML, SOURCE, does(c.id, .Source))
+    page.ui.line(mut v)
+    if c.look is .Tabs(tabs) && can_close(tabs) {
+        v.button("danger") { mut v =>
+            v.on_click(does(c.id, .CloseTab(open_tab)))
+            page.ui.icon(mut v, icons.TRASH_2)
+            // A long name ends in dots.
+            v.say(.Span, "", delete_tab(tabs.labels[open_tab]))
+        }
+    }
+    page.ui.danger(mut v, icons.TRASH_2, remove, does(c.id, .Delete))
+}
+priv fn can_rename(look: Look) -> bool { match look { .Tabs(tabs) => tabs.can_edit, .Docs(block) => label_of(block) is .Some(_), .Word | .Tag => false } }
+/// Whether tabs of a group can be closed. The last one stays.
+priv fn can_close(tabs: doc.markdown.Tabs) -> bool { tabs.can_edit && tabs.labels.len() > 1 }

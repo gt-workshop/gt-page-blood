@@ -1,16 +1,172 @@
-/// The components of MDX in the page: their elements, and what only the page can do for them.
+/// The components of MDX in the page: their elements, and when their controls come.
 namespace page.web
 
-/// Does what the components ask of the page.
-priv fn do_for_components(program: view.dom.Running<page.State, page.Msg, page.Job>, ask: page.editor.mdx.Ask) needs { std.tasks.Tasks } {
-    match ask { .Load => { let _ = js.start { => load_components(program) } } }
+/// The components that the view shows.
+priv struct Components {
+    all: Map<u32, js.Ref<Frame>>
+    /// Tells which ones come close to what is in sight. A document without components needs none.
+    sight: Option<js.Sight> = .None
+    /// The number of the newest one. None is ever used twice.
+    last: u32 = 0
+    /// Whether any came or went since the program heard where they are, and those that have changed.
+    has_moved: bool = false
+    changed: Vec<u32> = []
+    /// What is done for those that have their controls, once that is loaded.
+    keeper: Option<Keeper> = .None
 }
-/// Loads the controls of the components, which most documents don't need.
-priv fn load_components(program: view.dom.Running<page.State, page.Msg, page.Job>) needs { std.tasks.Tasks } {
-    if (try js.try_later { => page.editor.mdx.parts() }) is .Ok(parts) {
+/// The elements of a component.
+priv struct Frame {
+    id: u32
+    /// The name in its tag.
+    name: str
+    dom: js.Node
+    /// Where its controls are, and where the view puts what is in it.
+    bar: js.Node
+    inside: js.Node
+    at: doc.web.Whereabouts
+    /// Whether it was close to what is in sight, so that it gets its controls.
+    is_near: bool = false
+    /// The version that they show, and the elements of its tabs when it is a group. See [[dress]].
+    version: Option<page.editor.mdx.Version> = .None
+    panels: Vec<js.Node> = []
+    /// Stops to watch how wide its row of tabs is.
+    stop_watching: Option<js.Fn<fn() -> ()>> = .None
+}
+
+/// Makes the elements for a component.
+priv fn draw_component(paper: js.Ref<Paper>, move program: view.dom.Running<page.State, page.Msg, page.Job>, n: doc.Node, at: doc.web.Whereabouts) -> doc.web.Drawing {
+    let (name, is_block) = tag_of(program, n)
+    let tag = if is_block { "div" } else { "span" }
+    let (dom, bar, inside) = (js.Node.new(tag), js.Node.new(tag), js.Node.new(tag))
+    dom.set_class(if is_block { "jsx-block" } else { "jsx-inline" })
+    bar.set_class("jsx-controls")
+    bar.set_editable(false)
+    inside.set_class("jsx-body")
+    dom.insert(bar, .None)
+    dom.insert(inside, .None)
+    let id = paper.use { mut p =>
+        p.components.last += 1
+        p.components.has_moved = true
+        let id = p.components.last
+        p.components.all.insert(id, js.Ref.of(Frame { id, name: name.clone(), dom, bar, inside, at }))
+        id
+    }
+    set_id(dom, id)
+    sight_of(paper, program).add(dom)
+    doc.web.Drawing {
+        dom
+        inside: .Some(inside)
+        update: .Some(js.answer { next => can_go_on(paper, program, id, next) })
+        keeps_event: .Some(js.answer { event => is_for_controls(bar, event) })
+        // The program draws into the bar, and writes on the element around it.
+        keeps_change: .Some(js.answer { what => what is .Changed(change) && (change.target().same(dom) || bar.contains(change.target())) })
+        destroy: .Some(js.on_done { => forget_component(paper, program, id) })
+    }
+}
+/// The name in the tag of a component, and whether it is a block of its own.
+priv fn tag_of(program: view.dom.Running<page.State, page.Msg, page.Job>, n: doc.Node) -> (str, bool) {
+    program.look { s =>
+        let .Some(o) = s.editor.open else { return ("", true) }
+        (page.editor.mdx.name_of(o.pool, n).to_owned(), o.pool.type_of(n) is .MdxComponent)
+    }
+}
+priv fn id_of(dom: js.Node) -> Option<u32> { js.expr("#0.componentId") }
+priv fn set_id(dom: js.Node, id: u32) { js.expr("#0.componentId = #1") }
+priv fn frame_of(paper: js.Ref<Paper>, id: u32) -> Option<js.Ref<Frame>> { paper.use { mut p => p.components.all.lookup(id) } }
+
+/// Whether the elements can go on with another version of their component, or with another one of that name.
+priv fn can_go_on(paper: js.Ref<Paper>, program: view.dom.Running<page.State, page.Msg, page.Job>, id: u32, next: doc.Node) -> bool {
+    let .Some(frame) = frame_of(paper, id) else { return false }
+    let (name, _) = tag_of(program, next)
+    if frame.use({ mut f => f.name != name }) { return false }
+    paper.use { mut p => p.components.changed.push(id) }
+    true
+}
+/// Whether something that happened is for the controls alone. Undo and redo still work with the focus on a button there.
+priv fn is_for_controls(bar: js.Node, event: js.Event) -> bool {
+    if (event.meta() || event.ctrl()) && event.key() is "z" | "Z" | "y" | "Y" && event.target().tag() == "button" { return false }
+    bar.contains(event.target()) && !event.name().starts_with("drag")
+}
+priv fn forget_component(paper: js.Ref<Paper>, program: view.dom.Running<page.State, page.Msg, page.Job>, id: u32) {
+    let .Some(frame) = frame_of(paper, id) else { return }
+    frame.use { mut f => if f.stop_watching is .Some(stop) { stop.call() } }
+    let (dom, is_near) = frame.use { mut f => (f.dom, f.is_near) }
+    paper.use { mut p =>
+        let _ = p.components.all.remove(id)
+        p.components.has_moved = true
+        if p.components.sight is .Some(sight) { sight.drop(dom) }
+    }
+    if is_near { program.take_back(page.editor.mdx.bar_name(id)) }
+}
+
+// Controls come when a component does.
+
+priv fn sight_of(paper: js.Ref<Paper>, move program: view.dom.Running<page.State, page.Msg, page.Job>) -> js.Sight {
+    if paper.use({ mut p => p.components.sight }) is .Some(sight) { return sight }
+    let made = js.Sight.new(400) { nodes => come_near(paper, program, nodes) }
+    paper.use { mut p => p.components.sight = .Some(made) }
+    made
+}
+priv fn come_near(paper: js.Ref<Paper>, program: view.dom.Running<page.State, page.Msg, page.Job>, nodes: Vec<js.Node>) {
+    let spots: Vec<page.editor.mdx.Spot> = []
+    for dom in nodes {
+        sight_of(paper, program).drop(dom)
+        let .Some(id) = id_of(dom) else { continue }
+        let .Some(frame) = frame_of(paper, id) else { continue }
+        let bar = frame.use { mut f =>
+            f.is_near = true
+            f.bar
+        }
+        program.lend(page.editor.mdx.bar_name(id), bar)
+        if spot_of(frame) is .Some(spot) { spots.push(spot) }
+    }
+    if !spots.is_empty() { program.send(.Editor(.Mdx(.Near(move spots)))) }
+}
+priv fn spot_of(frame: js.Ref<Frame>) -> Option<page.editor.mdx.Spot> {
+    let (id, at, dom) = frame.use { mut f => (f.id, f.at, f.dom) }
+    let has_cursor = js.selection() is .Some(selection) && selection.anchor() is .Some(n) && dom.contains(n)
+    .Some(page.editor.mdx.Spot { id, pos: at.pos()?, has_cursor })
+}
+/// Those that are waiting for their controls.
+priv fn waiting_frames(paper: js.Ref<Paper>) -> Vec<js.Ref<Frame>> {
+    paper.use { mut p => [frame for (_, frame) in p.components.all.entries() if frame.use({ mut f => f.is_near })] }
+}
+
+/// Does what the components ask of the page.
+priv fn do_for_components(paper: js.Ref<Paper>, move program: view.dom.Running<page.State, page.Msg, page.Job>, ask: page.editor.mdx.Ask) needs { std.tasks.Tasks } {
+    match ask { .Load => { let _ = js.start { => load_controls(paper, program) } } }
+}
+/// Loads the controls with their styles, which most documents don't need.
+priv fn load_controls(paper: js.Ref<Paper>, program: view.dom.Running<page.State, page.Msg, page.Job>) needs { std.tasks.Tasks } {
+    let sheet = js.add_sheet(styles())
+    let loaded = try js.try_later { => (page.editor.mdx.parts(), keeper()) }
+    let is_styled = (try sheet.try_wait()) is .Ok(_)
+    if loaded is .Ok((parts, keeper)) && is_styled {
+        paper.use { mut p => p.components.keeper = .Some(keeper) }
         program.reach { mut s => s.editor.mdx.add(parts) }
+        for frame in waiting_frames(paper) { frame.use { mut f => f.bar.set_text("") } }
         program.send(.Editor(.Mdx(.Loaded)))
+        // Some may have moved or gone while that took its time.
+        let spots: Vec<page.editor.mdx.Spot> = []
+        for frame in waiting_frames(paper) { if spot_of(frame) is .Some(spot) { spots.push(spot) } }
+        if !spots.is_empty() { program.send(.Editor(.Mdx(.Near(move spots)))) }
     } else {
+        for frame in waiting_frames(paper) { frame.use { mut f => f.bar.set_text(page.editor.mdx.NO_CONTROLS.text()) } }
         program.send(.Editor(.Mdx(.Unloaded)))
     }
+}
+/// The address of the styles of components and their controls, which the build of the website writes into the code.
+priv fn styles() -> str { js.expr("MDX_STYLES") }
+
+// What happens in every turn of the program.
+
+/// Comes after the view has shown what is in the state.
+priv fn follow_components(paper: js.Ref<Paper>, program: view.dom.Running<page.State, page.Msg, page.Job>) {
+    let keeper = paper.use { mut p => p.components.keeper }
+    if keeper is .Some(k) { (k.follow)(paper, program) }
+}
+/// Comes after the program has drawn the controls.
+priv fn show_open_tabs(paper: js.Ref<Paper>, program: view.dom.Running<page.State, page.Msg, page.Job>) {
+    let keeper = paper.use { mut p => p.components.keeper }
+    if keeper is .Some(k) { (k.show_tabs)(paper, program) }
 }

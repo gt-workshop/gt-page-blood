@@ -274,10 +274,11 @@ export class Host {
     const body = Buffer.from(await response.arrayBuffer());
     resume();
     const { status, headers } = response;
-    // The page may have given up by now.
-    await route
-      .fulfill({ status, headers: Object.fromEntries(headers), body })
-      .catch(() => {});
+    await this.outside
+      .line()
+      .give(request, () =>
+        route.fulfill({ status, headers: Object.fromEntries(headers), body })
+      );
   }
 
   /** What the app answers a browser that comes back from a sign-in. */

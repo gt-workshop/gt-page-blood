@@ -11,16 +11,28 @@ priv struct Paper {
     generation: u32 = 0
     /// Ends the wait for the first key on a blank page.
     stop_waiting: Option<js.Fn<fn() -> ()>> = .None
+    /// Ends what listens beside the view.
+    stop_hearing: Option<js.Fn<fn() -> ()>> = .None
+    components: Components
+    writing: Writing = .{}
 }
 priv fn view_of(paper: js.Ref<Paper>) -> Option<doc.web.View> { paper.use { mut p => p.view } }
 
 /// Shows the document of the program whenever its state has changed.
 priv fn show_documents(paper: js.Ref<Paper>) -> view.dom.Guest<page.State, page.Msg, page.Job> needs { std.sys.Clock } {
     view.dom.Guest<page.State, page.Msg, page.Job> {
-        changed: js.on { program => if is_current(paper, program) { update(paper, program) } else { let _ = replace(paper, program) } }
+        changed: js.on { program =>
+            if is_current(paper, program) { update(paper, program) } else { let _ = replace(paper, program) }
+            follow_components(paper, program)
+        }
         drawing: js.on { program => if view_of(paper) is .Some(v) { program.reach { mut s => page.editor.measure(mut s) { pos => usual_size(v, pos) } } } }
-        // The element for the first view wasn't there before. The toolbar still has to say how large its text is.
-        drawn: js.on { program => if !is_current(paper, program) && replace(paper, program) { program.send(.Nothing) } }
+        drawn: js.on { program =>
+            // The element for the first view wasn't there before. The toolbar still has to say how large its text is.
+            if !is_current(paper, program) && replace(paper, program) { program.send(.Nothing) }
+            show_open_tabs(paper, program)
+            follow_writing(paper, program)
+        }
+        find: .Some(js.answer2 { from, to => find_text(paper, from, to) })
     }
 }
 
@@ -33,7 +45,7 @@ priv fn is_current(paper: js.Ref<Paper>, program: view.dom.Running<page.State, p
 }
 priv fn update(paper: js.Ref<Paper>, program: view.dom.Running<page.State, page.Msg, page.Job>) {
     let .Some(v) = view_of(paper) else { return }
-    let shown: Option<doc.web.Shown> = program.look { s => if s.editor.open is .Some(o) { .Some(shown_of(o)) } else { .None } }
+    let shown: Option<doc.web.Shown> = program.look { s => if s.editor.open is .Some(o) { .Some(shown_of(s.editor, o)) } else { .None } }
     if move shown is .Some(shown) { v.show(move shown) }
 }
 /// Makes a view for the document that is open, if its element is there, and says whether it did.
@@ -43,6 +55,8 @@ priv fn replace(paper: js.Ref<Paper>, program: view.dom.Running<page.State, page
         p.view = .None
         if p.stop_waiting is .Some(stop) { stop.call() }
         p.stop_waiting = .None
+        if p.stop_hearing is .Some(stop) { stop.call() }
+        p.stop_hearing = .None
     }
     let .Some(around) = program.node(page.editor.DOCUMENT) else { return false }
     let shown: Option<doc.web.Shown> = program.look { s =>
@@ -51,16 +65,20 @@ priv fn replace(paper: js.Ref<Paper>, program: view.dom.Running<page.State, page
             p.id = o.id.clone()
             p.generation = o.generation
         }
-        .Some(shown_of(o))
+        .Some(shown_of(s.editor, o))
     }
     let .Some(shown) = move shown else { return false }
     let v = doc.web.View.new(around, asks(paper, program), move shown)
-    paper.use { mut p => p.view = .Some(v) }
+    let stop = hear_select_all(program, v)
+    paper.use { mut p =>
+        p.view = .Some(v)
+        p.stop_hearing = .Some(stop)
+    }
     // In a narrow window the paper itself scrolls.
     for name in [".scroll-page", ".paper"] { if around.closest(name) is .Some(n) { n.set_scroll_top(0.0) } }
     true
 }
-priv fn shown_of(o: page.editor.Open) -> doc.web.Shown {
+priv fn shown_of(s: page.editor.State, o: page.editor.Open) -> doc.web.Shown {
     let attributes: Vec<doc.html.Attribute> = [
         .{ name: "aria-label", value: page.editor.DOCUMENT_BODY }
         .{ name: "aria-readonly", value: "false" }
@@ -68,7 +86,7 @@ priv fn shown_of(o: page.editor.Open) -> doc.web.Shown {
         .{ name: "aria-multiline", value: "true" }
         .{ name: "spellcheck", value: "true" }
     ]
-    doc.web.Shown { doc: o.now.doc, selection: o.now.selection, stored_marks: o.now.stored_marks, sets: o.decorations(), attributes, scrolls: o.scrolls }
+    doc.web.Shown { doc: o.now.doc, selection: o.now.selection, stored_marks: o.now.stored_marks, sets: s.decorations(o), attributes, scrolls: o.scrolls }
 }
 
 /// How large the text at a position is without a size of its own, in whole points.
@@ -85,16 +103,19 @@ priv fn asks(paper: js.Ref<Paper>, move program: view.dom.Running<page.State, pa
     doc.web.Asks {
         edit: js.on { tr => program.send(.Editor(.Edit(tr.take()))) }
         key: js.answer { k => press(paper, program, k) }
-        paste: js.answer { _ => false }
-        copied: js.answer { slice => slice }
-        event: js.answer { _ => false }
-        draw: js.answer2 { _, _ => doc.web.Drawing { dom: js.Node.new("div") } }
+        paste: js.answer { pasted => paste(program, pasted) }
+        copied: js.answer { slice => copied(program, slice) }
+        // Says whether there is nothing else to do.
+        event: js.answer { event => hear_edit(program, event) || hear_link(paper, program, event) || hear_mark(paper, program, event) }
+        draws: [.MdxComponent, .MdxSpan]
+        draw: js.answer2 { n, at => draw_component(paper, program, n, at) }
     }
 }
 /// Does what a key is for, and says whether it is for anything.
 priv fn press(paper: js.Ref<Paper>, program: view.dom.Running<page.State, page.Msg, page.Job>, k: doc.web.KeyDown) -> bool {
     let .Some(v) = view_of(paper) else { return false }
-    let found = program.reach { mut s => page.editor.press(mut s, k.press, { side => k.at_edge.ask(side) }, { pos => usual_size(v, pos) }) }
+    let now = page.editor.KeyState { is_repeat: k.is_repeat, is_composing: k.is_composing }
+    let found = program.reach { mut s => page.editor.press(mut s, k.press, { side => k.at_edge.ask(side) }, { pos => usual_size(v, pos) }, now) }
     let .Some(msg) = move found else { return false }
     program.send(move msg)
     true
@@ -107,9 +128,9 @@ priv fn do_in_document(paper: js.Ref<Paper>, move ask: page.editor.Ask) needs { 
     let .Some(program) = paper.use({ mut p => p.program }) else { return }
     let .Some(v) = view_of(paper) else { return }
     match move ask {
-        .Focus => v.dom().focus()
+        .Focus => v.focus()
         .Invite => {
-            v.dom().focus()
+            v.focus()
             if is_framed() && !v.has_focus() { wait_for_typing(paper, v) }
         }
         .Resize(change) => {
@@ -120,7 +141,11 @@ priv fn do_in_document(paper: js.Ref<Paper>, move ask: page.editor.Ask) needs { 
             let picture = view.dom.file(file)
             let _ = js.start { => program.send(.Editor(read_picture(picture))) }
         }
-        .Mdx(own) => do_for_components(program, own)
+        .Reveal(at) => reveal(v, at)
+        .ShowPassage { from, to } => show_passage(v, from, to)
+        .Unselect => unselect(v)
+        .Mdx(own) => do_for_components(paper, program, own)
+        .Clipboard(own) => do_for_clipboard(program, v, move own)
     }
 }
 priv fn read_picture(picture: js.File) -> page.editor.Msg needs { std.tasks.Tasks } {
@@ -131,7 +156,7 @@ priv fn read_picture(picture: js.File) -> page.editor.Msg needs { std.tasks.Task
 priv fn wait_for_typing(paper: js.Ref<Paper>, v: doc.web.View) {
     let stop = js.document().listen("keydown", false) { event =>
         paper.use { mut p => if p.stop_waiting is .Some(stop) { stop.call() } }
-        if event.target().same(js.body()) && event.key() != "Tab" && event.key() != "Escape" { v.dom().focus() }
+        if event.target().same(js.body()) && event.key() != "Tab" && event.key() != "Escape" { v.focus() }
     }
     paper.use { mut p => p.stop_waiting = .Some(stop) }
 }

@@ -89,7 +89,7 @@ export class Both {
           : 'text';
     ours.select(this.ours, kind, selection.anchor, selection.head, usual);
   }
-  compare(shown) {
+  compare(shown = 'Both differ') {
     const { document, selection, marked } = ours.now(this.ours);
     assert.deepEqual(document, json(this.state.doc), shown);
     const expected = this.state.selection.toJSON();

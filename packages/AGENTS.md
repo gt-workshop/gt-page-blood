@@ -19,6 +19,7 @@ Read the Blood section of [the root instructions](../AGENTS.md) first. This page
 | `doc.web`                                      | The view in which people edit a document in a browser                                      |
 | `markdown`                                     | Markdown, GFM, front matter and MDX as a tree with positions                               |
 | `highlight`                                    | Colors for code                                                                            |
+| `highlight.web`, `highlight.native`            | Find them in a worker, and with the files of the app                                       |
 | `script`                                       | A JavaScript parser and a small interpreter for saved rules                                |
 | `library`, `library.web`, `library.native`     | The documents on this machine: saving, versions, folders, links                            |
 | `library.files`                                | Documents from the files that people have, and as files                                    |
@@ -32,6 +33,7 @@ Read the Blood section of [the root instructions](../AGENTS.md) first. This page
 | `icons`                                        | Icons                                                                                      |
 | `page`, `page.web`                             | GT Page: its state, its messages and its screens, and how it starts in a browser           |
 | `site`, `site.web`, `site.node`, `site.google` | The other pages of gt.page, what its server answers, and the page that signs in to Google  |
+| `docs`, `docs.web`                             | The documentation: its guides, its search, and what its pages do in a browser              |
 | `js`, `npm.*`                                  | What only JavaScript needs: bindings, and gt-grader's npm packages                         |
 
 A package that only works in a browser is named after the one it serves, with `.web` at the end, and one that only works in an app on a computer ends in `.native`. Everything else compiles both ways.
