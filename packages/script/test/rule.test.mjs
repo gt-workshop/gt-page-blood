@@ -200,6 +200,15 @@ const rules = {
       [Symbol.iterator]: () => ({ next: () => ({ value: name }), return() { found.push(name); return close() } }),
     }); ${code}`)
   ),
+  'deleting from `super`, and names': [
+    'class A { b() { delete super.c } } found.push(typeof A); new A().b()',
+    'class A { b(c) { delete super[c()] } } new A().b(() => found.push(1))',
+    'class A { b(c) { delete super[c()] } } new A().b(() => { throw 1 })',
+    'class A {} class B extends A { constructor() { delete super[found.push(1)]; super() } } new B()',
+    'y = 1; found.push(delete y, typeof y)',
+    'eval("var y = 1"); found.push(delete y, typeof y)',
+    'found.push(delete found, typeof found, delete Math, typeof Math, delete missing)',
+  ].map(telling),
   'everything that a rule sees is `this` at its top': [
     [
       'const top = () => this; const detect = () => top().marks; this.marks = [{ start: 0, end: 1 }]',

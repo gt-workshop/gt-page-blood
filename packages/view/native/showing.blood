@@ -10,10 +10,14 @@ priv struct Gap {
 
 /// Takes in what the program has drawn.
 fn Screen.take_in(mut s: Screen, move tree: view.Tree) needs { lines.Measure } {
+    let sizes = s.measure_dialogs()
     let news = s.elements.follow(s.tree, tree)
     let e = s.elements
     s.layout.rename({ node => e.node(news.was.get_cloned(node.to_u64()) ?? view.NOWHERE) })
+    s.scene.rename({ node => e.node(news.was.get_cloned(node.to_u64()) ?? view.NOWHERE) })
     let old = std.mem.replace(mut s.tree, move tree)
+    // A guest can want to know how large they are.
+    if names_of_parts(old) != names_of_parts(s.tree) { s.guests.clear() }
     s.follow_start(old, news.was)
     if s.focus.at != view.NOWHERE && s.elements.node(s.focus.at) == view.NOWHERE { s.forget_focus() }
     s.weave()
@@ -22,7 +26,7 @@ fn Screen.take_in(mut s: Screen, move tree: view.Tree) needs { lines.Measure } {
     }
     s.stale = .Places
     s.follow_fields()
-    s.behave(news)
+    s.behave(move news, sizes)
 }
 
 /// Makes everything larger or smaller, as the zoom of a browser does. See [[paint.native.Window.set_zoom]].
@@ -47,7 +51,7 @@ fn Screen.goes_on(s: Screen) -> styles.Now {
     }
 }
 fn Screen.nodes_in_front(s: Screen) -> Vec<u32> {
-    [s.elements.node(one) for one in s.front if s.elements.node(one) != view.NOWHERE]
+    [s.elements.node(one.element) for one in s.front.open if s.elements.node(one.element) != view.NOWHERE]
 }
 
 /// Whether the looks are those of the tree that is there now. They aren't right after the program has drawn, until
@@ -80,10 +84,11 @@ fn Screen.guest_place(s: Screen, node: u32) -> Option<Place> {
     let seen = at.shared(p.window_of(s.looks, i, paint.rect(0.0, 0.0, s.window.width, s.window.height)))
     .Some(Place { name: s.tree.nodes[node.to_u64()].name.clone(), at, seen })
 }
-/// How wide a guest is now, if nobody has asked yet how high that makes it.
-fn Screen.width_to_ask(s: Screen, node: u32, place: Place) -> Option<f64> {
+/// How wide a guest is now, if nobody has asked yet how high that makes it, or if something in it has another size now.
+fn Screen.width_to_ask(mut s: Screen, node: u32, place: Place) -> Option<f64> {
     let known = s.guests.lookup(s.elements.of(node)) ?? Fitted {}
-    if known.width == place.at.w { .None } else { .Some(place.at.w) }
+    let has_news = s.layout.take_news_for(node)
+    if known.width == place.at.w && !has_news { .None } else { .Some(place.at.w) }
 }
 /// Takes in how high a guest is. Everything gets its place again if that is new.
 fn Screen.fit_guest(mut s: Screen, node: u32, width: f64, height: f64) needs { lines.Measure } {
@@ -96,30 +101,45 @@ fn Screen.fit_guest(mut s: Screen, node: u32, width: f64, height: f64) needs { l
 /// Paints everything but the guests, and says where those are.
 fn Screen.paint(mut s: Screen) -> Vec<Gap> needs { lines.Measure } {
     s.show_fields()
-    let (open, window) = (s.nodes_in_front(), s.size())
     let gaps: Vec<Gap> = []
     s.canvas.clear()
-    let tree: view view.Tree = s.tree
-    let looks: view styles.Page = s.looks
-    let scene: view styles.Scene = s.scene
-    let families: view layout.Families = s.layout.families()
-    let controls: view Controls = s.controls
-    let elements: view Elements = s.elements
-    let painted = s.painted()
-    let focused = elements.node(s.focus.at)
-    let p = layout.Painter { plan: s.layout.plan(), looks, scene, tree, window, open }
-    p.paint(mut s.canvas) { mut c, hole =>
-        let n = tree.nodes[hole.node.to_u64()]
-        if !n.foreign {
-            let w = controls.written(elements.of(hole.node)) ?? return
-            let how = if hole.node == focused { painted } else { Painted { scale: window.scale } }
-            return paint_field(mut c, w.field, w.proof.marks, families, looks.look(scene, hole.node), tree, hole, how)
+    s.paint_with { p, own, mut c =>
+        p.paint(mut c) { mut c, hole =>
+            let n = own.tree.nodes[hole.node.to_u64()]
+            if !n.foreign { return own.paint(mut c, hole) }
+            gaps.push(Gap { place: Place { name: n.name.clone(), at: hole.at, seen: hole.at.shared(hole.seen) }, at: c.marks.len() })
         }
-        gaps.push(Gap { place: Place { name: n.name.clone(), at: hole.at, seen: hole.at.shared(hole.seen) }, at: c.marks.len() })
     }
     s.stale = .Nothing
     s.is_shown = false
     gaps
+}
+/// Paints something of the tree as it is laid out now.
+fn Screen.paint_with(mut s: Screen, how: |layout.Painter, Own, mut paint.Canvas| -> ()) {
+    let (open, window, painted) = (s.nodes_in_front(), s.size(), s.painted())
+    let tree: view view.Tree = s.tree
+    let looks: view styles.Page = s.looks
+    let scene: view styles.Scene = s.scene
+    let elements: view Elements = s.elements
+    let own = Own { tree, looks, scene, elements, families: s.layout.families(), controls: s.controls, focused: elements.node(s.focus.at), painted }
+    how(layout.Painter { plan: s.layout.plan(), looks, scene, tree, window, open }, own, mut s.canvas)
+}
+/// What only the window knows when it is painted: what fields hold.
+struct Own {
+    tree: view view.Tree
+    looks: view styles.Page
+    scene: view styles.Scene
+    elements: view Elements
+    families: view layout.Families
+    controls: view Controls
+    focused: u32
+    /// How the field with the focus is painted.
+    painted: Painted
+}
+fn Own.paint(o: Own, mut c: paint.Canvas, hole: layout.Hole) needs { lines.Measure } {
+    let w = o.controls.written(o.elements.of(hole.node)) ?? return
+    let how = if hole.node == o.focused { o.painted } else { Painted { scale: o.painted.scale } }
+    paint_field(mut c, w.field, w.proof.marks, o.families, o.looks.look(o.scene, hole.node), o.tree, hole, how)
 }
 
 /// Shows the canvas, unless the window has it already.

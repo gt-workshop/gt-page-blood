@@ -15,6 +15,7 @@ import { buildApp } from './app/build.mjs';
 import { buildOurs, serveApp, serveOurs } from './app/server.mjs';
 import { openBrowser } from './browser.mjs';
 import { compare } from './difference.mjs';
+import { get } from './get.mjs';
 import { openKept } from './kept.mjs';
 import { original } from './original.mjs';
 import { play } from './play.mjs';
@@ -118,7 +119,7 @@ const sides = [
 ];
 const isForWeb = scenes.some((scene) => !scene.app);
 for (const { name, url, start } of isForWeb ? sides : []) {
-  const isThere = await fetch(url).then(
+  const isThere = await get(url).then(
     (response) => response.ok,
     () => false
   );
