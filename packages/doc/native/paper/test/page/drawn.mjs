@@ -150,6 +150,95 @@ function* inLines() {
   }
 }
 
+/**
+ * What is at so many random points, once the document is scrolled by a random way: the tag, the classes and the start of the
+ * element there, and of the mark around it. After each point come the four pixels beside it.
+ */
+export function pointAt(seed, count) {
+  const c = new Chance(seed);
+  const scroller = document.querySelector('.scroll-page');
+  scroller.scrollTop = c.below(scroller.scrollHeight);
+  const corner = view.dom.parentNode.getBoundingClientRect();
+  const isElsewhere = notInOurs();
+  const pixel = 1 / devicePixelRatio;
+  const points = randomPoints(c, count)
+    .filter(([x, y]) => !isElsewhere(x, y))
+    .flatMap(([x, y]) => [
+      [x, y],
+      [x - pixel, y],
+      [x + pixel, y],
+      [x, y - pixel],
+      [x, y + pixel],
+    ]);
+  return {
+    corner: [corner.x, corner.y],
+    points,
+    elements: points.map(([x, y]) => namedAt(x, y)),
+  };
+}
+/** Points in what can be seen of the document. Half of them are at the edges of something. */
+function randomPoints(c, count) {
+  const { x, y, width, height } = view.dom.getBoundingClientRect();
+  const [top, bottom] = [Math.max(y, 0), Math.min(y + height, innerHeight)];
+  const rects = [...view.dom.querySelectorAll('*')].flatMap((element) =>
+    [...element.getClientRects()].filter((r) => r.bottom > 0 && r.top < bottom)
+  );
+  const beside = () => c.pick([-1, -0.5, 0, 0.5, 1]);
+  const one = () => {
+    const r = rects.length && c.is(0.5) ? c.pick(rects) : undefined;
+    if (!r) return [x + width * c.next(), top + (bottom - top) * c.next()];
+    return [
+      c.pick([r.left, r.right, r.left + r.width * c.next()]) + beside(),
+      c.pick([r.top, r.bottom, r.top + r.height * c.next()]) + beside(),
+    ];
+  };
+  // The mouse is always on a pixel of the screen.
+  const whole = (n) => Math.floor(n * devicePixelRatio) / devicePixelRatio;
+  return Array.from({ length: count }, () => one().map(whole)).filter(
+    ([x, y]) => x > 0 && y > 0 && x < innerWidth - 1 && y < innerHeight - 1
+  );
+}
+/** What Chrome says about the element at a point, and about the mark around it. */
+function namedAt(x, y) {
+  const found = document.elementFromPoint(x, y);
+  if (!found || found === view.dom || !view.dom.contains(found)) return null;
+  const named = (element) => [
+    element.localName,
+    element.className,
+    view.posAtDOM(element, 0),
+  ];
+  const mark = found.closest('[data-issue]');
+  return [named(found), mark && named(mark)];
+}
+/** Says whether something is at a point that ours doesn't have: a rounded corner, a table, or the marker of a list. */
+function notInOurs() {
+  const isIn = (r, x, y) =>
+    x >= r.left - 1 && x <= r.right && y >= r.top - 1 && y <= r.bottom;
+  const tables = [...view.dom.querySelectorAll('table')].map((table) =>
+    table.getBoundingClientRect()
+  );
+  const round = [...view.dom.querySelectorAll('*')].flatMap((element) => {
+    const radius = parseFloat(getComputedStyle(element).borderRadius);
+    return radius > 0
+      ? [...element.getClientRects()].map((r) => ({ r, radius }))
+      : [];
+  });
+  const isInCorner = ({ r, radius }, x, y) =>
+    isIn(r, x, y) &&
+    Math.min(x - r.left, r.right - x) <= radius &&
+    Math.min(y - r.top, r.bottom - y) <= radius;
+  return (x, y) => {
+    const found = document.elementFromPoint(x, y);
+    const isMarker =
+      found?.localName === 'li' && x < found.getBoundingClientRect().left;
+    return (
+      isMarker ||
+      tables.some((r) => isIn(r, x, y)) ||
+      round.some((one) => isInCorner(one, x, y))
+    );
+  };
+}
+
 /** Where all blocks are and every line of each text, from the corner of the window. */
 export function places() {
   const area = view.dom.parentNode.getBoundingClientRect();

@@ -75,7 +75,8 @@ function bytesOf(text) {
   return bytes;
 }
 
-function write(p, scale) {
+/** What our programs read: a paragraph and everything about it, and what `more` says besides. */
+export function write(p, scale, more = []) {
   const r = p.rules;
   const bytes = bytesOf(textOf(p));
   const lines = [
@@ -117,8 +118,9 @@ function write(p, scale) {
     else lines.push(['span', q.span + 1]);
   }
   return (
-    lines.map((words) => words.join(AFTER_WORD)).join(AFTER_LINE) +
-    AFTER_PARAGRAPH
+    [...lines, ...more]
+      .map((words) => words.join(AFTER_WORD))
+      .join(AFTER_LINE) + AFTER_PARAGRAPH
   );
 }
 

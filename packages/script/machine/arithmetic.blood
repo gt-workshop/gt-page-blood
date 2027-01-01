@@ -67,53 +67,10 @@ pub fn shift_right(a: f64, b: f64) -> f64 { (to_signed(a) >> (to_bits(b) & 31).t
 /// js: (#0 >>> #1)
 pub fn shift_right_zero(a: f64, b: f64) -> f64 { (to_bits(a) >> (to_bits(b) & 31)).to_f64() }
 
-priv fn Machine.big_result(mut m: Machine, op: script.code.Op, x: Big, y: Big) -> Value fails { Thrown } {
-    let most = script.big.from_u64(MOST_BITS)
-    let (a, b) = (m.integer(x).to_owned(), m.integer(y).to_owned())
-    let (size, other) = (script.big.bit_length(a), script.big.bit_length(b))
-    let is_long = script.big.order(b, most) > 0
-    let n = match op {
-        .Add => script.big.plus(a, b)
-        .Subtract => script.big.minus(a, b)
-        .Multiply => {
-            if size + other > MOST_BITS { fail m.range_error("BigInt is too large to allocate") }
-            script.big.times(a, b)
-        }
-        .Divide | .Remainder => {
-            if other == 0 { fail m.range_error("BigInt division by zero") }
-            if op == .Divide { script.big.over(a, b) } else { script.big.rest(a, b) }
-        }
-        .Power => {
-            if script.big.is_negative(b) { fail m.range_error("BigInt negative exponent") }
-            if size > 1 && (is_long || (size - 1) * script.big.to_u64(b) >= MOST_BITS) {
-                fail m.range_error("BigInt is too large to allocate")
-            }
-            // With -1, 0 and 1, only whether the exponent is odd counts.
-            let times = if size > 1 { script.big.to_u64(b) } else if other == 0 { 0 } else { script.big.to_u64(b) % 2 + 2 }
-            script.big.power(a, times)
-        }
-        .BitAnd => script.big.both(a, b)
-        .BitOr => script.big.either(a, b)
-        .BitXor => script.big.one_of(a, b)
-        .ShiftLeft | .ShiftRight => {
-            let goes_up = op == .ShiftLeft != script.big.is_negative(b)
-            let count = script.big.to_u64(if script.big.is_negative(b) { script.big.negated(b) } else { b.clone() })
-            let is_far = is_long || script.big.order(script.big.negated(b), most) > 0
-            if !goes_up { script.big.down(a, if is_far { MOST_BITS * 2 } else { count }) }
-                else if size == 0 { a }
-                else {
-                    if is_far || size + count > MOST_BITS { fail m.range_error("BigInt is too large to allocate") }
-                    script.big.up(a, count)
-                }
-        }
-        _ => fail m.type_error("bigint operands are forbidden for >>>")
-    }
-    m.made_big(move n)?
-}
-
 pub fn Machine.negated(mut m: Machine, v: Value) -> Value needs { World } fails { Thrown } {
     match m.to_numeric(v)? {
         .Big(b) => {
+            m.need_digits(b)?
             let n = script.big.negated(m.integer(b))
             .Big(m.big(move n))
         }
@@ -125,8 +82,9 @@ pub fn Machine.negated(mut m: Machine, v: Value) -> Value needs { World } fails 
 pub fn Machine.stepped(mut m: Machine, v: Value, by: i64) -> Value needs { World } fails { Thrown } {
     match m.to_numeric(v)? {
         .Big(b) => {
+            m.need_digits(b)?
             let n = script.big.plus(m.integer(b), script.big.from_i64(by))
-            m.made_big(move n)?
+            .Big(m.big(move n))
         }
         .Number(n) => .Number(n + by.to_f64())
         other => other
@@ -136,8 +94,9 @@ pub fn Machine.stepped(mut m: Machine, v: Value, by: i64) -> Value needs { World
 pub fn Machine.flipped(mut m: Machine, v: Value) -> Value needs { World } fails { Thrown } {
     match m.to_numeric(v)? {
         .Big(b) => {
+            m.need_digits(b)?
             let n = script.big.minus(script.big.negated(m.integer(b)), script.big.from_u64(1))
-            m.made_big(move n)?
+            .Big(m.big(move n))
         }
         .Number(n) => .Number(bit_xor(n, -1.0))
         other => other
@@ -164,15 +123,16 @@ pub fn Machine.order(mut m: Machine, a: Value, b: Value) -> Order needs { World 
         return if order < 0 { .Less } else if order > 0 { .More } else { .Same }
     }
     if x is .Text(s) && y is .Big {
-        let .Some(n) = m.big_of_text(s) else { return .None }
+        let .Some(n) = m.big_of_text(s)? else { return .None }
         return m.order_numeric(.Big(n), y)
     }
     if x is .Big && y is .Text(t) {
-        let .Some(n) = m.big_of_text(t) else { return .None }
+        let .Some(n) = m.big_of_text(t)? else { return .None }
         return m.order_numeric(x, .Big(n))
     }
     let p = m.to_numeric(x)?
     let q = m.to_numeric(y)?
+    if p is .Big(large) { m.pay_for_digits(large) }
     m.order_numeric(p, q)
 }
 /// How two numbers are ordered, each of which can be a `BigInt`.

@@ -55,7 +55,8 @@ for (const site of ['page', 'docs'])
     // A word can bring letters of its own, and those aren't in a file.
     const files = styles.filter((one) => one.includes('url(/fonts/'));
     const rules = new Set(files.filter((one) => !one.includes('-latin-')));
-    assert.equal(rules.size, 3);
+    // The first parts of GT Page's fonts have no light letters, so those have a rule too.
+    assert.equal(rules.size, site === 'page' ? 6 : 3);
     for (const rule of rules) {
       const [, file] = /url\(\/fonts\/([^)]+)\)/.exec(rule)!;
       const font = readFileSync(join(cwd, 'fonts', file!));
@@ -132,6 +133,9 @@ async function compare({ part, whole, all, texts, styles }: Compared) {
         different.push(first + all[i]!);
   }
 
+  // Linux moves the edges of letters onto pixels, and how far depends on what else the font has. It leaves text alone
+  // that is turned a little, and what is compared here is the shapes.
+  pen.setTransform(1, 0.001, 0, 1, 0, 0);
   const draw = (font: string, text: string) => {
     pen.clearRect(0, 0, canvas.width, canvas.height);
     pen.font = font;
@@ -141,7 +145,7 @@ async function compare({ part, whole, all, texts, styles }: Compared) {
   const rows = Array.from({ length: Math.ceil(all.length / 12) }, (_, i) =>
     all.slice(i * 12, i * 12 + 12).join(' ')
   );
-  for (const weight of [100, 400, 650])
+  for (const weight of [400, 550, 650, 900])
     for (const text of [...rows, ...texts])
       if (
         draw(`${weight} 36px whole`, text) !== draw(`${weight} 36px part`, text)
@@ -200,11 +204,13 @@ test('pages load only the first parts of fonts, and each once', () =>
     }
   }));
 
+type Measured = { font: string; texts: string[]; weight?: number };
+
 /** How wide texts are in a font, once it has loaded what they need. This runs in a browser. */
-async function measure({ font, texts }: { font: string; texts: string[] }) {
+async function measure({ font, texts, weight = 400 }: Measured) {
   const elements = texts.map((text) => {
     const element = document.createElement('div');
-    element.style.cssText = `position: fixed; white-space: pre; font: 400 100px '${font}', monospace`;
+    element.style.cssText = `position: fixed; white-space: pre; font: ${weight} 100px '${font}', monospace`;
     element.textContent = text;
     document.body.append(element);
     return element;
@@ -218,9 +224,30 @@ async function measure({ font, texts }: { font: string; texts: string[] }) {
   });
 }
 
+const whole = 'KatagamiText-s.p.0pcx5ymlqbm5x';
+
+test('light letters come from the whole font, and only those need it', () =>
+  everywhere(async (open, engine) => {
+    const page = await open();
+    const asked = await slowFonts(page);
+    await page.goto(`${origin}/legal`, { waitUntil: 'networkidle' });
+    asked.length = 0;
+    const widths = (font: string, weight: number) =>
+      page.evaluate(measure, { font, weight, texts: ['Hamburg'] });
+    for (const weight of [400, 650, 900]) await widths('Katagami Text', weight);
+    assert.deepEqual(asked, [], engine);
+    const light = await widths('Katagami Text', 300);
+    assert.deepEqual(asked, [whole], engine);
+    await page.evaluate(async (whole) => {
+      const url = `url(/fonts/${whole}.woff2)`;
+      const face = new FontFace('whole', url, { weight: '100 900' });
+      document.fonts.add(await face.load());
+    }, whole);
+    assert.deepEqual(light, await widths('whole', 300), engine);
+  }));
+
 test('a text with other letters gets the whole font for all of its letters', () =>
   everywhere(async (open, engine) => {
-    const whole = 'KatagamiText-s.p.0pcx5ymlqbm5x';
     const texts = ['Привет, мир. Г. «Та»', 'Καλημέρα, κόσμε. Τι;', 'x̂ and q̇'];
     const other = await open();
     await other.goto(`${origin}/legal`);
@@ -242,7 +269,9 @@ test('a text with other letters gets the whole font for all of its letters', () 
     const font = 'Katagami Text';
     // The first part has the letters of a name, and no part of the font has the others.
     await page.evaluate(measure, { font, texts: ['Łódź', '你好', '😀 ✅ ⌚'] });
-    assert.equal(asked.length, 0, `${engine}: ${asked.join(', ')}`);
+    // WebKit on Linux asks for the italic font once any style changes, because the lines in the toolbar are an empty <i>.
+    const upright = asked.filter((one) => !one.includes('Italic'));
+    assert.deepEqual(upright, [], engine);
     await page.evaluate(measure, { font, texts });
     assert.ok(asked.includes(whole), engine);
     await page.waitForFunction(() =>

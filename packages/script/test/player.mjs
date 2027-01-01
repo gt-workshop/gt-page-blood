@@ -101,7 +101,8 @@ function player(seed, CODES) {
       case 1:
         return below(1000) / 8;
       case 2:
-        return (next() - 0.5) * 10 ** below(24);
+        // 10 ** 23 is right between two numbers, and the system says which one it is.
+        return (next() - 0.5) * 10 ** below(23);
       default:
         return below(9) - 2;
     }
