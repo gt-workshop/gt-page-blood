@@ -40,16 +40,21 @@ export const places = {
   resources: join(folder, 'resources'),
 };
 
+/** Fills a folder with the files that the program reads. */
+export async function writeResources(folder) {
+  mkdirSync(folder, { recursive: true });
+  await writePictures(folder);
+  await writeFonts(join(folder, 'fonts'));
+  for (const [name, paths] of Object.entries(STYLES))
+    writeFileSync(join(folder, name), withPlainFonts(joined(paths)));
+  run('packages/highlight/scripts/grammars.mjs', join(folder, 'grammars'));
+}
+
 /** Makes both, and gives their places. Blood builds again only what has changed. */
 export async function buildProgram() {
   const { program, resources } = places;
   rmSync(resources, { recursive: true, force: true });
-  mkdirSync(resources, { recursive: true });
-  await writePictures(resources);
-  await writeFonts(join(resources, 'fonts'));
-  for (const [name, paths] of Object.entries(STYLES))
-    writeFileSync(join(resources, name), withPlainFonts(joined(paths)));
-  run('packages/highlight/scripts/grammars.mjs', join(resources, 'grammars'));
+  await writeResources(resources);
   if (HERE === 'linux') prepareLinux(resources);
   run(
     'scripts/alone.mjs',

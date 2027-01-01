@@ -1,11 +1,11 @@
 diff --git a/ui/linux/gt_page_cursors.h b/ui/linux/gt_page_cursors.h
 new file mode 100644
-index 0000000..696eaaf
+index 0000000..db855ec
 --- /dev/null
 +++ b/ui/linux/gt_page_cursors.h
-@@ -0,0 +1,245 @@
-+// GT Page: the pointers of the person's own theme on X11, in the order in which Chromium looks for them
-+// (ui/base/x/x11_cursor_loader.cc). Blood's ui has the small black and white ones of the X server.
+@@ -0,0 +1,152 @@
++// GT Page: the files with the pointers of the person's own theme, in the order in which Chromium looks for them
++// (ui/base/x/x11_cursor_loader.cc).
 +#ifndef GT_PAGE_CURSORS_H
 +#define GT_PAGE_CURSORS_H
 +
@@ -17,11 +17,12 @@ index 0000000..696eaaf
 +
 +typedef struct { char name[128]; uint32_t size; } GtCursorTheme;
 +typedef struct { uint8_t *bytes; size_t size; } GtCursorFile;
-+typedef struct { uint32_t width, height, x, y; const uint8_t *pixels; } GtCursorImage;
++typedef struct { uint32_t size, width, height, x, y; const uint8_t *pixels; } GtCursorImage;
 +
 +// What themes call each pointer. The first one that there is counts, and the arrow if there is none of them.
 +static const char *const *gt_cursor_names(uint32_t kind) {
 +    static const char *const names[UI_CURSOR_GRABBING + 1u][4] = {
++        [UI_CURSOR_DEFAULT]   = { "default", "left_ptr" },
 +        [UI_CURSOR_POINTER]   = { "pointer", "hand", "hand2", "left_ptr" },
 +        [UI_CURSOR_TEXT]      = { "text", "xterm", "left_ptr" },
 +        [UI_CURSOR_RESIZE_EW] = { "col-resize", "sb_h_double_arrow", "left_ptr" },
@@ -42,39 +43,12 @@ index 0000000..696eaaf
 +    to[size] = '\0';
 +}
 +
-+// Takes what the desktop has written for all programs, a line such as `Xcursor.theme: Adwaita` for each setting.
-+static void gt_cursor_settings(const char *text, size_t size, GtCursorTheme *theme, uint32_t *dpi) {
-+    static const char *const keys[3] = { "Xcursor.theme", "Xcursor.size", "Xft.dpi" };
-+    while (size > 0u) {
-+        const char *end = memchr(text, '\n', size);
-+        size_t line = end ? (size_t)(end - text) : size;
-+        const char *colon = memchr(text, ':', line);
-+        for (int k = 0; colon && k < 3; k++) {
-+            char key[32], value[128];
-+            gt_cursor_value(text, (size_t)(colon - text), key, sizeof(key));
-+            if (strcmp(key, keys[k]) != 0) continue;
-+            gt_cursor_value(colon + 1, line - (size_t)(colon + 1 - text), value, sizeof(value));
-+            if (k == 0) memcpy(theme->name, value, sizeof(theme->name));
-+            else *(k == 1 ? &theme->size : dpi) = (uint32_t)strtoul(value, NULL, 10);
-+        }
-+        text += line + (end ? 1u : 0u);
-+        size -= line + (end ? 1u : 0u);
-+    }
-+}
-+
-+static GtCursorTheme gt_cursor_theme(const LinuxShell *s) {
-+    GtCursorTheme theme = { .name = "", .size = 0u };
-+    uint32_t dpi = 0u;
-+    xcb_get_property_reply_t *r = xcb_get_property_reply(
-+        s->xcb, xcb_get_property(s->xcb, 0, s->xroot, XCB_ATOM_RESOURCE_MANAGER, XCB_ATOM_STRING, 0u, X11_RESOURCE_MANAGER_MAX / 4u), NULL);
-+    if (r && r->format == 8u) gt_cursor_settings(xcb_get_property_value(r), (size_t)xcb_get_property_value_length(r), &theme, &dpi);
-+    free(r);
++// Somebody can have another theme for a single program.
++static void gt_cursor_asked(GtCursorTheme *theme) {
 +    const char *name = getenv("XCURSOR_THEME"), *size = getenv("XCURSOR_SIZE");
-+    if (name && name[0]) gt_cursor_value(name, strlen(name), theme.name, sizeof(theme.name));
++    if (name && name[0]) gt_cursor_value(name, strlen(name), theme->name, sizeof(theme->name));
 +    uint32_t wanted = size ? (uint32_t)strtoul(size, NULL, 10) : 0u;
-+    if (wanted > 0u) theme.size = wanted;
-+    if (theme.size == 0u) theme.size = dpi > 0u ? dpi * 16u / 72u : (uint32_t)(s->xscr_w < s->xscr_h ? s->xscr_w : s->xscr_h) / 48u;
-+    return theme;
++    if (wanted > 0u) theme->size = wanted;
 +}
 +
 +// The files.
@@ -154,18 +128,74 @@ index 0000000..696eaaf
 +    const uint8_t *b = file->bytes;
 +    if (file->size < 16u || memcmp(b, "Xcur", 4u) != 0) return false;
 +    uint64_t at = gt_cursor_number(b + 4), count = gt_cursor_number(b + 12), place = 0u;
-+    uint32_t nearest = UINT32_MAX;
++    uint32_t nearest = UINT32_MAX, found = 0u;
 +    for (uint64_t i = 0u; i < count && at + 12u <= file->size; i++, at += 12u) {
 +        uint32_t own = gt_cursor_number(b + at + 4), away = own > size ? own - size : size - own;
-+        if (gt_cursor_number(b + at) != GT_CURSOR_IMAGE || away >= nearest) continue;
++        if (gt_cursor_number(b + at) != GT_CURSOR_IMAGE || own > GT_CURSOR_SIDE || away >= nearest) continue;
 +        nearest = away;
++        found = own;
 +        place = gt_cursor_number(b + at + 8);
 +    }
 +    if (nearest == UINT32_MAX || place + 36u > file->size || gt_cursor_number(b + place + 4) != GT_CURSOR_IMAGE) return false;
 +    const uint8_t *head = b + place + 16;
-+    *out = (GtCursorImage){ gt_cursor_number(head), gt_cursor_number(head + 4), gt_cursor_number(head + 8), gt_cursor_number(head + 12), b + place + 36 };
++    *out = (GtCursorImage){ found, gt_cursor_number(head), gt_cursor_number(head + 4), gt_cursor_number(head + 8), gt_cursor_number(head + 12), b + place + 36 };
 +    if (out->width == 0u || out->height == 0u || out->width > GT_CURSOR_SIDE || out->height > GT_CURSOR_SIDE) return false;
 +    return out->x < out->width && out->y < out->height && place + 36u + (uint64_t)out->width * out->height * 4u <= file->size;
++}
++
++// The picture of the theme for this kind, in the size that is nearest to `size`. It lies in the file, which is for the caller to
++// free.
++static bool gt_cursor_open(const GtCursorTheme *theme, uint32_t kind, uint32_t size, GtCursorFile *file, GtCursorImage *image) {
++    const char *const *names = gt_cursor_names(kind);
++    for (int i = 0; i < 4 && names[i]; i++) {
++        if (!gt_cursor_find(theme->name, names[i], 0, file) && !gt_cursor_find("default", names[i], 0, file)) continue;
++        if (gt_cursor_image(file, size, image)) return true;
++        free(file->bytes);
++    }
++    return false;
++}
++
++#endif
+diff --git a/ui/linux/gt_page_cursors_x11.h b/ui/linux/gt_page_cursors_x11.h
+new file mode 100644
+index 0000000..87c7f26
+--- /dev/null
++++ b/ui/linux/gt_page_cursors_x11.h
+@@ -0,0 +1,111 @@
++// GT Page: the pointers of the person's own theme on X11, as in Chromium. Blood's ui has the small black and white ones of the X
++// server.
++#include "gt_page_cursors.h"
++
++// Takes what the desktop has written for all programs, a line such as `Xcursor.theme: Adwaita` for each setting.
++static void gt_cursor_settings(const char *text, size_t size, GtCursorTheme *theme, uint32_t *dpi) {
++    static const char *const keys[3] = { "Xcursor.theme", "Xcursor.size", "Xft.dpi" };
++    while (size > 0u) {
++        const char *end = memchr(text, '\n', size);
++        size_t line = end ? (size_t)(end - text) : size;
++        const char *colon = memchr(text, ':', line);
++        for (int k = 0; colon && k < 3; k++) {
++            char key[32], value[128];
++            gt_cursor_value(text, (size_t)(colon - text), key, sizeof(key));
++            if (strcmp(key, keys[k]) != 0) continue;
++            gt_cursor_value(colon + 1, line - (size_t)(colon + 1 - text), value, sizeof(value));
++            if (k == 0) memcpy(theme->name, value, sizeof(theme->name));
++            else *(k == 1 ? &theme->size : dpi) = (uint32_t)strtoul(value, NULL, 10);
++        }
++        text += line + (end ? 1u : 0u);
++        size -= line + (end ? 1u : 0u);
++    }
++}
++
++static GtCursorTheme gt_cursor_theme(const LinuxShell *s) {
++    GtCursorTheme theme = { .name = "", .size = 0u };
++    uint32_t dpi = 0u;
++    xcb_get_property_reply_t *r = xcb_get_property_reply(
++        s->xcb, xcb_get_property(s->xcb, 0, s->xroot, XCB_ATOM_RESOURCE_MANAGER, XCB_ATOM_STRING, 0u, X11_RESOURCE_MANAGER_MAX / 4u), NULL);
++    if (r && r->format == 8u) gt_cursor_settings(xcb_get_property_value(r), (size_t)xcb_get_property_value_length(r), &theme, &dpi);
++    free(r);
++    gt_cursor_asked(&theme);
++    if (theme.size == 0u) theme.size = dpi > 0u ? dpi * 16u / 72u : (uint32_t)(s->xscr_w < s->xscr_h ? s->xscr_w : s->xscr_h) / 48u;
++    return theme;
 +}
 +
 +// The X server. Its extension for pictures makes a pointer of one.
@@ -236,33 +266,27 @@ index 0000000..696eaaf
 +    uint32_t format = gt_render_format(s->xcb);
 +    if (format == 0u || s->dead) return XCB_CURSOR_NONE;
 +    GtCursorTheme theme = gt_cursor_theme(s);
-+    const char *const *names = gt_cursor_names(kind);
-+    for (int i = 0; i < 4 && names[i]; i++) {
-+        GtCursorFile file = { NULL, 0u };
-+        if (!gt_cursor_find(theme.name, names[i], 0, &file) && !gt_cursor_find("default", names[i], 0, &file)) continue;
-+        GtCursorImage image;
-+        xcb_cursor_t made = gt_cursor_image(&file, theme.size, &image) ? gt_cursor_make(s, format, &image) : XCB_CURSOR_NONE;
-+        free(file.bytes);
-+        if (made != XCB_CURSOR_NONE || s->dead) return made;
-+    }
-+    return XCB_CURSOR_NONE;
++    GtCursorFile file;
++    GtCursorImage image;
++    if (!gt_cursor_open(&theme, kind, theme.size, &file, &image)) return XCB_CURSOR_NONE;
++    xcb_cursor_t made = gt_cursor_make(s, format, &image);
++    free(file.bytes);
++    return made;
 +}
-+
-+#endif
 diff --git a/ui/linux/x11_linux.c b/ui/linux/x11_linux.c
-index e17649e..4b8e939 100644
+index d5f0b40..cb3cfb4 100644
 --- a/ui/linux/x11_linux.c
 +++ b/ui/linux/x11_linux.c
-@@ -2079,6 +2079,8 @@ static bool x11_cursor_valid_xid(LinuxShell *s, uint32_t xid) {
+@@ -2097,6 +2097,8 @@ static bool x11_cursor_valid_xid(LinuxShell *s, uint32_t xid) {
      return false;
  }
  
-+#include "gt_page_cursors.h"
++#include "gt_page_cursors_x11.h"
 +
  UI_LINUX_INTERNAL uint64_t x11_set_cursor(LinuxShell *s, uint32_t kind) {
      if (!s || s->dead || !s->xcb || !s->xwin || kind > UI_CURSOR_GRABBING) return 0uLL; // GT Page
      if (xcb_connection_has_error(s->xcb)) { shell_die(s); return 0uLL; }
-@@ -2086,6 +2088,10 @@ UI_LINUX_INTERNAL uint64_t x11_set_cursor(LinuxShell *s, uint32_t kind) {
+@@ -2104,6 +2106,10 @@ UI_LINUX_INTERNAL uint64_t x11_set_cursor(LinuxShell *s, uint32_t kind) {
      xcb_cursor_t cid = XCB_CURSOR_NONE;
      if (kind != UI_CURSOR_DEFAULT) {
          cid = s->x11_cursors[kind];

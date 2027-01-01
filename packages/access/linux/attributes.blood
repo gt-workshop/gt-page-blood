@@ -1,0 +1,192 @@
+/// What else there is to say about things, by name. Screen readers look there for what the system has no words of its own for.
+namespace access.linux
+
+/// Names with their values.
+@derive(Eq, Show)
+pub struct Facts { pub all: Vec<(str, str)> = [] }
+fn Facts.add(mut f: Facts, name: str, value: str) { f.all.push((name.clone(), value.clone())) }
+fn Facts.add_text(mut f: Facts, name: str, value: str) { if !value.is_empty() { f.add(name, value) } }
+fn Facts.add_count(mut f: Facts, name: str, n: u32) { if n > 0 { f.add(name, "$n") } }
+/// The value with a name, or an empty text.
+fn Facts.find(f: Facts, name: str) -> str {
+    for (one, value) in f.all { if one == name { return value.clone() } }
+    ""
+}
+
+pub fn Window.attributes(w: Window, of: Item) -> Facts {
+    let out = Facts {}
+    match of {
+        .Program | .Frame => {
+            out.add("name-from", "attribute")
+            out.add("explicit-name", "true")
+        }
+        .Page => {
+            out.add("tag", "#document")
+            out.add("name-from", "related-element")
+            out.add("explicit-name", "true")
+        }
+        .List(at) => {
+            if w.is_hidden(of) { out.add("hidden", "true") } else { out.add("display", "block") }
+            out.add("tag", "div")
+            out.add("ispopup", "auto")
+            out.add_count("setsize", w.live.thing(at).count)
+        }
+        .Thing(at) => w.add_attributes(at, mut out)
+    }
+    out
+}
+
+priv fn Window.add_attributes(w: Window, at: u32, mut out: Facts) {
+    let t = w.live.thing(at)
+    let s = t.state
+    if !w.is_text(.Thing(at)) {
+        if !w.is_hidden(.Thing(at)) { out.add("display", display_of(t)) }
+        out.add("tag", t.tag.html_name())
+    }
+    out.add_text("xml-roles", if t.has_own_role { role_name(t.role) } else { place_name(t.role).to_owned() })
+    out.add_text("placeholder", t.placeholder)
+    match s.suggests {
+        .List => out.add("autocomplete", "list")
+        .Inline => out.add("autocomplete", "inline")
+        .Both => out.add("autocomplete", "both")
+        .Nothing => ()
+    }
+    match t.described_by {
+        .Given => {
+            out.add_text("description", t.description)
+            out.add("description-from", "aria-description")
+        }
+        .Related => out.add("description-from", "aria-describedby")
+        .Title => out.add("description-from", "tooltip")
+        .Contents => out.add("description-from", "summary")
+        _ => ()
+    }
+    out.add_text("keyshortcuts", t.keys)
+    out.add_count("level", t.level)
+    out.add_count("setsize", t.count)
+    out.add_count("posinset", t.place)
+    if is_checkable(t) { out.add("checkable", "true") }
+    if w.is_hidden(.Thing(at)) { out.add("hidden", "true") }
+    w.add_live(at, mut out)
+    w.add_source(t, mut out)
+    match s.popup {
+        .Nothing => ()
+        .Menu => out.add("haspopup", "menu")
+        .ListBox => out.add("haspopup", "listbox")
+        .Tree => out.add("haspopup", "tree")
+        .Grid => out.add("haspopup", "grid")
+        .Dialog => out.add("haspopup", "dialog")
+    }
+    match s.current {
+        .Not => ()
+        .Yes => out.add("current", "true")
+        .Page => out.add("current", "page")
+        .Step => out.add("current", "step")
+        .Location => out.add("current", "location")
+        .Date => out.add("current", "date")
+        .Time => out.add("current", "time")
+    }
+    if w.live.is_cell(at) && w.live.table_around(at) is .Some(table) {
+        let g = w.live.grid(table)
+        if g.cells.find_index({ one => one.thing == at }) is .Some(i) { out.add("table-cell-index", "$i") }
+    }
+    if t.role is .LayoutTable { out.add("layout-guess", "true") }
+    if w.holds_number(at) || t.role is .ComboboxButton { out.add_text("valuetext", value_in_words(t)) }
+    out.add_text("class", t.class)
+    out.add_text("id", t.id)
+    if t.role is .Image { out.add_text("src", t.address) }
+    if t.role.is_text_field() { out.add("text-model", "a1") }
+    if w.is_simple_field(at) {
+        out.add("text-input-type", match t.role {
+            .SpinButton => "number"
+            .SearchField => "search"
+            _ => if s.is_password { "password" } else { "text" }
+        })
+    }
+}
+
+/// What is said by itself when it changes, and what is in something like that.
+priv fn Window.add_live(w: Window, at: u32, mut out: Facts) {
+    let root = at
+    while root != view.NOWHERE && w.live.thing(root).state.live is .Silent { root = w.live.parent(root) }
+    if w.live.thing(at).state.is_busy { out.add("busy", "true") }
+    if root == view.NOWHERE { return }
+    let s = w.live.thing(root).state
+    let how = if s.live is .Assertive { "assertive" } else { "polite" }
+    if root == at { out.add("live", how) }
+    out.add("relevant", "additions text")
+    out.add("atomic", if root == at && s.is_atomic { "true" } else { "false" })
+    out.add("container-live", how)
+    out.add("container-relevant", "additions text")
+    out.add("container-atomic", if s.is_atomic { "true" } else { "false" })
+    out.add("container-busy", if s.is_busy { "true" } else { "false" })
+}
+
+/// Where the name came from, and whether somebody has chosen it.
+priv fn Window.add_source(w: Window, t: access.Thing, mut out: Facts) {
+    let from = match t.named_by {
+        .Nothing => return
+        .Contents => "contents"
+        .Given => "attribute"
+        .Related => "related-element"
+        .Title => "tooltip"
+        .Placeholder => "placeholder"
+        .Value => "value"
+        .Empty => ""
+    }
+    if !t.name.is_empty() { out.add_text("name-from", from) }
+    if !(t.named_by is .Contents) { out.add("explicit-name", "true") }
+}
+
+/// How an element is laid out among others, where nobody says so: a part of a line, a part of a list or a table, or a block.
+priv fn display_of(t: access.Thing) -> view str {
+    match t.role {
+        .Link | .Code | .Emphasis | .Strong | .Mark | .Deletion | .Insertion | .Subscript | .Superscript | .Time | .Label => "inline"
+        .Image | .Checkbox | .Radio | .Select => "inline-block"
+        .ListItem => "list-item"
+        .Table => "table"
+        .RowGroup => "table-row-group"
+        .Row => "table-row"
+        .Cell | .ColumnHeader | .RowHeader => "table-cell"
+        _ => if t.tag is .Span { "inline" } else { "block" }
+    }
+}
+
+/// The word that gives something this role. Most are the same as ours.
+fn role_name(role: access.Role) -> str {
+    match role {
+        .Choice => "option"
+        .TextField => "textbox"
+        .SearchField => "searchbox"
+        .Combobox | .ComboboxButton | .ComboboxGroup => "combobox"
+        .PopUpButton | .ToggleButton => "button"
+        .Image => "img"
+        .Progress => "progressbar"
+        .Nothing => "none"
+        _ => {
+            let name = "$role"
+            // What comes before the dot is the name of all roles.
+            name[(name.find(".") ?? return "") + 1..].lower()
+        }
+    }
+}
+/// The parts of a page that people jump to say so also without a role of their own.
+priv fn place_name(role: access.Role) -> view str {
+    match role {
+        .Banner | .SectionHeader => "banner"
+        .ContentInfo | .SectionFooter => "contentinfo"
+        .Complementary => "complementary"
+        .Form => "form"
+        .Main => "main"
+        .Navigation => "navigation"
+        .Region => "region"
+        .Search => "search"
+        _ => ""
+    }
+}
+
+/// What people would say for the number that something stands for, or the number itself.
+fn value_in_words(t: access.Thing) -> str {
+    if !t.value.is_empty() { return t.value.clone() }
+    if t.range is .Some(r) { if r.now == r.now.floor() { "${r.now.to_i64()}" } else { "${r.now}" } } else { "" }
+}

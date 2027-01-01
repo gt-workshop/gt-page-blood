@@ -55,8 +55,31 @@ static void leave_out_accents(CTRunRef run, const CGSize *own, CGSize *whole, CF
   free(places);
 }
 
-// Vowels of Malayalam that stand below a letter. Unlike other such signs, they have a width of their own.
-static bool is_low_vowel(UniChar c) { return c >= 0xd41 && c <= 0xd44; }
+// Vowels of Malayalam that stand below a consonant. Unlike other such signs, they have a width of their own. HarfBuzz works out
+// how close the letters before and behind one stand to each other as if it weren't there, and CoreText doesn't. So CoreText isn't
+// asked for them, and here their own width is added.
+static void take_low_vowels(const Face *face, Units *units, int32_t *steps) {
+  CFIndex n = 0;
+  for (CFIndex k = 0; k < units->count; k++) {
+    UniChar c = units->units[k], before = n ? units->units[n - 1] : 0;
+    bool is_low = (c >= 0xd41 && c <= 0xd44) || c == 0xd62 || c == 0xd63;
+    CGGlyph glyph = is_low && before >= 0xd15 && before <= 0xd3a ? glyph_of(face->font, c) : 0;
+    if (glyph) {
+      steps[units->bytes[k]] = own_step(face, width_of(face->font, glyph));
+      continue;
+    }
+    units->units[n] = c;
+    units->bytes[n++] = units->bytes[k];
+  }
+  units->bytes[n] = units->bytes[units->count];
+  units->count = n;
+}
+
+// Whether a letter of Malayalam is joined to the next one. However that is written, HarfBuzz doesn't move what comes behind it.
+static bool is_joined(const Units *units, CFIndex at) {
+  const UniChar joins = 0xd4d;
+  return units->units[at] == joins || (at + 1 < units->count && units->units[at + 1] == joins);
+}
 
 // Adds the steps of a run at the first byte of each letter. Glyphs that belong to one letter count together.
 static void add_run(const Face *face, CTRunRef run, const Units *units, int32_t *steps) {
@@ -92,9 +115,8 @@ static void add_run(const Face *face, CTRunRef run, const Units *units, int32_t 
     if (at[i] < first) first = at[i];
     int32_t change = change_of(face, own[i].width, whole[i].width);
     if (change && face->pairs) change = exact_change(face, change, glyphs, own, i, n);
-    // HarfBuzz doesn't move a letter and the sign below it closer to each other.
-    if (is_low_vowel(units->units[at[i]]) || (i + 1 < n && is_low_vowel(units->units[at[i + 1]]))) change = 0;
     if (face->has_halves && !is_leftward && k) {
+      if (is_joined(units, at[i])) change = 0;
       steps[units->bytes[last]] += change - (change >> 1);
       change >>= 1;
     }
@@ -142,6 +164,7 @@ bool lines_widths(uint64_t handle, bool is_leftward, const uint8_t *text, size_t
   if (!size) return true;
   Units units;
   if (!read_units(face, text, size, &units)) return false;
+  if (face->has_halves) take_low_vowels(face, &units, steps);
   CTLineRef line = line_of(face, &units, is_leftward);
   CFArrayRef runs = CTLineGetGlyphRuns(line);
   bool has_all = true;
