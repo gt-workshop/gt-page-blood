@@ -1,4 +1,5 @@
 // Says what is different in two layouts of a paragraph: ours, and the one that Chrome made.
+import { linesWithMovedSpace } from './moved.mjs';
 import { layOut, textOf } from './ours.mjs';
 
 /**
@@ -25,7 +26,7 @@ export async function compare(program, chrome, paragraphs, scale = 2) {
 /** What differs first, if anything does: what it is, and how it is in both. */
 export function differenceOf(p, ours, chrome, scale = 2) {
   const ruler = rulerFor(scale);
-  const moved = linesWithMovedSpace(p, ours, chrome, ruler);
+  const moved = linesWithMovedSpace(p, ours, chrome, ruler.near);
   const isMoved = (at) => moved.some(({ from, to }) => at >= from && at < to);
   return (
     differentLetter(p, ours, chrome, ruler, isMoved) ??
@@ -37,39 +38,6 @@ export function differenceOf(p, ours, chrome, scale = 2) {
         : differentAnswer(p, ours, chrome, ruler))
   );
 }
-
-/**
- * The lines in which Chrome draws the last letter of an Arabic word behind the word, لفة as ةلف. This happens when the line starts
- * with the rest of a broken word and ends with a space before text in the other direction. Chrome has then measured the line in two
- * parts, counts them from the left although they are read from the right, and so takes the space for a letter of the word. We don't
- * copy this mistake, but know how wide each letter gets by it.
- */
-function linesWithMovedSpace(p, ours, chrome, { near }) {
-  if (p.rules.rtl) return [];
-  const text = textOf(p);
-  const widthsOf = ({ chars }) =>
-    new Map(chars.map(([at, rects]) => [at, rects[0]?.[2] ?? 0]));
-  const [own, theirs] = [widthsOf(ours), widthsOf(chrome)];
-  const isMoved = ({ from, to }) => {
-    const spaces = to - text.slice(0, to).replace(/[ \t]+$/, '').length;
-    if (!spaces || !/^\p{scx=Arab}{2}/u.test(text.slice(from - 1)))
-      return false;
-    if (numbers(from, to).every((at) => near(own.get(at), theirs.get(at), 2)))
-      return false;
-    return numbers(from, to - 2 * spaces + 1).some((start) => {
-      const seen = [
-        ...numbers(from, start),
-        ...numbers(start + spaces, to),
-        ...numbers(start, start + spaces),
-      ];
-      return seen.every((at, i) => near(own.get(at), theirs.get(from + i), 2));
-    });
-  };
-  return ours.lines.filter(isMoved);
-}
-
-const numbers = (from, to) =>
-  Array.from({ length: Math.max(to - from, 0) }, (_, i) => from + i);
 
 function differentLetter(p, ours, chrome, { sameRect, sameRects }, isMoved) {
   const own = new Map(ours.chars);
@@ -125,6 +93,10 @@ function differentCut(ours, chrome, { near, sameRect }) {
     return { what: 'cut', mine: ours.cuts, all: cuts };
 }
 
+// Chrome leaves a line of no height behind a space that is wider than the
+// paragraph, and spans have a box there.
+const hasSize = ([, , width, height]) => width > 0 || height > 0;
+
 function differentAnswer(p, ours, chrome, { sameRects }) {
   for (const [k, question] of (p.questions ?? []).entries()) {
     const [mine, all] = [ours.answers[k], chrome.answers[k]];
@@ -134,7 +106,7 @@ function differentAnswer(p, ours, chrome, { sameRects }) {
       ? mine === all
       : question.moves
         ? mine.join() === all.join()
-        : sameRects(mine, all);
+        : sameRects(mine.filter(hasSize), all.filter(hasSize));
     if (isSame) continue;
     return { what: Object.keys(question)[0], question, mine, all };
   }
