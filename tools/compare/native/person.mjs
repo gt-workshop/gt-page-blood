@@ -143,16 +143,30 @@ export function person({ open, keep, world }) {
   };
 
   /** Whether the mouse is on something that somebody has marked. */
-  const isMarked = async () => (await window.ask({ marked: true })).marked;
+  const isMarked = async () => (await window.ask({ marked: true })).dragged;
+  /** Whether the system moves what somebody drags, and not the window. In the app it does so from the beginning. */
+  let isCarried = false;
+  async function letGo() {
+    isCarried = false;
+    await window.ask({ ended: true });
+  }
 
-  // The system counts in 16ths. The middle of something belongs to its lower half, whatever is lost there.
-  const tellMouse = (kind, button = 0) =>
-    window.post(
-      kind,
-      held | (button << 16),
-      mouse.x * 16,
-      Math.ceil(mouse.y * 16)
-    );
+  // The system counts in 16ths. The middle of something belongs to its lower half, whatever is lost there. But it stays
+  // within its whole number, which is all that a page hears.
+  const sixteenths = (n, rounded) =>
+    Math.min(rounded(n * 16), Math.floor(n) * 16 + 15);
+  async function tellMouse(kind, button = 0) {
+    if (!isCarried)
+      return window.post(
+        kind,
+        held | (button << 16),
+        sixteenths(mouse.x, Math.round),
+        sixteenths(mouse.y, Math.ceil)
+      );
+    const at = [mouse.x, mouse.y, held];
+    await window.ask(kind === UP ? { drop: at } : { over: at });
+    if (kind === UP) await letGo();
+  }
   async function move(to) {
     mouse = to;
     await tellMouse(MOVE);
@@ -208,6 +222,7 @@ export function person({ open, keep, world }) {
       .split(/\+(?=.)/)
       .map((name) => (name === '' ? '+' : name));
     const key = names.pop();
+    if (isCarried && key === 'Escape') return letGo();
     const mods = names.reduce(
       (all, name) => all | (HELD[name] ?? 0),
       held | more
@@ -255,7 +270,8 @@ export function person({ open, keep, world }) {
       await tellMouse(UP);
       await after(options);
     },
-    async drag(from, to, { over = [], drop = true, ...options } = {}) {
+    /** `byMouse` leaves it to the window, as where the system can't move it. */
+    async drag(from, to, { over = [], drop = true, byMouse, ...options } = {}) {
       let at = await place(from);
       await move(at);
       const takesText = await isMarked();
@@ -274,6 +290,8 @@ export function person({ open, keep, world }) {
               x: at.x + (end.x - at.x) * done,
               y: at.y + (end.y - at.y) * done,
             });
+            if (!byMouse && !isCarried)
+              isCarried = !!(await window.ask({ take: true })).dragged;
             await pass(KEY);
           }
           at = end;
