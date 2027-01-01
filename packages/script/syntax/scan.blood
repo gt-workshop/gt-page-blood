@@ -1,0 +1,287 @@
+/// Cuts the text into tokens, one at a time as the parser asks for them.
+namespace script.syntax
+
+/// Goes on to the next token.
+priv fn next(mut p: Parser) -> () fails { Error } {
+    if p.is_keyword && p.is_escaped { fail wrong(p, p.start, "Escape sequence in keyword ${p.word}") }
+    step(mut p)?
+}
+/// The same where a keyword is just a name, which may be written with an escape.
+priv fn step(mut p: Parser) -> () fails { Error } {
+    p.last_start = p.start
+    p.last_end = p.end
+    scan(mut p)?
+}
+
+/// Reads the next token, wherever `p.at` is.
+priv fn scan(mut p: Parser) -> () fails { Error } {
+    p.after_line = false
+    scan_on(mut p)?
+}
+priv fn scan_on(mut p: Parser) -> () fails { Error } {
+    let around = context(p)
+    if !(around is .Template | .Element) { skip_space(mut p)? }
+    p.start = p.at
+    if p.at >= p.source.len() {
+        set_token(mut p, .End)
+    } else if around == .Template {
+        read_template(mut p)?
+    } else if !p.dialect.has_elements || !read_in_tag(mut p, around)? {
+        read_token(mut p)?
+    }
+}
+
+/// Makes what was read since `p.start` the current token.
+priv fn set_token(mut p: Parser, t: Token) -> () { set_word(mut p, t, false) }
+priv fn set_word(mut p: Parser, t: Token, is_keyword: bool) -> () {
+    let last = p.token
+    p.end = p.at
+    p.token = t
+    p.is_keyword = is_keyword
+    update_context(mut p, last)
+}
+/// The same for a token of `length` ASCII characters that starts at `p.at`.
+priv fn set_mark(mut p: Parser, t: Token, length: u64) -> () {
+    p.at += length
+    set_token(mut p, t)
+}
+priv fn set_op(mut p: Parser, t: Token, op: Op, length: u64) -> () {
+    p.op = op
+    set_mark(mut p, t, length)
+}
+/// An operator that assigns when a `=` follows.
+priv fn set_op_or_assign(mut p: Parser, t: Token, op: Op, length: u64) -> () {
+    if peek(p, length) == '=' { set_op(mut p, .Assign, op, length + 1) } else { set_op(mut p, t, op, length) }
+}
+
+/// The character `ahead` ASCII characters after the current one.
+@inline
+priv fn peek(p: Parser, ahead: u64) -> u32 { chars.at(p.source, p.at + ahead) }
+
+priv fn read_token(mut p: Parser) -> () fails { Error } {
+    let c = peek(p, 0)
+    if starts_name(c) || c == '\\' { return read_name(mut p)? }
+    match c {
+        '(' => set_mark(mut p, .ParenL, 1)
+        ')' => set_mark(mut p, .ParenR, 1)
+        ',' => set_mark(mut p, .Comma, 1)
+        ';' => set_mark(mut p, .Semicolon, 1)
+        '"' | '\'' => read_text(mut p, c)?
+        '.' => read_dot(mut p)?
+        ':' => set_mark(mut p, .Colon, 1)
+        '{' => set_mark(mut p, .BraceL, 1)
+        '}' => set_mark(mut p, .BraceR, 1)
+        '[' => set_mark(mut p, .BracketL, 1)
+        ']' => set_mark(mut p, .BracketR, 1)
+        '=' | '!' => read_equals(mut p, c)
+        '`' => set_mark(mut p, .Backquote, 1)
+        '/' => if p.wants_expression {
+            p.at += 1
+            read_regex(mut p)?
+        } else {
+            set_op_or_assign(mut p, .Slash, .Divide, 1)
+        }
+        '+' | '-' => read_sum(mut p, c)?
+        '*' => if peek(p, 1) == '*' {
+            set_op_or_assign(mut p, .Power, .Power, 2)
+        } else {
+            set_op_or_assign(mut p, .Star, .Multiply, 1)
+        }
+        '<' | '>' => read_angle(mut p, c)?
+        '&' => if peek(p, 1) == '&' {
+            set_op_or_assign(mut p, .And, .And, 2)
+        } else {
+            set_op_or_assign(mut p, .BitAnd, .BitAnd, 1)
+        }
+        '|' => if peek(p, 1) == '|' {
+            set_op_or_assign(mut p, .Or, .Or, 2)
+        } else {
+            set_op_or_assign(mut p, .BitOr, .BitOr, 1)
+        }
+        '?' => read_question(mut p)
+        '%' => set_op_or_assign(mut p, .Percent, .Remainder, 1)
+        '^' => set_op_or_assign(mut p, .BitXor, .BitXor, 1)
+        '~' => set_op(mut p, .Prefix, .BitNot, 1)
+        '#' => read_private_name(mut p)?
+        _ => if c >= '0' && c <= '9' { read_number(mut p)? } else { fail unexpected_character(p, c) }
+    }
+}
+priv fn unexpected_character(p: Parser, c: u32) -> Error {
+    wrong(p, p.at, "Unexpected character '${script.Text.new().plus_char(c)}'")
+}
+
+priv fn read_dot(mut p: Parser) -> () fails { Error } {
+    let c = peek(p, 1)
+    if c >= '0' && c <= '9' { return read_fraction(mut p)? }
+    if c == '.' && peek(p, 2) == '.' { set_mark(mut p, .Dots, 3) } else { set_mark(mut p, .Dot, 1) }
+}
+
+priv fn read_equals(mut p: Parser, c: u32) -> () {
+    let second = peek(p, 1)
+    if second == '=' {
+        let is_same = peek(p, 2) == '='
+        let op: Op = match c {
+            '=' => if is_same { .Same } else { .Equal }
+            _ => if is_same { .NotSame } else { .NotEqual }
+        }
+        set_op(mut p, .Equality, op, if is_same { 3 } else { 2 })
+    } else if c == '!' {
+        set_op(mut p, .Prefix, .Not, 1)
+    } else if second == '>' {
+        set_mark(mut p, .Arrow, 2)
+    } else {
+        set_mark(mut p, .Equals, 1)
+    }
+}
+
+priv fn read_sum(mut p: Parser, c: u32) -> () fails { Error } {
+    let is_plus = c == '+'
+    if peek(p, 1) != c { return set_op_or_assign(mut p, .Sum, if is_plus { .Add } else { .Subtract }, 1) }
+    // In a script, a line that starts with `-->` is a comment.
+    if !is_plus && !p.dialect.is_module && peek(p, 2) == '>' && (p.last_end == 0 || p.after_line) {
+        skip_line_comment(mut p, 3)
+        return scan_on(mut p)?
+    }
+    set_op(mut p, .Update, if is_plus { .Increment } else { .Decrement }, 2)
+}
+
+priv fn read_angle(mut p: Parser, c: u32) -> () fails { Error } {
+    let second = peek(p, 1)
+    if c == '<' {
+        if second == '<' { return set_op_or_assign(mut p, .Shift, .ShiftLeft, 2) }
+        // In a script, `<!--` starts a comment.
+        if second == '!' && !p.dialect.is_module && peek(p, 2) == '-' && peek(p, 3) == '-' {
+            skip_line_comment(mut p, 4)
+            return scan_on(mut p)?
+        }
+        set_op(mut p, .Relation, if second == '=' { .LessEqual } else { .Less }, if second == '=' { 2 } else { 1 })
+    } else {
+        if second == '>' && peek(p, 2) == '>' {
+            return set_op_or_assign(mut p, .Shift, .ShiftRightUnsigned, 3)
+        }
+        if second == '>' { return set_op_or_assign(mut p, .Shift, .ShiftRight, 2) }
+        set_op(mut p, .Relation, if second == '=' { .GreaterEqual } else { .Greater }, if second == '=' { 2 } else { 1 })
+    }
+}
+
+priv fn read_question(mut p: Parser) -> () {
+    let second = peek(p, 1)
+    if second == '?' { return set_op_or_assign(mut p, .Coalesce, .Coalesce, 2) }
+    // `a?.5:b` is a choice, and so is `a?.` at the end for acorn.
+    let third = if second == '.' { peek(p, 2) } else { chars.END }
+    if third >= '0' && third <= '9' || third == chars.END {
+        set_mark(mut p, .Question, 1)
+    } else {
+        set_mark(mut p, .QuestionDot, 2)
+    }
+}
+
+// Names.
+
+priv fn read_name(mut p: Parser) -> () fails { Error } {
+    read_word(mut p)?
+    let found = keyword(p.word)
+    // `in` and `instanceof` are operators, so one with an escape is a name.
+    if found is .Some(t) && !(p.is_escaped && t is .In | .InstanceOf) {
+        p.op = word_op(t)
+        set_word(mut p, t, true)
+    } else {
+        set_token(mut p, .Name)
+    }
+}
+
+priv fn read_private_name(mut p: Parser) -> () fails { Error } {
+    if p.at + 1 >= p.source.len() { fail unexpected_character(p, '#') }
+    p.at += 1
+    let c = peek(p, 0)
+    if !starts_name(c) && c != '\\' { fail unexpected_character(p, c) }
+    read_word(mut p)?
+    set_token(mut p, .PrivateName)
+}
+
+/// Reads a name into `p.word`.
+priv fn read_word(mut p: Parser) -> () fails { Error } {
+    let start = p.at
+    p.at = chars.skip(p.source, start, continues_name)
+    let first = p.source[start..p.at].clone()
+    p.word = move first
+    p.is_escaped = false
+    while peek(p, 0) == '\\' {
+        let escape = p.at
+        let is_first = escape == start
+        p.is_escaped = true
+        p.at += 1
+        if peek(p, 0) != 'u' { fail wrong(p, p.at, "Expecting Unicode escape sequence \\uXXXX") }
+        p.at += 1
+        let c = read_code(mut p) catch { BadEscape { message, at } => fail wrong(p, at, message) }
+        if !(if is_first { starts_name(c) } else { continues_name(c) }) {
+            fail wrong(p, escape, "Invalid Unicode escape")
+        }
+        std.text.push_scalar(mut p.word, c)
+        let rest = p.at
+        p.at = chars.skip(p.source, rest, continues_name)
+        p.word.push(p.source[rest..p.at])
+    }
+}
+
+// Spaces and comments.
+
+priv fn skip_space(mut p: Parser) -> () fails { Error } {
+    loop {
+        let c = peek(p, 0)
+        if c == '/' {
+            match peek(p, 1) {
+                '/' => skip_line_comment(mut p, 2)
+                '*' => skip_block_comment(mut p)?
+                _ => return
+            }
+        } else if chars.is_space(c) {
+            if ends_line(c) { p.after_line = true }
+            p.at += chars.width(c)
+        } else {
+            return
+        }
+    }
+}
+priv fn skip_line_comment(mut p: Parser, start: u64) -> () {
+    p.at = chars.skip(p.source, p.at + start, { c => c != chars.END && !ends_line(c) })
+}
+priv fn skip_block_comment(mut p: Parser) -> () fails { Error } {
+    let start = p.at
+    p.at += 2
+    let end = p.source.find_from("*/", p.at) catch {
+        // More text can always end a comment.
+        NotFound => fail Error { message: "Unterminated comment", at: start, read: p.source.len() }
+    }
+    if !p.after_line { p.after_line = chars.any(p.source, p.at, end, ends_line) }
+    p.at = end + 2
+}
+
+/// Where the first token after `from` starts. A comment without an end is none.
+priv fn skip_ahead(p: Parser, from: u64) -> Ahead {
+    let at = from
+    let after_line = false
+    loop {
+        let c = chars.at(p.source, at)
+        if chars.is_space(c) {
+            if ends_line(c) { after_line = true }
+            at += chars.width(c)
+        } else if c == '/' && chars.at(p.source, at + 1) == '/' {
+            at = chars.skip(p.source, at, { c => c != chars.END && !ends_line(c) })
+        } else if c == '/' && chars.at(p.source, at + 1) == '*' {
+            let end = p.source.find_from("*/", at + 2) catch { NotFound => return Ahead { at, after_line } }
+            if !after_line { after_line = chars.any(p.source, at, end, ends_line) }
+            at = end + 2
+        } else if !p.dialect.is_module && is_old_comment(p, at, after_line) {
+            at = chars.skip(p.source, at, { c => c != chars.END && !ends_line(c) })
+        } else {
+            return Ahead { at, after_line }
+        }
+    }
+}
+/// Whether a comment in the style of HTML starts at `at`.
+priv fn is_old_comment(p: Parser, at: u64, after_line: bool) -> bool {
+    chars.has_at(p.source, at, "<!--") || after_line && chars.has_at(p.source, at, "-->")
+}
+@derive(Copy)
+priv struct Ahead { at: u64, after_line: bool }

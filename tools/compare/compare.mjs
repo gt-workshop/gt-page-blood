@@ -6,20 +6,16 @@
 //
 // See README.md for the other options and how to write a scene.
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import { availableParallelism, homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { openClipboard } from './clipboard.mjs';
+import { openBrowser } from './browser.mjs';
 import { compare } from './difference.mjs';
 import { play } from './play.mjs';
 import { loadScenes } from './scenes.mjs';
 
 const root = fileURLToPath(new URL('../..', import.meta.url));
-const { chromium } = createRequire(join(root, 'apps/desktop/package.json'))(
-  'playwright-core'
-);
 
 const { values: options, positionals: words } = parseArgs({
   allowPositionals: true,
@@ -166,8 +162,7 @@ const plays = new Map(scenes.map((scene) => [scene, []]));
 const totals = { scenes: 0, captures: 0, different: 0, failed: 0 };
 
 async function lane() {
-  const browser = await chromium.launch({ headless: true });
-  const clipboard = await openClipboard(browser);
+  const { browser, clipboard } = await openBrowser();
   for (let task; (task = tasks.shift()); ) {
     const both = plays.get(task.scene);
     both[task.index] = await play(task.scene, task.side, {

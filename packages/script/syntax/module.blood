@@ -1,0 +1,186 @@
+/// `import` and `export`.
+namespace script.syntax
+
+priv struct Exports {
+    /// What the module exports, by the names outside
+    names: Map<str, bool>
+    /// The names inside that `export { .. }` lists, which have to be declared somewhere
+    local: Vec<(str, u64)>
+}
+
+/// A name in braces, as in `{ name as other }`. It can be a text.
+priv struct ModuleName { word: str, is_text: bool, at: u64 }
+
+priv fn module_item(mut p: Parser, is_top: bool) -> u64 fails { Error } {
+    if !is_top { fail wrong(p, p.start, "'import' and 'export' may only appear at the top level") }
+    if !p.dialect.is_module {
+        fail wrong(p, p.start, "'import' and 'export' may appear only with 'sourceType: module'")
+    }
+    if p.token == .Import { import_item(mut p)? } else { export_item(mut p)? }
+}
+
+priv fn module_name(mut p: Parser) -> ModuleName fails { Error } {
+    let at = p.start
+    if p.token != .Text { return ModuleName { word: word(mut p)?, is_text: false, at } }
+    let has_lone_half = p.text.has_lone_half()
+    let word = p.text.to_str()
+    next(mut p)?
+    if has_lone_half { fail wrong(p, at, "An export name cannot include a lone surrogate.") }
+    ModuleName { word, is_text: true, at }
+}
+/// Reads the text after `from`.
+priv fn source(mut p: Parser) -> () fails { Error } {
+    if p.token != .Text { fail unexpected(p) }
+    next(mut p)?
+}
+
+// Imports.
+
+priv fn import_item(mut p: Parser) -> u64 fails { Error } {
+    let start = p.start
+    next(mut p)?
+    let names: Vec<str> = []
+    if p.token != .Text {
+        import_names(mut p, mut names)?
+        expect_word(mut p, "from")?
+    }
+    source(mut p)?
+    semicolon(mut p)?
+    finish(mut p, start, .ImportNames(move names))
+}
+priv fn import_names(mut p: Parser, mut names: Vec<str>) -> () fails { Error } {
+    if p.token == .Name {
+        import_name(mut p, mut names)?
+        if !eat(mut p, .Comma)? { return }
+    }
+    if eat(mut p, .Star)? {
+        expect_word(mut p, "as")?
+        return import_name(mut p, mut names)?
+    }
+    expect(mut p, .BraceL)?
+    while !eat(mut p, .BraceR)? {
+        let name = module_name(mut p)?
+        if eat_word(mut p, "as")? { import_name(mut p, mut names)? } else {
+            if !name.is_text { check_name(p, name.word, name.at)? }
+            bind_import(mut p, name, mut names)?
+        }
+        if eat(mut p, .BraceR)? { return }
+        expect(mut p, .Comma)?
+    }
+}
+priv fn import_name(mut p: Parser, mut names: Vec<str>) -> () fails { Error } {
+    let at = p.start
+    let id = identifier(mut p)?
+    let .Name(word) = p.tree.nodes[id] else { return }
+    bind_import(mut p, ModuleName { word: word.clone(), is_text: false, at }, mut names)?
+}
+priv fn bind_import(mut p: Parser, name: ModuleName, mut names: Vec<str>) -> () fails { Error } {
+    if name.is_text { fail wrong(p, name.at, "Binding rvalue") }
+    bind_name(mut p, name.word, name.at, .Lexical)?
+    names.push(name.word.clone())
+}
+
+// Exports.
+
+priv fn export_item(mut p: Parser) -> u64 fails { Error } {
+    let start = p.start
+    next(mut p)?
+    if eat(mut p, .Star)? {
+        if eat_word(mut p, "as")? {
+            let name = module_name(mut p)?
+            add_export(mut p, name.word, p.last_start)?
+        }
+        expect_word(mut p, "from")?
+        source(mut p)?
+        semicolon(mut p)?
+        return finish(mut p, start, .ExportAll)
+    }
+    if eat(mut p, .Default)? {
+        add_export(mut p, "default", p.last_start)?
+        let value = export_default(mut p)?
+        return finish(mut p, start, .ExportDefault(value))
+    }
+    let item: Option<u64> = .None
+    if p.token is .Var | .Const | .Class | .Function || is_let(p, false) || is_async_function(p) {
+        let node = statement(mut p, .Block)?
+        export_declared(mut p, node)?
+        item = .Some(node)
+    } else {
+        export_names(mut p)?
+        semicolon(mut p)?
+    }
+    finish(mut p, start, .ExportNames(item))
+}
+priv fn export_default(mut p: Parser) -> u64 fails { Error } {
+    let start = p.start
+    let is_async = is_async_function(p)
+    if is_async || p.token == .Function {
+        next(mut p)?
+        if is_async { next(mut p)? }
+        let words = FunctionWords { is_declaration: true, may_lack_name: true, is_async }
+        return function(mut p, start, words, .Anywhere)?
+    }
+    if p.token == .Class { return class(mut p, .Exported)? }
+    let value = assignment(mut p, .Anywhere)?
+    semicolon(mut p)?
+    value
+}
+/// `{ a, b as c }`, which may come `from` another module.
+priv fn export_names(mut p: Parser) -> () fails { Error } {
+    let local: Vec<ModuleName> = []
+    expect(mut p, .BraceL)?
+    while !eat(mut p, .BraceR)? {
+        let name = module_name(mut p)?
+        if eat_word(mut p, "as")? {
+            let outer = module_name(mut p)?
+            add_export(mut p, outer.word, outer.at)?
+        } else {
+            add_export(mut p, name.word, name.at)?
+        }
+        local.push(move name)
+        if eat(mut p, .BraceR)? { break }
+        expect(mut p, .Comma)?
+    }
+    if eat_word(mut p, "from")? { return source(mut p)? }
+    for name in local {
+        if name.is_text {
+            fail wrong(p, name.at, "A string literal cannot be used as an exported binding without `from`.")
+        }
+        check_name(p, name.word, name.at)?
+        p.exports.local.push((name.word.clone(), name.at))
+    }
+}
+
+priv fn add_export(mut p: Parser, name: str, at: u64) -> () fails { Error } {
+    if p.exports.names.contains(name) { fail wrong(p, at, "Duplicate export '$name'") }
+    p.exports.names.insert(name.clone(), true)
+}
+/// Exports what a declaration declares.
+priv fn export_declared(mut p: Parser, node: u64) -> () fails { Error } {
+    match p.tree.nodes[node] {
+        .Name(name) => {
+            let word = name.clone()
+            add_export(mut p, word, p.tree.start(node))?
+        }
+        .Variables { items, .. } | .ObjectPattern(items) => {
+            for item in items.clone() { export_declared(mut p, item)? }
+        }
+        .ArrayPattern(items) => for item in items.clone() { if item is .Some(i) { export_declared(mut p, i)? } }
+        .Variable { target, .. } | .Default { target, .. } | .Rest(target) | .Property { value: target, .. } => {
+            let inner = target
+            export_declared(mut p, inner)?
+        }
+        .Function(f) => if f.name is .Some(name) { export_declared(mut p, name)? }
+        .Class(c) => if c.name is .Some(name) { export_declared(mut p, name)? }
+        _ => {}
+    }
+}
+/// Stops at a name that is exported but not declared anywhere.
+priv fn check_exports(p: Parser) -> () fails { Error } {
+    for (name, _) in p.exports.local {
+        if (p.scopes[0].names.lookup(name) ?? 0) & (AS_VAR | AS_LEXICAL) != 0 { continue }
+        let at: u64 = 0
+        for (other, from) in p.exports.local { if other == name { at = from } }
+        fail wrong(p, at, "Export '$name' is not defined")
+    }
+}

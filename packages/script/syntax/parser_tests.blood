@@ -1,0 +1,72 @@
+namespace script.syntax
+
+/// What a program is made of, for a few kinds of nodes.
+priv fn outline(tree: Tree, id: u64) -> str {
+    match tree.nodes[id] {
+        .Program(items) => outlines(tree, items)
+        .Expression(value) | .Paren(value) | .Chain(value) => outline(tree, value)
+        .Name(name) => name.clone()
+        .Number(value) => "${value.to_i64()}"
+        .Text(text) => "'$text'"
+        .Binary { op, left, right } | .Logical { op, left, right } => {
+            "(${op_name(op)} ${outline(tree, left)} ${outline(tree, right)})"
+        }
+        .Member { object, property, .. } => "${outline(tree, object)}.${outline(tree, property)}"
+        .Variables { items, .. } => "let ${outlines(tree, items)}"
+        .Variable { target, .. } => outline(tree, target)
+        .Function(f) => "${if f.is_strict { "strict " } else { "" }}function"
+        _ => "?"
+    }
+}
+priv fn outlines(tree: Tree, items: Vec<u64>) -> str {
+    let out = ""
+    for item in items {
+        if out.len() > 0 { out.push("; ") }
+        out.push(outline(tree, item))
+    }
+    out
+}
+priv fn op_name(op: Op) -> str {
+    match op {
+        .Add => "+"
+        .Subtract => "-"
+        .Multiply => "*"
+        .Divide => "/"
+        .Power => "**"
+        .And => "&&"
+        .Or => "||"
+        _ => "?"
+    }
+}
+priv fn script_of(source: str) -> str {
+    let p = Parser.new(source, Dialect {})
+    let top = p.program() catch { Error { message, at, .. } => return "$at: $message" }
+    outline(p.tree, top)
+}
+
+test "operators bind as tightly as they should" {
+    assert script_of("a + b * c - d") == "(- (+ a (* b c)) d)"
+    assert script_of("a ** b ** c") == "(** a (** b c))"
+    assert script_of("a || b && c") == "(|| a (&& b c))"
+    assert script_of("a ?? b || c").starts_with("7: Logical expressions")
+}
+
+test "a slash divides after a value" {
+    assert script_of("a / b / c") == "(/ (/ a b) c)"
+    assert script_of("(a) / b") == "(/ a b)"
+    assert script_of("{} /b/ / c") == "?; (/ ? c)"
+}
+
+test "old scripts and strict ones" {
+    assert script_of("010 + 09") == "(+ 8 9)"
+    assert script_of("'use strict'; 010") == "14: Invalid number"
+    assert script_of("function f() { 'use strict' }") == "strict function"
+    assert script_of("a <!-- b\n--> c\n/ 2") == "(/ a 2)"
+}
+
+test "escapes" {
+    assert script_of(r"'\x41\u{1f600}\101\/'") == "'A😀A/'"
+    assert script_of(r"'\u{110000}'") == "4: Code point out of bounds"
+    assert script_of(r"\u0061 + b") == "(+ a b)"
+    assert script_of(r"v\u0061r a") == "0: Escape sequence in keyword var"
+}
