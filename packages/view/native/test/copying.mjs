@@ -10,6 +10,7 @@ const CSS = `
   p { text-indent: 2ch }
   p + p { margin-top: calc(1em - 4px) }
   ul, ol { padding: 0 0 0 24px }
+  li > .half { width: auto }
   dd { margin-left: 16px }
   pre, code, kbd { font: 14px/20px 'Katagami Mono' }
   pre { white-space: pre-wrap; background: var(--soft) }
@@ -51,8 +52,11 @@ const ICON = {
     ['height', '12px'],
   ],
 };
-/** What stands in a line of text. */
-function parts(r, depth) {
+/**
+ * What stands in a line of text. Left out is what the app doesn't have: a block that nobody sees doesn't end a paragraph in
+ * Chrome, and the mark of an item with both text and a block is what somebody gets beside its first line.
+ */
+function parts(r, depth, isInItem = false) {
   const out = [];
   for (let n = r.below(4); n > 0; n--) {
     const tag = r.of([
@@ -68,7 +72,7 @@ function parts(r, depth) {
       'time',
       'br',
       'svg',
-      'button',
+      isInItem ? 'span' : 'button',
     ]);
     if (tag === 'br') out.push(line(depth, tag));
     else if (tag === 'svg') out.push(line(depth, tag, ICON));
@@ -86,7 +90,7 @@ function parts(r, depth) {
             'tag',
             'plain',
             'none',
-            'hidden',
+            tag === 'button' ? '' : 'hidden',
             'gone',
           ]),
           given:
@@ -122,7 +126,7 @@ function block(r, depth) {
           ? [line(depth + 1, item), ...block(r, depth + 2)]
           : [
               line(depth + 1, item, { text: textOf(r, 4) }),
-              ...parts(r, depth + 2),
+              ...parts(r, depth + 2, true),
             ]
     ),
   ];
@@ -167,7 +171,15 @@ const blocks = (r, depth) =>
 /** A page by chance, and a part of it that somebody selects and copies. */
 export function randomCopy(seed) {
   const r = randomFrom(seed);
-  const page = [line(0, 'div', { class: r.of(['', 'card']) }), ...blocks(r, 1)];
+  // Each has a name, so that it is also seen whether all is at the same place. Ours has no box for the end of a line.
+  const page = [
+    line(0, 'div', { class: r.of(['', 'card']) }),
+    ...blocks(r, 1),
+  ].map((one, i) =>
+    one.tag === 'br'
+      ? one
+      : { ...one, name: `e${i}`, given: [['id', `e${i}`], ...one.given] }
+  );
   const at = () => ['', r.below(600), r.below(420)];
   const [from, to] = [at(), at()];
   const clicks = r.of([1, 1, 1, 2, 3]);
