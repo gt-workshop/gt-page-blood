@@ -2,7 +2,8 @@
 namespace highlight.regex
 
 /// The registers that belong to the machine, before those of a program: how high the stack is, where `\G` and `\A` match,
-/// where the line starts, whether it gave up, how many calls it is in, and how many registers there are.
+/// where the line starts, whether it gave up, how many calls it is in, how many registers there are, how many steps back it
+/// has left, and whether it remembers what it has tried.
 priv const TOP: u64 = 0
 priv const SEARCHED_FROM: u64 = 1
 priv const FIRST: u64 = 2
@@ -13,7 +14,9 @@ priv const USED: u64 = 6
 /// The address and the place in the text, which [[run]] and [[run_rare]] tell each other.
 priv const AT: u64 = 7
 priv const PLACE: u64 = 8
-priv const REGISTERS: u32 = 9
+priv const LEFT: u64 = 9
+priv const CAREFUL: u64 = 10
+priv const REGISTERS: u32 = 11
 
 /// The stack holds pairs. The second number of a pair tells what the first is. Below [[SAVES]] it is the address where to
 /// go on, and the first is the place in the text. From [[SAVES]] on it is the place of a group, and from [[UNDOS]] on what a
@@ -23,17 +26,15 @@ priv const SAVES: u32 = 0x1000_0000
 priv const UNDOS: u32 = 0x2000_0000
 priv const GREEDY: u32 = 0x3fff_ffff
 
-/// So often a program can go back to an earlier choice before it gives up. Oniguruma stops at ten million.
-priv const PATIENCE: u32 = 2_000_000
-
 /// Tries the program at `at` from `from` on, and gives where the match ends, or 0 if there is none. Choices are put on the
-/// stack from `base` on.
+/// stack from `base` on, which is 0 unless this is a part of another program that runs.
 pub fn run(
-    code: [u32], sets: [u32], codes: [u32], kinds: [u32], mut stack: Vec<u32>, mut regs: Vec<u32>, at: u64, from: u64,
-    base: u64,
+    code: [u32], sets: [u32], codes: [u32], kinds: [u32], mut stack: Vec<u32>, mut tried: Vec<u32>, mut regs: Vec<u32>,
+    at: u64, from: u64, base: u64,
 ) -> u64 {
     let (pc, pos, sp) = (at, from, base)
-    let patience = PATIENCE
+    let careful = base == 0 && regs[CAREFUL] == 1
+    let patience = if base == 0 { regs[LEFT] } else { PATIENCE }
     loop {
         // Every `break` of this loop means that something didn't match.
         loop {
@@ -158,22 +159,32 @@ pub fn run(
                 regs[AT] = pc.to_u32()
                 regs[PLACE] = pos.to_u32()
                 regs[TOP] = sp.to_u32()
-                if !run_rare(code, sets, codes, kinds, mut stack, mut regs) { break }
+                if !run_rare(code, sets, codes, kinds, mut stack, mut tried, mut regs) { break }
                 pc = regs[AT].to_u64()
                 pos = regs[PLACE].to_u64()
                 sp = regs[TOP].to_u64()
             }
         }
         // Back to the last choice.
-        if patience == 0 { regs[GAVE_UP] = 1; return 0 }
+        if patience == 0 {
+            if careful || base != 0 { regs[GAVE_UP] = 1; return 0 }
+            careful = true
+            regs[CAREFUL] = 1
+            patience = PATIENCE
+            forget_tried(mut tried)
+        }
         patience -= 1
         loop {
-            if sp == base { return 0 }
+            if sp == base {
+                if base == 0 { regs[LEFT] = patience }
+                return 0
+            }
             sp -= 2
             let tag = stack[sp + 1]
             if tag < SAVES {
                 pos = stack[sp].to_u64()
                 pc = tag.to_u64()
+                if careful && was_tried(code, mut tried, at, pc, pos) { continue }
                 break
             }
             if tag == GREEDY {
@@ -189,6 +200,7 @@ pub fn run(
                     sp -= 2
                 }
                 pc = start + 4
+                if careful && was_tried(code, mut tried, at, pc, pos) { continue }
                 break
             }
             if tag >= UNDOS { regs[(tag - UNDOS).to_u64()] = stack[sp] }
