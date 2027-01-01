@@ -1,0 +1,96 @@
+namespace page.editor.links
+
+test "the cursor in a link, or a part of it, stands for all of it, which keeps its title and its looks" {
+    for (anchor, head) in [(6u64, 6u64), (12, 12), (13, 9)] {
+        let p = doc.Pool.new()
+        let now = guide(mut p, anchor, head)
+        let .Some(target) = link_target(p, now) else { assert false }
+        assert target == Target { from: GUIDE_FROM, to: GUIDE_TO, href: GUIDE }
+        assert link_text(p, now, target) == .Some("the guide")
+        assert(does(mut now, mut p) { now, mut p => apply_link(now, mut p, target, "https://example.net", .Some("the guide")) })
+        assert said(p, now.doc) == r#"Read [the ](https://example.net "A guide")[*guide*](https://example.net "A guide") today."#
+        assert now.selection == doc.Selection.cursor_at(GUIDE_TO)
+    }
+}
+
+test "a new text and address are undone together, and a link that is removed keeps its text" {
+    let p = doc.Pool.new()
+    let now = guide(mut p, 9, 9)
+    let (first, selection) = (now.doc, now.selection)
+    let .Some(target) = link_target(p, now) else { assert false }
+    assert(does(mut now, mut p) { now, mut p => apply_link(now, mut p, target, "mailto:editor@example.org", .Some("the 📚 guide")) })
+    let edited = now.doc
+    let changed = r#"Read [the 📚 ](mailto:editor@example.org "A guide")[*guide*](mailto:editor@example.org "A guide") today."#
+    assert said(p, edited) == changed
+    assert now.selection.cursor() == .Some(GUIDE_FROM + "the 📚 guide".len())
+    assert(does(mut now, mut p) { now, mut p => now.undo(mut p) })
+    assert p.eq(now.doc, first) && now.selection == selection
+    assert(does(mut now, mut p) { now, mut p => now.redo(mut p) })
+    assert p.eq(now.doc, edited)
+    now.selection = doc.Selection.cursor_at(7)
+    let .Some(again) = link_target(p, now) else { assert false }
+    assert(does(mut now, mut p) { now, mut p => remove_link(now, mut p, again) })
+    assert said(p, now.doc) == "Read the 📚 *guide* today."
+}
+
+test "a link at the cursor takes the marks of the next text, and the cursor is after it" {
+    let p = doc.Pool.new()
+    let now = guide(mut p, GUIDE_TO, GUIDE_TO)
+    let .Some(target) = link_target(p, now) else { assert false }
+    assert target == Target { from: GUIDE_TO, to: GUIDE_TO }
+    let bold = now.tr()
+    bold.add_stored_mark(mut p, .Strong)
+    now.apply(mut p, mut bold, 0)
+    assert(does(mut now, mut p) { now, mut p => apply_link(now, mut p, target, "https://example.net", .Some(" too")) })
+    assert said(p, now.doc) == r#"Read [the ](https://example.org/guide "A guide")[*guide*](https://example.org/guide "A guide")[* too*](https://example.net) today."#
+    assert now.selection.cursor() == .Some(GUIDE_TO + 4)
+    let marks = p.resolve(now.doc, GUIDE_TO + 4).marks(mut p)
+    assert p.find_mark(marks, .Link) is .None
+}
+
+/// A title, and a line with a line break and something from Google Docs.
+priv fn blocks_of(mut p: doc.Pool, has_title: bool, has_body: bool) -> Vec<doc.Node> {
+    let title = p.node(.Title, [p.words("Hello")])
+    let body = p.node(.Paragraph, [p.words("A"), p.node(.HardBreak, []), p.words("B"), p.node(.GoogleObject { id: "", label: "Citation" }, [])])
+    let out: Vec<doc.Node> = []
+    if has_title { out.push(title) }
+    if has_body { out.push(body) }
+    out
+}
+test "a link around everything, and around line breaks, leaves the blocks as they are" {
+    for (has_title, has_body, text) in [(true, false, "Hello"), (false, true, ""), (true, true, "")] {
+        let p = doc.Pool.new()
+        let now = editing(mut p, blocks_of(mut p, has_title, has_body), 1, 1)
+        let first = now.doc
+        now.selection = p.select_all(first)
+        let .Some(target) = link_target(p, now) else { assert false }
+        assert (link_text(p, now, target) ?? "") == text
+        assert(does(mut now, mut p) { now, mut p => apply_link(now, mut p, target, GUIDE) })
+        assert p.range_has_mark_type(now.doc, target.from, target.to, .Link)
+        assert(does(mut now, mut p) { now, mut p => remove_link(now, mut p, target) })
+        assert p.eq(now.doc, first)
+    }
+}
+
+test "code and pictures can't be links" {
+    let p = doc.Pool.new()
+    let now = editing(mut p, [p.node(.CodeBlock { info: "" }, [p.words("word")])], 1, 1)
+    now.selection = p.select_all(now.doc)
+    assert link_target(p, now) is .None && link_selection(p, now) is .None
+    let (line, code) = (p.node(.Paragraph, [p.words("word")]), p.node(.CodeBlock { info: "" }, [p.words("word")]))
+    assert link_target(p, editing(mut p, [line, code, line], 2, 10)) is .None
+    assert link_target(p, editing(mut p, [line, line, code], 2, 10)) == .Some(Target { from: 2, to: 10 })
+    let picture = editing(mut p, [p.node(.Image { src: "/landscape.svg", alt: .None, title: .None }, [])], 0, 0)
+    picture.selection = .Node { from: 0, to: 1 }
+    assert link_target(p, picture) is .None
+}
+
+test "what is selected is in a link only when none of it is outside" {
+    let p = doc.Pool.new()
+    let now = guide(mut p, 1, 1)
+    let whole = Target { from: GUIDE_FROM, to: GUIDE_TO, href: GUIDE }
+    assert selected_link(p, now.doc, .Text { anchor: 8, head: 14 }) == .Some(whole.clone())
+    assert selected_link(p, now.doc, doc.Selection.cursor_at(13)) == .Some(whole)
+    assert selected_link(p, now.doc, .Text { anchor: 6, head: 16 }) is .None
+    assert selected_link(p, now.doc, doc.Selection.cursor_at(GUIDE_TO)) is .None
+}

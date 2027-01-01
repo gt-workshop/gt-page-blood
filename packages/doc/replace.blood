@@ -47,9 +47,11 @@ priv fn replace_outer(
     let content = if slice.content.is_empty() {
         join_two(mut p, from, to, depth)?
     } else if whole {
-        let all = p.content(node)
-        let before = p.append(p.cut(all, 0, from.parent_offset), slice.content)
-        p.append(before, p.cut(all, to.parent_offset, all.size()))
+        let out = new_joined()
+        add_before(mut out, mut p, from, depth)
+        push_some(mut out, mut p, slice.content, 0, slice.content.count(), slice.content.size())
+        add_after(mut out, mut p, to, depth)
+        finish(move out, mut p)
     } else {
         let (start, end) = resolve_slice(mut p, slice, from)
         join_three(mut p, from, start, end, to, depth)?
@@ -75,15 +77,16 @@ priv fn check_join(p: Pool, node: Node, more: Node) -> () fails { ReplaceError }
 
 /// The children at a depth before one position and after another, with the nodes between them joined.
 priv fn join_two(mut p: Pool, from: ResolvedPos, to: ResolvedPos, depth: u64) -> Fragment fails { ReplaceError } {
-    let out: Vec<Node> = []
-    add_before(mut p, mut out, from, depth, 0)
+    let out = new_joined()
+    add_before(mut out, mut p, from, depth)
     if from.depth > depth {
         let node = joinable(p, from, to, depth + 1)?
         let inner = join_two(mut p, from, to, depth + 1)?
-        push_joined(mut p, mut out, close(mut p, node, inner)?)
+        let joined = close(mut p, node, inner)?
+        push_joined(mut out, mut p, joined)
     }
-    add_after(mut p, mut out, to, depth)
-    p.fragment(move out)
+    add_after(mut out, mut p, to, depth)
+    finish(move out, mut p)
 }
 /// The children at a depth before `from`, then those between `start` and `end`, which are in a slice, and those after
 /// `to`.
@@ -92,47 +95,58 @@ priv fn join_three(
 ) -> Fragment fails { ReplaceError } {
     let opens_start = from.depth > depth
     let opens_end = to.depth > depth
-    let out: Vec<Node> = []
+    let out = new_joined()
     if opens_start { let _ = joinable(p, from, start, depth + 1)? }
     if opens_end { let _ = joinable(p, end, to, depth + 1)? }
-    add_before(mut p, mut out, from, depth, 0)
+    add_before(mut out, mut p, from, depth)
     if opens_start && opens_end && start.index(depth) == end.index(depth) {
         check_join(p, from.node(depth + 1), end.node(depth + 1))?
         let inner = join_three(mut p, from, start, end, to, depth + 1)?
-        push_joined(mut p, mut out, close(mut p, from.node(depth + 1), inner)?)
+        let joined = close(mut p, from.node(depth + 1), inner)?
+        push_joined(mut out, mut p, joined)
     } else {
         if opens_start {
             let inner = join_two(mut p, from, start, depth + 1)?
-            push_joined(mut p, mut out, close(mut p, from.node(depth + 1), inner)?)
+            let joined = close(mut p, from.node(depth + 1), inner)?
+            push_joined(mut out, mut p, joined)
         }
-        let first = add_rest_of_text(mut p, mut out, start, depth)
-        add_before(mut p, mut out, end, depth, first)
+        let (first, pos) = add_rest_of_text(mut out, mut p, start, depth)
+        add_until(mut out, mut p, first, pos, end, depth)
         if opens_end {
             let inner = join_two(mut p, end, to, depth + 1)?
-            push_joined(mut p, mut out, close(mut p, end.node(depth + 1), inner)?)
+            let joined = close(mut p, end.node(depth + 1), inner)?
+            push_joined(mut out, mut p, joined)
         }
     }
-    add_after(mut p, mut out, to, depth)
-    p.fragment(move out)
+    add_after(mut out, mut p, to, depth)
+    finish(move out, mut p)
 }
 
-/// Adds the children at a depth that are before a position, from an index on.
-priv fn add_before(mut p: Pool, mut out: Vec<Node>, at: ResolvedPos, depth: u64, first: u64) {
-    for i in first..std.num.max(first, at.index(depth)) { push_joined(mut p, mut out, p.child(at.node(depth), i)) }
-    if at.depth == depth && at.text_offset() > 0 && at.node_before(mut p) is .Some(n) { push_joined(mut p, mut out, n) }
+/// Adds the children at a depth that are before a position.
+priv fn add_before(mut out: Joined, mut p: Pool, at: ResolvedPos, depth: u64) {
+    add_until(mut out, mut p, 0, at.start(depth), at, depth)
+}
+/// Adds the children at a depth from an index on, which starts at `start`, that are before a position.
+priv fn add_until(mut out: Joined, mut p: Pool, first: u64, start: u64, at: ResolvedPos, depth: u64) {
+    push_some(mut out, mut p, p.content(at.node(depth)), first, at.index(depth), less(child_start(at, depth), start))
+    if at.depth == depth && at.text_offset() > 0 && at.node_before(mut p) is .Some(n) { push_joined(mut out, mut p, n) }
 }
 /// Adds the children at a depth that are after a position.
-priv fn add_after(mut p: Pool, mut out: Vec<Node>, at: ResolvedPos, depth: u64) {
-    let first = add_rest_of_text(mut p, mut out, at, depth)
-    for i in first..p.count(at.node(depth)) { push_joined(mut p, mut out, p.child(at.node(depth), i)) }
+priv fn add_after(mut out: Joined, mut p: Pool, at: ResolvedPos, depth: u64) {
+    let (first, start) = add_rest_of_text(mut out, mut p, at, depth)
+    let node = at.node(depth)
+    push_some(mut out, mut p, p.content(node), first, p.count(node), less(at.end(depth), start))
 }
-/// Adds what follows in the text that a position is in, and gives the index of the first child after the position.
-priv fn add_rest_of_text(mut p: Pool, mut out: Vec<Node>, at: ResolvedPos, depth: u64) -> u64 {
+/// Adds what follows in the text that a position is in. Gives the index of the first child after the position, and
+/// where that starts.
+priv fn add_rest_of_text(mut out: Joined, mut p: Pool, at: ResolvedPos, depth: u64) -> (u64, u64) {
     let index = at.index(depth)
-    if at.depth > depth { return index + 1 }
-    if at.text_offset() == 0 { return index }
-    if at.node_after(mut p) is .Some(n) { push_joined(mut p, mut out, n) }
-    index + 1
+    let start = child_start(at, depth)
+    if at.depth == depth {
+        if at.text_offset() == 0 { return (index, start) }
+        if at.node_after(mut p) is .Some(n) { push_joined(mut out, mut p, n) }
+    }
+    (index + 1, start + p.size(p.child(at.node(depth), index)))
 }
 
 /// The start and the end of a slice, resolved as if it were in the nodes around a position.

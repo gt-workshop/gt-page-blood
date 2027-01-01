@@ -37,81 +37,76 @@ pub fn Pool.with_text(mut p: Pool, n: Node, text: str) -> Node {
 /// Nodes as the content of another. Two nodes of text with the same marks become one.
 pub fn Pool.fragment(mut p: Pool, move nodes: Vec<Node>) -> Fragment {
     let size: u64 = 0
+    let sorts: u32 = 0
     let joins = false
     for i in 0..nodes.len() {
         size += p.size(nodes[i])
+        sorts = sorts | sort_of(p, nodes[i])
         if i > 0 && can_join(p, nodes[i - 1], nodes[i]) { joins = true }
     }
     if size == 0 { return p.empty() }
-    if !joins { return hold(mut p, move nodes, size) }
-    let out: Vec<Node> = []
-    for n in nodes { push_joined(mut p, mut out, n) }
-    hold(mut p, move out, size)
-}
-/// Whether two nodes that stand next to each other have to be one.
-priv fn can_join(p: Pool, before: Node, after: Node) -> bool {
-    p.type_of(before).is_text() && p.type_of(after).is_text() && p.same_marks(p.marks(before), p.marks(after))
-}
-/// Adds a node, or its text to the last one.
-priv fn push_joined(mut p: Pool, mut out: Vec<Node>, n: Node) {
-    let last = out.len()
-    if last > 0 && can_join(p, out[last - 1], n) {
-        let text = "${p.text(out[last - 1])}${p.text(n)}"
-        out[last - 1] = p.text_node(text, p.marks(n))
-    } else {
-        out.push(n)
-    }
+    if !joins { return hold(mut p, children_from(p, move nodes), size, sorts) }
+    let out = new_joined()
+    for n in nodes { push_joined(mut out, mut p, n) }
+    finish(move out, mut p)
 }
 
 /// One fragment after the other.
 pub fn Pool.append(mut p: Pool, f: Fragment, more: Fragment) -> Fragment {
     if more.is_empty() { return f }
     if f.is_empty() { return more }
-    let nodes = p.nodes(f)
-    push_joined(mut p, mut nodes, p.at(more, 0))
-    for i in 1..more.count() { nodes.push(p.at(more, i)) }
-    hold(mut p, move nodes, f.size() + more.size())
+    let out = Joined { nodes: children_of(p, f, 0, f.count()), size: f.size(), sorts: sorts_in(f) }
+    push_some(mut out, mut p, more, 0, more.count(), more.size())
+    finish(move out, mut p)
 }
 /// The fragment with one more node at its start, which isn't joined with the next.
 pub fn Pool.add_to_start(mut p: Pool, f: Fragment, n: Node) -> Fragment {
-    let nodes: Vec<Node> = [n]
-    for i in 0..f.count() { nodes.push(p.at(f, i)) }
-    hold(mut p, move nodes, f.size() + p.size(n))
+    let out = new_joined()
+    push_child(mut out.nodes, p, n)
+    add_children(mut out, children_of(p, f, 0, f.count()))
+    hold(mut p, move out.nodes, f.size() + p.size(n), sorts_in(f) | sort_of(p, n))
 }
 /// The fragment with one more node at its end, which isn't joined with the one before.
 pub fn Pool.add_to_end(mut p: Pool, f: Fragment, n: Node) -> Fragment {
-    let nodes = p.nodes(f)
-    nodes.push(n)
-    hold(mut p, move nodes, f.size() + p.size(n))
+    let nodes = children_of(p, f, 0, f.count())
+    push_child(mut nodes, p, n)
+    hold(mut p, move nodes, f.size() + p.size(n), sorts_in(f) | sort_of(p, n))
 }
 /// The fragment with another node at an index.
 pub fn Pool.replace_child(mut p: Pool, f: Fragment, i: u64, n: Node) -> Fragment {
     let old = p.at(f, i)
     if old == n { return f }
-    let nodes = p.nodes(f)
-    nodes[i] = n
-    hold(mut p, move nodes, f.size() - p.size(old) + p.size(n))
+    let nodes = children_of(p, f, 0, f.count())
+    set_child(mut nodes, p, i, n)
+    let out = hold(mut p, move nodes, f.size() - p.size(old) + p.size(n), sorts_in(f) | sort_of(p, n))
+    // What is before it is where it was.
+    let Near { index, start } = near(p, f, 0)
+    if index <= i { found(out, index, start) }
+    out
 }
 
 /// What is between two positions of a fragment. Nodes that are only partly inside are cut.
 pub fn Pool.cut(mut p: Pool, f: Fragment, from: u64, to: u64) -> Fragment {
     if from == 0 && to == f.size() { return f }
-    let nodes: Vec<Node> = []
-    let size: u64 = 0
-    let i: u64 = 0
-    let pos: u64 = 0
-    while pos < to && from < to {
-        let n = p.at(f, i)
-        let end = pos + p.size(n)
-        if end > from {
-            let part = if pos < from || end > to { cut_child(mut p, n, pos, from, to) } else { n }
-            nodes.push(part)
-            size += p.size(part)
-        }
-        pos = end
-        i += 1
+    if from >= to { return p.empty() }
+    let (first, start) = find_index(p, f, from)
+    let (last, last_start) = find_index(p, f, to)
+    let end = if last_start < to { last + 1 } else { last }
+    let nodes = children_of(p, f, first, end)
+    // A node that is cut keeps its start and its end, so it can take more than what is between the positions.
+    let size = to - from
+    let count = end - first
+    if start < from || count == 1 && last_start < to {
+        let part = cut_child(mut p, child_at(nodes, 0), start, from, to)
+        size += p.size(part) - (std.num.min(start + p.size(child_at(nodes, 0)), to) - from)
+        set_child(mut nodes, p, 0, part)
     }
-    if size == 0 { p.empty() } else { hold(mut p, move nodes, size) }
+    if count > 1 && last_start < to {
+        let part = cut_child(mut p, child_at(nodes, count - 1), last_start, from, to)
+        size += p.size(part) - (to - last_start)
+        set_child(mut nodes, p, count - 1, part)
+    }
+    hold(mut p, move nodes, size, sorts_in(f))
 }
 /// What is between two positions of the parent of a node that starts at `pos`.
 priv fn cut_child(mut p: Pool, n: Node, pos: u64, from: u64, to: u64) -> Node {

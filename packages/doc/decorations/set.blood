@@ -1,0 +1,95 @@
+/// Decorations in a tree like that of the document, so that a change only has to look at the nodes that it touches.
+namespace doc.decorations
+
+/// The decorations of one feature. A set never changes: what changes something gives another one, and in JavaScript the
+/// two share what stayed the same.
+@derive(Default)
+pub struct DecorationSet {
+    /// Those of the node itself, in their order. Positions count from the start of what is in the node. In a new set
+    /// these are the decorations that aren't wholly inside a child.
+    priv local: Vec<Decoration> = []
+    /// Where the children with decorations inside start and end, and those decorations.
+    priv starts: Vec<u64> = []
+    priv ends: Vec<u64> = []
+    priv inside: Vec<DecorationSet> = []
+}
+
+/// Keeps decorations for a document. Those that it has no place for are left out: an empty range, or a range for a
+/// whole node that isn't one.
+pub fn DecorationSet.new(p: doc.Pool, d: doc.Node, move marks: Vec<Decoration>) -> DecorationSet {
+    build(p, d, 0, in_order(move marks)) { _ => () }
+}
+pub fn DecorationSet.is_empty(s: DecorationSet) -> bool { s.local.is_empty() && s.starts.is_empty() }
+
+pub impl Eq for DecorationSet {
+    fn eq(a: DecorationSet, b: DecorationSet) -> bool {
+        is_set(a, b) || a.local == b.local && a.starts == b.starts && a.ends == b.ends && a.inside == b.inside
+    }
+}
+/// Whether two sets are one and the same. Natively nothing is shared, so that is never known.
+/// js: #0 === #1
+priv fn is_set(_: DecorationSet, _: DecorationSet) -> bool { false }
+/// Takes a set out of a list that nobody needs after that.
+/// js: #0[#1]
+priv fn take_set(mut sets: Vec<DecorationSet>, i: u64) -> DecorationSet { std.mem.take(mut sets[i]) }
+/// A set for another list. This isn't `clone`, because JavaScript then looks for shared parts at every change.
+/// js: #0
+priv fn same_set(s: DecorationSet) -> DecorationSet {
+    DecorationSet {
+        local: [d.at(d.from, d.to) for d in s.local]
+        starts: [pos for pos in s.starts]
+        ends: [pos for pos in s.ends]
+        inside: [same_set(set) for set in s.inside]
+    }
+}
+
+/// Builds the set for a node from decorations in their order, which are inside the node. Their positions count from
+/// `before` places in front of what is in it. `gone` gets the number of each one that is left out.
+priv fn build(p: doc.Pool, n: doc.Node, before: u64, move marks: Vec<Decoration>, gone: |u32| -> ()) -> DecorationSet {
+    let local: Vec<Decoration> = []
+    let starts: Vec<u64> = []
+    let ends: Vec<u64> = []
+    let inside: Vec<DecorationSet> = []
+    // The child that the next decoration can be in, where it is, and what was found inside it.
+    let nodes = p.content(n)
+    let i: u64 = 0
+    let start = before
+    let end = before + size_at(p, nodes, 0)
+    let found: Vec<Decoration> = []
+    for m in move marks {
+        while i < nodes.count() && end <= m.from {
+            if !found.is_empty() {
+                let made = build(p, p.at(nodes, i), start + 1, move found, gone)
+                found = []
+                add_child(mut starts, mut ends, mut inside, start - before, end - before, move made)
+            }
+            i += 1
+            start = end
+            end += size_at(p, nodes, i)
+        }
+        if m.from > start && m.to < end && !p.type_of(p.at(nodes, i)).is_leaf() {
+            found.push(move m)
+            continue
+        }
+        let is_child = m.from == start && m.to == end && i < nodes.count() && !p.type_of(p.at(nodes, i)).is_text()
+        let fits = if m.is_on_node() { is_child } else { m.is_widget() || m.from < m.to }
+        if fits { local.push(m.at(m.from - before, m.to - before)) } else { gone(m.number) }
+    }
+    if !found.is_empty() {
+        let made = build(p, p.at(nodes, i), start + 1, move found, gone)
+        add_child(mut starts, mut ends, mut inside, start - before, end - before, move made)
+    }
+    DecorationSet { local, starts, ends, inside }
+}
+priv fn size_at(p: doc.Pool, nodes: doc.Fragment, i: u64) -> u64 {
+    if i < nodes.count() { p.size(p.at(nodes, i)) } else { 0 }
+}
+/// Adds a child to the lists of a node, unless there is nothing in it.
+priv fn add_child(
+    mut starts: Vec<u64>, mut ends: Vec<u64>, mut inside: Vec<DecorationSet>, from: u64, to: u64, move s: DecorationSet
+) {
+    if s.is_empty() { return }
+    starts.push(from)
+    ends.push(to)
+    inside.push(move s)
+}

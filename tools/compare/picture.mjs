@@ -50,6 +50,9 @@ export function decode(file) {
   return { width, height, pixels };
 }
 
+/** Up to this much of 255, nobody sees that a color is another one. */
+export const FAINT = 3;
+
 /** A PNG file with these pixels, four bytes each. */
 export function encode({ width, height, pixels }) {
   const raw = Buffer.alloc((width * 4 + 1) * height);
@@ -81,8 +84,9 @@ export function encode({ width, height, pixels }) {
 }
 
 /**
- * Where two pictures differ: how many pixels, within which box and by how much at most. `shown` is the new one,
- * pale, with every other pixel in red. No difference is too small, since one browser draws both.
+ * Where two pictures differ: how many pixels, how many of those so much that a person could see it, within which box
+ * and by how much at most. `shown` is the new one, pale, with every other pixel in red. No difference is too small,
+ * since one browser draws both.
  */
 export function differ(one, two) {
   if (one.equals(two)) return undefined;
@@ -92,6 +96,7 @@ export function differ(one, two) {
   const height = Math.max(a.height, b.height);
   const pixels = Buffer.alloc(width * height * 4, 255);
   let count = 0;
+  let clear = 0;
   let most = 0;
   const box = { left: width, top: height, right: 0, bottom: 0 };
   for (let y = 0; y < height; y++)
@@ -109,6 +114,7 @@ export function differ(one, two) {
       }
       if (by) {
         count++;
+        if (by > FAINT) clear++;
         most = Math.max(most, by);
         box.left = Math.min(box.left, x);
         box.top = Math.min(box.top, y);
@@ -122,6 +128,7 @@ export function differ(one, two) {
   if (!count) return undefined;
   return {
     count,
+    clear,
     most,
     box,
     sizes: a.width === b.width && a.height === b.height ? undefined : [a, b],

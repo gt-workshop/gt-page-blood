@@ -1,0 +1,112 @@
+diff --git a/ui/mac/metal_mac.m b/ui/mac/metal_mac.m
+--- a/ui/mac/metal_mac.m
++++ b/ui/mac/metal_mac.m
+@@ -43,6 +43,10 @@
+ #include "shaders_metallib.inc"
+ #endif
+ 
++// GT Page: targets and pictures hold sRGB numbers, which Metal mixes as they are.
++#define MTLPixelFormatBGRA8Unorm_sRGB MTLPixelFormatBGRA8Unorm
++#define MTLPixelFormatRGBA8Unorm_sRGB MTLPixelFormatRGBA8Unorm
++
+ #define RING_COUNT        3
+ // The longest a frame waits for the GPU to finish an earlier one (or to idle for an atlas reset)
+ // before dropping itself. A submitted command buffer signals a permit on completion, so a wait
+diff --git a/ui/mac/shaders.metal.inc b/ui/mac/shaders.metal.inc
+--- a/ui/mac/shaders.metal.inc
++++ b/ui/mac/shaders.metal.inc
+@@ -39,6 +39,14 @@ static inline QuadFOut quad_over(float4 c) {
+     return QuadFOut { c, float4(0.0f, 0.0f, 0.0f, c.a) };
+ }
+ 
++// GT Page: a color, which arrives as premultiplied light, as premultiplied sRGB numbers. CSS mixes those.
++static inline float4 css(float4 c) {
++    if (c.a <= 0.0f) return c;
++    float3 l = saturate(c.rgb / c.a);
++    float3 s = select(1.055f * pow(max(l, float3(0.0031308f)), float3(1.0f / 2.4f)) - 0.055f, l * 12.92f, l <= 0.0031308f);
++    return float4(s * c.a, c.a);
++}
++
+ static inline float2 to_ndc_pt(float2 pt, float2 viewport_pt) {
+     float2 vp = max(viewport_pt, float2(1.0f));
+     return float2((pt.x / vp.x) * 2.0f - 1.0f, 1.0f - (pt.y / vp.y) * 2.0f);
+@@ -204,6 +212,7 @@ static inline float ign_dither(float2 pixel_pos) {
+ // Scale linear-space IGN dither by the local inverse sRGB OETF derivative (dL/dE) so noise
+ // stays within +-0.5 sRGB LSB across the ramp instead of amplifying by 12.92x near black.
+ static inline float3 ign_dither_srgb(float2 pixel_pos, float4 premul) {
++    return premul.rgb; // GT Page: browsers don't dither.
+     float d = ign_dither(pixel_pos);
+     float3 unpre = premul.rgb / max(premul.a, 1e-6f);
+     float3 slope = clamp(2.27488f * pow(max(unpre, float3(0.0031308f)), float3(7.0f / 12.0f)),
+@@ -248,7 +257,9 @@ fragment QuadFOut quad_fs(
+     device const ClipRect *clips   [[buffer(2)]],
+     constant float2 &target_px     [[buffer(4)]]
+ ) {
+-    device const QuadInst &q = quads[in.iid];
++    QuadInst q = quads[in.iid];
++    q.fill = half4(css(float4(q.fill))); // GT Page
++    q.second_ink = half4(css(float4(q.second_ink)));
+     float2 pt = frag_pt(in.pos, u.viewport_pt, target_px, u.scale);
+     float aa = 0.5f / max(u.scale, 1.0f);
+     // Per-instance clip: bit 5 (UI_FLAG_CLIP_INDEX) selects clips[flags >> 16] (rounded);
+@@ -486,7 +497,7 @@ fragment float4 tri_fs(
+     if (!(all(t.ink_a == t.ink_b) && all(t.ink_a == t.ink_c))) {
+         col.rgb = ign_dither_srgb(in.pos.xy, col);
+     }
+-    return col;
++    return css(col); // GT Page
+ }
+ 
+ vertex GlyphVOut glyph_vs(
+@@ -536,6 +547,7 @@ static inline float txb_srgb_encode(float l) {
+ }
+ 
+ static inline float txb_srgb_decode(float c) {
++    return c; // GT Page: textures stay as they are.
+     return (c <= 0.04045f) ? (c / 12.92f) : pow(max(c + 0.055f, 0.09545f) / 1.055f, 2.4f);
+ }
+ 
+@@ -552,6 +564,7 @@ static inline float txb_srgb_cov(float a, float ink_lin, float ink_srgb, float b
+ // stem weight on both light backdrops (pol == 1, bg_srgb = 0.94) and dark backdrops (pol == 2,
+ // bg_srgb = 0.06), including shared mid-luminance inks (#73787F) and theme accents.
+ static inline float txb_text_coverage(float cov, float luminance, uint pol) {
++    return saturate(cov); // GT Page: browsers take a letter's coverage as it is.
+     float a = saturate(cov);
+     float ink_lin = saturate(luminance);
+     float ink_srgb = txb_srgb_encode(ink_lin);
+@@ -619,7 +632,7 @@ fragment float4 glyph_fs(
+     float luminance = saturate(dot(lin.rgb / alpha, float3(0.2126f, 0.7152f, 0.0722f)));
+     float boosted = txb_text_coverage(cov, luminance, pol) * coverage_scale;
+     if (boosted <= 0.002f) discard_fragment();
+-    return lin * boosted;
++    return css(lin) * boosted; // GT Page
+ }
+ 
+ // One color-glyph instance (e.g. AppleColorEmoji) from the sRGB-premultiplied BGRA8 color-glyph
+@@ -680,7 +693,7 @@ fragment float4 icon_fs(
+     constexpr sampler s(mag_filter::linear, min_filter::linear, address::clamp_to_edge);
+     float4 tex = icon_atlas.sample(s, in.uv);
+     if (tex.a <= 0.002f) discard_fragment();
+-    float4 tint = float4(in.color);
++    float4 tint = css(float4(in.color)); // GT Page
+     if (tint.a > 0.001f) {
+         return tint * (tex.a * clip_cov);
+     }
+@@ -915,7 +928,7 @@ fragment float4 stroke_fs(
+         float duty = float(s.meta.y) / 255.0f;
+         if (fract(t * len / period) > duty) discard_fragment();
+     }
+-    float4 ink = float4(s.ink);
++    float4 ink = css(float4(s.ink)); // GT Page
+     float a = ink.a * cov * fade;
+     if (a <= 0.0005f) discard_fragment();
+     float4 out_col = float4(ink.rgb * cov * fade, a);
+@@ -973,7 +986,7 @@ fragment float4 image_fs(
+     constexpr sampler s(mag_filter::linear, min_filter::linear, address::clamp_to_edge);
+     float4 c = tex.sample(s, in.uv);
+     float4 pm = (texels & 1u) != 0u ? c : float4(c.rgb * c.a, c.a);
+-    float4 out_col = pm * float4(m.tint) * clip_cov;
++    float4 out_col = pm * css(float4(m.tint)) * clip_cov; // GT Page
+     if (out_col.a <= 0.0005f) discard_fragment();
+     return out_col;
+ }

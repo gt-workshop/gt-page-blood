@@ -1,0 +1,182 @@
+/// Saving, from the original's examples.
+namespace google
+
+test "typing is saved after a pause, and not without one for too long" {
+    let g = play(["Hello"])
+    g.edit("p(Hello!)")
+    assert g.due() == 300.0
+    g.now += 250.0
+    g.edit("p(Hello!!)")
+    assert g.due() == 300.0
+    g.edit("p(Hello)")
+    assert g.due() < 0.0
+    let start = g.now
+    for text in ["p(Hello!)", "p(Hello!!)", "p(Hello!!!)", "p(Hello!!!!)"] {
+        g.edit(text)
+        g.now += 210.0
+    }
+    assert g.now + g.due() == start + 850.0
+    g.now = start + 850.0
+    g.save()
+    g.settle()
+    assert g.asked() == "write r1 Merging: +6 !!!!, read one"
+    assert g.shows() == "r2 p(Hello!!!!)"
+    g.edit("p(Hello!!!!!)")
+    assert g.due() == 1100.0
+}
+
+test "a save keeps to the tab and the revision that it began with" {
+    let g = play(["Hello"])
+    g.start_refresh(true)
+    let old = g.hold()
+    g.edit("p(Hello!)")
+    g.save()
+    assert !g.s.close(true) && !g.s.select("other")
+    g.s.discard()
+    g.edit("p(Hello!!)")
+    g.save()
+    g.does(move old)
+    assert g.shows() == "r1 p(Hello!!) draft, saving"
+    g.settle()
+    assert g.asked() == "access, write r1 Merging: +6 !, read one"
+    assert g.shows() == "r2 p(Hello!!) draft"
+    assert g.saved() == "p(Hello!)"
+}
+
+test "nothing is sent after a save until it was read back, and that is tried again" {
+    let g = play(["Hello"])
+    g.edit("p(Hello!)")
+    g.save()
+    g.step()
+    g.fail_with(.Unavailable)
+    assert g.shows() == "r1 p(Hello!) saved, offline Unavailable"
+    g.edit("p(Hello!!)")
+    g.save()
+    g.now += 1199.0
+    g.poll()
+    assert g.asked() == "write r1 Merging: +6 !, read one fails"
+    g.now += 1.0
+    g.poll()
+    assert g.asked() == "read one"
+    assert g.shows() == "r2 p(Hello!!) draft"
+}
+
+test "what Google gives from before a save isn't believed" {
+    let g = play(["Hello"])
+    g.edit("p(Hello!)")
+    g.save()
+    g.other = .Some("{'documentId':'one','revisionId':'r1','tabs':[${tab_source("intro", line(1, "Hello"), "")}]}")
+    g.settle()
+    assert g.shows() == "r1 p(Hello!) saved, offline Unavailable"
+    g.refresh(true)
+    assert g.shows() == "r2 p(Hello!)"
+}
+
+test "a change that may have got lost is sent again only when Google doesn't have it" {
+    for arrives in [true, false] {
+        let g = play(["Hello"])
+        g.edit("p(Hello!)")
+        g.save()
+        if arrives { g.change(["Hello!"]) }
+        g.fail_with(.Unavailable)
+        assert g.shows() == "r1 p(Hello!) draft sent, offline Unavailable"
+        g.edit("p(Hello!!)")
+        assert g.due() < 0.0
+        g.now += 1200.0
+        g.poll()
+        g.save()
+        g.step()
+        let again = if arrives { "write r2 Merging: +7 !" } else { "write r1 Exact: +6 !!" }
+        assert g.asked() == "write r1 Merging: +6 ! fails, read one, $again"
+    }
+}
+
+test "a change for a revision that is too old is made for the new one" {
+    let g = play(["Hello"])
+    g.edit("p(Hello!)")
+    g.save()
+    g.change(["Well, Hello"])
+    g.fail_with(.Conflict)
+    g.settle()
+    assert g.asked() == "write r1 Merging: +6 ! fails, access, read one"
+    assert g.shows() == "r2 p(Well, Hello!) draft"
+    assert g.due() == 1100.0
+    g.save()
+    g.settle()
+    assert g.shows() == "r3 p(Well, Hello!)"
+}
+
+test "a conflict that reading again doesn't solve is up to the person" {
+    let g = play(["Hello"])
+    g.edit("p(Mine)")
+    g.save()
+    g.fail_with(.Conflict)
+    g.settle()
+    assert g.shows() == "r1 p(Mine) draft conflict, Conflict"
+    g.edit("p(Still mine)")
+    g.save()
+    assert g.is_idle()
+}
+
+test "what Google Docs has nothing for isn't sent" {
+    let g = play(["Hello"])
+    g.edit("quote(p(Hello))")
+    g.save()
+    assert g.shows().ends_with(" draft, unsupported")
+    assert g.is_idle() && g.due() < 0.0
+    g.flush()
+    assert g.news() == "flushed 9 false"
+    g.edit("p(Hello!)")
+    assert g.due() == 300.0
+}
+
+test "a change that Google refuses doesn't matter once the person has taken it back" {
+    let g = play(["Hello"])
+    g.edit("p(Hello!)")
+    g.save()
+    g.edit("p(Hello)")
+    g.fail_with(.Invalid)
+    assert g.shows() == "r1 p(Hello)"
+    g.edit("p(Hello!)")
+    g.save()
+    g.edit("p(Hello?)")
+    g.fail_with(.Invalid)
+    assert g.shows() == "r1 p(Hello?) draft"
+    g.save()
+    g.fail_with(.Invalid)
+    assert g.shows() == "r1 p(Hello?) draft, Invalid"
+}
+
+test "a save that isn't allowed keeps the draft, and nothing more is sent" {
+    let g = play(["Hello"])
+    g.edit("p(Hello!)")
+    g.save()
+    g.access.can_edit = false
+    g.fail_with(.Denied)
+    assert g.shows() == "r1 p(Hello!) draft, offline Denied"
+    assert !g.can_edit() && g.due() < 0.0
+    g.now += 5999.0
+    g.refresh(false)
+    assert g.asked() == "write r1 Merging: +6 ! fails"
+    g.now += 1.0
+    g.refresh(false)
+    assert g.shows() == "r1 p(Hello!) draft"
+    g.flush()
+    assert g.news() == "flushed 9 false"
+    assert g.is_idle()
+}
+
+test "leaving waits for what was typed during a save, also when that takes it back" {
+    let g = play(["Hello"])
+    g.edit("p(Hello!)")
+    g.save()
+    g.edit("p(Hello)")
+    g.flush()
+    assert g.news() == ""
+    assert !g.s.close(false)
+    g.settle()
+    assert g.asked() == "write r1 Merging: +6 !, read one, write r2 Merging: -6..7, read one"
+    assert g.news() == "flushed 9 true"
+    assert g.shows() == "r3 p(Hello)"
+    assert g.s.close(false)
+}

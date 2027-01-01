@@ -421,6 +421,9 @@ export function person({
       outside.release(address);
       await after(options);
     },
+
+    /** What an address answers from now on. Without an answer, it says again what it said at first. */
+    answer: (address, answer) => outside.change(address, answer),
   };
 
   page.on('filechooser', (chooser) => {
@@ -428,6 +431,11 @@ export function person({
       `asks for ${chooser.isMultiple() ? 'files' : 'a file'}${files ? '' : ', and gets none'}`
     );
     if (files) void chooser.setFiles(files);
+    else
+      void chooser
+        .element()
+        .dispatchEvent('cancel')
+        .catch(() => {});
     files = undefined;
   });
 
