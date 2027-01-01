@@ -52,15 +52,16 @@ pub fn Program.new<S, Msg: std.Storable, Job: std.Storable>(
 pub fn Program.is_open<S, Msg: std.Storable, Job: std.Storable>(p: Program<S, Msg, Job>) -> bool {
     p.screen.window.ui.is_open()
 }
+/// Closes the window. Its last [[Program.errands]] stop the work that nobody waits for any more.
 pub fn Program.close<S, Msg: std.Storable, Job: std.Storable>(mut p: Program<S, Msg, Job>) needs { access.native.System, ui.WindowHost } {
+    p.stop_all()
     p.screen.leave_readers()
     p.screen.window.close()
 }
 
 /// Starts again with another state. Nothing that was asked for before counts any more.
 pub fn Program.start_over<S, Msg: std.Storable, Job: std.Storable>(mut p: Program<S, Msg, Job>, move state: S) {
-    for work in p.running { p.errands.push(.Stop(work.number)) }
-    p.running.clear()
+    p.stop_all()
     p.timers.clear()
     p.screen.coming.clear()
     p.desk.start_over(move state)
@@ -116,9 +117,14 @@ priv fn Program.wake<S, Msg: std.Storable, Job: std.Storable>(
     p.screen.now = std.sys.Clock.now().to_f64() / 1_000_000.0
     let _ = ask(.Awake, mut p.desk, mut p.screen)
 }
+/// Whether nothing is left to do until somebody does something or time passes.
+pub fn Program.is_calm<S, Msg: std.Storable, Job: std.Storable>(p: Program<S, Msg, Job>) -> bool {
+    p.running.is_empty() && p.errands.is_empty() && !p.desk.is_waited_for() && p.screen.stale is .Nothing
+}
 /// How long the window can wait before something has to be done, in milliseconds.
-priv fn Program.time_left<S, Msg: std.Storable, Job: std.Storable>(p: Program<S, Msg, Job>, most: f64) -> f64 {
-    if p.desk.is_waited_for() || !(p.screen.stale is .Nothing) { return 0.0 }
+pub fn Program.time_left<S, Msg: std.Storable, Job: std.Storable>(p: Program<S, Msg, Job>, most: f64) -> f64 {
+    // Somebody has to begin the work before anybody waits for what comes of it.
+    if p.desk.is_waited_for() || !p.errands.is_empty() || !(p.screen.stale is .Nothing) { return 0.0 }
     let next = p.screen.now + most
     for t in p.timers { next = std.num.min(next, t.at) }
     if p.screen.alarm is .Some(at) { next = std.num.min(next, at) }
@@ -230,7 +236,7 @@ priv fn Program.carry_out<S, Msg: std.Storable, Job: std.Storable>(
         .Press(name) => p.screen.press_by_name(p.screen.named(name))
         .Scroll { name, to } => {
             p.screen.settle()
-            p.screen.scroll_to(p.screen.named(name), to)
+            p.screen.scroll_to(p.screen.named(name), .To(to))
         }
         .Step { .. } | .Complain { .. } => ()
         .Capture { name, .. } => p.screen.catch_mouse(p.screen.named(name))
@@ -266,6 +272,10 @@ priv fn Program.stop<S, Msg: std.Storable, Job: std.Storable>(mut p: Program<S, 
     let at = p.running.find_index({ one => one.name == name }) ?? return
     p.errands.push(.Stop(p.running[at].number))
     let _ = p.running.try_remove(at)
+}
+priv fn Program.stop_all<S, Msg: std.Storable, Job: std.Storable>(mut p: Program<S, Msg, Job>) {
+    for work in p.running { p.errands.push(.Stop(work.number)) }
+    p.running.clear()
 }
 
 // What the window shows.
