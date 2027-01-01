@@ -85,19 +85,18 @@ test "what nobody can read doesn't keep the rest away" {
 
 test "a move that was interrupted begins again and leaves alone what is newer" {
     provide { std.sys.Clock.Fixed, std.sys.MemFs } {
-        keep([row("a", "A", 1.0), row("b", "B", 2.0), row("c", "C", 3.0)], [version("a", "1", 1.0), version("b", "1", 1.0)])?
+        keep([row("a", "A", 1.0), row("b", "B", 2.0), row("c", "C", 3.0)], [version("a", "1", 1.0), version("b", "1", 1.0), version("c", "1", 1.0)])?
         provide { Folder(AT, .Some(OLD)) } {
             assert names()? == "C,B,A"
             library.Store.save(document("a", "Newer", 4.0))?
-            assert library.Store.snapshot(document("a", "2", 1.0))?
+            for id in ["a", "c"] { assert library.Store.snapshot(document(id, "2", 1.0))? }
         }
-        // As if the app had been stopped then, with one document that is only half there.
-        std.sys.Fs.remove("$AT/taken")?
-        std.sys.Fs.write("$AT/b.json", b"{\"id\":\"b\",")?
-        std.sys.Fs.remove("$AT/versions/b.jsonl")?
+        // As if the app had been stopped then, with one document that isn't there yet and one that was damaged later.
+        for name in ["taken", "b.json", "versions/b.jsonl"] { std.sys.Fs.remove("$AT/$name")? }
+        std.sys.Fs.write("$AT/c.json", b"{\"id\":\"c\",")?
         provide { Folder(AT, .Some(OLD)) } {
             std.test.assert_eq("names", names()?, "Newer,C,B")
-            std.test.assert_eq("versions", (versions_of("a")?, versions_of("b")?), ("2,1", "1"))
+            std.test.assert_eq("versions", (versions_of("a")?, versions_of("b")?, versions_of("c")?), ("2,1", "1", "2,1"))
         }
     }
 }
@@ -106,16 +105,38 @@ test "while the Electron app is open, this one says so and waits" {
     provide { std.sys.Clock.Fixed, std.sys.MemFs } {
         keep([row("a", "A", 1.0)], [])?
         provide { Folder(AT, .Some(OLD)) } {
-            std.test.assert_eq("open", while_open()?, "The GT Page from before is still open")
+            // Which lock the app has depends on the system.
+            for how in [std.os.FlockMode.Exclusive, .RangeExclusive { start: 0, len: std.sys.MAX_FILE_LEN }] {
+                std.test.assert_eq("open", while_open(how)?, "The GT Page from before is still open")
+            }
             std.test.assert_eq("closed", names()?, "A")
         }
     }
 }
-priv fn while_open() -> str needs { std.sys.Fs, library.Store } fails { std.sys.IoError } {
+priv fn while_open(how: std.os.FlockMode) -> str needs { std.sys.Fs, library.Store } fails { std.sys.IoError } {
     let lock = std.sys.Fs.open("/app/IndexedDB/gtpage_app_0.indexeddb.leveldb/LOCK", .ReadWrite)?
     defer std.sys.Fs.close_quiet(move lock)
-    std.sys.Fs.lock(lock, .Exclusive)?
+    std.sys.Fs.lock(lock, how)?
     try { names()? } catch { why => if why is .Refused { detail } { detail.clone() } else { "$why" } }
+}
+
+test "a folder that can't be read isn't an empty one" {
+    provide { std.sys.Clock.Live, std.sys.Random.Live, std.sys.Env.Snapshot, std.sys.SystemFs } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move dir)
+        let app = electron.App { folder: dir.join("GT Page")? }
+        provide { Folder("${app.folder}/documents", .Some(app.clone())) } {
+            app.make("another", electron.Kept {})?
+            // A link that leads to itself is in the way.
+            let level = "${app.folder}/IndexedDB/gtpage_app_0.indexeddb.leveldb"
+            std.sys.Fs.rename(level, "$level.other")?
+            std.sys.Fs.symlink(level, level)?
+            assert (try names()) is .Err(.Refused { detail }) && detail.contains(level)
+            std.sys.Fs.remove(level)?
+            app.make("gt.page", electron.Kept { stores: [("documents", [row("a", "A", 1.0)])] })?
+            std.test.assert_eq("later", names()?, "A")
+        }
+    }
 }
 
 test "settings come once, and what is set here stays" {
@@ -131,3 +152,23 @@ test "settings come once, and what is set here stays" {
         assert host.Settings.get("theme") is .None
     }
 }
+
+test "writing checks come once, in the order of their identifiers" {
+    provide { std.sys.MemFs, host.Files.Brief, SavedRules } {
+        take_rules(OLD)
+        assert host.Files.read(RULES)? is .None
+        OLD.make("gt-page-rules", electron.Kept { stores: [("rules", [rule("short"), rule("a-long-name"), rule("b")])] })?
+        take_rules(OLD)
+        std.test.assert_eq("checks", rule_ids()?, "a-long-name,b,short")
+        // Nobody asks for them again, whatever is there now.
+        for (text, ids) in [("[]", ""), ("[${rule("b").1}]", "b")] {
+            host.Files.write(RULES, std.bytes.of_str(text))?
+            take_rules(OLD)
+            std.test.assert_eq("later", rule_ids()?, ids)
+        }
+    }
+}
+priv fn rule(id: str) -> (electron.Key, str) {
+    (.Text(id.clone()), "{\"id\":\"$id\",\"name\":\"Name\",\"description\":\"Text\",\"color\":\"#aB12cd\",\"source\":\"function* detect() {}\"}")
+}
+priv fn rule_ids() -> str needs { library.Rules } fails { library.NoRules } { std.text.join([r.id.clone() for r in library.Rules.list()?], ",") }

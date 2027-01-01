@@ -86,10 +86,17 @@ pub fn local_content(content: str) -> str {
 }
 fn node_of(mut p: doc.Pool, text: str) -> doc.Node { p.from_json(json.parse(text) ?? json.null()) ?? p.node(.Title, []) }
 `;
-export const { fast, checked, folder } = await build(source, ['host', 'json', 'doc', 'google'], { onlyFast: process.env.ONLY === 'fast' });
+export const { fast, checked, folder } = await build(
+  source,
+  ['host', 'json', 'doc', 'google'],
+  { onlyFast: process.env.ONLY === 'fast' }
+);
 
 const nodeIn = (text) => schema.nodeFromJSON(JSON.parse(text)).toJSON();
-const message = (name) => (/Unsupported/.test(name) ? libraryErrors.googleUnsupportedEdit : troubleMessage(name));
+const message = (name) =>
+  /Unsupported/.test(name)
+    ? libraryErrors.googleUnsupportedEdit
+    : troubleMessage(name);
 
 /** The original's class, with the session of one of the two builds inside. */
 export const sessionOf = (ours) =>
@@ -123,21 +130,49 @@ export const sessionOf = (ours) =>
     #node = (text) => text && this.#keep(text, () => nodeIn(text));
     #read(text) {
       const { file, saving, error, offline } = JSON.parse(text);
-      const state = { ...(saving && { saving }), ...(error && { error: message(error) }), ...(offline && { offline: message(offline) }) };
+      const state = {
+        ...(saving && { saving }),
+        ...(error && { error: message(error) }),
+        ...(offline && { offline: message(offline) }),
+      };
       if (!file) return state;
-      const { id, title, revision, tabs, tab, paragraphs, content, version, can, draft, merged, conflict, pending } = file;
+      const {
+        id,
+        title,
+        revision,
+        tabs,
+        tab,
+        paragraphs,
+        content,
+        version,
+        can,
+        draft,
+        merged,
+        conflict,
+        pending,
+      } = file;
       const [canEdit, canCopy, canComment, canRename] = can;
-      const makeTab = () => ({ id: tab, content: this.#node(content), paragraphs: paragraphs.map(([start, end]) => ({ start, end })) });
+      const makeTab = () => ({
+        id: tab,
+        content: this.#node(content),
+        paragraphs: paragraphs.map(([start, end]) => ({ start, end })),
+      });
       return {
         ...state,
         file: this.#keep(JSON.stringify(file), () => ({
           doc: { id, title, revisionId: revision, tabs },
-          tab: this.#keep(JSON.stringify([id, revision, tab, content]), makeTab),
+          tab: this.#keep(
+            JSON.stringify([id, revision, tab, content]),
+            makeTab
+          ),
           metadata: { version, canEdit, canCopy, canComment, canRename },
           draft: this.#node(draft),
           merged: this.#node(merged),
           conflict,
-          pendingWrite: pending && { confirmed: pending.startsWith('true'), sent: nodeIn(pending.slice(pending.indexOf('{'))) },
+          pendingWrite: pending && {
+            confirmed: pending.startsWith('true'),
+            sent: nodeIn(pending.slice(pending.indexOf('{'))),
+          },
         })),
       };
     }
@@ -185,7 +220,10 @@ export const sessionOf = (ours) =>
       const own = ++this.#tags;
       const cancel = () => ours.cancel(this.#app, own);
       signal?.addEventListener('abort', cancel);
-      const opened = await this.#wait((tag) => ours.open(this.#app, id, tab, tag), own);
+      const opened = await this.#wait(
+        (tag) => ours.open(this.#app, id, tab, tag),
+        own
+      );
       signal?.removeEventListener('abort', cancel);
       signal?.throwIfAborted();
       return opened;
@@ -241,7 +279,11 @@ export const sessionOf = (ours) =>
       const schedule = () => {
         clearTimeout(timer);
         const at = ours.saveAt(this.#app);
-        if (at !== undefined) timer = setTimeout(() => void this.save(), Math.max(0, at - Date.now()));
+        if (at !== undefined)
+          timer = setTimeout(
+            () => void this.save(),
+            Math.max(0, at - Date.now())
+          );
       };
       const stop = this.subscribe(schedule);
       schedule();
@@ -251,11 +293,20 @@ export const sessionOf = (ours) =>
       };
     }
   };
-export const canEdit = ({ doc, metadata }) => !!doc.revisionId && metadata.canEdit;
+export const canEdit = ({ doc, metadata }) =>
+  !!doc.revisionId && metadata.canEdit;
 /** The original's copy for this machine, when ours is the same. Ours joins texts that stand next to each other. */
 export function localTabContent(node) {
   const copy = localCopy(node);
-  const joined = schema.node(copy.type, copy.attrs, copy.content.map((child) => schema.nodeFromJSON(child)));
-  for (const { localContent } of [fast, checked ?? fast]) assert.deepEqual(nodeIn(localContent(JSON.stringify(node))), joined.toJSON());
+  const joined = schema.node(
+    copy.type,
+    copy.attrs,
+    copy.content.map((child) => schema.nodeFromJSON(child))
+  );
+  for (const { localContent } of [fast, checked ?? fast])
+    assert.deepEqual(
+      nodeIn(localContent(JSON.stringify(node))),
+      joined.toJSON()
+    );
   return copy;
 }

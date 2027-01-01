@@ -19,10 +19,12 @@ fn marks_in(s: grading.State, p: doc.Pool, d: doc.Node) -> Vec<Mark> {
 
 /** The same for what the original's plugin keeps, where `findings` are those of its report. */
 export function marksOf({ decorations, issues }, findings) {
-  const marks = decorations.find().map(({ from, to, type: { attrs }, spec }) => {
-    const index = findings.indexOf(issues[spec.issue]);
-    const name = `${attrs.class.replace('gt-issue gt-', '')} ${attrs.style?.replace('--mark:', '') ?? ''}`;
-    return { from, to, name, index: index < 0 ? undefined : index };
-  });
+  const marks = decorations
+    .find()
+    .map(({ from, to, type: { attrs }, spec }) => {
+      const index = findings.indexOf(issues[spec.issue]);
+      const name = `${attrs.class.replace('gt-issue gt-', '')} ${attrs.style?.replace('--mark:', '') ?? ''}`;
+      return { from, to, name, index: index < 0 ? undefined : index };
+    });
   return marks.sort((a, b) => a.from - b.from || a.to - b.to);
 }

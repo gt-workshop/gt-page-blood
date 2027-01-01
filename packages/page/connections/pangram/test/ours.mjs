@@ -53,7 +53,10 @@ pub fn perform(job: js.Ref<page.connections.Job>, signal: js.Signal) -> page.Msg
 }
 fn work(move job: page.connections.Job) -> page.Msg
     needs { ${NEEDS} } {
-    provide { host.web.Fetch } { page.connections.perform(move job) }
+    // GitHub's jobs don't come here, but they are done by the same function.
+    provide { host.web.Fetch, host.Clipboard.Brief, github.Session.Of(github.APP), github.Trees.Brief, library.Store.Brief([]) } {
+        page.connections.perform(move job)
+    }
 }
 fn stopped(signal: js.Signal) -> page.Msg needs { std.tasks.Tasks } {
     signal.wait()
@@ -71,8 +74,8 @@ pub fn marks(s: page.State) -> Vec<Mark> {
 }
 ${PERSON}${steps}${marks}`,
   [
-    ...['chatgpt', 'crypto', 'doc', 'doc.decorations', 'grading', 'host'],
-    ...['host.web', 'js', 'json', 'library', 'page', 'pangram', 'view'],
+    ...['chatgpt', 'crypto', 'doc', 'doc.decorations', 'github', 'grading'],
+    ...['host', 'host.web', 'js', 'json', 'library', 'page', 'pangram', 'view'],
   ],
   { onlyFast: true }
 );
