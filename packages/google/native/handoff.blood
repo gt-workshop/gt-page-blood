@@ -1,10 +1,10 @@
 /// One attempt to sign in with the person's browser, as the app answers the requests of that browser. They can be from
 /// Google, which sends the person back, and from our own page, which the app serves at the same address. The page signs
 /// people in with Google's scripts where the app can't ask Google itself, and lets them choose a document.
-namespace google
+namespace google.native
 
 priv struct Handoff {
-    task: Task
+    task: google.Task
     /// The sign-in that Google can still answer.
     login: Option<Login> = .None
     invitation: Invitation = .Unsent
@@ -16,7 +16,7 @@ priv struct Handoff {
 priv enum Invitation { Unsent, Sent(str), Taken }
 
 /// What the browser gets, and what came of the attempt if that is the end of it.
-priv struct Reply { page: host.Page, end: Option<Grant> = .None }
+priv struct Reply { page: host.Page, end: Option<google.Grant> = .None }
 
 priv const CALLBACK: str = "/google/callback"
 priv const CLAIM: str = "/google/claim"
@@ -25,7 +25,7 @@ priv const FINISH: str = "/google/finish"
 priv const MOST_BODY: u64 = 1500000
 
 /// Begins an attempt, and says which page to open.
-priv fn start_handoff(task: Task, config: Config) -> (Handoff, str) needs { std.sys.Random } fails { Trouble } {
+priv fn start_handoff(task: google.Task, config: google.Config) -> (Handoff, str) needs { std.sys.Random } fails { google.Trouble } {
     let h = Handoff { task: task.clone(), key: chance(32)? }
     if h.task.token is .Some(_) || config.desktop_client.is_empty() {
         let page = h.invite()?
@@ -37,19 +37,19 @@ priv fn start_handoff(task: Task, config: Config) -> (Handoff, str) needs { std.
     (h, page)
 }
 /// Our own page, for whoever opens this address first.
-fn Handoff.invite(mut h: Handoff) -> str needs { std.sys.Random } fails { Trouble } {
+fn Handoff.invite(mut h: Handoff) -> str needs { std.sys.Random } fails { google.Trouble } {
     let claim = std.enc.hex_str(chance(32)?)
     h.invitation = .Sent(claim.clone())
-    "$ORIGIN/google.html#$claim"
+    "${google.ORIGIN}/google.html#$claim"
 }
 
 /// Answers a request of the browser.
-priv fn answer_visit(mut h: Handoff, v: host.Visit, endings: Endings) -> Reply needs { host.Net, std.sys.Clock, std.sys.Random } fails { Trouble } {
+priv fn answer_visit(mut h: Handoff, v: host.Visit, endings: Endings) -> Reply needs { host.Net, std.sys.Clock, std.sys.Random } fails { google.Trouble } {
     if v.path == CALLBACK { h.come_back(v, endings)? } else { h.hear(v) }
 }
 
 /// The person comes back from Google.
-fn Handoff.come_back(mut h: Handoff, v: host.Visit, endings: Endings) -> Reply needs { host.Net, std.sys.Clock, std.sys.Random } fails { Trouble } {
+fn Handoff.come_back(mut h: Handoff, v: host.Visit, endings: Endings) -> Reply needs { host.Net, std.sys.Clock, std.sys.Random } fails { google.Trouble } {
     let states = values_of(v.query, "state")
     let is_answer = v.method is .Get && is_local(v) && states.len() == 1 && h.login is .Some(l) && l.state == states[0]
     if !is_answer { return refuse(403) }
@@ -58,13 +58,13 @@ fn Handoff.come_back(mut h: Handoff, v: host.Visit, endings: Endings) -> Reply n
     let codes = values_of(v.query, "code")
     let errors = values_of(v.query, "error")
     if codes.len() != 1 || codes[0].is_empty() || !errors.is_empty() {
-        let grant = if !errors.is_empty() && errors[0] == "access_denied" { Grant {} } else { Grant { trouble: .Some(.Auth) } }
+        let grant = if !errors.is_empty() && errors[0] == "access_denied" { google.Grant {} } else { google.Grant { trouble: .Some(.Auth) } }
         return Reply { page: ending_page(endings.stopped)?, end: .Some(grant) }
     }
     match try exchange(login, codes[0]) {
-        .Err(_) => Reply { page: ending_page(endings.stopped)?, end: .Some(Grant { trouble: .Some(.Auth) }) }
+        .Err(_) => Reply { page: ending_page(endings.stopped)?, end: .Some(google.Grant { trouble: .Some(.Auth) }) }
         .Ok(token) => {
-            if !h.task.pick { return Reply { page: ending_page(endings.connected)?, end: .Some(Grant { token: .Some(token) }) } }
+            if !h.task.pick { return Reply { page: ending_page(endings.connected)?, end: .Some(google.Grant { token: .Some(token) }) } }
             // The same tab goes on with the documents.
             h.task.token = .Some(token)
             Reply { page: host.Page { status: 303, headers: headers_with([("location", h.invite()?)]) } }
@@ -79,7 +79,7 @@ fn Handoff.hear(mut h: Handoff, v: host.Visit) -> Reply needs { std.sys.Clock } 
     let said = json.parse(v.body) catch { json.Bad { .. } => return refuse(410) }
     if !said.is_object() { return refuse(410) }
     if v.path == CLAIM {
-        if !(h.invitation is .Sent(claim) && claim == text_at(said, "claim")) { return refuse(410) }
+        if !(h.invitation is .Sent(claim) && claim == google.text_at(said, "claim")) { return refuse(410) }
         h.invitation = .Taken
         let o = json.object()
         o.put("task", h.task.to_json())
@@ -101,7 +101,7 @@ priv fn is_local(v: host.Visit) -> bool {
 /// Whether our own page sent it. Browsers don't let other pages say that.
 priv fn is_from_page(v: host.Visit) -> bool {
     let kind = header_of(v, "content-type") ?? ""
-    v.method is .Post && header_of(v, "origin") == .Some(ORIGIN) && before(kind, ";") == "application/json"
+    v.method is .Post && header_of(v, "origin") == .Some(google.ORIGIN) && kind.split(";")[0] == "application/json"
 }
 priv fn header_of(v: host.Visit, name: str) -> Option<str> {
     for (own, value) in v.headers { if own == name { return .Some(value.clone()) } }
@@ -131,7 +131,7 @@ priv fn json_page(status: u32, v: json.Value) -> host.Page { host.Page { status,
 priv fn refuse(status: u32) -> Reply { Reply { page: json_page(status, json.object().done()) } }
 
 /// The page at the end of a sign-in at Google. Nothing of the request is in it.
-priv fn ending_page(html: str) -> host.Page needs { std.sys.Random } fails { Trouble } {
+priv fn ending_page(html: str) -> host.Page needs { std.sys.Random } fails { google.Trouble } {
     let nonce = std.enc.base64_str(chance(18)?, .Standard)
     let policy = "$POLICY; script-src 'nonce-$nonce'; style-src 'self'; img-src 'self'; font-src 'self'"
     let headers = headers_with([("content-type", "text/html; charset=utf-8"), ("content-security-policy", policy)])

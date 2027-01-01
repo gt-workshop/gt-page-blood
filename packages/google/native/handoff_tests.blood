@@ -1,9 +1,13 @@
 /// A person's browser as the app sees it while they sign in.
-namespace google
+namespace google.native
 
 priv const NATIVE: str = "123-native.apps.googleusercontent.com"
 priv const GIVEN: str = "{'access_token':'temporary','token_type':'Bearer','expires_in':3600,'refresh_token':'never-stored','scope':'https://www.googleapis.com/auth/drive.file'}"
 priv const TEMPORARY: str = "{'value':'temporary','expires':3600000}"
+priv fn token() -> google.Token { google.Token.new("temporary", 3600000.0) }
+priv fn quoted(text: str) -> str { text.replace("'", "\"") }
+/// The rest of a text that starts like this.
+priv fn after(text: str, start: str) -> Option<str> { if text.starts_with(start) { .Some(text[start.len()..].clone()) } else { .None } }
 
 /// The page that the app opened, and what it has answered the browser since.
 priv struct Sight { opened: str = "", answers: Vec<host.Page> = [] }
@@ -43,11 +47,11 @@ priv fn back(state: str, more: str) -> host.Visit { host.Visit { id: 1, path: CA
 priv fn state_in(s: Sight) -> str { urls.param(after(s.opened, "$ACCOUNTS?") ?? "", "state") ?? "" }
 /// Our own page says this.
 priv fn posted(path: str, body: str) -> host.Visit {
-    let headers: Vec<(str, str)> = [("host", "127.0.0.1:9465"), ("origin", ORIGIN), ("content-type", "application/json")]
+    let headers: Vec<(str, str)> = [("host", "127.0.0.1:9465"), ("origin", google.ORIGIN), ("content-type", "application/json")]
     host.Visit { id: 2, method: .Post, path: path.clone(), headers, body: quoted(body) }
 }
 /// It asks for its task with what stands in its address.
-priv fn claimed(address: str) -> host.Visit { posted(CLAIM, "{'claim':'${after(address, "$ORIGIN/google.html#") ?? "none"}'}") }
+priv fn claimed(address: str) -> host.Visit { posted(CLAIM, "{'claim':'${after(address, "${google.ORIGIN}/google.html#") ?? "none"}'}") }
 /// It hands over what came of it, sealed with the key that it got.
 priv fn finished(s: Sight, grant: str) -> host.Visit {
     for page in s.answers {
@@ -57,7 +61,7 @@ priv fn finished(s: Sight, grant: str) -> host.Visit {
 }
 priv fn seal(key: json.Value, grant: str) -> str {
     let out = std.bytes.Bytes.new()
-    let raw = std.enc.base64_decode_vec(std.bytes.of_str(text_at(key, "k")), .UrlNoPad) ?? []
+    let raw = std.enc.base64_decode_vec(std.bytes.of_str(google.text_at(key, "k")), .UrlNoPad) ?? []
     std.crypto.aes_gcm_seal(raw, [7u8 for _ in 0..12], [], std.bytes.of_str(quoted(grant)), mut out) catch {
         std.crypto.AeadError.BadTag | std.crypto.AeadError.InvalidKeyLength | std.crypto.AeadError.InvalidNonceLength
         | std.crypto.AeadError.InputTooLong => return ""
@@ -67,18 +71,8 @@ priv fn seal(key: json.Value, grant: str) -> str {
 
 // Google's own page.
 
-priv fn with_client() -> Config { Config { desktop_client: NATIVE, project: "123", key: "picker-key" } }
+priv fn with_client() -> google.Config { google.Config { desktop_client: NATIVE, project: "123", key: "picker-key" } }
 priv const ENDINGS: Endings = Endings { connected: "It worked {nonce} {nonce}", stopped: "It didn't work" }
-
-test "a desktop app can sign in with GT Page's own names, but not choose documents" {
-    let c = Config {}.for_desktop()
-    assert c.desktop_client == DESKTOP_CLIENT && c.is_enough() && !c.is_whole() && !c.can_pick()
-    assert Config { project: PROJECT, client: "$PROJECT-web" }.for_desktop().desktop_client == DESKTOP_CLIENT
-    assert !Config { project: "123" }.for_desktop().is_enough()
-    assert !Config { client: "123-web" }.for_desktop().is_enough()
-    assert Config { project: "123", desktop_client: NATIVE }.for_desktop().desktop_client == NATIVE
-    assert Config { project: "1", key: "k", client: "c" }.is_whole()
-}
 
 test "the app signs in at Google and turns the one code into access" {
     let steps: Vec<fn(move Sight) -> host.Visit> = [
@@ -90,7 +84,7 @@ test "the app signs in at Google and turns the one code into access" {
         { move s => back(state_in(s), "code=only-once") }
     ]
     provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, Counted, Person(steps), host.Net.Told([host.Turn.new(.Post, "$OAUTH/token", 200, quoted(GIVEN))]) } {
-        let grant = converse(Task {}, with_client(), ENDINGS)?
+        let grant = converse(google.Task {}, with_client(), ENDINGS)?
         assert grant.token is .Some(t) && t.reveal() == "temporary" && t.until == 3600000.0 && grant.file is .None
         assert statuses() == [403, 403, 403, 403, 410, 200]
 
@@ -98,7 +92,7 @@ test "the app signs in at Google and turns the one code into access" {
         let names = [name.clone() for (name, _) in urls.params(query)]
         assert names == ["client_id", "redirect_uri", "response_type", "scope", "prompt", "state", "code_challenge", "code_challenge_method"]
         assert urls.param(query, "client_id") == .Some(NATIVE) && urls.param(query, "redirect_uri") == .Some("http://127.0.0.1:9465/google/callback")
-        assert urls.param(query, "response_type") == .Some("code") && urls.param(query, "scope") == .Some(SCOPE)
+        assert urls.param(query, "response_type") == .Some("code") && urls.param(query, "scope") == .Some(google.SCOPE)
         assert urls.param(query, "code_challenge_method") == .Some("S256") && (urls.param(query, "state") ?? "").len() == 64
 
         let asked = host.Asked.requests()
@@ -126,20 +120,20 @@ test "after signing in at Google, the same tab shows the documents" {
         { move s => finished(s, "{'id':'linked','session':$TEMPORARY}") }
     ]
     provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, Counted, Person(steps), host.Net.Told([host.Turn.new(.Post, "$OAUTH/token", 200, quoted(GIVEN))]) } {
-        let grant = converse(Task { pick: true, only: .Some("linked") }, with_client(), ENDINGS)?
+        let grant = converse(google.Task { pick: true, only: .Some("linked") }, with_client(), ENDINGS)?
         assert grant.file == .Some("linked") && grant.token is .Some(t) && t.reveal() == "temporary"
         assert statuses() == [303, 200, 410, 403, 200]
         let answers = Witness.sight().answers
         let (name, address) = answers[0].headers[4].clone()
-        assert name == "location" && (after(address, "$ORIGIN/google.html#") ?? "").len() == 64
+        assert name == "location" && (after(address, "${google.ORIGIN}/google.html#") ?? "").len() == 64
         let given = json.parse(answers[1].body)?
-        assert inside(given, "task").write() == quoted("{'pick':true,'id':'linked','session':$TEMPORARY}")
+        assert google.inside(given, "task").write() == quoted("{'pick':true,'id':'linked','session':$TEMPORARY}")
     }
 }
 
 /// What comes of a sign-in that Google answers like this.
-priv fn signed_in(more: fn(move Sight) -> host.Visit, move turns: Vec<host.Turn>) -> Grant needs { std.tasks.Tasks } fails { Trouble } {
-    provide { std.sys.Clock.Fixed, Counted, Person([more]), host.Net.Told(move turns) } { converse(Task {}, with_client(), ENDINGS)? }
+priv fn signed_in(more: fn(move Sight) -> host.Visit, move turns: Vec<host.Turn>) -> google.Grant needs { std.tasks.Tasks } fails { google.Trouble } {
+    provide { std.sys.Clock.Fixed, Counted, Person([more]), host.Net.Told(move turns) } { converse(google.Task {}, with_client(), ENDINGS)? }
 }
 test "a person who says no, and access that isn't what was asked for" { provide { std.tasks.PoolTasks } {
     let declined = signed_in({ move s => back(state_in(s), "error=access_denied") }, [])?
@@ -163,7 +157,7 @@ test "a person who says no, and access that isn't what was asked for" { provide 
 
 // Our own page.
 
-priv fn without_client() -> Config { Config { client: "client", project: "123", key: "picker-key" } }
+priv fn without_client() -> google.Config { google.Config { client: "client", project: "123", key: "picker-key" } }
 
 test "an invitation is for this computer, for one use and for one attempt" {
     let steps: Vec<fn(move Sight) -> host.Visit> = [
@@ -189,11 +183,11 @@ test "an invitation is for this computer, for one use and for one attempt" {
         { move s => finished(s, "{'id':'test-file','session':$TEMPORARY}") }
     ]
     provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, Counted, Person(steps), host.Net.Told([]) } {
-        let grant = converse(Task { pick: true }, without_client(), ENDINGS)?
+        let grant = converse(google.Task { pick: true }, without_client(), ENDINGS)?
         assert grant.file == .Some("test-file") && grant.token is .Some(t) && t.reveal() == "temporary" && grant.trouble is .None
         assert statuses() == [403, 403, 403, 403, 403, 403, 403, 403, 410, 410, 410, 200, 410, 410, 410, 410, 410, 410, 410, 200]
         let answers = Witness.sight().answers
-        assert inside(json.parse(answers[11].body)?, "task").write() == quoted("{'pick':true}")
+        assert google.inside(json.parse(answers[11].body)?, "task").write() == quoted("{'pick':true}")
         assert answers[19].body == "{}"
         for page in answers { assert page.headers[0] == ("cache-control", "no-store") && page.headers[4] == ("content-type", "application/json") }
         assert host.Asked.requests().is_empty()
@@ -209,14 +203,14 @@ priv fn changed(move v: host.Visit, name: str, value: str) -> host.Visit {
 test "access that the app still has goes along, even where it could ask Google itself" {
     let steps: Vec<fn(move Sight) -> host.Visit> = [{ move s => claimed(s.opened) }, { move s => finished(s, "{'id':'second','session':$TEMPORARY}") }]
     provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, Counted, Person(steps), host.Net.Told([]) } {
-        let grant = converse(Task { pick: true, only: .Some("second"), token: .Some(token()) }, with_client(), ENDINGS)?
+        let grant = converse(google.Task { pick: true, only: .Some("second"), token: .Some(token()) }, with_client(), ENDINGS)?
         assert grant.file == .Some("second")
-        assert inside(json.parse(Witness.sight().answers[0].body)?, "task").write() == quoted("{'pick':true,'id':'second','session':$TEMPORARY}")
+        assert google.inside(json.parse(Witness.sight().answers[0].body)?, "task").write() == quoted("{'pick':true,'id':'second','session':$TEMPORARY}")
     }
 }
 
 test "what didn't work in the browser, and a person who closes the page" {
-    let cases: Vec<(fn(move Sight) -> host.Visit, Option<Trouble>)> = [
+    let cases: Vec<(fn(move Sight) -> host.Visit, Option<google.Trouble>)> = [
         ({ move s => finished(s, "{}") }, .None)
         ({ move s => finished(s, "{'failure':'load'}") }, .Some(.Load))
         ({ move s => finished(s, "{'failure':'auth'}") }, .Some(.Auth))
@@ -225,14 +219,14 @@ test "what didn't work in the browser, and a person who closes the page" {
     ]
     for (end, trouble) in cases {
         provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, Counted, Person([{ move s => claimed(s.opened) }, end]), host.Net.Told([]) } {
-            let grant = converse(Task {}, without_client(), ENDINGS)?
+            let grant = converse(google.Task {}, without_client(), ENDINGS)?
             assert grant.token is .None && grant.file is .None && grant.trouble == trouble
         }
     }
 }
 
 test "a browser that doesn't open" {
-    provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, Counted, Person([]), host.Net.Told([]) } { assert (try converse(Task {}, with_client(), ENDINGS)) is .Err(.Browser) }
+    provide { std.tasks.PoolTasks, std.sys.Clock.Fixed, Counted, Person([]), host.Net.Told([]) } { assert (try converse(google.Task {}, with_client(), ENDINGS)) is .Err(.Browser) }
 }
 
 test "a result that the original sealed" {
@@ -272,15 +266,15 @@ priv layer Quiet: host.Browser, host.Visits needs { std.tasks.Tasks } {
 test "nobody signs in without the names that Google knows, and nobody waits forever" {
     provide { std.tasks.PoolTasks } {
         provide { std.sys.Clock.Live, Counted, Quiet, host.Net.Told([]) } {
-            provide { InBrowser(Config {}, ENDINGS) } {
-                assert (try SignIn.prepare()) is .Err(.Setup)
-                assert SignIn.ask(Task {}).trouble == .Some(.Setup)
+            provide { InBrowser(google.Config {}, ENDINGS) } {
+                assert (try google.SignIn.prepare()) is .Err(.Setup)
+                assert google.SignIn.ask(google.Task {}).trouble == .Some(.Setup)
             }
-            provide { InBrowser(Config { desktop_client: NATIVE }, ENDINGS) } {
-                SignIn.prepare()?
-                assert SignIn.ask(Task { pick: true }).trouble == .Some(.Setup)
+            provide { InBrowser(google.Config { desktop_client: NATIVE }, ENDINGS) } {
+                google.SignIn.prepare()?
+                assert google.SignIn.ask(google.Task { pick: true }).trouble == .Some(.Setup)
             }
-            assert (try ask_browser(Task {}, with_client(), ENDINGS, std.time.millis(5))) is .Err(.Browser)
+            assert (try ask_browser(google.Task {}, with_client(), ENDINGS, std.time.millis(5))) is .Err(.Browser)
         }
     }
 }
