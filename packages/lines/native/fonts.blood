@@ -1,0 +1,98 @@
+/// Measures text as Chrome does on a Mac. Chrome asks CoreText how wide the letters of our fonts are, and so does this.
+namespace lines.native
+
+/// One of the app's fonts. `family` is the number by which [[lines.Font]] knows it, and `path` is its file.
+@derive(Eq, Show)
+pub struct File { pub family: u16, pub is_italic: bool = false, pub path: str }
+
+/// Gives the letters of these files. A family without slanted letters has its upright ones for both.
+pub layer Fonts(files: Vec<File>): lines.Measure needs { CoreText } {
+    let desk: std.sync.Mutex<Desk> = open(files)
+    fn widths(text: str, look: lines.Look, scale: f64, is_right_to_left: bool, mut steps: Vec<i32>, mut others: Vec<lines.Other>) {
+        std.sync.Mutex.with(desk, |mut d: Desk| -> () {
+            d.widths(text, look, scale, is_right_to_left, mut steps, mut others)
+        })
+    }
+    fn metrics(look: lines.Look, scale: f64) -> lines.Metrics {
+        std.sync.Mutex.with(desk, |mut d: Desk| -> lines.Metrics { let n = d.face(look, scale); d.faces[n].metrics })
+    }
+    fn metrics_of(font: u32) -> lines.Metrics {
+        std.sync.Mutex.with(desk, |mut d: Desk| -> lines.Metrics { metrics_of(d.strangers[font.to_u64()]) })
+    }
+    fn name_of(font: u32) -> str {
+        std.sync.Mutex.with(desk, |mut d: Desk| -> str { name_of(d.strangers[font.to_u64()]) })
+    }
+}
+
+/// What the layer keeps.
+struct Desk {
+    files: Vec<Opened>
+    faces: Vec<Face> = []
+    /// The face that was used last, which is the next one most of the time.
+    now: u64 = 0
+    words: lines.Words = lines.Words.new()
+    /// The fonts of the system that were needed for letters that ours don't have. [[lines.Other]] has their places here.
+    strangers: Vec<u64> = []
+}
+@derive(Copy)
+struct Opened { family: u16, is_italic: bool, file: u64 }
+
+/// A font in one size, by what CoreText needs to know about a look.
+struct Face { look: Kind, handle: u64, metrics: lines.Metrics, missing: i32 }
+@derive(Copy, Eq)
+struct Kind { font: lines.Font, size: f64, is_tabular: bool, ligatures: bool, forms: u32 }
+
+priv fn open(files: Vec<File>) -> std.sync.Mutex<Desk> needs { CoreText } {
+    let opened = [Opened { family: f.family, is_italic: f.is_italic, file: CoreText.file(std.bytes.of_str(f.path)) } for f in files]
+    std.sync.Mutex.new(Desk { files: opened })
+}
+
+/// The place of a look's font in `faces`.
+fn Desk.face(mut d: Desk, look: lines.Look, scale: f64) -> u64 needs { CoreText } {
+    let kind = Kind {
+        font: look.font, size: look.size * scale, is_tabular: look.features.is_tabular
+        ligatures: look.features.ligatures && look.spacing == 0.0, forms: look.features.forms
+    }
+    if d.now < d.faces.len() && d.faces[d.now].look == kind { return d.now }
+    d.now = d.faces.find_index({ f => f.look == kind }) ?? d.faces.len()
+    if d.now == d.faces.len() { d.faces.push(d.make(kind)) }
+    d.now
+}
+priv fn Desk.make(d: Desk, kind: Kind) -> Face needs { CoreText } {
+    let file = d.file_of(kind.font)
+    let handle = CoreText.face(
+        file, kind.font.weight.to_u32(), kind.font.is_italic, kind.size, kind.is_tabular, kind.ligatures, kind.forms
+    )
+    Face { look: kind, handle, metrics: metrics_of(handle), missing: missing_of(handle) }
+}
+priv fn Desk.file_of(d: Desk, font: lines.Font) -> u64 {
+    for f in d.files { if f.family == font.family && f.is_italic == font.is_italic { return f.file } }
+    for f in d.files { if f.family == font.family { return f.file } }
+    0
+}
+
+/// What a font says about itself, rounded as Blink does it in `font_metrics.cc`.
+fn metrics_of(face: u64) -> lines.Metrics needs { CoreText } {
+    let s: Vec<f64> = Vec.filled(9, 0.0)
+    CoreText.sizes(face, mut s)
+    let (ascent, descent) = (s[0], s[1])
+    if ascent >= 3.0 && ascent + descent >= 2.0 {
+        ascent = std.f64.round(ascent)
+        descent = std.f64.round(descent)
+    }
+    if s[8] != 0.0 { ascent += std.f64.floor((ascent + descent) * 0.15 + 0.5) }
+    lines.Metrics {
+        ascent, descent, gap: std.f64.round(s[2]), x_height: s[3], cap_height: s[4], underline: s[5], thickness: s[6]
+    }
+}
+/// The step of the sign that stands for a character which nobody has.
+priv fn missing_of(face: u64) -> i32 needs { CoreText } {
+    let s: Vec<f64> = Vec.filled(9, 0.0)
+    CoreText.sizes(face, mut s)
+    (s[7] * 65536.0).to_i32()
+}
+priv fn name_of(face: u64) -> str needs { CoreText } {
+    let name = Vec.zeroed_u8(256)
+    name.truncate(CoreText.name(face, mut name))
+    std.text.from_utf8_lossy(name)
+}

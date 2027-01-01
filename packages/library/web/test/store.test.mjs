@@ -1,15 +1,7 @@
 // The browser's store in Chrome, against the original's on the same documents, and each on what the other one saved.
 import assert from 'node:assert/strict';
 import { suite, test } from 'node:test';
-import {
-  chance,
-  draft,
-  edited,
-  pick,
-  random,
-  seed,
-  some,
-} from '../../test/random.mjs';
+import { chance, draft, edited, pick, seed, some } from '../../test/random.mjs';
 import { buildFast, workspace } from '../../test/program.mjs';
 import { chrome } from '../../test/chrome.mjs';
 

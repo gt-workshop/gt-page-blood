@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { GitHub } from './app/github.mjs';
 import { Host, isForHost } from './app/host.mjs';
 import { OpenAI } from './app/openai.mjs';
+import { Pangram } from './app/pangram.mjs';
 import { capture } from './capture.mjs';
 import { configure, Google } from './google.mjs';
 import { isFrom, Outside } from './outside.mjs';
@@ -104,12 +105,14 @@ export async function play(
     const google = scene.google && new Google(scene.google);
     const github = scene.github && new GitHub(scene.github);
     const chatgpt = scene.chatgpt && new OpenAI(scene.chatgpt);
+    const pangram = scene.pangram && new Pangram(scene.pangram);
     const outside = new Outside({
       page,
       sites: {
         ...google?.sites,
         ...github?.sites,
         ...chatgpt?.sites,
+        ...pangram?.sites,
         ...scene.sites,
       },
       origin,
@@ -125,11 +128,11 @@ export async function play(
         outside,
         log,
         ...scene.app,
-        files: { ...chatgpt?.files, ...scene.app.files },
+        files: { ...chatgpt?.files, ...pangram?.files, ...scene.app.files },
       });
     time.host = host;
-    if (chatgpt) chatgpt.host = host;
-    if (scene.slow) outside.hold('scripts');
+    for (const account of [chatgpt, pangram]) if (account) account.host = host;
+    for (const address of scene.holds ?? []) outside.hold(address);
     await outside.open(context, host);
     await context.addInitScript(still, { start: START, seed: 1, without });
     if (host) {
@@ -198,6 +201,7 @@ export async function play(
         google,
         github,
         chatgpt,
+        pangram,
         host,
         capture: shoot,
       });

@@ -1,0 +1,234 @@
+/**
+ * Pages first load a part of each font. Every text has to look as it does in
+ * the whole font, in all browsers that are here.
+ */
+import assert from 'node:assert/strict';
+import { existsSync, globSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { after, before, test } from 'node:test';
+import {
+  chromium,
+  firefox,
+  webkit,
+  type Browser,
+  type Page,
+} from 'playwright-core';
+import { dist } from '../build/folders.ts';
+import { readCharacters } from '../build/font/characters.ts';
+import { readFont } from '../build/font/woff2.ts';
+import { visit } from './visit.ts';
+
+const { origin } = await visit('page');
+
+test('styles ask fonts only for what their first parts can do', () => {
+  const asked = globSync('{page,docs}/static/{_,assets}/**/*.{css,html}', {
+    cwd: dist,
+  })
+    .map((file) => readFileSync(join(dist, file), 'utf8'))
+    .flatMap((css) =>
+      Array.from(
+        css.matchAll(/font-(?:variant|feature-settings)[\w-]*:([^;}]+)/g),
+        ([, value]) => value
+      )
+    );
+  // Two of these are in the list in `build/font/layout.ts`, and one turns something off.
+  assert.deepEqual(Array.from(new Set(asked)).sort(), [
+    '"cv05"',
+    'none',
+    'tabular-nums',
+  ]);
+});
+
+const engines = [
+  () => chromium.launch({ channel: 'chrome' }),
+  // Playwright has its own builds of these two, which not every computer has.
+  ...[firefox, webkit]
+    .filter((one) => existsSync(one.executablePath()))
+    .map((one) => () => one.launch()),
+];
+const browsers: Browser[] = [];
+before(async () => {
+  browsers.push(...(await Promise.all(engines.map((launch) => launch()))));
+});
+after(() => Promise.all(browsers.map((one) => one.close())));
+
+/** Does the same in all browsers at once. Each page that `open` gives knows nothing of the others. */
+async function everywhere(
+  act: (open: () => Promise<Page>, name: string) => Promise<void>
+) {
+  await Promise.all(
+    browsers.map((one) => act(() => one.newPage(), one.browserType().name()))
+  );
+}
+
+const folder = join(dist, 'page/static/fonts');
+const [parts, wholes] = ['-latin-*', '-s.*'].map((end) =>
+  globSync(`Katagami*${end}.woff2`, { cwd: folder }).sort()
+);
+/** What a part has, as single letters. */
+const lettersOf = (file: string) => {
+  const { tables } = readFont(readFileSync(join(folder, file)));
+  const own = tables.find(({ name }) => name === 'cmap')!;
+  return Array.from(readCharacters(own.data).keys(), (one) =>
+    String.fromCodePoint(one)
+  );
+};
+
+/** Texts where letters depend on each other, or on what a style asks for. */
+const TEXTS = [
+  '-> <- => <= <-> --> <-- ==> |-> ~> :: := != === 3x4 0x1F 12:30',
+  'office affluent fjord ffi fl AVATAR To We “A” ‘V’ r. y,',
+  '1⁄2 3⁄4 12⁄345 (A) [B] {C} A-B 8-9 a-b A@B 1:2 H:I',
+  'l·l L·L ĿL e\u0301 a\u0308 o\u0304 İi ıI Łukasz Dvořák Tiếng Việt',
+];
+const STYLES = [
+  '',
+  'font-variant-numeric: tabular-nums',
+  "font-feature-settings: 'cv05'",
+  'font-variant-ligatures: none',
+];
+
+for (const [i, part] of parts!.entries())
+  test(`the letters of ${part.split('-')[0]} look as in the whole font`, async () => {
+    const all = lettersOf(part);
+    assert.ok(all.length > 400, `${all.length} letters`);
+    await everywhere(async (open, engine) => {
+      const page = await open();
+      await page.goto(`${origin}/legal`);
+      const different = await page.evaluate(compare, {
+        part,
+        whole: wholes![i]!,
+        all,
+        texts: TEXTS,
+        styles: STYLES,
+      });
+      assert.deepEqual(different, [], engine);
+    });
+  });
+
+type Compared = Record<'part' | 'whole', string> &
+  Record<'all' | 'texts' | 'styles', string[]>;
+
+/** Gives what looks different in the two fonts. This runs in a browser. */
+async function compare({ part, whole, all, texts, styles }: Compared) {
+  for (const [name, file] of Object.entries({ part, whole })) {
+    const face = new FontFace(name, `url(/fonts/${file})`, {
+      weight: '100 900',
+    });
+    document.fonts.add(await face.load());
+  }
+  const canvas = new OffscreenCanvas(700, 60);
+  const pen = canvas.getContext('2d', { willReadFrequently: true })!;
+  const different: string[] = [];
+
+  // How close any two letters stand.
+  const widths = (font: string, first: string) => {
+    pen.font = `450 100px ${font}`;
+    return all.map((second) => pen.measureText(first + second).width);
+  };
+  for (const first of all) {
+    const expected = widths('whole', first);
+    for (const [i, width] of widths('part', first).entries())
+      if (Math.abs(width - expected[i]!) > 0.001)
+        different.push(first + all[i]!);
+  }
+
+  const draw = (font: string, text: string) => {
+    pen.clearRect(0, 0, canvas.width, canvas.height);
+    pen.font = font;
+    pen.fillText(text, 10, 45);
+    return pen.getImageData(0, 0, canvas.width, canvas.height).data.join();
+  };
+  const rows = Array.from({ length: Math.ceil(all.length / 12) }, (_, i) =>
+    all.slice(i * 12, i * 12 + 12).join(' ')
+  );
+  for (const weight of [100, 400, 650])
+    for (const text of [...rows, ...texts])
+      if (
+        draw(`${weight} 36px whole`, text) !== draw(`${weight} 36px part`, text)
+      )
+        different.push(`${weight} ${text}`);
+
+  const measure = (font: string, style: string, text: string) => {
+    const element = document.createElement('span');
+    element.style.cssText = `font: 400 100px ${font}; white-space: pre; ${style}`;
+    element.textContent = text;
+    document.body.append(element);
+    const { width } = element.getBoundingClientRect();
+    element.remove();
+    return width;
+  };
+  for (const style of styles)
+    for (const text of texts)
+      if (measure('whole', style, text) !== measure('part', style, text))
+        different.push(`${style} ${text}`);
+  return different;
+}
+
+/** The names of the fonts that a page has asked for. */
+function fontsOf(page: Page) {
+  const asked: string[] = [];
+  page.on('request', (request) => {
+    const [, name] = /\/fonts\/(.+)\.woff2$/.exec(request.url()) ?? [];
+    if (name) asked.push(name.replace(/-latin-.{8}$/, '-latin'));
+  });
+  return asked;
+}
+
+test('pages load only the first parts of fonts', () =>
+  everywhere(async (open, engine) => {
+    const page = await open();
+    const asked = fontsOf(page);
+    for (const path of ['/', '/legal', '/legal/terms', '/connections'])
+      await page.goto(origin + path, { waitUntil: 'networkidle' });
+    assert.ok(asked.includes('KatagamiText-latin'), engine);
+    assert.ok(
+      asked.every((one) => one.endsWith('-latin')),
+      `${engine}: ${asked.join(', ')}`
+    );
+  }));
+
+/** How wide texts are in a font, once it has loaded what they need. This runs in a browser. */
+async function measure({ font, texts }: { font: string; texts: string[] }) {
+  const elements = texts.map((text) => {
+    const element = document.createElement('div');
+    element.style.cssText = `position: fixed; white-space: pre; font: 400 100px '${font}', monospace`;
+    element.textContent = text;
+    document.body.append(element);
+    return element;
+  });
+  await new Promise((done) => setTimeout(done, 100));
+  await document.fonts.ready;
+  return elements.map((element) => {
+    const { width } = element.getBoundingClientRect();
+    element.remove();
+    return width;
+  });
+}
+
+test('a text with other letters gets the whole font for all of its letters', () =>
+  everywhere(async (open, engine) => {
+    const whole = 'KatagamiText-s.p.0pcx5ymlqbm5x';
+    const texts = ['Привет, мир. Г. «Та»', 'Καλημέρα, κόσμε. Τι;', 'x̂ and q̇'];
+    const other = await open();
+    await other.goto(`${origin}/legal`);
+    await other.evaluate(async (whole) => {
+      const face = new FontFace('whole', `url(/fonts/${whole}.woff2)`);
+      document.fonts.add(await face.load());
+    }, whole);
+    const expected = await other.evaluate(measure, { font: 'whole', texts });
+
+    const page = await open();
+    await page.goto(`${origin}/`, { waitUntil: 'networkidle' });
+    const asked = fontsOf(page);
+    const font = 'Katagami Text';
+    // The first part has the letters of a name, and no part of the font has the others.
+    await page.evaluate(measure, { font, texts: ['Łódź', '你好', '😀 ✅ ⌚'] });
+    assert.equal(asked.length, 0, `${engine}: ${asked.join(', ')}`);
+    await page.evaluate(measure, { font, texts });
+    assert.ok(asked.includes(whole), engine);
+    // A change of any style must not bring the first part back.
+    await page.addStyleTag({ content: 'x-y { color: red }' });
+    const seen = await page.evaluate(measure, { font, texts });
+    assert.deepEqual(seen, expected, engine);
+  }));

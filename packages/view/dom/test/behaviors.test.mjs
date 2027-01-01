@@ -661,19 +661,19 @@ test('a drag at the edge scrolls until there is no more of the area', async () =
   const { page, show, log, end } = await open();
   await show(rows(Array.from({ length: 20 }, (_, i) => `row${i}`)));
   const { mouse } = page;
-  const scrolled = () => page.evaluate(() => area.scrollTop);
+  const scrolled = () => page.evaluate(() => window.area.scrollTop);
   await mouse.move(10, 60);
   await mouse.down();
   await mouse.move(10, 200);
   assert.equal(await scrolled(), 0);
   await mouse.move(10, 290);
   // The area ends at 50 + 20 * 30 + 20 pixels.
-  await page.waitForFunction(() => area.scrollTop === 670 - 300);
+  await page.waitForFunction(() => window.area.scrollTop === 670 - 300);
   // Every step says what is below the pointer by then.
   assert.match(await log(), /move 290: rows -320 -290 20 own$/);
   await mouse.move(10, 2);
   // What is above the area stays out of sight.
-  await page.waitForFunction(() => area.scrollTop === 50);
+  await page.waitForFunction(() => window.area.scrollTop === 50);
   await mouse.up();
   assert.match(await log(), /move 2: row0 [^,]*,row0 drop$/);
   await end();

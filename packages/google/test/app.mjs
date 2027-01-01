@@ -166,4 +166,8 @@ fn read(text: str) -> json.Value { json.parse(text) ?? json.null() }
 fn at(v: json.Value, key: str) -> json.Value { v.get(key) ?? json.null() }
 fn text_of(v: json.Value, key: str) -> str { at(v, key).as_str() ?? "" }
 `;
-export const { fast: ours, folder } = await build(source, ['host', 'json', 'doc', 'library', 'google'], { onlyFast: true });
+export const { fast: ours, folder } = await build(
+  source,
+  ['host', 'json', 'doc', 'library', 'google'],
+  { onlyFast: true }
+);

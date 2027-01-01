@@ -8,7 +8,7 @@ const { fast } = await build(
   `
 fn tell(answer: Result<host.Response, host.NoAnswer>) -> str {
     match answer {
-        .Ok(a) => "\${a.status} \${a.header("x-name") ?? "-"} \${a.body}"
+        .Ok(a) => "\${a.status} \${a.header("x-name") ?? "-"} \${if a.is_cut { "cut" } else { a.body }}"
         .Err(.Late) => "late"
         .Err(.TooLong) => "too long"
         .Err(.Unreachable { .. }) => "unreachable"
@@ -16,6 +16,7 @@ fn tell(answer: Result<host.Response, host.NoAnswer>) -> str {
 }
 fn ask(move r: host.Request) -> str needs { host.Net, std.tasks.Tasks } { tell(try host.Net.send(move r)) }
 pub fn get(url: str, wait_ms: u32, most: u32) -> str needs { std.tasks.Tasks } { provide { host.web.Fetch } { ask(host.Request { url: url.clone(), wait_ms, most }) } }
+pub fn cut(url: str, most: u32) -> str needs { std.tasks.Tasks } { provide { host.web.Fetch } { ask(host.Request { url: url.clone(), most, may_cut: true }) } }
 pub fn raw(url: str) -> str needs { std.tasks.Tasks } {
     provide { host.web.Fetch } {
         let answer = host.Net.send_until(host.Request.get(url), { data => data == "stop" }) ?? host.Response { status: 0 }
@@ -51,7 +52,8 @@ const server = createServer(async (request, response) => {
   if (path === '/slow') return;
   if (path === '/moved')
     return response.writeHead(302, { Location: '/plain' }).end();
-  if (path === '/long') return response.end('é'.repeat(5000));
+  if (path === '/long')
+    return response.setHeader('X-Name', 'Long').end('é'.repeat(5000));
   if (path === '/who')
     return response.end(
       `${request.headers.referer} ${request.headers['cache-control']}`
@@ -90,6 +92,7 @@ test('a server always hears the question, and not who asks', async () => {
 test('a page hears why there is no answer', async () => {
   assert.equal(await fast.get(`${at}/slow`, 50, 100), 'late');
   assert.equal(await fast.get(`${at}/long`, 5000, 100), 'too long');
+  assert.equal(await fast.cut(`${at}/long`, 100), '200 Long cut');
   assert.equal(await fast.get('http://localhost:1/', 5000, 100), 'unreachable');
   assert.equal(await fast.strict(`${at}/moved`), 'unreachable');
 });

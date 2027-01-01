@@ -78,7 +78,9 @@ fn shown_post(p: google.Post) -> json.Value {
     o.done()
 }
 `;
-const { fast: ours } = await build(source, ['host', 'json', 'doc', 'google'], { onlyFast: true });
+const { fast: ours } = await build(source, ['host', 'json', 'doc', 'google'], {
+  onlyFast: true,
+});
 
 /** The original's class with our threads inside. There is no checked build of them, because their addresses need `urls.encode`. */
 export class GoogleThreads {
@@ -102,8 +104,13 @@ export class GoogleThreads {
     return () => this.#listeners.delete(notify);
   };
   #show() {
-    const { draft, readingError, writingError, ...state } = JSON.parse(ours.shown(this.#app));
-    this.#state = { ...state, draft: draft === undefined ? undefined : this.#draft };
+    const { draft, readingError, writingError, ...state } = JSON.parse(
+      ours.shown(this.#app)
+    );
+    this.#state = {
+      ...state,
+      draft: draft === undefined ? undefined : this.#draft,
+    };
     if (readingError) this.#state.readingError = message(readingError);
     if (writingError) this.#state.writingError = message(writingError);
     for (const notify of this.#listeners) notify();
