@@ -50,16 +50,19 @@ export async function until<T>(
 export const tell = (folder: string, line: string) =>
   until(`the app heard “${line}”`, () => say(folder, line));
 
-/** Chooses the last line of the app’s menus, which each system has words of its own for, once everything is saved. */
+/** Chooses the last line of the app’s menus, which each system has words of its own for. */
+const quitNow = (folder: string) =>
+  tell(
+    folder,
+    `choose ${{ darwin: `Quit ${NAME}`, win32: 'Exit' }[process.platform as string] ?? 'Quit'}`
+  );
+/** The same once everything is saved. */
 export async function quit(folder: string) {
   await until(
     'everything was saved',
     async () => (await tell(folder, 'unsaved')) === 'false' || undefined
   );
-  return tell(
-    folder,
-    `choose ${{ darwin: `Quit ${NAME}`, win32: 'Exit' }[process.platform as string] ?? 'Quit'}`
-  );
+  return quitNow(folder);
 }
 
 /** Nothing comes back from an app that isn’t there yet or just ends. */
@@ -100,6 +103,9 @@ export function start(
     tell: (line: string) => tell(folder, line),
     /** Gives the code that the app ends with. */
     quit: async () => ((await quit(folder)) === 'true' ? ended : undefined),
+    /** The same, without waiting for what isn’t saved yet. */
+    quitNow: async () =>
+      (await quitNow(folder)) === 'true' ? ended : undefined,
   };
 }
 

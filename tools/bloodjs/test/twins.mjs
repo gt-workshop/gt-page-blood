@@ -84,8 +84,13 @@ await main(stdio);
  * - `tests`: files of tests that the file uses too, such as `page/person_tests.blood`, or whole folders of them.
  * - `shown`: lets `"$x"` write every type of ours. It holds the types that can't be written as they are, with what to
  *   write instead, where `x` is the value: `{ 'json.Value': 'x.write()' }`.
+ * - `open`: functions of our packages that aren't public and that the file calls anyway, by their whole names.
  */
-export function twins(source, uses = [], { layers, tests = [], shown } = {}) {
+export function twins(
+  source,
+  uses = [],
+  { layers, tests = [], shown, open = [] } = {}
+) {
   const [, space] = /^namespace ([\w.]+)/m.exec(source);
   const dir = mkdtempSync(join(tmpdir(), 'twins-'));
   after(() => rmSync(dir, { recursive: true }));
@@ -117,6 +122,7 @@ export function twins(source, uses = [], { layers, tests = [], shown } = {}) {
   addTests(tests, put);
   put(`${folder(space)}/twins_play.blood`, `${source}\n${main(layers)}`);
   if (shown) showAll(dir, shown);
+  openAll(dir, open);
   put('run.mjs', inNode(space));
 
   const entry = `${space}.main`;
@@ -182,8 +188,20 @@ const ours = (deps = '') =>
     .filter(([, , more]) => !more.includes('source:'))
     .map(([, name]) => name);
 
+/** Makes functions public in the copies of our packages. */
+function openAll(dir, names) {
+  for (const path of names.length ? globSync(`${dir}/**/*.blood`) : []) {
+    const text = readFileSync(path, 'utf8');
+    const space = /^namespace ([\w.]+)/m.exec(text)?.[1];
+    const open = text.replaceAll(/^(?:priv )?fn (\w+)/gm, (own, name) =>
+      names.includes(`${space}.${name}`) ? `pub fn ${name}` : own
+    );
+    if (open !== text) writeFileSync(path, open);
+  }
+}
+
 /** The package of ours that holds a namespace, if one does. */
-function packageOf(space) {
+export function packageOf(space) {
   for (
     let name = space;
     name;

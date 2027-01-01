@@ -17,6 +17,8 @@ const MODIFIERS = 14;
 const RELEASE = 18;
 
 const HELD = { Meta: 1, Shift: 2, Alt: 4, Control: 8 };
+/** Two fingers begin to scroll. In the browser each step of a scene does that anew. */
+const BEGINS = 2 << 16;
 /** A key that comes again because it is held down. */
 const AGAIN = 16;
 const BUTTONS = { left: 0, right: 1, middle: 2 };
@@ -144,16 +146,30 @@ export function person({ open, keep, world }) {
   };
 
   /** Whether the mouse is on something that somebody has marked. */
-  const isMarked = async () => (await window.ask({ marked: true })).marked;
+  const isMarked = async () => (await window.ask({ marked: true })).dragged;
+  /** Whether the system moves what somebody drags, and not the window. In the app it does so from the beginning. */
+  let isCarried = false;
+  async function letGo() {
+    isCarried = false;
+    await window.ask({ ended: true });
+  }
 
-  // The system counts in 16ths. The middle of something belongs to its lower half, whatever is lost there.
-  const tellMouse = (kind, button = 0) =>
-    window.post(
-      kind,
-      held | (button << 16),
-      mouse.x * 16,
-      Math.ceil(mouse.y * 16)
-    );
+  // The system counts in 16ths. The middle of something belongs to its lower half, whatever is lost there. But it stays
+  // within its whole number, which is all that a page hears.
+  const sixteenths = (n, rounded) =>
+    Math.min(rounded(n * 16), Math.floor(n) * 16 + 15);
+  async function tellMouse(kind, button = 0) {
+    if (!isCarried)
+      return window.post(
+        kind,
+        held | (button << 16),
+        sixteenths(mouse.x, Math.round),
+        sixteenths(mouse.y, Math.ceil)
+      );
+    const at = [mouse.x, mouse.y, held];
+    await window.ask(kind === UP ? { drop: at } : { over: at });
+    if (kind === UP) await letGo();
+  }
   async function move(to) {
     mouse = to;
     await tellMouse(MOVE);
@@ -209,6 +225,7 @@ export function person({ open, keep, world }) {
       .split(/\+(?=.)/)
       .map((name) => (name === '' ? '+' : name));
     const key = names.pop();
+    if (isCarried && key === 'Escape') return letGo();
     const mods = names.reduce(
       (all, name) => all | (HELD[name] ?? 0),
       held | more
@@ -220,6 +237,13 @@ export function person({ open, keep, world }) {
       return window.post(PRESS, mods, key.toLowerCase().codePointAt(0));
     const typed = mods & HELD.Shift ? key.toUpperCase() : key;
     return window.post(TEXT, mods, 0, typed.codePointAt(0));
+  }
+  const release = (key) =>
+    window.post(RELEASE, held, KEYS[key] ?? key.codePointAt(0));
+  /** Presses a key and lets it come up again, which is when Space presses a button. */
+  async function tap(combination) {
+    await strike(combination);
+    if (combination === 'Space' || combination === ' ') await release('Space');
   }
 
   const steps = {
@@ -246,6 +270,10 @@ export function person({ open, keep, world }) {
       await move(await word(text, options));
       await after(options);
     },
+    async move(x, y, options) {
+      await move({ x, y });
+      await after(options);
+    },
     async select(from, to = from, options = {}) {
       const start = await word(from, { ...options, side: 'start' });
       const end = await word(to, { ...options, side: 'end' });
@@ -256,7 +284,8 @@ export function person({ open, keep, world }) {
       await tellMouse(UP);
       await after(options);
     },
-    async drag(from, to, { over = [], drop = true, ...options } = {}) {
+    /** `byMouse` leaves it to the window, as where the system can't move it. */
+    async drag(from, to, { over = [], drop = true, byMouse, ...options } = {}) {
       let at = await place(from);
       await move(at);
       const takesText = await isMarked();
@@ -275,6 +304,8 @@ export function person({ open, keep, world }) {
               x: at.x + (end.x - at.x) * done,
               y: at.y + (end.y - at.y) * done,
             });
+            if (!byMouse && !isCarried)
+              isCarried = !!(await window.ask({ take: true })).dragged;
             await pass(KEY);
           }
           at = end;
@@ -297,7 +328,7 @@ export function person({ open, keep, world }) {
     async press(combination, options = {}) {
       for (let i = 0; i < (options.times ?? 1); i++) {
         if (i) await pass(KEY);
-        await strike(combination);
+        await tap(combination);
       }
       await after(options);
     },
@@ -311,11 +342,11 @@ export function person({ open, keep, world }) {
       const mod = HELD[key.replace('Mod', 'Meta')];
       if (mod) return window.post(MODIFIERS, (held &= ~mod));
       down.delete(key);
-      await window.post(RELEASE, held, KEYS[key] ?? key.codePointAt(0));
+      await release(key);
     },
     async type(text, options = {}) {
       for (const character of text) {
-        await strike(character === '\n' ? 'Enter' : character);
+        await tap(character === '\n' ? 'Enter' : character);
         await pass(KEY);
       }
       await after(options);
@@ -353,7 +384,7 @@ export function person({ open, keep, world }) {
     },
     async scroll(target, by, options = {}) {
       await move(await place(target));
-      await window.post(SCROLL, 0, 0, -by * 16);
+      await window.post(SCROLL, BEGINS, 0, -by * 16);
       await after(options);
     },
     async resize(width, height, options) {

@@ -1,0 +1,111 @@
+/// What stands beside a place in the lines of a block, and where that is. ProseMirror takes the first thing that it finds
+/// there, and looks for it outwards until the block ends.
+namespace doc.native.paper
+
+/// What is before something in the same element, and what is after it.
+fn beside_node(t: view.Tree, node: u32) -> (Option<u32>, Option<u32>) {
+    let parent = t.nodes[node.to_u64()].parent
+    let before: Option<u32> = .None
+    let at = parent + 1
+    while at < node {
+        before = .Some(at)
+        at = t.next(at)
+    }
+    let after = t.next(node)
+    (before, if after < t.next(parent) { .Some(after) } else { .None })
+}
+/// The places beside something.
+fn before_node(t: view.Tree, node: u32) -> Caret {
+    Caret { node: t.nodes[node.to_u64()].parent, before: beside_node(t, node).0, after: .Some(node) }
+}
+fn after_node(t: view.Tree, node: u32) -> Caret {
+    Caret { node: t.nodes[node.to_u64()].parent, before: .Some(node), after: beside_node(t, node).1 }
+}
+/// The first thing in an element, and the last one.
+fn first_in(t: view.Tree, node: u32) -> Option<u32> { if node + 1 < t.next(node) { .Some(node + 1) } else { .None } }
+fn last_in(t: view.Tree, node: u32) -> Option<u32> {
+    let at = first_in(t, node)?
+    while t.next(at) < t.next(node) { at = t.next(at) }
+    .Some(at)
+}
+
+/// The rectangle of what stands before the cursor or after it, if anything does.
+fn Lines.next_to(l: Lines, c: Caret, is_before: bool) -> Option<paint.Rect> {
+    let tree: view view.Tree = l.body.elements.tree
+    if l.tag(c.node) is .Text {
+        let text: view str = tree.nodes[c.node.to_u64()].text
+        let from = l.start_of(c.node) + c.offset
+        if is_before && c.offset > 0 { return l.letter(from - chars.width(chars.before(text, c.offset)), from, true) }
+        if !is_before && c.offset < text.len() { return l.letter(from, from + chars.width(chars.at(text, c.offset)), false) }
+    }
+    let found = if is_before { c.before } else { c.after }
+    let node = c.node
+    while found is .None && node != l.body.elements.inside {
+        let (before, after) = beside_node(tree, node)
+        found = if is_before { before } else { after }
+        node = tree.nodes[node.to_u64()].parent
+    }
+    .Some(l.edge(found?, is_before))
+}
+/// Where a text or something else in the lines starts there.
+fn Lines.start_of(l: Lines, node: u32) -> u64 { if l.all.find({ a => a.node == node }) is .Some(a) { a.from } else { 0 } }
+
+/// The rectangle of a letter, which is the last one or the first one if it has several.
+fn Lines.letter(l: Lines, from: u64, to: u64, is_last: bool) -> Option<paint.Rect> {
+    one_of([box_of(r) for r in l.words.lines.rects(from, to)], is_last)
+}
+fn box_of(r: lines.Rect) -> paint.Rect { paint.rect(r.left, r.top, r.width, r.height) }
+/// The last one or the first one. One without any size only counts when there is no other.
+priv fn one_of(all: Vec<paint.Rect>, is_last: bool) -> Option<paint.Rect> {
+    if all.is_empty() { return .None }
+    let one = all[if is_last { all.len() - 1 } else { 0 }]
+    if has_size(one) { return .Some(one) }
+    if all.find({ r => has_size(r) }) is .Some(r) { .Some(r) } else { .Some(one) }
+}
+priv fn has_size(r: paint.Rect) -> bool { r.w > 0.0 || r.h > 0.0 }
+
+/// Where something is in its last line or its first one.
+fn Lines.edge(l: Lines, node: u32, is_last: bool) -> paint.Rect {
+    if l.tag(node) is .Text {
+        let text: view str = l.body.elements.tree.nodes[node.to_u64()].text
+        let from = l.start_of(node)
+        let found = if is_last { l.letter(from + text.len() - chars.width(chars.before(text, text.len())), from + text.len(), true) } else {
+            l.letter(from, from + chars.width(chars.at(text, 0)), false)
+        }
+        return found ?? l.gap_at(node)
+    }
+    one_of(l.boxes_of(node), is_last) ?? l.gap_at(node)
+}
+/// The rectangle around all of it.
+fn Lines.whole(l: Lines, node: u32) -> paint.Rect {
+    let out: Option<paint.Rect> = .None
+    for r in l.boxes_of(node) { if has_size(r) { out = .Some(if out is .Some(all) { all.joined(r) } else { r }) } }
+    out ?? l.gap_at(node)
+}
+/// The rectangles of a text or an element, one for each line that it is in.
+fn Lines.boxes_of(l: Lines, node: u32) -> Vec<paint.Rect> {
+    if l.is_separator(node) { return [l.gap_at(node)] }
+    if l.words.spans.find_index({ one => one.node == node }) is .Some(i) {
+        return [box_of(r.rect) for r in l.words.lines.span_rects(i.to_u32())]
+    }
+    let a = l.all.find({ a => a.node == node }) ?? return []
+    [box_of(r) for r in l.words.lines.rects(a.from, a.to)]
+}
+/// The place of something that stands between two lines, and has no size.
+priv fn Lines.gap_at(l: Lines, node: u32) -> paint.Rect {
+    let at = l.start_of(node)
+    let over = if l.words.gaps.find({ g => g.at == at }) is .Some(g) { g.over } else { 0.0 }
+    let line = l.words.lines.lines[l.words.lines.line_of(lines.Spot { at })]
+    paint.rect(line.left, line.top + over, 0.0, 0.0)
+}
+/// The rectangle around the first element in the lines of a block that was given a value under a name.
+pub fn Body.marked(d: Body, at: paint.Rect, name: view.Attr, value: str) -> Option<paint.Rect> {
+    let .Words(w) = d.holds else { return .None }
+    let tree: view view.Tree = d.elements.tree
+    for i in 0..tree.nodes.len() {
+        if !(tree.attr(i.to_u32(), name) is .Some(own) && own == value) { continue }
+        let (l, (left, top)) = (Lines { body: d, words: w, all: d.atoms(w) }, d.corner(at))
+        return .Some(l.whole(i.to_u32()).moved(left, top))
+    }
+    .None
+}

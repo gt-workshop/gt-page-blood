@@ -3,7 +3,7 @@
 
 /** What saved fixes are encrypted with. The original takes the keychain for that. */
 const KEY = Buffer.alloc(32, 7).toString('base64url');
-/** The original says for which build of the app something counts. Ours has one name for all builds in tests. */
+/** The original writes `active:` before the build of the app in which something counts, and ours does only for ChatGPT. */
 const buildOf = (hint) => hint.replace(/^active:/, '');
 
 /** Changes an account. A text that isn't one stays as it is. */
@@ -34,7 +34,7 @@ export function movedIn({
       })),
   });
   const settings = Object.entries({
-    chatgpt: chatgptHint?.split(':')[0],
+    chatgpt: chatgptHint,
     'pangram-account': pangram && 'yes',
     'pangram-automatic': pangramHint && buildOf(pangramHint),
     'pangram-client': pangramClient,

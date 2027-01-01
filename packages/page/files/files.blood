@@ -46,7 +46,7 @@ pub enum Msg {
     Loaded(Loaded)
     /// They can't be read. This says why.
     Unloaded(str)
-    /// A document whose content was left out is here as a whole. `again` is what has waited for that.
+    /// A document without its body is here as a whole. `again` is what has waited for that.
     Read { document: library.Document, again: std.Box<page.Msg> }
     Open(str)
     /// Goes to a heading of the document that is open, by its number.
@@ -81,7 +81,7 @@ pub enum Msg {
     Exchange(ExchangeMsg)
 }
 
-/// What was saved on this machine. There is at least one document, and the one that opens has its content.
+/// What was saved on this machine. There is at least one document, and the one that opens has its body.
 pub struct Loaded {
     pub entries: Vec<library.Entry>
     pub folders: Vec<library.Folder>
@@ -125,13 +125,13 @@ pub fn on(mut s: page.State, move msg: Msg, mut c: view.Commands<page.Msg, page.
         }
         .Read { document, again } => {
             // By now it may be here, and say something else.
-            let is_short = s.files.entry(document.id) is .Some(e) && !e.is_whole
-            if is_short { s.files.shelf.put(library.Entry.of(move document)) }
+            let is_awaited = s.files.entry(document.id) is .Some(e) && e.body is .None
+            if is_awaited { s.files.shelf.put(library.Entry.of(move document)) }
             c.next(again.into_inner())
         }
         .Open(id) => if page.google.leave(mut s, mut c) { open(mut s, id, mut c) } else { page.google.later(mut s, .Files(.Open(id))) }
         .New(path) => c.run(.Files(.Make { title: "", content: .None, format: .None, access: .None, path }))
-        .Duplicate(id) => if has_content(s, id, .Files(.Duplicate(id.clone())), mut c) { duplicate(s, id, mut c) }
+        .Duplicate(id) => if whole(s, id, .Files(.Duplicate(id.clone())), mut c) is .Some(d) { duplicate(s, d, mut c) }
         .Add { document, path } => add(mut s, move document, path, mut c)
         .Toggle(path) => toggle(mut s.files, path)
         .Walk { row, key } => walk(mut s, row, key, mut c)
@@ -164,12 +164,12 @@ pub fn on_rest(mut s: page.State, move msg: Msg, mut c: view.Commands<page.Msg, 
             page.editor.links.go_to_heading(mut s, index, mut c)
             if s.frame.is_narrow() { s.frame.library.show(false) }
         }
-        .Find { id, hash } => if has_content(s, id, .Files(.Find { id: id.clone(), hash: hash.clone() }), mut c) { find(s, id, hash, mut c) }
+        .Find { id, hash } => if whole(s, id, .Files(.Find { id: id.clone(), hash: hash.clone() }), mut c) is .Some(d) { find(s, d, hash, mut c) }
         .Nudge { id, is_down } => nudge(mut s, id, is_down, mut c)
         .Drag { id, drag: moved } => drag(mut s, id, moved, mut c)
         .Rename(id) => ask_name(mut s, id)
         .Delete(id) => ask_delete(mut s, id, mut c)
-        .History(id) => if has_content(s, id, .Files(.History(id.clone())), mut c) { show_versions(mut s, id, mut c) }
+        .History(id) => if whole(s, id, .Files(.History(id.clone())), mut c) is .Some(d) { show_versions(mut s, move d, mut c) }
         .MoveFolder(path) => s.files.dialog = .Some(.Folder(FolderDialog.move_folder(path)))
         .MoveFile { id, in_bar } => if s.files.entry(id) is .Some(e) { s.files.dialog = .Some(.Folder(FolderDialog.move_file(s.files.folder_of(id), id, e.name, in_bar))) }
         .Dialog(own) => on_dialog(mut s, move own, mut c)
@@ -227,16 +227,20 @@ pub fn State.is_asking(f: State) -> bool { match f.dialog { .None => false, .Som
 
 // Changing them.
 
-/// Whether a document is here with its content. Otherwise it is read, and `again` comes after that.
-priv fn has_content(s: page.State, id: str, move again: page.Msg, mut c: view.Commands<page.Msg, page.Job>) -> bool {
-    let is_here = if s.files.entry(id) is .Some(e) { e.is_whole } else { true }
-    if !is_here { c.run(.Files(.Read { id: id.clone(), again: std.Box.new(move again) })) }
-    is_here
+/// Whether nobody has read the body of a document yet. Then that happens, and `again` comes after it.
+priv fn has_to_read(s: page.State, id: str, move again: page.Msg, mut c: view.Commands<page.Msg, page.Job>) -> bool {
+    let is_missing = s.files.entry(id) is .Some(e) && e.body is .None
+    if is_missing { c.run(.Files(.Read { id: id.clone(), again: std.Box.new(move again) })) }
+    is_missing
+}
+/// A document with its body. Gives nothing when it is gone, or has to be read first.
+priv fn whole(s: page.State, id: str, move again: page.Msg, mut c: view.Commands<page.Msg, page.Job>) -> Option<library.Document> {
+    if has_to_read(s, id, move again, mut c) { .None } else { (s.files.entry(id)?).whole() }
 }
 
 /// Opens a document, and closes what belonged to the one before.
 pub fn open(mut s: page.State, id: str, mut c: view.Commands<page.Msg, page.Job>) {
-    let _ = has_content(s, id, .Nothing, mut c)
+    let _ = has_to_read(s, id, .Nothing, mut c)
     s.files.active = id.clone()
     page.remember(mut c, page.ACTIVE, json.text(id), "")
     make_way(mut s, mut c)
@@ -289,12 +293,9 @@ pub fn add(mut s: page.State, move document: library.Document, path: str, mut c:
     open(mut s, id, mut c)
 }
 
-priv fn duplicate(s: page.State, id: str, mut c: view.Commands<page.Msg, page.Job>) {
-    if s.files.entry(id) is .Some(e) {
-        c.run(.Files(.Make {
-            title: library.copy_title(e.name), content: .Some(e.document.content.clone()), format: e.format, access: e.document.github_access
-            path: s.files.folder_of(id)
-        }))
+priv fn duplicate(s: page.State, d: library.Document, mut c: view.Commands<page.Msg, page.Job>) {
+    if s.files.entry(d.id) is .Some(e) {
+        c.run(.Files(.Make { title: library.copy_title(e.name), content: .Some(d.content.clone()), format: e.format, access: d.github_access, path: s.files.folder_of(d.id) }))
     }
 }
 

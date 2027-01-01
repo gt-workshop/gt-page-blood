@@ -11,3 +11,23 @@ try {
 } catch {
   // Nobody was here before, or storage is unavailable.
 }
+
+// Opens the databases of `library.web` while the program is on its way. For somebody who was never here the browser has to
+// make them, which takes about 50 ms, and no document is there before that.
+try {
+  const open = (name, stores) => {
+    const request = indexedDB.open(name, 1);
+    request.onupgradeneeded = () => {
+      for (const [store, keyPath] of stores)
+        request.result.createObjectStore(store, { keyPath });
+    };
+    request.onsuccess = () => request.result.close();
+  };
+  open('gt.page', [
+    ['documents', 'id'],
+    ['versions', ['id', 'updatedAt']],
+  ]);
+  open('gt-page-rules', [['rules', 'id']]);
+} catch {
+  // Storage is unavailable.
+}
