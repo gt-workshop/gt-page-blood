@@ -54,17 +54,15 @@ function box(root) {
 }
 const frame = () => new Promise(requestAnimationFrame);
 /**
- * Lets the browser choose in both what it keeps in its place when something above that changes. Otherwise it holds on to what
+ * Lets the browser choose again what it keeps in its place when something above that changes. Otherwise it holds on to what
  * it has chosen when it laid out something after the last scrolling, which it does more often for ours.
  */
-function chooseAnchors(views) {
-  for (const { box } of views) {
-    const top = box.scrollTop;
-    for (const at of [top ? top - 1 : 1, top]) box.scrollTop = at;
-    for (const padding of ['1px', '']) {
-      box.style.paddingBottom = padding;
-      box.getBoundingClientRect();
-    }
+export function chooseAnchor(box) {
+  const top = box.scrollTop;
+  for (const at of [top ? top - 1 : 1, top]) box.scrollTop = at;
+  for (const padding of ['1px', '']) {
+    box.style.paddingBottom = padding;
+    box.getBoundingClientRect();
   }
 }
 
@@ -84,7 +82,7 @@ const DEEDS = {
     return { by };
   },
   edit(c, views) {
-    chooseAnchors(views);
+    for (const { box } of views) chooseAnchor(box);
     const tr = randomTransaction(c, views[1].view.view.state);
     if (c.is(0.5)) tr.scrollIntoView();
     const marks = randomFeatures(c, tr.doc);

@@ -40,7 +40,8 @@ export class Both {
   /** Shows a document in both, in the place of the one before. The window is low for a long one. */
   async show(options) {
     this.story = [];
-    const size = { ...this.size, ...(options.long && { height: LOW }) };
+    this.isLong = Boolean(options.long);
+    const size = { ...this.size, ...(this.isLong && { height: LOW }) };
     await Promise.all(this.pages.map((page) => page.setViewportSize(size)));
     const shown = await Promise.all(
       this.pages.map((page, i) =>
@@ -84,6 +85,10 @@ export class Both {
         Object.entries(all).map(([what, text]) => [what, this.plain(text)])
       );
     });
+    if (this.isLong)
+      await this.inBoth(after, (page) =>
+        page.evaluate(() => window.tests.choose())
+      );
     this.box = places[1].box;
     for (const what in theirs)
       if (ours[what] !== theirs[what])
@@ -91,19 +96,24 @@ export class Both {
     this.last = theirs;
   }
   /**
-   * Where both documents are, once they are in the same place. Ours finds out a moment later how high the blocks are that
-   * are far away, and browsers don't keep what somebody sees in its place at once.
+   * Where both documents are, once they have come to rest in the same place. Ours finds out a moment later how high the
+   * blocks are that are far away, and browsers don't keep what somebody sees in its place at once. Some of them also go to
+   * another place in many small steps.
    */
   async settle(after) {
+    let before = [];
     for (let i = 0; ; i++) {
       const places = await this.inBoth(after, (page) =>
         page.evaluate(() => window.tests.place())
       );
-      const [ours, theirs] = places.map(({ scrolled }) => scrolled);
-      if (ours === theirs || i > 40) return places;
+      const now = places.map(({ scrolled }) => scrolled);
+      const [ours, theirs] = now;
+      const isStill = !this.isLong || String(now) === String(before);
+      before = now;
+      if ((ours === theirs && isStill) || i > 40) return places;
       // Browsers scroll by whole pixels, and ours may go there in several steps.
       const isClose = Math.abs(ours - theirs) === 1;
-      if (isClose)
+      if (isClose && isStill)
         await this.pages[0].evaluate((top) => window.tests.scroll(top), theirs);
       else await new Promise((done) => setTimeout(done, 50));
     }

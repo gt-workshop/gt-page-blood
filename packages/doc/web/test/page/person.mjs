@@ -14,7 +14,7 @@ import {
   transferOf,
 } from './clipboard.mjs';
 import { randomFeatures, randomLongDocument } from './draw.mjs';
-import { anchor, plain, randomVeryLongDocument } from './far.mjs';
+import { anchor, chooseAnchor, plain, randomVeryLongDocument } from './far.mjs';
 import { Ours } from './ours.mjs';
 import { selected } from './places.mjs';
 import { Theirs } from './theirs.mjs';
@@ -85,6 +85,8 @@ export async function start(kind, { seed = 1, json, editable = true, long }) {
   document.getSelection().removeAllRanges();
   document.body.replaceChildren(document.createElement('div'));
   const root = document.body.firstChild;
+  // The window would stay where it was in the last document.
+  scrollTo(0, 0);
   // In some documents, blocks that are left out get other decorations as late as they can.
   const far = { from: 0, calm: 1, piece: doc.childCount % 2 ? 0 : 8 };
   const options = { editable, marks, program, far: isLong ? far : undefined };
@@ -128,6 +130,10 @@ function box() {
 /** Where the document is in the window, and how far that is scrolled if it is a long one. */
 export function place() {
   return { box: box(), scrolled: isLong ? Math.round(scrollY) : 0 };
+}
+/** Lets the browser choose now what it keeps in its place in a long document. */
+export function choose() {
+  if (isLong) chooseAnchor(document.documentElement);
 }
 /** Scrolls the window to there. */
 export function scroll(top) {
