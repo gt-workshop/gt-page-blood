@@ -1,0 +1,63 @@
+/// What the computer does for the accounts, which [[World]] makes up. Its words are those of `tools/compare/app/ours.mjs`.
+namespace page.native.trial
+
+layer Keychain: host.Secrets needs { World } {
+    fn get(name: str) -> Option<str> fails { host.Locked } { unlock("secret", [json.text(name)])?.as_str() }
+    fn set(name: str, secret: str) fails { host.Locked } { let _ = unlock("keepSecret", [json.text(name), json.text(secret)])? }
+    fn remove(name: str) fails { host.Locked } { let _ = unlock("keepSecret", [json.text(name)])? }
+}
+priv fn unlock(what: str, given: Vec<json.Value>) -> json.Value needs { World } fails { host.Locked } {
+    World.ask(what, given) catch { Refused { problem } => fail host.Locked { detail: problem } }
+}
+
+/// The person's browser.
+layer Browser: host.Browser needs { World } {
+    fn open(url: str) fails { host.NoBrowser } {
+        let _ = World.ask("open", [json.text(url)]) catch { Refused { problem } => fail host.NoBrowser { detail: problem } }
+    }
+}
+
+/// Where that browser comes back to.
+layer Door: host.Visits needs { World } {
+    fn listen() fails { host.Occupied } {
+        let _ = World.ask("listen", []) catch { Refused { problem } => fail host.Occupied { detail: problem } }
+    }
+    fn next(paths: Vec<str>) -> host.Visit {
+        let visit = World.ask("next", [json.list([json.text(path) for path in paths])]) ?? json.null()
+        host.Visit {
+            id: (if visit.get("id") is .Some(id) { id.as_f64() ?? 0.0 } else { 0.0 }).to_u32()
+            method: if word(visit, "method") == "POST" { .Post } else { .Get }
+            path: word(visit, "path"), query: word(visit, "query"), body: word(visit, "body"), headers: pairs(visit.get("headers"))
+        }
+    }
+    fn answer(visit: u32, move page: host.Page) {
+        let out = json.object()
+        out.put("status", json.number(page.status.to_f64()))
+        out.put("headers", json.list([json.list([json.text(name), json.text(value)]) for (name, value) in page.headers]))
+        out.put("body", json.text(page.body))
+        out.put("data", bytes(page.data))
+        let _ = World.ask("answer", [json.number(visit.to_f64()), out.done()]) ?? json.null()
+    }
+}
+
+/// Who signed in to ChatGPT.
+layer Notary: chatgpt.Signatures needs { World } {
+    fn is_signed(key: chatgpt.RsaKey, message: [u8], signature: [u8]) -> bool {
+        let owner = json.object()
+        owner.put("modulus", bytes(key.modulus))
+        owner.put("exponent", bytes(key.exponent))
+        let answer = World.ask("isSigned", [owner.done(), bytes(message), bytes(signature)]) ?? return false
+        answer.as_bool() ?? false
+    }
+}
+priv fn bytes(all: [u8]) -> json.Value { json.list([json.number(one.to_f64()) for one in all]) }
+priv fn word(v: json.Value, key: str) -> str { if v.get(key) is .Some(text) { text.as_str() ?? "" } else { "" } }
+priv fn pairs(v: Option<json.Value>) -> Vec<(str, str)> {
+    let list = v ?? return []
+    let out: Vec<(str, str)> = []
+    for pair in list.items() {
+        let parts = pair.items()
+        if parts.len() == 2 { out.push((parts[0].as_str() ?? "", parts[1].as_str() ?? "")) }
+    }
+    out
+}
