@@ -3,8 +3,8 @@ namespace app.native
 layer Machine = { std.sys.Clock.Live, std.sys.Net.Live, std.sys.Random.Live, std.sys.SystemEnv, std.sys.SystemFs, std.tasks.PoolTasks, System }
 
 /// Whether another copy can begin to work in this folder.
-priv fn is_first(folder: str) -> bool needs { host.Files, std.sys.Clock, std.sys.Fs, std.sys.Net, std.tasks.Tasks, System } {
-    let .Some(lock) = move (take_turn(folder) ?? .None) else { return false }
+priv fn is_first(folder: str, token: str) -> bool needs { host.Files, std.sys.Clock, std.sys.Fs, std.sys.Net, std.tasks.Tasks, System } {
+    let .Some(lock) = move (take_turn(folder, token) ?? .None) else { return false }
     lock.release()
     true
 }
@@ -18,21 +18,22 @@ priv fn door() -> std.text.Pair needs { host.Files, std.sys.Clock } {
     std.text.Pair { before: "", after: "" }
 }
 
-test "a second copy calls the first one and ends" {
+test "a second copy calls the first one, with the token that it has, and ends" {
     provide { Machine } {
         let folder = std.test.TempDir.new()?
         defer folder.close_quiet()
         provide { host.native.Files(folder.path()), Mail } {
-            let .Some(lock) = move take_turn(folder.path())? else { assert false; return }
+            let .Some(lock) = move take_turn(folder.path(), "")? else { assert false; return }
             defer lock.release()
             scope {
                 let copies = fork { hear_copies(false) ?? () }
                 let _ = door()
-                let (one, two) = (is_first(folder.path()), is_first(folder.path()))
+                let (one, two) = (is_first(folder.path(), ""), is_first(folder.path(), "gnome-shell/GT Page/1_TIME7"))
                 copies.cancel()
                 assert !one && !two
             }
-            assert Inbox.take().len() == 2
+            let tokens = [if n is .Called { token } { token.clone() } else { "?" } for n in Inbox.take()]
+            assert tokens == ["", "gnome-shell/GT Page/1_TIME7"]
             assert host.Files.read("door")?.is_none()
         }
     }
@@ -40,7 +41,7 @@ test "a second copy calls the first one and ends" {
 
 /// Files without a door, which tell when somebody has looked for one.
 layer NoDoor: host.Files needs { Inbox } {
-    fn read(_: str) -> Option<Vec<u8>> fails { host.NoFile } { Inbox.tell(.Called); .None }
+    fn read(_: str) -> Option<Vec<u8>> fails { host.NoFile } { Inbox.tell(.Called { token: "" }); .None }
     fn write(_: str, _: Vec<u8>) fails { host.NoFile } { }
     fn remove(_: str) fails { host.NoFile } { }
 }
@@ -55,10 +56,10 @@ test "a copy that starts while the other one ends takes its place" {
         let folder = std.test.TempDir.new()?
         defer folder.close_quiet()
         provide { Mail, NoDoor } {
-            let .Some(lock) = move take_turn(folder.path())? else { assert false; return }
+            let .Some(lock) = move take_turn(folder.path(), "")? else { assert false; return }
             let path = folder.path().clone()
             scope {
-                let next = fork { is_first(path) }
+                let next = fork { is_first(path, "") }
                 wait_for_news()
                 lock.release()
                 assert next.join_ok()
