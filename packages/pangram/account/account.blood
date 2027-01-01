@@ -1,0 +1,58 @@
+/// The access that a person gave GT Page to their Pangram account.
+namespace pangram
+
+/// The tokens of an account. Nothing prints them, and only [[json.encode]] writes them, for `host.Secrets`.
+@derive(json.Json)
+pub struct Account {
+    /// What the server calls GT Page. The tokens belong to this name.
+    client_id: str
+    access_token: str
+    /// Gets the next access token.
+    refresh_token: Option<str>
+    /// When the access token ends, in milliseconds since 1970.
+    expires: f64
+    /// The build of the app in which the person let documents be checked automatically.
+    automatic: Option<str>
+}
+
+/// Whether saved tokens are what they should be.
+fn Account.is_sound(a: Account) -> bool {
+    is_client(a.client_id) && is_token(a.access_token) && (a.refresh_token is .None || is_token(a.refresh_token ?? "")) && is_whole(a.expires) && a.expires > 0.0
+}
+/// Whether it can be a token or a code.
+fn is_token(text: str) -> bool { text.len() >= 1 && text.len() <= 16384 && chars.skip(text, 0, { c => c > ' ' && c <= '~' }) == text.len() }
+
+/// Whether the access token ends within a minute.
+fn Account.is_old(a: Account) -> bool needs { std.sys.Clock } { a.expires <= texts.now() + 60000.0 }
+
+/// Gets a new access token. It fails with `.Expired` when the session is over, and otherwise the same account can be tried
+/// again. What comes back has to be saved, because the old token that got it may be worth nothing any more.
+fn Account.renew(a: Account) -> Account needs { host.Net, std.sys.Clock } fails { Trouble } {
+    let token = a.refresh_token.clone() ?? fail .Expired
+    let next = trade(a.client_id, [("grant_type", "refresh_token"), ("refresh_token", token.clone())], .Some(token))?
+    Account { automatic: a.automatic.clone(), ..next }
+}
+
+/// Asks the server for tokens in return for the code of a sign-in, or for the token `old` that renews them.
+fn trade(client: str, move what: Vec<(str, str)>, old: Option<str>) -> Account needs { host.Net, std.sys.Clock } fails { Trouble } {
+    let fields: Vec<(str, str)> = [("client_id", client.clone()), ("resource", RESOURCE.clone())]
+    fields.append_move(move what)
+    let answer = send(form("token", fields, 15000)) ?? fail .Failed
+    let given = object_in(answer) ?? fail .Failed
+    let is_refused = (answer.status == 400 || answer.status == 401) && (says(given, "error", "invalid_grant") || says(given, "error", "invalid_client"))
+    if old is .Some && is_refused { fail .Expired }
+    let seconds = (given.get("expires_in") ?? json.null()).as_f64() ?? 0.0
+    let is_bearer = chars.lower(text_in(given, "token_type")) == "bearer"
+    if answer.status != 200 || is_set(given, "error") || !is_bearer || !is_whole(seconds) || seconds <= 0.0 { fail .Failed }
+    // A server that leaves the other token out means that the old one goes on.
+    let refresh_token: Option<str> = if given.has("refresh_token") { .Some(text_in(given, "refresh_token")) } else { old.clone() }
+    let next = Account { client_id: client.clone(), access_token: text_in(given, "access_token"), refresh_token, expires: texts.now() + seconds * 1000.0, automatic: .None }
+    if next.is_sound() { next } else { fail .Failed }
+}
+
+/// Ends the session at the server. Only the token that renews it can be taken back; the other one ends by itself.
+fn Account.revoke(a: Account) needs { host.Net } fails { Trouble } {
+    let token = a.refresh_token.clone() ?? return
+    let answer = send(form("revoke", [("client_id", a.client_id.clone()), ("token_type_hint", "refresh_token"), ("token", token)], 5000)) ?? fail .Logout
+    if !answer.is_ok() { fail .Logout }
+}

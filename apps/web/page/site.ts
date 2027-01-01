@@ -91,7 +91,13 @@ async function around(made: Made, head: Head): Promise<Page[]> {
 }
 
 export const site: Site = {
-  blood: ['site', 'site.node', 'site.web'],
+  blood: [
+    'site',
+    'site.node',
+    'site.web',
+    'page.opening_html',
+    'page.web.main',
+  ],
   scripts: {
     editor: 'page/editor.ts',
     guide: 'page/guide.ts',
@@ -102,6 +108,7 @@ export const site: Site = {
     INSTALLERS: await installersThere(),
     ART: file('/celsus.png'),
     BUILT: built,
+    IS_APP: false,
   }),
   files: async () =>
     new Map([
@@ -129,17 +136,14 @@ export const site: Site = {
         html: (styles) => writePage({ ...head, styles }, lost),
       },
     ];
-    for (const { title, body, has } of editor())
+    for (const { body, has } of await editor())
       pages.push({
         path: '/',
         also: EDITOR,
         has,
         styles: SHEETS,
         html: (styles) =>
-          writePage(
-            { ...head, title, styles, scripts: made.script('editor') },
-            body
-          ),
+          writePage({ ...head, styles, scripts: made.script('editor') }, body),
       });
     return [...pages, ...(await around(made, head))];
   },

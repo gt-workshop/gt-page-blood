@@ -1,0 +1,219 @@
+/// Steps: the single changes that an edit consists of. Each can be undone, and moved to a document that changed
+/// meanwhile.
+namespace doc
+
+/// A single change to a document.
+pub enum Step {
+    /// A slice in the place of a range. With `structure`, the range may hold nothing but the borders of nodes.
+    Replace { from: u64, to: u64, slice: Slice, structure: bool }
+    /// The same, but what is between `gap_from` and `gap_to` stays, and is at `insert` in the slice afterwards.
+    ReplaceAround { from: u64, to: u64, gap_from: u64, gap_to: u64, slice: Slice, insert: u64, structure: bool }
+    Mark(MarkRange)
+    /// Several at once, which is what undoes a mark that was put over others.
+    MarkSet(Vec<MarkRange>)
+    /// A mark that is put on the node at a position, or taken off it.
+    NodeMark { pos: u64, mark: Mark, add: bool }
+    /// Other attributes for the node at a position, which keeps its type.
+    Attributes { pos: u64, kind: Kind }
+    DocFormat(Format)
+}
+
+/// Makes the change, or says why it can't be made in this document.
+pub fn Step.apply(s: Step, mut p: Pool, doc: Node) -> Node fails { ReplaceError } {
+    match s {
+        .Replace { from, to, slice, structure } => {
+            check_range(p, doc, from, to)?
+            if structure && has_content(p, doc, from, to) { fail .Overwrites }
+            p.replace(doc, from, to, slice)?
+        }
+        .ReplaceAround { from, to, gap_from, gap_to, slice, insert, structure } => {
+            check_range(p, doc, from, to)?
+            if gap_from < from || gap_to < gap_from || to < gap_to { fail .Position }
+            if structure && (has_content(p, doc, from, gap_from) || has_content(p, doc, gap_to, to)) {
+                fail .Overwrites
+            }
+            let gap = p.slice(doc, gap_from, gap_to, false)
+            if gap.open_start > 0 || gap.open_end > 0 { fail .Gap }
+            let .Some(filled) = p.insert_at(slice, insert, gap.content) else { fail .Gap }
+            p.replace(doc, from, to, filled)?
+        }
+        .Mark(range) => apply_range(range, mut p, doc)?
+        .MarkSet(ranges) => {
+            let out = doc
+            for range in ranges { out = apply_range(range, mut p, out)? }
+            out
+        }
+        .NodeMark { pos, mark, add } => {
+            let n = node_to_change(p, doc, pos)?
+            let marks = if add { p.add_mark(p.marks(n), mark) } else { p.remove_mark(p.marks(n), mark) }
+            replace_opening(mut p, doc, pos, same_kind(p.kind(n)), marks)?
+        }
+        .Attributes { pos, kind } => {
+            let n = node_to_change(p, doc, pos)?
+            if p.type_of(n) != kind.r#type() { fail .NoNode }
+            replace_opening(mut p, doc, pos, same_kind(kind), p.marks(n))?
+        }
+        .DocFormat(format) => p.node_with(.Doc(format), p.content(doc))
+    }
+}
+/// The step that undoes this one, made for `doc`.
+pub fn Step.invert(s: Step, mut p: Pool, doc: Node) -> Step {
+    match s {
+        .Replace { from, to, slice, .. } => .Replace {
+            from, to: from + slice.size(), slice: p.slice(doc, from, to, false), structure: false
+        }
+        .ReplaceAround { from, to, gap_from, gap_to, slice, insert, structure } => {
+            let gap = gap_to - gap_from
+            let old = p.slice(doc, from, to, false)
+            .ReplaceAround {
+                from
+                to: from + slice.size() + gap
+                gap_from: from + insert
+                gap_to: from + insert + gap
+                slice: p.remove_between(old, gap_from - from, gap_to - from) ?? old
+                insert: gap_from - from
+                structure
+            }
+        }
+        .Mark(range) => {
+            let back = invert_range(range, p, doc)
+            if back.len() == 1 && back.try_pop() is .Some(one) { .Mark(move one) } else { .MarkSet(move back) }
+        }
+        .MarkSet(ranges) => {
+            let back: Vec<MarkRange> = []
+            for range in ranges { back.append_move(move invert_range(range, p, doc)) }
+            .MarkSet(move back)
+        }
+        .NodeMark { pos, mark, add } => invert_node_mark(p, doc, pos, mark, add)
+        .Attributes { pos, kind } => .Attributes {
+            pos, kind: if p.node_at(doc, pos) is .Some(n) { same_kind(p.kind(n)) } else { same_kind(kind) }
+        }
+        .DocFormat(_) => .DocFormat(p.format(doc))
+    }
+}
+/// What the step changes about positions.
+pub fn Step.step_map(s: Step) -> StepMap {
+    match s {
+        .Replace { from, to, slice, .. } => StepMap {
+            changes: [Change { from, to, new_from: from, new_to: from + slice.size() }]
+        }
+        .ReplaceAround { from, to, gap_from, gap_to, slice, insert, .. } => {
+            let after = from + insert + gap_to - gap_from
+            StepMap {
+                changes: [
+                    Change { from, to: gap_from, new_from: from, new_to: from + insert }
+                    Change { from: gap_to, to, new_from: after, new_to: after + slice.size() - insert }
+                ]
+            }
+        }
+        _ => StepMap {}
+    }
+}
+/// The same change in a document that went through the steps of a mapping, or through those from an index on. `.None`
+/// when what it was about is gone.
+pub fn Step.map(s: Step, m: Mapping, first: u64 = 0) -> Option<Step> {
+    match s {
+        .Replace { from, to, slice, structure } => {
+            let start = m.map_result(from, .After, first)
+            let end = m.map_result(to, .Before, first)
+            if start.deleted_across() && end.deleted_across() { return .None }
+            .Some(.Replace { from: start.pos, to: std.num.max(start.pos, end.pos), slice, structure })
+        }
+        .ReplaceAround { from, to, gap_from, gap_to, slice, insert, structure } => {
+            let start = m.map_result(from, .After, first)
+            let end = m.map_result(to, .Before, first)
+            let gap_from = if from == gap_from { start.pos } else { m.map(gap_from, .Before, first) }
+            let gap_to = if to == gap_to { end.pos } else { m.map(gap_to, .After, first) }
+            if start.deleted_across() && end.deleted_across() { return .None }
+            if gap_from < start.pos || gap_to > end.pos || gap_from > gap_to { return .None }
+            .Some(.ReplaceAround { from: start.pos, to: end.pos, gap_from, gap_to, slice, insert, structure })
+        }
+        .Mark(range) => .Some(.Mark(map_range(range, m, first)?))
+        .MarkSet(ranges) => {
+            let out: Vec<MarkRange> = []
+            for range in ranges { if map_range(range, m, first) is .Some(moved) { out.push(move moved) } }
+            if out.is_empty() { .None } else { .Some(.MarkSet(move out)) }
+        }
+        .NodeMark { pos, mark, add } => .Some(.NodeMark { pos: map_node(m, pos, first)?, mark: same_mark(mark), add })
+        .Attributes { pos, kind } => .Some(.Attributes { pos: map_node(m, pos, first)?, kind: same_kind(kind) })
+        .DocFormat(format) => .Some(.DocFormat(format))
+    }
+}
+/// This step and the one after it as a single one, if they can be.
+pub fn Step.merge(s: Step, mut p: Pool, next: Step) -> Option<Step> {
+    match (s, next) {
+        (
+            .Replace { from, to, slice, structure: false }
+            .Replace { from: from2, to: to2, slice: more, structure: false }
+        ) => {
+            if from + slice.size() == from2 && slice.open_end == 0 && more.open_start == 0 {
+                .Some(.Replace { from, to: to + to2 - from2, slice: p.join_slices(slice, more), structure: false })
+            } else if to2 == from && slice.open_start == 0 && more.open_end == 0 {
+                .Some(.Replace { from: from2, to, slice: p.join_slices(more, slice), structure: false })
+            } else { .None }
+        }
+        (.Mark(range), .Mark(range2)) => .Some(.Mark(merge_ranges(range, range2)?))
+        _ => .None
+    }
+}
+priv fn Pool.join_slices(mut p: Pool, a: Slice, b: Slice) -> Slice {
+    if a.size() + b.size() == 0 { return p.no_slice() }
+    Slice { content: p.append(a.content, b.content), open_start: a.open_start, open_end: b.open_end }
+}
+
+/// Refuses a range that isn't in a document.
+priv fn check_range(p: Pool, doc: Node, from: u64, to: u64) -> () fails { ReplaceError } {
+    if from > to || to > p.content(doc).size() { fail .Position }
+}
+/// Whether there is anything but borders of nodes between two positions: ends of nodes, and then starts of others.
+priv fn has_content(p: Pool, doc: Node, from: u64, to: u64) -> bool {
+    let at = p.resolve(doc, from)
+    let left = to - from
+    let depth = at.depth
+    while left > 0 && depth > 0 && at.index_after(depth) == p.count(at.node(depth)) {
+        depth -= 1
+        left -= 1
+    }
+    let next = p.maybe_child(at.node(depth), at.index_after(depth))
+    while left > 0 {
+        let .Some(n) = next else { return true }
+        if p.type_of(n).is_leaf() { return true }
+        next = p.first_child(n)
+        left -= 1
+    }
+    false
+}
+
+/// The node at a position, unless there is only text.
+priv fn node_to_change(p: Pool, doc: Node, pos: u64) -> Node fails { ReplaceError } {
+    check_range(p, doc, pos, pos)?
+    let n = p.node_at(doc, pos) ?? fail .NoNode
+    if p.type_of(n).is_text() { fail .NoNode }
+    n
+}
+/// Puts another node around what is in the one at a position.
+priv fn replace_opening(
+    mut p: Pool, doc: Node, pos: u64, move kind: Kind, marks: Marks
+) -> Node fails { ReplaceError } {
+    let open_end: u64 = if kind.r#type().is_leaf() { 0 } else { 1 }
+    let n = p.with_marks(p.node_with(move kind, p.empty()), marks)
+    p.replace(doc, pos, pos + 1, Slice { content: p.fragment([n]), open_start: 0, open_end })?
+}
+/// Where a node is now, unless it was deleted.
+priv fn map_node(m: Mapping, pos: u64, first: u64) -> Option<u64> {
+    let out = m.map_result(pos, .After, first)
+    if out.deleted_after() { .None } else { .Some(out.pos) }
+}
+priv fn invert_node_mark(p: Pool, doc: Node, pos: u64, mark: Mark, add: bool) -> Step {
+    let marks = if p.node_at(doc, pos) is .Some(n) { p.marks(n) } else { p.no_marks() }
+    let had = p.has_mark(marks, mark)
+    if !add { return .NodeMark { pos, mark: same_mark(mark), add: had } }
+    // What it took the place of comes back, which takes its place in turn.
+    for i in 0..marks.count() {
+        let other = p.mark_at(marks, i)
+        if mark.r#type().excludes(other.r#type()) { return .NodeMark { pos, mark: same_mark(other), add: true } }
+    }
+    .NodeMark { pos, mark: same_mark(mark), add: had }
+}
+/// Which syntax a document is written in.
+pub fn Pool.format(p: Pool, doc: Node) -> Format { if p.kind(doc) is .Doc(format) { format } else { .Page } }

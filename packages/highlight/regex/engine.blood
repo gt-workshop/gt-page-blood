@@ -1,0 +1,109 @@
+/// Compiles patterns and looks for them in lines of text.
+namespace highlight.regex
+
+pub struct Engine {
+    programs: Programs
+    patterns: Vec<Known>
+    scanners: Vec<Scanner>
+    /// The tables of the scanners.
+    tables: Vec<u32>
+    stack: Vec<u32>
+    regs: Vec<u32>
+    /// Where the last match starts and ends, then the same for each of its groups. [[NONE]] for a group that isn't in it.
+    places: Vec<u32>
+}
+
+/// A pattern that was read.
+struct Known {
+    source: str
+    /// Whether someone asks for the place of each group.
+    kept: Vec<bool>
+    /// What can be before a match, what can come first and second. The numbers are those of [[Sets]].
+    before: u32
+    first: u32
+    second: u32
+    /// Whether it only matches where a search starts, and where else it is looked for if not.
+    anchored: bool
+    reach: Reach
+    /// The address of the program, and how many registers that needs. It is only written when it is first tried.
+    at: u32 = 0
+    registers: u32 = 0
+    calls: bool = false
+    groups: u32
+}
+
+pub fn Engine.new() -> Engine {
+    Engine {
+        programs: Programs.new(), patterns: [], scanners: [], tables: [0], stack: Vec.filled(1024, 0),
+        regs: Vec.filled(64, 0), places: [],
+    }
+}
+
+/// Reads a pattern and gives its number. `kept` are the groups whose places will be asked for.
+pub fn Engine.pattern(mut e: Engine, source: str, kept: [u32]) -> u32 {
+    let tree = parse(source, mut e.programs.sets)
+    let groups = tree.members.len().to_u32()
+    let flags: Vec<bool> = Vec.filled(tree.members.len(), false)
+    for group in kept { if group < groups { flags[group.to_u64()] = true } }
+    for group in tree.groups { if group < groups { flags[group.to_u64()] = true } }
+    let whole = tree.members[0]
+    let p = Pattern.new(move tree, flags.clone())
+    let start = p.start(whole, mut e.programs.sets).settled(mut e.programs.sets)
+    let (first, second) = start.met(mut e.programs.sets)
+    e.patterns.push(Known {
+        source: source.clone(), kept: flags, before: start.before, first, second, anchored: start.anchored,
+        reach: p.reach(), groups,
+    })
+    (e.patterns.len() - 1).to_u32()
+}
+
+/// Writes the program of a pattern.
+fn Engine.compile(mut e: Engine, number: u64) -> () {
+    let tree = parse(e.patterns[number].source, mut e.programs.sets)
+    let calls = tree.called.contains(true)
+    let p = Pattern.new(move tree, e.patterns[number].kept.clone())
+    let at = p.compile(mut e.programs)
+    e.patterns[number].at = at
+    e.patterns[number].registers = p.registers
+    e.patterns[number].calls = calls
+    let registers = p.registers.to_u64() * if calls { DEPTH + 2 } else { 1 }
+    if e.regs.len() < registers {
+        e.regs.reserve(registers - e.regs.len())
+        while e.regs.len() < registers { e.regs.push(0) }
+    }
+}
+
+/// Where a search goes on: from `from` in the line that starts at `line`.
+@derive(Copy)
+pub struct Search {
+    line: u64
+    from: u64
+    /// Whether the line takes 1,000 bytes or more with its newline, as UTF-8.
+    long: bool = false
+    /// Where `\A` and `\G` match. 0 is nowhere.
+    first: u64 = 0
+    searched_from: u64 = 0
+}
+
+/// Tries a pattern at one place, and gives where the match ends or 0.
+fn Engine.matches(mut e: Engine, number: u64, lines: Lines, at: u64) -> u64 {
+    if e.patterns[number].at == 0 { e.compile(number) }
+    e.regs[USED] = e.patterns[number].registers
+    e.regs[FRAME] = 0
+    let start = e.patterns[number].at.to_u64()
+    run(e.programs.code, e.programs.sets.words, lines.codes, lines.kinds, mut e.stack, mut e.regs, start, at, 0)
+}
+
+/// Remembers where the last match and its groups are.
+fn Engine.note(mut e: Engine, number: u64, from: u64, to: u64) -> () {
+    e.places.clear()
+    e.places.push(from.to_u32())
+    e.places.push(to.to_u32())
+    for _ in 1..e.patterns[number].groups { e.places.push(NONE); e.places.push(NONE) }
+    let i: u64 = 0
+    while i < e.regs[TOP].to_u64() {
+        let tag = e.stack[i + 1]
+        if tag >= SAVES && tag < UNDOS { e.places[(tag - SAVES).to_u64()] = e.stack[i] }
+        i += 2
+    }
+}

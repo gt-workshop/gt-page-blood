@@ -55,6 +55,16 @@ export class Ours {
   writeSlice(slice) {
     return this.text(this.doc.Pool_sliceToJson(this.p, slice));
   }
+  /** The position in our slice for one in the original's, and the other way around. */
+  posInSlice(slice, units) {
+    return this.pos(this.#around(slice), units + slice.openStart) - slice.openStart;
+  }
+  unitsInSlice(slice, pos) {
+    return this.units(this.#around(slice), pos + slice.openStart) - slice.openStart;
+  }
+  #around({ content }) {
+    return this.doc.Pool_nodeWith(this.p, { $: 'doc', format: 'page' }, content);
+  }
   /** The position in our node for one in the original's. */
   pos(node, units) {
     return this.doc.Pool_fromUnits(this.p, node, units);
@@ -64,8 +74,12 @@ export class Ours {
   }
 }
 
-/** Runs something many times with both builds. Every run has a seed of its own, which a failure tells. */
-export function runs(name, count, compare) {
+/**
+ * Runs something many times with both builds, and TIMES as often when that is set. Every run has a seed of its own,
+ * which a failure tells.
+ */
+export function runs(name, often, compare) {
+  const count = often * Number(process.env.TIMES ?? 1);
   test(name, () => {
     for (let i = 0; i < count; i++) {
       const own = (seed + i * 7919) >>> 0;

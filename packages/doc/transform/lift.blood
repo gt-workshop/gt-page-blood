@@ -1,0 +1,97 @@
+/// Taking blocks out of the nodes around them, and putting others around them.
+namespace doc
+
+/// How deep the node is that a range of blocks can be lifted into, or `.None` when they can't be. They don't leave
+/// components and cells.
+pub fn Pool.lift_target(mut p: Pool, doc: Node, range: NodeRange) -> Option<u64> {
+    let from = p.resolve(doc, range.from)
+    let to = p.resolve(doc, range.to)
+    let content = between(mut p, p.content(range.parent), range.start_index, range.end_index)
+    // Whether what is before the range, and what is after it, stays in nodes of its own.
+    let before: u64 = 0
+    let after: u64 = 0
+    for up in 0..=range.depth {
+        let depth = range.depth - up
+        let n = from.node(depth)
+        let index = from.index(depth) + before
+        let end = to.index_after(depth) - after
+        if up > 0 && p.can_replace(n, index, end, content) { return .Some(depth) }
+        if depth == 0 || p.type_of(n).is_isolating() || !p.can_cut(n, index, end) { return .None }
+        if index > 0 { before = 1 }
+        if end < p.count(n) { after = 1 }
+    }
+    .None
+}
+/// Whether a node can end before an index, and another one like it start after the other.
+priv fn Pool.can_cut(p: Pool, n: Node, start: u64, end: u64) -> bool {
+    (start == 0 || p.can_replace(n, start, p.count(n), p.empty()))
+        && (end == p.count(n) || p.can_replace(n, 0, end, p.empty()))
+}
+/// Lifts a range of blocks into the node at a depth, which [[Pool.lift_target]] finds.
+pub fn Transaction.lift(mut tr: Transaction, mut p: Pool, range: NodeRange, target: u64) -> () fails { ReplaceError } {
+    check_range(p, tr.doc, range.from, range.to)?
+    let from = p.resolve(tr.doc, range.from)
+    let to = p.resolve(tr.doc, range.to)
+    let NodeRange { start: gap_from, end: gap_to, .. } = range
+    let start = gap_from
+    let end = gap_to
+    let before = p.empty()
+    let after = p.empty()
+    let open_start: u64 = 0
+    let open_end: u64 = 0
+    for up in 0..range.depth - target {
+        let d = range.depth - up
+        if open_start > 0 || from.index(d) > 0 {
+            before = p.fragment([p.with_content(from.node(d), before)])
+            open_start += 1
+        } else { start -= 1 }
+        if open_end > 0 || to.after(d + 1) < to.end(d) {
+            after = p.fragment([p.with_content(to.node(d), after)])
+            open_end += 1
+        } else { end += 1 }
+    }
+    let insert = before.size() - open_start
+    let slice = Slice { content: p.append(before, after), open_start, open_end }
+    tr.step(mut p, .ReplaceAround { from: start, to: end, gap_from, gap_to, slice, insert, structure: true })?
+}
+
+/// The nodes to put around a range of blocks so that they are in one of a kind, from the outside in. Others come along
+/// where they are needed, such as the item between a list and a paragraph. With `inner`, the blocks of that range are
+/// the ones that have to fit inside. `.None` when it isn't possible.
+pub fn Pool.find_wrapping(p: Pool, range: NodeRange, move kind: Kind, inner: NodeRange) -> Option<Vec<Kind>> {
+    let t = kind.r#type()
+    let around = p.match_at(range.parent, range.start_index)?.find_wrapping(t)?
+    let outer = if around.is_empty() { t } else { around[0] }
+    if !p.can_replace_with(range.parent, range.start_index, range.end_index, outer) { return .None }
+    let first = p.maybe_child(inner.parent, inner.start_index)?
+    let inside = t.content_match().find_wrapping(p.type_of(first))?
+    let last = if inside.is_empty() { t } else { inside[inside.len() - 1] }
+    let after = p.match_fragment(last.content_match(), p.content(inner.parent), inner.start_index, inner.end_index)?
+    if !after.valid_end() { return .None }
+    let out: Vec<Kind> = []
+    for a in around { out.push(a.default_kind()?) }
+    out.push(move kind)
+    for a in inside { out.push(a.default_kind()?) }
+    .Some(out)
+}
+/// Puts nodes around a range of blocks, which [[Pool.find_wrapping]] finds.
+pub fn Transaction.wrap(
+    mut tr: Transaction, mut p: Pool, range: NodeRange, move around: Vec<Kind>
+) -> () fails { ReplaceError } {
+    let content = p.empty()
+    let insert = around.len()
+    while around.try_pop() is .Some(kind) {
+        let t = kind.r#type()
+        if content.count() > 0 && !p.valid_content(t, content) { fail .Content(t) }
+        content = p.fragment([p.node_with(move kind, content)])
+    }
+    tr.step(mut p, .ReplaceAround {
+        from: range.start
+        to: range.end
+        gap_from: range.start
+        gap_to: range.end
+        slice: Slice.closed(content)
+        insert
+        structure: true
+    })?
+}

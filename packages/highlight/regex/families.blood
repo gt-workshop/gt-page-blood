@@ -1,0 +1,112 @@
+/// Puts alternatives that start alike together, so that keywords are looked up rather than tried one by one.
+namespace highlight.regex
+
+/// Alternatives that start with the same character.
+priv struct Family {
+    /// That character, and whether its case doesn't matter. [[NONE]] for an alternative that starts with something else.
+    letter: u32
+    any_case: bool
+    parts: Vec<u32>
+    /// Whether another alternative can still join. It can't once one came in between that may start alike.
+    open: bool
+}
+
+/// The character that a part starts with in any case, and whether its case doesn't matter.
+priv fn Pattern.lead(p: Pattern, id: u32) -> Option<(u32, bool)> {
+    let n = p.tree.at(p.plain(id))
+    match n.kind {
+        .Text => .Some((p.tree.letter(n.from), n.value == 1))
+        .List => p.lead(p.tree.part(n.from))
+        _ => .None
+    }
+}
+
+/// Turns `const|continue|if` into `con(?:st|tinue)|if`.
+fn Pattern.factored(mut p: Pattern, parts: [u32], mut sets: Sets) -> Vec<u32> {
+    let families: Vec<Family> = []
+    for part in parts {
+        let (letter, any_case) = p.lead(part) ?? (NONE, false)
+        let home = families.len()
+        let start = p.start(part, mut sets)
+        let first = sets.join(start.first, start.next)
+        for i in 0..families.len() {
+            if !families[i].open { continue }
+            if letter != NONE && families[i].letter == letter && families[i].any_case == any_case { home = i; continue }
+            let theirs = sets.of(families[i].letter, families[i].any_case)
+            if sets.meet(first, theirs) != NOTHING { families[i].open = false }
+        }
+        if home < families.len() {
+            families[home].parts.push(part)
+        } else {
+            families.push(Family { letter, any_case, parts: [part], open: letter != NONE })
+        }
+    }
+    [p.family(family, mut sets) for family in families]
+}
+
+/// One node for alternatives that start alike: what they share, and a choice between the rest.
+priv fn Pattern.family(mut p: Pattern, family: Family, mut sets: Sets) -> u32 {
+    if family.parts.len() == 1 { return family.parts[0] }
+    let shared = p.opening(family.parts[0])
+    let count = shared.to - shared.from
+    for part in family.parts {
+        let other = p.opening(part)
+        let same: u32 = 0
+        while same < count && other.from + same < other.to && p.tree.letter(shared.from + same) == p.tree.letter(other.from + same) { same += 1 }
+        count = same
+    }
+    let rests: Vec<u32> = [p.rest(part, count) for part in family.parts]
+    let either = p.tree.several(.Either, rests)
+    let text = p.tree.add(Node { to: shared.from + count, ..shared })
+    p.tree.several(.List, [text, either])
+}
+
+/// The text that a part starts with. It has one.
+priv fn Pattern.opening(p: Pattern, id: u32) -> Node {
+    let n = p.tree.at(p.plain(id))
+    if n.kind == .List { p.opening(p.tree.part(n.from)) } else { n }
+}
+/// A part without its first characters, which are text.
+priv fn Pattern.rest(mut p: Pattern, id: u32, count: u32) -> u32 {
+    let n = p.tree.at(p.plain(id))
+    if n.kind != .List {
+        if n.from + count == n.to { return p.tree.simple(.Empty, 0) }
+        return p.tree.add(Node { from: n.from + count, ..n })
+    }
+    let first = p.rest(p.tree.part(n.from), count)
+    let parts: Vec<u32> = if p.tree.at(first).kind == .Empty { [] } else { [first] }
+    for i in n.from + 1..n.to { parts.push(p.tree.part(i)) }
+    p.tree.several(.List, parts)
+}
+
+/// Writes one look-up for all alternatives that start with a character of their own, and gives those that don't, whose
+/// heads are left in the list.
+fn Pattern.write_cases(mut p: Pattern, parts: [u32], mut heads: Vec<u32>, then: Then, mut ends: Vec<u32>, mut out: Programs) -> Vec<u32> {
+    let cases: Vec<u32> = []
+    let others: Vec<u32> = []
+    let other_heads: Vec<u32> = []
+    for i in 0..parts.len() {
+        let alone = p.lead(parts[i]) is .Some(_)
+        for k in 0..parts.len() { if alone && k != i && out.sets.meet(heads[i], heads[k]) != NOTHING { alone = false } }
+        if alone { cases.push(parts[i]) } else { others.push(parts[i]); other_heads.push(heads[i]) }
+    }
+    if cases.len() < 3 { return parts.to_vec() }
+    heads.clear()
+    for head in other_heads { heads.push(head) }
+    out.add([CASES, cases.len().to_u32()])
+    let opens: Vec<u32> = []
+    for part in cases {
+        let (letter, any_case) = p.lead(part) ?? (NONE, false)
+        opens.push(out.add_open([if any_case && letter >= 'a' && letter <= 'z' { letter + LETTER } else { letter }]))
+    }
+    // What is none of them comes first.
+    let skip = out.add_open([JUMP])
+    for i in 0..cases.len() {
+        out.close(opens[i])
+        let rest = p.rest(cases[i], 1)
+        p.write(rest, then, mut out)
+        ends.push(out.add_open([JUMP]))
+    }
+    out.close(skip)
+    others
+}

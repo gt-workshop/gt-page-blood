@@ -21,7 +21,11 @@ test('every type in every state', () => {
       assert.equal(doc.ContentMatch_defaultTextblock(own), textblock?.type.name);
       for (const name of types) {
         const type = schema.nodes[name];
-        assert.deepEqual(doc.ContentMatch_findWrapping(own, name), original.findWrapping(type)?.map((t) => t.name), `${own} ${name}`);
+        assert.deepEqual(
+          doc.ContentMatch_findWrapping(own, name),
+          original.findWrapping(type)?.map((t) => t.name),
+          `${own} ${name}`,
+        );
         const [next, ownNext] = [original.matchType(type), doc.ContentMatch_matchType(own, name)];
         assert.equal(ownNext !== undefined, next !== null, `${name} in ${own}`);
         if (next) visit(next, ownNext);
@@ -32,7 +36,10 @@ test('every type in every state', () => {
     for (const name of types) {
       visit(schema.nodes[name].contentMatch, doc.Type_contentMatch(name));
       for (const other of types)
-        assert.equal(doc.Type_compatibleContent(name, other), schema.nodes[name].compatibleContent(schema.nodes[other]));
+        assert.equal(
+          doc.Type_compatibleContent(name, other),
+          schema.nodes[name].compatibleContent(schema.nodes[other]),
+        );
     }
   }
   // The original has some of them twice.
@@ -59,8 +66,12 @@ runs('what fits into random nodes', 1500, (ours, c) => {
     const toEnd = c.is(0.5);
     const start = c.below(more.childCount + 1);
     const filled = doc.Pool_fillBefore(p, doc.Pool_matchAt(p, ownNode, from), own, toEnd, start);
-    assert.equal(filled && ours.text(doc.Pool_fragmentToJson(p, filled)), text(n.contentMatchAt(from).fillBefore(more, toEnd, start)?.content));
-    const made = schema.nodes[type].hasRequiredAttrs() || type === 'text' ? null : schema.nodes[type].createAndFill(null, more);
+    assert.equal(
+      filled && ours.text(doc.Pool_fragmentToJson(p, filled)),
+      text(n.contentMatchAt(from).fillBefore(more, toEnd, start)?.content),
+    );
+    const fills = !schema.nodes[type].hasRequiredAttrs() && type !== 'text';
+    const made = fills ? schema.nodes[type].createAndFill(null, more) : null;
     if (type === 'text') continue;
     const kind = doc.Type_defaultKind(type);
     const ownMade = kind && doc.Pool_createAround(p, kind, own);

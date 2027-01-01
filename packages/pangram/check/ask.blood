@@ -1,0 +1,54 @@
+/// Asks Pangram about a text.
+namespace pangram
+
+/// Finds the passages of a text that were probably written by AI. The text is sent once, because each time costs the person
+/// credits. If Pangram needs longer, it is only asked how far that one check is, with a pause in between.
+fn ask_about(text: str, pass: Pass, pause: std.time.Duration) -> Vec<Passage> needs { host.Net, std.tasks.Tasks } fails { Trouble } {
+    let s = Session.open(pass)?
+    let takes = detector_in(s.ask("tools/list", json.object().done())?)?
+    if !is_set(takes, "text") || !is_set(takes, "include_segments") { fail .Unverified }
+    let task = ""
+    loop {
+        let what = if task.is_empty() { object_of([("text", text.clone())]) } else { object_of([("task_id", task.clone())]) }
+        what.put("include_segments", json.boolean(true))
+        let call = object_of([("name", "check_for_ai")])
+        call.put("arguments", what.done())
+        let data = data_in(s.ask("tools/call", call.done())?)?
+        if says(data, "stage", "STAGE_FAILED") { fail refusal(0, data.get("error") ?? json.null()) }
+        if is_finished(data) { return passages_in(text, data) catch { Mismatch { .. } => fail .Unverified } }
+        let next = text_in(data, "task_id")
+        if !is_set(takes, "task_id") || !is_task(next) || !task.is_empty() && task != next { fail .Unverified }
+        task = next
+        std.tasks.sleep(pause) catch { std.tasks.Cancelled => fail .Failed }
+    }
+}
+
+/// What the tool that finds the passages can be asked with.
+priv fn detector_in(list: json.Value) -> json.Value fails { Trouble } {
+    for tool in (list.get("tools") ?? json.null()).items() {
+        if !says(tool, "name", "check_for_ai") { continue }
+        let takes = (tool.get("inputSchema") ?? json.null()).get("properties") ?? json.null()
+        return if takes.is_object() { takes } else { fail .Unverified }
+    }
+    fail .Access
+}
+
+/// What the tool found. Newer servers give it as an object, and others as JSON in a text, beside texts for people.
+priv fn data_in(result: json.Value) -> json.Value fails { Trouble } {
+    let content = result.get("content") ?? json.null()
+    if is_set(result, "isError") { fail refusal(0, content) }
+    if is_set(result, "structuredContent") { return object_or_fail(result.get("structuredContent") ?? json.null())? }
+    for part in content.items() {
+        if !says(part, "type", "text") { continue }
+        if (try json.parse(text_in(part, "text"))) is .Ok(data) { return object_or_fail(data)? }
+    }
+    fail .Unverified
+}
+priv fn object_or_fail(move v: json.Value) -> json.Value fails { Trouble } { if v.is_object() { v } else { fail .Unverified } }
+
+priv fn is_finished(data: json.Value) -> bool {
+    let has_parts = (data.get("windows") ?? json.null()).is_list() || (data.get("segments") ?? json.null()).is_list()
+    says(data, "stage", "STAGE_SUCCESS") || !data.has("stage") && has_parts
+}
+/// Whether it can be the number of a check.
+priv fn is_task(text: str) -> bool { text.len() >= 1 && text.len() <= 256 && chars.skip(text, 0, is_name) == text.len() }

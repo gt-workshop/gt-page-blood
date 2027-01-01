@@ -1,0 +1,76 @@
+/// IndexedDB, the browser's database for a site, as far as documents need it.
+namespace library.web
+
+/// A database that opens when it is needed, and again after the browser or a newer GT Page in another tab closed it.
+/// ts: { readonly name: string; readonly stores: [string, string[]][]; open?: Promise<IDBDatabase> }
+@derive(Copy)
+struct Database { raw: u32 }
+
+/// A few questions and changes, which count together or not at all. It ends by itself as soon as the program waits for
+/// anything else than its answers.
+/// ts: IDBTransaction
+@derive(Copy)
+struct Change { raw: u32 }
+
+/// Which values of a store are meant: the one with a key, or those in a range of keys.
+/// ts: IDBValidKey | IDBKeyRange | undefined
+@derive(Copy)
+struct Key { raw: u32 }
+
+/// A database with these stores, which are made when it is new. Each says which parts of a value are its key.
+fn new_database(name: str, stores: Vec<(str, Vec<str>)>) -> Database { js.expr("({ name: #0, stores: #1 })", pure: true) }
+
+fn key_of(text: str) -> Key { js.expr("#0", pure: true) }
+/// The keys of two parts, a text and a moment, that begin with `text`.
+fn keys_of(text: str) -> Key { js.expr("IDBKeyRange.bound([#0, 0], [#0, Number.MAX_SAFE_INTEGER])", pure: true) }
+/// The second part of such a key.
+fn Key.moment(k: Key) -> f64 { js.expr("#0[1]", pure: true) }
+fn all_keys() -> Key { js.expr("undefined", pure: true) }
+
+/// Begins to read from these stores, or to change them too.
+fn Database.begin(d: Database, stores: Vec<str>, writes: bool) -> Change needs { std.tasks.Tasks } fails { library.NotKept } { kept(try opened(d, stores, writes))? }
+priv fn opened(d: Database, stores: Vec<str>, writes: bool) -> Change needs { std.tasks.Tasks } fails { js.Error } {
+    js.expr(r#"(async (database, stores, writes) => {
+    database.open ??= new Promise((resolve, reject) => {
+      const request = indexedDB.open(database.name, 1);
+      request.onupgradeneeded = () => {
+        for (const [name, parts] of database.stores) request.result.createObjectStore(name, { keyPath: parts.length > 1 ? parts : parts[0] });
+      };
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => {
+        const open = request.result;
+        open.onclose = open.onversionchange = () => { database.open = undefined; open.close(); };
+        resolve(open);
+      };
+    }).catch((error) => { database.open = undefined; throw error; });
+    return (await database.open).transaction(stores, writes ? "readwrite" : "readonly");
+  })(#0, #1, #2)"#, wait: true)
+}
+
+/// The value with this key.
+fn Change.get(c: Change, store: str, key: Key) -> Option<json.Value> needs { std.tasks.Tasks } fails { library.NotKept } { kept(try ask(c, store, "get", key))? }
+/// The values in the order of their keys.
+fn Change.values(c: Change, store: str, keys: Key) -> Vec<json.Value> needs { std.tasks.Tasks } fails { library.NotKept } { kept(try ask(c, store, "getAll", keys))? }
+fn Change.keys(c: Change, store: str, keys: Key) -> Vec<Key> needs { std.tasks.Tasks } fails { library.NotKept } { kept(try ask(c, store, "getAllKeys", keys))? }
+priv fn ask<T>(c: Change, store: str, question: str, key: Key) -> T needs { std.tasks.Tasks } fails { js.Error } {
+    js.expr("new Promise((resolve, reject) => { const request = #0.objectStore(#1)[#2](#3); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); })", wait: true)
+}
+
+/// Keeps a value in place of the one with the same key. If that can't be done, `finish` says so, and nothing has changed.
+fn Change.put(c: Change, store: str, value: json.Value) fails { library.NotKept } { kept(try put(c, store, value))? }
+fn Change.delete(c: Change, store: str, keys: Key) fails { library.NotKept } { kept(try delete(c, store, keys))? }
+/// Makes the changes, and waits until they are safe. They are made even if the tab closes meanwhile.
+fn Change.finish(c: Change) needs { std.tasks.Tasks } fails { library.NotKept } { kept(try finished(c))? }
+priv fn put(c: Change, store: str, value: json.Value) fails { js.Error } { js.expr("#0.objectStore(#1).put(#2)") }
+priv fn delete(c: Change, store: str, keys: Key) fails { js.Error } { js.expr("#0.objectStore(#1).delete(#2)") }
+priv fn finished(c: Change) needs { std.tasks.Tasks } fails { js.Error } {
+    js.expr("new Promise((resolve, reject) => { #0.oncomplete = () => resolve(); #0.onabort = () => reject(#0.error); #0.commit?.(); })", wait: true)
+}
+
+/// The answer, or why there is none.
+priv fn kept<T>(move answer: Result<T, js.Error>) -> T fails { library.NotKept } {
+    match move answer {
+        .Ok(value) => value
+        .Err(e) => if e.name == "QuotaExceededError" { fail .Full } else { fail .Refused { detail: "${e.name}: ${e.message}" } }
+    }
+}
