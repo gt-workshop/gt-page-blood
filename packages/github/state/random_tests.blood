@@ -1,0 +1,330 @@
+/// Random lives of the connection. A person, somebody else, GitHub and time do as they like, and jobs end in any order.
+/// Whatever happens, nothing that anyone wrote gets lost.
+namespace github
+
+/// A GitHub that works until the weather turns, and then mostly does.
+priv layer Moody(seed: u64): host.Net, host.Asked, Hub, Weather {
+    let sky: std.sync.Mutex<Sky> = sky_of(seed)
+    fn send(move request: host.Request) -> host.Response fails { host.NoAnswer } { std.sync.Mutex.with(sky, |mut s: Sky| -> Result<host.Response, host.NoAnswer> { s.answer(request) })? }
+    fn requests() -> Vec<host.Request> { std.sync.Mutex.with(sky, |mut s: Sky| -> Vec<host.Request> { s.hub.asked.clone() }) }
+    fn site() -> Site { std.sync.Mutex.with(sky, |mut s: Sky| -> Site { s.hub.site.clone() }) }
+    fn put(move site: Site) { std.sync.Mutex.with(sky, |mut s: Sky| -> () { s.hub.site = site.clone() }) }
+    fn turn(is_calm: bool) { std.sync.Mutex.with(sky, |mut s: Sky| -> () { s.is_calm = is_calm }) }
+}
+priv service Weather { fn turn(is_calm: bool) }
+priv struct Sky { random: std.rand.Rng, hub: Visited = .{}, is_calm: bool = true }
+priv fn sky_of(seed: u64) -> std.sync.Mutex<Sky> { std.sync.Mutex.new(Sky { random: std.rand.seeded(seed) }) }
+
+fn Sky.answer(mut s: Sky, r: host.Request) -> Result<host.Response, host.NoAnswer> {
+    if s.is_calm { return s.hub.answer(r) }
+    match s.random.below(60) {
+        0 => .Err(.Late)
+        // GitHub did it, but nobody hears so.
+        1 | 2 => {
+            let _ = s.hub.answer(r)
+            .Err(.Unreachable { detail: GIVEN })
+        }
+        3 => .Ok(host.Response { status: [401u32, 403, 404, 409, 422, 429, 500][s.random.below(7)], body: "{}" })
+        _ => s.hub.answer(r)
+    }
+}
+
+/// Chance that is the same each time.
+priv layer Dice(seed: u64): std.sys.Random {
+    let random: std.sync.Mutex<std.rand.Rng> = dice_of(seed)
+    fn bytes(n: u64) -> std.Vec<u8> fails { std.os.Errno } { std.sync.Mutex.with(random, |mut r: std.rand.Rng| -> Vec<u8> { std.rand.stream_bytes(r.next(), n) }) }
+}
+priv fn dice_of(seed: u64) -> std.sync.Mutex<std.rand.Rng> { std.sync.Mutex.new(std.rand.seeded(seed)) }
+
+priv struct Life {
+    world: World = .{}
+    random: std.rand.Rng
+    /// Answers that are on their way. They come even when nobody waits for them any more.
+    late: Vec<(u32, Msg)> = []
+    /// How many words the person has written, and what somebody else has: on which branch, in which file and which word.
+    words: u64 = 0
+    theirs: Vec<(str, str, str)> = []
+    /// The files that changed in another way than by a push: by somebody else, or by committing a document from a link.
+    touched: Vec<(str, str)> = []
+    /// The kinds of jobs that worked at least once.
+    worked: Set<str> = Set.new()
+}
+priv const EVERY_KIND: Vec<str> = [
+    "Forget", "Disconnect", "Invite", "Poll", "ListRepos", "ListBranches", "ListFiles", "ListProject", "OpenFile", "MakeFile", "LookUp", "Decide", "Resume"
+    "Select", "Import", "Save", "Prepare", "Push", "CreatePull", "Refresh", "TakeLatest", "Compare", "Commit"
+]
+fn Life.picks<T: std.Clone>(mut l: Life, xs: Vec<T>) -> T { xs[l.random.below(xs.len())].clone() }
+fn Life.is_rare(mut l: Life, n: u64) -> bool { l.random.below(n) == 0 }
+
+/// One thing that happens. Half of the time it's a job that ends.
+fn Life.step(mut l: Life) needs { Around, Session, library.Store } {
+    match l.random.below(80) {
+        0 | 1 | 2 | 3 | 4 | 5 => l.want_something()
+        6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 => l.go_on()
+        16 | 17 => l.type_something()
+        18 | 19 => l.choose_something()
+        20 => l.world.hear(.Dialog(l.picks([.More, .Install, .Browse, .Back, .Check(true), .Check(false)])))
+        21 => l.world.hear(if l.is_rare(8) { .Disconnect } else { .Close })
+        22 => l.world.hear(.SignIn(l.picks([.Cancel, .Retry, .Retry, .Retry, .Copy, .Copied(true), .Copied(false)])))
+        23 => l.world.hear(.Panel(l.picks([.Leave, .Refresh, .Refresh, .Fresh])))
+        24 | 25 | 26 => l.use_tree()
+        27 => l.look_elsewhere()
+        28 | 29 | 30 | 31 | 32 | 33 => l.write()
+        34 => l.meanwhile()
+        35 | 36 | 37 | 38 => l.wait(l.picks([1u64, 5, 5, 60, 300, 900]))
+        39 => l.open_a_link()
+        40 | 41 => l.send_late()
+        42 | 43 | 44 => if !l.late.is_empty() { l.hear_late(l.random.below(l.late.len())) }
+        _ => if !l.world.jobs.is_empty() { l.finish(l.random.below(l.world.jobs.len())) }
+    }
+    l.look()
+}
+
+// What the person does.
+
+/// Mostly they take something from the menu of their document.
+fn Life.want_something(mut l: Life) needs { Around, Session, library.Store } {
+    let all: Vec<Action> = [.Account, .Open, .Open, .Repos, .Import, .ImportLookup, .Lookup, .Settings, .New, .Publish, .Resume, .Commit, .Link]
+    let offered: Vec<Action> = [.Settings]
+    for item in l.world.state.menu(l.world.page(), true) { if item.does is .Go(action) && !item.is_disabled { offered.push(action.clone()) } }
+    if l.world.state.shows_project { offered.push(.Publish) }
+    l.world.hear(.Go(l.picks(if l.is_rare(3) { all } else { offered })))
+}
+/// Does what the dialog on the screen is there for, and mostly waits for what it says.
+fn Life.go_on(mut l: Life) needs { Around, Session, library.Store } {
+    let waits: Option<u32> = if l.world.state.sign_in is .Some(own) { own.waits } else if l.world.state.dialog is .Some(own) { own.waits() } else { .None }
+    if waits is .Some(turn) && l.world.jobs.find_index({ j => j.0 == turn }) is .Some(at) && !l.is_rare(4) { return l.finish(at) }
+    if l.world.state.dialog is .None { return if l.world.state.sign_in is .Some { l.wait(5) } else { l.want_something() } }
+    for msg in move l.input() { l.world.hear(.Dialog(msg)) }
+    l.world.hear(.Dialog(.Submit))
+}
+/// What they do in the dialog before they give its command.
+fn Life.input(mut l: Life) -> Vec<DialogMsg> {
+    let rows = l.world.rows()
+    if !rows.is_empty() { return [.Choose(Picked { value: l.picks(rows) })] }
+    match l.world.state.dialog {
+        .Some(.Lookup(_)) => [.Type(l.picks(["example/manual", "https://github.com/example/manual/pull/17"]))]
+        .Some(.NewFile(_)) => [.Type("notes/${l.random.below(20)}.md")]
+        .Some(.Settings(_)) => match l.random.below(4) {
+            0 => [.Kind(.New)]
+            1 => [.Kind(.Existing), .Type(l.picks(["main", "review/topic"])), .Schedule(1)]
+            2 => [.Kind(.Pull), .Type("17")]
+            _ => [.Kind(.Existing), .Browse]
+        }
+        _ => []
+    }
+}
+fn Life.type_something(mut l: Life) needs { Around, Session, library.Store } {
+    let texts: Vec<str> = ["example/manual", "https://github.com/example/manual/pull/17", "17", "main", "review/topic", "gone", "", "notes/new.md", "docs/manual.md", "other.md", "Update", "a/b/c"]
+    let text = l.picks(texts)
+    l.world.hear(.Dialog(if l.is_rare(4) { .Describe(text) } else { .Type(text) }))
+}
+fn Life.choose_something(mut l: Life) needs { Around, Session, library.Store } {
+    l.world.hear(.Dialog(if l.is_rare(2) { .Kind(l.picks([.New, .New, .Existing, .Pull])) } else { .Schedule(l.picks([0u32, 1, 5, 15, 7])) }))
+}
+fn Life.use_tree(mut l: Life) needs { Around, Session, library.Store } {
+    let keys: Vec<TreeKey> = [.First, .Last, .Up, .Down, .Left, .Right, .Escape, .Enter]
+    l.world.hear(.Tree(match l.random.below(8) {
+        0 => .Search(l.picks(["", "docs", "m", "manual", "nothing"]))
+        1 => .Key(l.picks(keys))
+        2 => .SearchKey(l.picks(keys))
+        3 => .Scroll(l.random.below(300).to_f64())
+        4 => .Resize(l.random.below(300).to_f64())
+        5 => .Enter(l.random.below(8))
+        _ => .Choose(l.random.below(8))
+    }))
+}
+/// Something changes in the rest of the page.
+fn Life.look_elsewhere(mut l: Life) needs { Around, Session, library.Store } {
+    match l.random.below(6) {
+        0 => l.world.has_library = !l.world.has_library
+        1 => l.world.is_asking = !l.world.is_asking
+        2 => l.world.has_dialog = !l.world.has_dialog
+        3 => l.world.hear(.Focus)
+        _ => if !l.world.docs.is_empty() { l.world.active = l.picks([e.document.id.clone() for e in l.world.docs]) }
+    }
+}
+fn Life.open_a_link(mut l: Life) needs { Around, Session, library.Store } {
+    let files: Vec<str> = ["docs/manual.md", "README.md", "docs/deep/notes.md"]
+    let at = link("https://github.com/example/manual/blob/main/${l.picks(files)}") ?? { return }
+    if opened_before(l.world.docs, at.url) is .Some(id) { l.world.active = id; return }
+    let answer = try open_link(at, l.world.state.login is .Some)
+    if answer is .Ok(d) { l.world.carry_out([.Add(d.clone())]) }
+}
+
+/// The person writes a word into one of the documents, whichever is on the screen.
+fn Life.write(mut l: Life) needs { Around, Session, library.Store } {
+    if l.world.docs.is_empty() { return }
+    let at = l.random.below(l.world.docs.len())
+    let old = l.world.docs[at].document.content.write()
+    let new = with_word(old, "mine-${l.words}- ")
+    if new == old { return }
+    l.words += 1
+    let content = json.parse(new) ?? json.null()
+    l.world.docs[at].change { mut d => d.write(content.clone()) }
+    keep(l.world.docs[at].document)
+}
+/// Puts a word before the first text, or into the first paragraph when there is no text yet.
+priv fn with_word(content: str, word: str) -> str {
+    let at = (content.find(TEXT_BEGINS) ?? { return content.replace(NO_TEXT, ONE_TEXT.replace("WORD", word)) }) + TEXT_BEGINS.len()
+    "${content[0..at]}$word${content[at..]}"
+}
+priv const TEXT_BEGINS: str = r#""text":""#
+priv const NO_TEXT: str = r#"{"type":"paragraph"}"#
+priv const ONE_TEXT: str = r#"{"type":"paragraph","content":[{"type":"text","text":"WORD"}]}"#
+
+/// Somebody else adds a line to a file on GitHub.
+fn Life.meanwhile(mut l: Life) needs { Hub } {
+    let site = Hub.site()
+    let (branch, _message) = l.picks(site.repos[0].branches())
+    let files = [path.clone() for (path, _text) in site.repos[0].files(branch).entries() if library.is_markdown_file(path)]
+    if files.is_empty() { return }
+    let path = l.picks(files)
+    let word = "theirs-${l.theirs.len()}-"
+    site.repos[0].write(branch, path, "${site.repos[0].files(branch).get_cloned(path) ?? ""}\n$word\n")
+    Hub.put(site)
+    l.touched.push((branch.clone(), path.clone()))
+    l.theirs.push((branch, path, word))
+}
+
+// Jobs and time.
+
+/// Does one of the jobs, and gives what came of it.
+fn Life.take(mut l: Life, at: u64) -> Option<(u32, Msg)> needs { Around, Session, library.Store } {
+    let (turn, job) = l.world.jobs.try_remove(at)?
+    let kind = kind_of(job)
+    if job is .Commit { at, .. } { l.touched.push((at.branch.clone(), at.path.clone())) }
+    let msg = perform(turn, job)
+    if !(msg is .Done { done: .Failed(_), .. }) { l.worked.insert(kind) }
+    .Some((turn, msg))
+}
+fn Life.finish(mut l: Life, at: u64) needs { Around, Session, library.Store } { if l.take(at) is .Some((_turn, msg)) { l.world.hear(msg) } }
+/// A job is done, but its answer takes a while.
+fn Life.send_late(mut l: Life) needs { Around, Session, library.Store } {
+    if l.world.jobs.is_empty() { return }
+    if l.take(l.random.below(l.world.jobs.len())) is .Some(answer) { l.late.push(answer) }
+}
+fn Life.hear_late(mut l: Life, at: u64) needs { Around, Session, library.Store } { if l.late.try_remove(at) is .Some((_turn, msg)) { l.world.hear(msg) } }
+fn Life.wait(mut l: Life, seconds: u64) needs { Around, Session, library.Store } { l.world.wait(seconds) }
+
+// What is true at any time.
+
+fn Life.look(mut l: Life) needs { Around, Session, library.Store } {
+    l.world.look()
+    let coming = [turn for (turn, _job) in l.world.jobs]
+    for (turn, _msg) in l.late { coming.push(turn) }
+    l.world.look_at_jobs(coming)
+    l.world.look_at_timers()
+    l.world.state.look_at_account(l.world.docs)
+    l.world.read_all()
+}
+/// Whoever waits for a job gets an answer some day. The settings change in one place at a time, and so does GitHub.
+fn World.look_at_jobs(w: World, coming: [u32]) {
+    for turn in w.state.awaited() { assert coming.any({ own => own == turn }) || w.state.work.line.any({ next => next.turn == turn }) }
+    assert [1u64 for (_t, job) in w.jobs if kind_of(job) is "Select" | "Import" | "Save"].len() <= 1
+    assert [1u64 for (_t, job) in w.jobs if kind_of(job) == "Push"].len() <= 1
+    for (_turn, job) in w.jobs {
+        if job is .Push { workspace, is_automatic, edits, .. } {
+            assert w.state.is_pushing() && !edits.is_empty() && w.state.workspace == .Some(workspace.clone())
+            assert !is_automatic || workspace.interval > 0 && workspace.pull is .None && !workspace.is_project
+        }
+    }
+}
+/// Everything that waits for a job.
+fn State.awaited(s: State) -> Vec<u32> {
+    let all: Vec<Option<u32>> = [s.sync.waits, s.leaves, s.work.saves]
+    if s.sign_in is .Some(own) { all.push(own.waits) }
+    if s.dialog is .Some(own) { all.push(own.waits()) }
+    if s.panel is .Some(own) { all.append_move([own.lists, own.opens, own.begins]) }
+    let out: Vec<u32> = []
+    for waits in all { if waits is .Some(turn) { out.push(turn) } }
+    out
+}
+/// The timers run as long as there is something to ask, and no longer.
+fn World.look_at_timers(w: World) {
+    let pushes = w.state.workspace is .Some(own) && own.pull is .None && own.interval > 0
+    let asks = w.state.sign_in is .Some(own) && own.waits is .None && own.error.is_empty()
+    assert w.timers.any({ t => t.name == PUSH_TIMER }) == pushes
+    assert w.timers.any({ t => t.name == SIGN_IN_TIMER }) == asks
+    assert w.timers.len() == [1u64 for is_on in [pushes, asks] if is_on].len()
+}
+/// Without an account there is nothing of it, and the drafts are those of the library.
+fn State.look_at_account(s: State, docs: [library.Entry]) {
+    if s.login is .None { assert s.workspace is .None && s.dialog is .None && s.panel is .None && s.drafts.is_empty() && !s.is_pushing() }
+    if s.workspace is .Some(own) { assert s.drafts == own.drafts(docs) && own.login == s.name() }
+    assert s.sign_in is .None || s.dialog is .None
+}
+/// The page can draw all there is, and nothing of it says what only GitHub may know.
+fn World.read_all(w: World) {
+    let all: Vec<str> = [w.state.waiting(), w.state.connection().status, w.status(), w.title(), w.error(), w.code().error]
+    if w.state.panel() is .Some(own) { all.push("${own.feedback} ${own.count}") }
+    for item in w.state.menu(w.page(), true) { all.push(item.label.clone()) }
+    assert !all.any { text => text.contains("private-") }
+    let rows = w.state.tree_rows()
+    assert rows.is_empty() || [1u64 for row in rows if row.has_cursor].len() == 1
+}
+
+// What is true at the end.
+
+/// The storm is over, everybody stops, and all that was begun ends.
+fn Life.settle(mut l: Life) needs { Around, Session, library.Store, Weather } {
+    Weather.turn(true)
+    l.world.has_library = true
+    l.world.is_asking = false
+    l.world.hear(.Close)
+    while !l.late.is_empty() { l.hear_late(0) }
+    l.world.held = []
+    l.world.work()
+    l.wait(1000)
+    l.look()
+    let s = l.world.state
+    assert s.awaited().is_empty() && l.world.jobs.is_empty() && s.sign_in is .None && s.work.line.is_empty() && !s.is_at_work()
+    l.look_for_words()
+    l.look_at_github()
+}
+/// All that the person wrote is somewhere: in a document or on GitHub.
+fn Life.look_for_words(l: Life) needs { Hub } {
+    let all: Vec<str> = [e.document.content.write() for e in l.world.docs]
+    for r in Hub.site().repos { for (branch, _message) in r.branches() { for (_path, text) in r.files(branch).entries() { all.push(text.clone()) } } }
+    for i in 0..l.words { assert all.any { text => text.contains("mine-$i-") } }
+}
+/// Nothing took the place of what somebody else wrote, and what the bar calls saved on GitHub is there.
+fn Life.look_at_github(l: Life) needs { Hub } {
+    let site = Hub.site()
+    for (branch, path, word) in l.theirs { assert (site.repos[0].files(branch).get_cloned(path) ?? "").contains(word) }
+    for e in l.world.docs {
+        if l.world.state.saved(e.document) is .Some(own) && own.status == SAVED_TO_GITHUB && e.document.github_target is .Some(t) {
+            let text = site.repos[0].files(t.branch).get_cloned(t.path) ?? ""
+            assert text == (e.document.github_source ?? "") || l.touched.any({ place => place.0 == t.branch && place.1 == t.path })
+        }
+    }
+}
+
+/// A repository with a pull request that changes one of its files.
+priv fn busy_place() -> Site {
+    let site = Site { is_entered: true }
+    site.add("example/manual", [("docs/manual.md", "# Manual\n\nFirst.\n"), ("README.md", "# Overview\n\nWelcome.\n"), ("docs/deep/notes.md", "# Notes\n\nOne.\n")])
+    site.repos[0].add_branch("review/topic", [("docs/manual.md", "# Topic\n\nReview.\n"), ("README.md", "# Overview\n\nWelcome.\n")])
+    site.repos[0].pulls.push(HostedPull { number: 17, title: "Topic", repo: "example/manual", branch: "review/topic", files: ["docs/manual.md"] })
+    site
+}
+test "whatever happens in whatever order, nobody waits forever and no word gets lost" (seed: u64) {
+    let worked: Set<str> = Set.new()
+    for i in 0..20u64 {
+        let own = seed * 1000 + i
+        provide { std.sys.Clock.Test, Dice(own), Board, host.Secrets.Guarded, Tabs, Moody(own), Session.Of(APP), library.Store.Brief([]) } {
+            Hub.put(busy_place())
+            let l = Life { random: std.rand.seeded(own) }
+            l.world.hear(.Start)
+            // Most of them have begun to work already when things start to go wrong.
+            if i % 4 != 0 { l.world.begin("example/manual") }
+            l.world.held = EVERY_KIND.clone()
+            Weather.turn(false)
+            for _ in 0..400 { l.step() }
+            l.settle()
+            for kind in l.worked.items() { worked.insert(kind.clone()) }
+        }
+    }
+    // Enough has happened for all this to mean something.
+    assert worked.len() + 4 > EVERY_KIND.len()
+}

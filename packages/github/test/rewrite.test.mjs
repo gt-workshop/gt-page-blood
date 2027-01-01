@@ -69,7 +69,22 @@ function partsOf(node, lists = [], texts = []) {
   for (const child of node.content ?? []) partsOf(child, lists, texts);
   return { lists, texts };
 }
-const WORDS = ['a', 'new', 'é😀', '*', '{', '<b>', ' ', '\n', '', 'Two words', '_', '[x]', '\\', '#'];
+const WORDS = [
+  'a',
+  'new',
+  'é😀',
+  '*',
+  '{',
+  '<b>',
+  ' ',
+  '\n',
+  '',
+  'Two words',
+  '_',
+  '[x]',
+  '\\',
+  '#',
+];
 /** Changes some words or blocks of a document, as people do. */
 function edited(c, doc, others) {
   const next = structuredClone(doc);
@@ -81,11 +96,19 @@ function edited(c, doc, others) {
     if (way < 4 && texts.length) {
       const own = c.pick(texts);
       const from = c.below(own.text.length);
-      const text = own.text.slice(0, from) + c.pick(WORDS) + own.text.slice(from + c.below(4));
+      const text =
+        own.text.slice(0, from) +
+        c.pick(WORDS) +
+        own.text.slice(from + c.below(4));
       // Words can't be empty, and half a character isn't one.
       if (text && text.isWellFormed()) own.text = text;
     } else if (way === 4) blocks.splice(at, 1 + c.below(3));
-    else if (way === 5) blocks.splice(at, c.below(2), ...c.some(3, () => structuredClone(c.pick(c.pick(others).content))));
+    else if (way === 5)
+      blocks.splice(
+        at,
+        c.below(2),
+        ...c.some(3, () => structuredClone(c.pick(c.pick(others).content)))
+      );
     else if (way === 6) blocks.splice(at, 0, structuredClone(c.pick(blocks)));
     else if (way === 7) blocks.push(...blocks.splice(at, 1));
     else if (lists.length) {
@@ -99,11 +122,21 @@ function edited(c, doc, others) {
 /** Another way to write the same ends of lines. */
 const endings = (c, text) => {
   const end = c.pick(['\n', '\n', '\r\n', '\r', undefined]);
-  return c.pick(['', '', '\ufeff']) + text.replace(/\r\n?|\n/g, () => end ?? c.pick(['\n', '\r\n', '\r']));
+  return (
+    c.pick(['', '', '\ufeff']) +
+    text.replace(/\r\n?|\n/g, () => end ?? c.pick(['\n', '\r\n', '\r']))
+  );
 };
 
 const root = fileURLToPath(new URL('../../..', import.meta.url));
-const files = globSync(['*.md', 'apps/docs/**/*.{md,mdx}', 'node_modules/.pnpm/*/node_modules/{@*/*,*}/*.md'], { cwd: root })
+const files = globSync(
+  [
+    '*.md',
+    'apps/docs/**/*.{md,mdx}',
+    'node_modules/.pnpm/*/node_modules/{@*/*,*}/*.md',
+  ],
+  { cwd: root }
+)
   .filter((file) => !file.startsWith('apps/docs/node_modules'))
   .map((file) => join(root, file));
 
@@ -113,8 +146,13 @@ test('random texts keep what nobody changed', async () => {
     const c = new Chance(seed + i);
     const format = c.pick(FORMATS);
     const texts = new Texts(c, format);
-    const plain = Array.from({ length: 1 + c.below(8) }, () => texts.any()).join('\n\n');
-    const original = endings(c, plain.toWellFormed().replaceAll('\0', '').replaceAll('\ufeff', ''));
+    const plain = Array.from({ length: 1 + c.below(8) }, () =>
+      texts.any()
+    ).join('\n\n');
+    const original = endings(
+      c,
+      plain.toWellFormed().replaceAll('\0', '').replaceAll('\ufeff', '')
+    );
     const doc = read(original.replace(/^\ufeff/, ''), format);
     if (!doc) continue;
     assert.equal(await compare(doc, format, original), original);
@@ -135,7 +173,8 @@ test('real files keep what nobody changed', async () => {
     const doc = read(text.replace(/^\ufeff/, ''), format);
     if (!doc || text.length > 100_000) continue;
     const original = c.is(0.3) ? endings(c, text.replace(/^\ufeff/, '')) : text;
-    for (let n = 0; n < 3; n++) await compare(edited(c, doc, [doc]), format, original);
+    for (let n = 0; n < 3; n++)
+      await compare(edited(c, doc, [doc]), format, original);
   }
 });
 
@@ -143,7 +182,12 @@ test('the whole text of a file can become another', async () => {
   for (let i = 0; i < 400; i++) {
     const c = new Chance(seed + 2e6 + i);
     const format = c.pick(FORMATS);
-    const [original, text] = [0, 1].map(() => new Texts(c, format).any().toWellFormed().replace(/[\0\ufeff]/g, ''));
+    const [original, text] = [0, 1].map(() =>
+      new Texts(c, format)
+        .any()
+        .toWellFormed()
+        .replace(/[\0\ufeff]/g, '')
+    );
     const doc = read(text, format);
     if (doc) await compare(doc, format, original);
   }
