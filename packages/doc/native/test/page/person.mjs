@@ -89,14 +89,15 @@ function betweenCharacters(doc, pos) {
   );
 }
 
-/** Selects something, as a program does. */
-export function select(seed) {
+/** Selects something, as a program does. It is never a single node if `isTextWanted`. */
+export function select(seed, isTextWanted = false) {
   const c = new Chance(seed);
   const { view: editor } = view;
   const { doc, tr } = editor.state;
   const some = () =>
     doc.resolve(betweenCharacters(doc, randomPosition(c, doc)));
-  const node = c.is(0.2) ? randomNodePosition(c, doc) : undefined;
+  const node =
+    !isTextWanted && c.is(0.2) ? randomNodePosition(c, doc) : undefined;
   const from = some();
   const found =
     node !== undefined && NodeSelection.isSelectable(doc.nodeAt(node))
@@ -182,6 +183,22 @@ export function somewhere(seed, mustBeInside) {
   return [20, 20];
 }
 
+/**
+ * What is selected. While an input method writes, that is what the page shows: ProseMirror doesn't always take in where the
+ * input method has the cursor.
+ */
+function selected() {
+  const { view: editor } = view;
+  if (!editor.composing) return view.state.selection;
+  const { anchorNode, anchorOffset, focusNode, focusOffset } = getSelection();
+  const anchor = editor.posAtDOM(anchorNode, anchorOffset);
+  return {
+    type: 'text',
+    anchor,
+    head: editor.posAtDOM(focusNode, focusOffset),
+  };
+}
+
 /** What there is now, and what is at some points. */
 export async function look(points = []) {
   await settle();
@@ -191,10 +208,10 @@ export async function look(points = []) {
     await settle();
   }
   time += 1000;
-  const { doc, selection, storedMarks } = view.state;
+  const { doc, storedMarks } = view.state;
   return {
     doc: doc.toJSON(),
-    selection,
+    selection: selected(),
     marks: storedMarks?.map((mark) => mark.toJSON()) ?? null,
     step: pageStep(),
     atTop: scrollY < 1,

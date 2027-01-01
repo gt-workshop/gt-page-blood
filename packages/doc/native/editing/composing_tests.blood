@@ -1,0 +1,100 @@
+/// Tests of text that isn't finished yet. Positions count bytes: a Chinese or Japanese character has three, and an accented
+/// letter has two.
+namespace doc.native
+
+/// Plays what an input method and others do, a second apart. `mark:に` shows a text with the cursor at its end, and `mark0-3:にほ`
+/// one in which a part is selected. `done:二` is what comes of it, and `mark:` gives it up. `write@3:xy` and `cut@3-5` are by
+/// somebody else, `select@3` is by the program, and `undo` takes back a step.
+fn Writer.compose(mut w: Writer, steps: str) {
+    for step in steps.split(" ") {
+        let (name, text) = cut(step, ":")
+        let (kind, place) = cut(name, "@")
+        let before = w.shown()
+        let done: Option<doc.Transaction> = match kind {
+            "done" => edit_of(w.hands.write(mut w.pool, before, text))
+            "undo" => w.state.undo(mut w.pool)
+            "write" | "cut" | "select" => .Some(meddle(mut w.pool, before, kind, place, text))
+            _ => {
+                let (from, to) = cut(kind[4..].clone(), "-")
+                edit_of(w.hands.compose(mut w.pool, before, text, from.parse_u64() ?? text.len(), to.parse_u64() ?? text.len()))
+            }
+        }
+        w.now += 1000
+        if move done is .Some(tr) { w.state.apply(mut w.pool, mut tr, w.now) }
+        w.hands.follow(w.pool, before, w.shown())
+    }
+}
+priv fn edit_of(move outcome: Outcome) -> Option<doc.Transaction> { if move outcome is .Edit(tr) { .Some(tr) } else { .None } }
+priv fn meddle(mut p: doc.Pool, now: Shown, kind: str, place: str, text: str) -> doc.Transaction {
+    let tr = now.tr()
+    let (from, to) = cut(place, "-")
+    let (from, to) = (from.parse_u64() ?? 0, to.parse_u64() ?? 0)
+    match kind {
+        "select" => tr.set_selection(doc.Selection.cursor_at(from))
+        "cut" => assert (try tr.delete(mut p, from, to)) is .Ok(_)
+        _ => assert (try tr.insert_text_at(mut p, text, from, from)) is .Ok(_)
+    }
+    tr.add_to_history = false
+    tr
+}
+/// The text and what is selected after some steps, with what is there of an unfinished text in angle brackets.
+priv fn composed(text: str, selection: str, steps: str) -> str {
+    let w = writer(text, selection)
+    w.compose(steps)
+    let unfinished = if w.hands.composing is .Some(c) { " <${c.text}> ${c.from}" } else { "" }
+    "${w.text()} ${w.selected()}$unfinished"
+}
+
+test "an accent waits for its letter, which takes its place" {
+    assert composed("ab", "2", "mark:´") == "a´b 4 <´> 2"
+    assert composed("ab", "2", "mark:´ done:é") == "aéb 4"
+    assert composed("ab", "2", "mark:´ done:é undo") == "ab 2"
+}
+test "each version takes the place of the one before, and all of them are one step to undo" {
+    assert composed("ab", "2", "mark:に mark:にほ mark0-6:にほん") == "aにほんb 2-8 <にほん> 2"
+    assert composed("ab", "2", "mark:に mark:にほ done:日本") == "a日本b 8"
+    assert composed("ab", "2", "mark:に mark:にほ done:日本 undo") == "ab 2"
+    assert composed("ab", "2", "mark:に done:二 mark:ほ done:本 undo") == "a二b 5"
+    assert composed("ab", "2", "mark:に mark3-3:にほ mark0-0:にほ") == "aにほb 2 <にほ> 2"
+}
+test "what is given up leaves nothing, and what was selected before is gone" {
+    assert composed("ab", "2", "mark:に mark:") == "ab 2"
+    assert composed("abcd", "2-4", "mark:に mark:") == "ad 2"
+    assert composed("abcd", "2-4", "mark:に mark: undo") == "abcd 2-4"
+    assert composed("ab", "2", "mark:") == "ab 2"
+}
+test "it takes the place of what is selected, also of whole blocks" {
+    assert composed("abcd", "2-4", "mark:に done:二") == "a二d 5"
+    assert composed("abcd|efgh", "3-9", "mark:に done:二") == "ab二gh 6"
+    assert composed("abcd|efgh", "3-9", "mark:に done:二 undo") == "abcd|efgh 3-9"
+    assert composed("ab|{rule}|cd", "node 4", "mark:に done:二") == "ab|二|cd 8"
+}
+test "a text that comes without an unfinished one is typed" {
+    assert composed("ab", "2", "done:二") == "a二b 5"
+    assert composed("abcd", "2-4", "done:二") == "a二d 5"
+}
+test "what others write beside it moves it and never doubles it" {
+    assert composed("ab|cd", "2", "mark:に write@1:xy mark:にほ") == "xyaにほb|cd 10 <にほ> 4"
+    assert composed("ab|cd", "2", "mark:に write@6:xy mark:にほ") == "aにほbxy|cd 8 <にほ> 2"
+    assert composed("ab|cd", "6", "mark:に cut@1-2 mark:にほ") == "b|cにほd 11 <にほ> 5"
+    assert composed("ab|cd", "2", "mark:に write@1:xy done:二 undo") == "xyab|cd 4"
+}
+test "when others change the text itself, it stays as it is" {
+    assert composed("ab", "2", "mark:にほ write@5:x") == "aにxほb 9"
+    assert composed("ab|cd", "6", "mark:にほ cut@4-14") == "ab 3"
+}
+test "it ends when something else is selected, and stays" {
+    assert composed("ab|cd", "2", "mark:に select@9") == "aにb|cd 9"
+    assert composed("ab|cd", "2", "mark:に select@9 mark:ほ") == "aにb|cほd 12 <ほ> 9"
+    assert composed("ab|cd", "2", "mark:に select@2") == "aにb|cd 2 <に> 2"
+}
+test "nobody writes in a document that can only be read" {
+    let w = writer("ab", "2")
+    let now = Shown { editable: false, ..w.shown() }
+    assert w.hands.compose(mut w.pool, now, "に", 0, 3) is .Nothing
+    assert w.hands.composing is .None
+    w.compose("mark:に")
+    w.hands.follow(w.pool, w.shown(), Shown { editable: false, ..w.shown() })
+    assert w.hands.composing is .None
+    assert w.text() == "aにb"
+}
