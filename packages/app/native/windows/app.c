@@ -263,6 +263,9 @@ bool gt_app_keeps_still(void) {
     BOOL is_moving = TRUE;
     return SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &is_moving, 0) && !is_moving;
 }
+// Bars for what is scrolled always stay here. A press beside the piece of one goes by a page.
+bool gt_app_keeps_bars(void) { return true; }
+bool gt_app_bars_jump(void) { return false; }
 void gt_app_minimize(uint64_t number) { ShowWindow(blood_win_hwnd_for_host(number), SW_MINIMIZE); }
 void gt_app_maximize(uint64_t number) {
     HWND window = blood_win_hwnd_for_host(number);
