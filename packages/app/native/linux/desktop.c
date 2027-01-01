@@ -208,6 +208,7 @@ bool gt_app_is_dark(void) {
 void gt_app_begin(const uint8_t *id, size_t size, bool is_hidden) {
   (void)id, (void)size;
   if (is_hidden) return;
+  take_signals();
   is_asked = true;
   begin_to_listen();
 }

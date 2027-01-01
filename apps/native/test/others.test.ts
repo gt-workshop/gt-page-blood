@@ -19,6 +19,7 @@ import { LINUX_PROGRAM } from '../build/about.ts';
 import { fetchAll } from '../build/downloads.ts';
 import { licensesIn } from '../build/driver.ts';
 import { app as native } from '../build/folders.ts';
+import { writeIcon } from '../build/icon.ts';
 import { packagesIn } from '../build/linux.ts';
 import { buildOtherInstallers } from '../build/other-installers.ts';
 import type { Computer } from '../build/program.ts';
@@ -70,6 +71,28 @@ test('an installed Electron app finds the installers under its names', async (t)
     const { icon } = (computer === 'win32-x64' ? config.win : config.linux)!;
     assert.ok(existsSync(icon as string), computer);
   }
+});
+
+test('the window brings its icon along in each size that X11 shows', (t) => {
+  const folder = mkdtempSync(join(tmpdir(), 'gt-page-icon-'));
+  t.after(() => rmSync(folder, { recursive: true }));
+  const file = readFileSync(writeIcon(join(folder, 'icon.argb')));
+  let at = 0;
+  for (const size of [16, 32, 48, 128]) {
+    assert.deepEqual(
+      [file.readUInt32LE(at), file.readUInt32LE(at + 4)],
+      [size, size]
+    );
+    const color = (x: number, y: number) =>
+      file.readUInt32LE(at + 8 + (y * size + x) * 4);
+    // Nothing in the corners, white at the edge, and a dark globe in the middle.
+    assert.equal(color(0, 0), 0);
+    assert.equal(color(size / 2, Math.floor(size * 0.88)), 0xffffffff);
+    const row = Array.from({ length: size }, (_, x) => color(x, size / 2));
+    assert.ok(Math.min(...row.map((one) => one & 0xff)) < 100, `${size}`);
+    at += 8 + size * size * 4;
+  }
+  assert.equal(at, file.length);
 });
 
 test('the lists keep the Electron app on systems that are too old for ours', async (t) => {

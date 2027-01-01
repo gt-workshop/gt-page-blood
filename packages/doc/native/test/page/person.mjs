@@ -13,11 +13,12 @@ import {
   randomPosition,
 } from '../../../test/random.mjs';
 import { randomNodePosition } from '../../../decorations/test/edits.mjs';
+import { randomLook } from '../../../decorations/test/looks.mjs';
 import { documentOfTables } from '../../paper/test/page/tables.mjs';
 import { Theirs } from '../../../web/test/page/theirs.mjs';
 import { hidden, reveal, veil } from './hidden.mjs';
 import { plain, texts } from './lines.mjs';
-import { longer } from './longer.mjs';
+import { longer, withLines } from './longer.mjs';
 
 let view;
 /** The time stands still until a test moves it. */
@@ -51,23 +52,27 @@ const component = (node) => {
 export async function start(seed, { hasRare, hasTables }) {
   const c = new Chance(seed);
   const random = hasTables ? documentOfTables(c) : randomDocument(c);
-  const doc = longer(c, random, hasRare);
+  const long = longer(c, random, hasRare);
+  // One of two has lines that somebody has broken by hand, and decorations over some of its text.
+  const marked = new Chance(seed + 2);
+  const isMarked = marked.is(0.5);
+  const doc = isMarked ? withLines(marked, long) : long;
   // Where a cell has no room at all for text, Chrome doesn't find its lines.
   const width = hasTables ? 450 + c.below(200) : 120 + c.below(500);
   if (c.is(0.5)) hides = c;
   canDrag = !new Chance(seed + 1).is(0.25);
-  const said = open(doc, width);
+  const said = open(doc, width, isMarked ? decorations(marked, doc) : []);
   await Promise.allSettled([...document.images].map((image) => image.decode()));
   return said;
 }
-function open(doc, width) {
+function open(doc, width, marks = []) {
   // Our page has words above the document, and Chrome finds them when it looks for the one before the document's first.
   const above = document.body.appendChild(document.createElement('header'));
   above.textContent = 'gt.page';
   above.style.cssText = 'position: absolute; top: -100px';
   const root = document.body.appendChild(document.createElement('div'));
   root.style.width = `${width}px`;
-  view = new Theirs(root, doc);
+  view = new Theirs(root, doc, { marks: [marks] });
   view.view.setProps({
     nodeViews: {
       mdx_component: component,
@@ -84,6 +89,30 @@ function open(doc, width) {
   });
   view.focus();
   return String(doc);
+}
+/** Decorations over parts of its texts. */
+function decorations(c, doc) {
+  const found = [];
+  doc.descendants((node, pos) => {
+    if (!node.isTextblock) return;
+    const some = () =>
+      betweenCharacters(doc, pos + 1 + c.below(node.content.size + 1));
+    for (let number = c.below(4); number > 0; number--) {
+      const [from, to] = [some(), some()].sort((a, b) => a - b);
+      if (from < to) found.push({ look: randomLook(c), from, to, number });
+    }
+  });
+  return found;
+}
+/** Where they are now. */
+function decorated() {
+  const { view: editor } = view;
+  const found = [];
+  editor.someProp('decorations', (over) => {
+    for (const { from, to } of over(editor.state).find())
+      found.push({ from, to });
+  });
+  return found;
 }
 /** Makes an edit. What the end of a new selection comes into opens, as in the app. */
 function make(tr) {
@@ -117,7 +146,8 @@ const isSaid = ({ type, attrs }) =>
 
 /**
  * Takes what the page can't say out of the document, and the line ends out of its texts. An input method changes the page,
- * and where the original reads that again, all of it is lost.
+ * and where the original reads that again, all of it is lost. Decorations go as well, because the original draws them again
+ * while an input method is at work.
  */
 export function simplify() {
   const { view: editor } = view;
@@ -128,7 +158,7 @@ export function simplify() {
     for (const { index } of (node.text ?? '').matchAll(/\n/g))
       tr.insertText(' ', pos + index, pos + index + 1);
   });
-  editor.dispatch(tr.setMeta('addToHistory', false));
+  editor.dispatch(tr.setMeta('addToHistory', false).setMeta('marks', []));
 }
 
 /** The position that the view reads for a place in the page. */
@@ -309,6 +339,7 @@ export async function look(points = [], isPressed = false) {
     points: points.flatMap((at) => [at, ...closest(at)]).map(pointAt),
     edges: plain(view.dom.getBoundingClientRect()),
     hidden: hidden(view.view),
+    decorated: decorated(),
     canDrag,
     ...texts(view.view),
   };
