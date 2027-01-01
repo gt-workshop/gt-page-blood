@@ -1,9 +1,10 @@
 /**
  * Builds a website into `dist/page` or `dist/docs`, the way that Vercel takes
- * it. On Vercel it goes to `.vercel/output`.
+ * it. On Vercel it goes to `.vercel/output`. What the app on a computer serves
+ * to a browser goes to `dist/signin`.
  *
  *   node build.ts page
- *   node build.ts docs
+ *   node build.ts docs signin
  *
  * `--quick` is for development: it leaves the scripts readable, and lets a
  * page reload itself when a new build is there.
@@ -15,8 +16,9 @@ const { values, positionals } = parseArgs({
   allowPositionals: true,
   options: { quick: { type: 'boolean', default: false } },
 });
-const started = performance.now();
-const name = positionals[0] ?? 'page';
-const { folder } = await build(name, values.quick);
-const took = ((performance.now() - started) / 1000).toFixed(1);
-console.warn(`${folder} is ready after ${took} s`);
+for (const name of positionals.length ? positionals : ['page']) {
+  const started = performance.now();
+  const { folder } = await build(name, values.quick);
+  const took = ((performance.now() - started) / 1000).toFixed(1);
+  console.warn(`${folder} is ready after ${took} s`);
+}
