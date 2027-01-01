@@ -10,10 +10,11 @@ import { around } from './world.mjs';
 
 const { fast: blood, folder } = await build(
   `
-/// GT Page as the app starts it.
-pub fn open() -> page.State needs { host.Settings } {
+/// GT Page as an app with this GitHub App starts it.
+pub fn open(app: str) -> page.State needs { host.Settings } {
     let s = page.start(1440.0, false)
     provide { chatgpt.Memory.Brief, pangram.Memory.Brief } { page.connections.add(mut s, "x") }
+    page.github.use_app(mut s, app)
     s
 }
 pub fn on(mut s: page.State, now: u64, move msg: page.Msg) -> view.Commands<page.Msg, page.Job> {
@@ -118,10 +119,11 @@ export class OurComputer {
   #kept;
   #running = new Map();
   #timers = new Map();
-  constructor(clock, github, names, documents) {
+  constructor(app, clock, github, names, documents) {
     const { settings } = this;
     const kept = new Map(documents.map((one) => [one.id, JSON.stringify(one)]));
     const moment = (text) => JSON.parse(text).updatedAt;
+    this.app = app;
     this.clock = clock;
     this.github = github;
     this.#kept = kept;
@@ -163,7 +165,7 @@ export class OurComputer {
     this.end();
     this.run = {};
     this.shell = call(blood.shell, [], this.services);
-    this.state = call(blood.open, [], this.services);
+    this.state = call(blood.open, [this.app], this.services);
     this.#tell('Start');
   }
 

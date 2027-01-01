@@ -36,6 +36,8 @@ export type About = {
    */
   identity: string;
   google: Google;
+  /** The public name of the GitHub App that people let in. Without one it's GT Page's own. */
+  github: string;
 };
 
 /** `team` is who signs a release. Other builds are another app for the keychain each time. */
@@ -51,6 +53,7 @@ export function about(build: Build, team?: string): About {
     build,
     identity,
     google: google(),
+    github: settings('.env.local').GT_PAGE_GITHUB_CLIENT_ID?.trim() ?? '',
   };
 }
 
@@ -58,18 +61,23 @@ export function about(build: Build, team?: string): About {
 export const idOf = (build: Build) =>
   ({ development: `${ID}.dev`, local: `${ID}.local`, release: ID })[build];
 
-/** Takes only these names from the files of the original, and never another one. They come from the environment first. */
-function google(): Google {
-  const files = ['.env', '.env.local'].map((name) =>
-    join(root, 'apps/page', name)
-  );
-  const found: NodeJS.Dict<string> = Object.assign(
+/**
+ * What these files of the original say. The environment comes first. Take only
+ * single names from here, because others may be secret.
+ */
+function settings(...names: string[]): NodeJS.Dict<string> {
+  const files = names.map((name) => join(root, 'apps/page', name));
+  return Object.assign(
     {},
     ...files
       .filter(existsSync)
       .map((file) => parseEnv(readFileSync(file, 'utf8'))),
     process.env
   );
+}
+
+function google(): Google {
+  const found = settings('.env', '.env.local');
   return {
     client: found.VITE_GOOGLE_CLIENT_ID ?? '',
     desktopClient: found.VITE_GOOGLE_DESKTOP_CLIENT_ID ?? '',
