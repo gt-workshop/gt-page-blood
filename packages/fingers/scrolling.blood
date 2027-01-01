@@ -1,0 +1,140 @@
+/// Scrolling with fingers.
+///
+/// What they scroll is what was below the first finger when it came. The first step is shorter by the 15 points in which it
+/// could still tap, so nothing jumps. `touch-action` of what is below them can keep them from it
+/// (`components/input/touch_action_filter.cc`): the further way of the first step decides whether they may, and two fingers need
+/// one that lets them zoom. If they may not, nothing comes of them and the page goes on hearing of them.
+namespace fingers
+
+priv struct Scrolling {
+    /// Whether the fingers scroll, and whether nobody hears of it because what is below them doesn't let them.
+    is_on: bool = false
+    is_hidden: bool = false
+    steps: Steps = .{}
+    /// Whether the fingers have let go, and it ends as soon as the last step was made.
+    ends: bool = false
+    /// When the fingers moved it last.
+    moved_at: Option<f64> = .None
+    fling: Option<Fling> = .None
+    boost: Boost = .{}
+}
+
+/// Slower than this nothing slides, in points in a second.
+priv const SLOWEST: f64 = 30.0
+
+/// The fingers have moved by so much on average.
+fn Hand.scroll(mut h: Hand, by: Way, at: f64, mut out: Vec<Gesture>) {
+    let whole = if h.scrolling.is_on || h.fingers.len() > 2 { by } else { h.first_step() }
+    let step = h.lane.keep(whole, h.fingers[0].room(), h.glass.diagonal)
+    if whole.is_none() { return }
+    h.begin_scroll(h.first.place(), step, at, mut out)
+    h.add_step(step, at)
+}
+/// How far they have gone, without the room that each of them has for a tap.
+priv fn Hand.first_step(h: Hand) -> Way {
+    let sum = Way {}
+    for f in h.fingers {
+        let .Some(from) = h.start_of(f.id) else { continue }
+        let went = f.place().without(from.place())
+        let far = std.f64.sqrt(went.square())
+        let part = if far > 0.0 { std.num.max(far - ROOM, 0.0) / far } else { 0.0 }
+        sum = sum.and(Way { x: went.x * part, y: went.y * part })
+    }
+    let count = h.fingers.len().to_f64()
+    Way { x: sum.x / count, y: sum.y / count }
+}
+/// They scroll from now on, if they haven't already.
+fn Hand.begin_scroll(mut h: Hand, from: Way, step: Way, at: f64, mut out: Vec<Gesture>) {
+    if h.scrolling.is_on { return }
+    h.finish_steps(at, mut out)
+    h.cancel(mut out)
+    h.scrolling.is_on = true
+    h.scrolling.moved_at = .None
+    h.scrolling.steps = .{}
+    h.scrolling.boost.note_begin(at)
+    h.scrolling.is_hidden = !h.may_scroll(step)
+    if h.scrolling.is_hidden { return }
+    out.push(.Begin { x: from.x, y: from.y, right: step.x, down: step.y })
+    h.hide(mut out)
+}
+priv fn Hand.may_scroll(h: Hand, step: Way) -> bool {
+    if h.fingers.len() > 1 { return h.ways.with_two }
+    if step.x.abs() > step.y.abs() { h.ways.across } else { h.ways.down || step.is_none() }
+}
+priv fn Hand.add_step(mut h: Hand, by: Way, at: f64) {
+    h.scrolling.moved_at = .Some(at)
+    h.scrolling.boost.note_step(by, at)
+    h.scrolling.steps.add(by, at)
+}
+/// A finger has moved, but not so that it scrolls. It counts as a step all the same.
+fn Hand.rest_in_scroll(mut h: Hand, at: f64) {
+    if h.scrolling.is_on && h.scrolling.moved_at is .Some(_) { h.add_step(.{}, at) }
+}
+
+/// The last finger lets go with a speed. Says whether that is enough to slide on.
+fn Hand.let_go(mut h: Hand, f: Finger, speed: Way, mut out: Vec<Gesture>) -> bool {
+    let own = h.lane.straight(speed)
+    let is_fast = speed.x.abs() > SLOWEST || speed.y.abs() > SLOWEST
+    if !is_fast || own.is_none() { return false }
+    // Two fingers that went against each other can have moved nothing until one of them left.
+    h.begin_scroll(f.place(), own, f.at, mut out)
+    h.scrolling.is_on = false
+    let all = h.scrolling.boost.take(own, f.at)
+    h.scrolling.fling = .Some(Fling.new(all, own, h.scrolling.moved_at ?? f.at, h.glass))
+    if !h.scrolling.is_hidden { out.push(.Slide { right: all.x, down: all.y }) }
+    true
+}
+fn Hand.finish_scroll(mut h: Hand) {
+    h.scrolling.ends = h.scrolling.ends || h.scrolling.is_on
+    h.scrolling.is_on = false
+}
+/// A finger comes down. Says whether it has stopped something.
+fn Hand.stop_with_finger(mut h: Hand, at: f64, mut out: Vec<Gesture>) -> bool {
+    h.finish_steps(at, mut out)
+    if h.scrolling.fling is .None { return false }
+    h.scrolling.fling = .None
+    h.scrolling.boost.note_stop(at)
+    h.say_end(mut out)
+    true
+}
+
+/// Whether something has to move before the next picture of the window.
+pub fn Hand.is_moving(h: Hand) -> bool { h.scrolling.steps.has_news || h.scrolling.ends || h.scrolling.fling is .Some(_) }
+/// The window makes a picture now. Gives how far something has moved since the last one.
+pub fn Hand.step(mut h: Hand, now: f64) -> Vec<Gesture> {
+    let out: Vec<Gesture> = []
+    h.finish_steps(now, mut out)
+    let .Some(f) = h.scrolling.fling.take() else { return move out }
+    let .Some(glide) = f.step(now) else {
+        h.scrolling.boost = .{}
+        h.say_end(mut out)
+        return move out
+    }
+    if !glide.by.is_none() {
+        h.scrolling.boost.now = glide.speed
+        h.say_scroll(glide.by, true, mut out)
+    }
+    h.scrolling.fling = .Some(move f)
+    move out
+}
+/// Gives what the fingers have scrolled by now, and ends it once they have let go.
+fn Hand.finish_steps(mut h: Hand, now: f64, mut out: Vec<Gesture>) {
+    h.say_scroll(h.scrolling.steps.take(now), false, mut out)
+    if std.mem.replace(mut h.scrolling.ends, false) { h.say_end(mut out) }
+}
+/// Nothing slides any more, because it has come to an end or somebody scrolls in another way.
+pub fn Hand.stop(mut h: Hand) -> Vec<Gesture> {
+    let out: Vec<Gesture> = []
+    h.scrolling.boost = .{}
+    if h.scrolling.fling.take() is .Some(_) { h.say_end(mut out) }
+    move out
+}
+
+priv fn Hand.say_scroll(h: Hand, by: Way, slides: bool, mut out: Vec<Gesture>) {
+    let (across, down) = (h.ways.across || !h.ways.down, h.ways.down || !h.ways.across)
+    let step = Way { x: if across { by.x } else { 0.0 }, y: if down { by.y } else { 0.0 } }
+    if !h.scrolling.is_hidden && !step.is_none() { out.push(.Scroll { right: step.x, down: step.y, slides }) }
+}
+priv fn Hand.say_end(mut h: Hand, mut out: Vec<Gesture>) {
+    if !std.mem.replace(mut h.scrolling.is_hidden, false) { out.push(.End) }
+}

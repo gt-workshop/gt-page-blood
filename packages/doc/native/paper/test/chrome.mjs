@@ -72,12 +72,18 @@ export async function openChrome(scale = 2) {
       await page.evaluate(() => globalThis.tests.ready());
       return page;
     },
-    /** Shows the document for a seed. Gives it, as a question for ours, and where everything in it is. */
+    /**
+     * Shows the document for a seed, which a function makes here or one with this name in the page. Gives it, as a question
+     * for ours, and where everything in it is.
+     */
     async show(page, seed, kind = 'random') {
-      const question = await page.evaluate(
-        ([kind, seed]) => globalThis.tests[kind](seed),
-        [kind, seed]
-      );
+      const question =
+        typeof kind === 'function'
+          ? kind(seed)
+          : await page.evaluate(
+              ([kind, seed]) => globalThis.tests[kind](seed),
+              [kind, seed]
+            );
       return [question, await this.place(page, question)];
     },
     async place(page, question) {

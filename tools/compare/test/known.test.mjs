@@ -140,6 +140,21 @@ test('the wrong letters of a link behind a component are known', () => {
   assert.ok(!isKnownAfter(['press Delete'], words, { blocks }));
 });
 
+test('a comma a pixel farther away from a component is known', () => {
+  const blocks = [{ content: [{ type: 'mdx_span' }] }];
+  const isKnown = (did, count, scene) => {
+    const said = [
+      `  picture       ${count} pixels differ, from 309, 136 to 318, 160`,
+    ];
+    return isKnownAfter(did, said, { parts: ['picture'], blocks, ...scene });
+  };
+  assert.ok(isKnown([], 78));
+  assert.ok(!isKnown([], 7800));
+  assert.ok(!isKnown(['type "a"'], 78));
+  assert.ok(!isKnown([], 78, { blocks: [{ type: 'paragraph' }] }));
+  assert.ok(!isKnown([], 78, { parts: ['picture', 'page'] }));
+});
+
 test('a size from before there was less room for the text is known, if nothing else differs', () => {
   const size = (sign, points) => [
     `  ${sign} input … value="${points}"`,

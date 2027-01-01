@@ -1,0 +1,140 @@
+/// Scrolling that goes on after a finger has let go while it moved.
+///
+/// Chromium (`components/input/fling_controller.cc` and `ui/events/gestures/physics_based_fling_curve.cc`) lets it slide as
+/// something that gets slower by 2.7559e-5 inches in a millisecond, in each millisecond. It goes as far as that says, but not
+/// further than three times the size of the window. It doesn't take as long as that says, though: a speed of 2300 points in a
+/// second takes one second, and nothing takes more than two. So it goes along a curve that begins with the speed of the finger
+/// and comes to rest gently. It begins at the last move of the finger and not where it left, or one picture ago if more than
+/// two pictures would be missing. Steps of less than a tenth of a point get lost, and so does what is left when the time is over.
+///
+/// A second fling on top of the first one (`ui/events/blink/fling_booster.cc`) gets the speed with which that one began too. Both
+/// have to go the same way and have 350 points in a second, and the finger has to go on at once: it may not rest for more than
+/// 50 ms, nor scroll more slowly than 150 points in a second.
+///
+/// `ui/events/gestures/fling_curve.cc` is another curve. Chrome has that one on ChromeOS, and on a Mac, where no finger is,
+/// unless it is started with `--enable-features=ExperimentalFlingAnimation`.
+namespace fingers
+
+struct Fling {
+    start: f64
+    /// How far it goes in all, and how long that takes, in milliseconds.
+    way: Way
+    time: f64
+    bend: Bend
+    /// How far it has come, and when that was.
+    went: Way = .{}
+    last: Option<f64> = .None
+    has_moved: bool = false
+}
+
+/// How much slower everything gets in each millisecond, in inches in a millisecond.
+priv const SLOWER: f64 = 0.000027559
+/// How many times the size of the window it can go.
+priv const MOST_ROOMS: f64 = 3.0
+/// The speed that takes a second to come to rest, in points in a second, and the longest time, in milliseconds.
+priv const ONE_SECOND: f64 = 2300.0
+priv const LONGEST: f64 = 2000.0
+/// The time from one picture to the next, in milliseconds.
+priv const PICTURE: f64 = 1000.0 / 60.0
+/// The smallest step that counts, in points.
+const LEAST_STEP: f64 = 0.1
+
+/// Something that slides from now on. `own` is how fast the finger was, and `speed` the same with what an earlier fling adds.
+fn Fling.new(speed: Way, own: Way, start: f64, glass: Glass) -> Fling {
+    let more = fastest(speed) / fastest(own)
+    let way = Way {
+        x: way_to_rest(speed.x / 1000.0, glass.inch_across, std.f64.floor(glass.width * MOST_ROOMS * more))
+        y: way_to_rest(speed.y / 1000.0, glass.inch_down, std.f64.floor(glass.height * MOST_ROOMS * more))
+    }
+    let time = std.num.min(LONGEST, fastest(speed) / ONE_SECOND * 1000.0)
+    let (fast, far) = if speed.y.abs() >= speed.x.abs() { (speed.y, way.y) } else { (speed.x, way.x) }
+    Fling { start, way, time, bend: Bend.starting((fast * time / 1000.0 / far).abs()) }
+}
+priv fn fastest(w: Way) -> f64 { std.num.max(w.x.abs(), w.y.abs()) }
+/// How far something goes until it rests. The speed is in points in a millisecond.
+priv fn way_to_rest(speed: f64, inch: f64, most: f64) -> f64 {
+    std.num.clamp(speed * speed.abs() / (2.0 * SLOWER * inch), -most, most)
+}
+
+/// Gives the next step for a picture that is made now, or nothing once it has come to rest.
+fn Fling.step(mut f: Fling, now: f64) -> Option<Glide> {
+    if !f.has_moved && now >= f.start + 2.0 * PICTURE { f.start = now - PICTURE }
+    let since = f.last ?? f.start
+    if now <= since || now <= f.start { return .Some(.{}) }
+    if now >= f.start + f.time { return .None }
+    let part = f.bend.at((now - f.start) / f.time)
+    let went = Way { x: f.way.x * part, y: f.way.y * part }
+    let by = went.without(f.went)
+    f.went = went
+    f.last = .Some(now)
+    if by.x.abs() <= LEAST_STEP && by.y.abs() <= LEAST_STEP { return .Some(.{}) }
+    f.has_moved = true
+    .Some(Glide { by, speed: Way { x: by.x * 1000.0 / (now - since), y: by.y * 1000.0 / (now - since) } })
+}
+/// A step of it, and how fast that is. There is none when it is too early or when it is too small.
+@derive(Copy)
+struct Glide { by: Way = .{}, speed: Way = .{} }
+
+/// The curve from a place to another one: that of `cubic-bezier(x, y, 0.55, 1)` in CSS.
+@derive(Copy)
+struct Bend { x: f64, y: f64 }
+priv const LATER: f64 = 0.55
+/// The curve that begins so steeply, where 1 is as fast as without a curve.
+fn Bend.starting(steep: f64) -> Bend {
+    if 0.2 * steep < 1.0 { Bend { x: 0.2, y: 0.2 * steep } } else { Bend { x: 1.0 / steep, y: 1.0 } }
+}
+/// The part of the way that is done after a part of the time.
+fn Bend.at(b: Bend, time: f64) -> f64 {
+    let (low, high): (f64, f64) = (0.0, 1.0)
+    for _ in 0..40 {
+        let middle = (low + high) / 2.0
+        if on_bend(b.x, LATER, middle) < time { low = middle } else { high = middle }
+    }
+    on_bend(b.y, 1.0, low)
+}
+priv fn on_bend(first: f64, second: f64, at: f64) -> f64 {
+    let rest = 1.0 - at
+    3.0 * first * rest * rest * at + 3.0 * second * rest * at * at + at * at * at
+}
+
+/// What a second fling gets from the first.
+@derive(Copy)
+struct Boost {
+    /// How fast the last fling began, and how fast it was in its last step.
+    first: Way = .{}
+    now: Way = .{}
+    /// Until when the finger that has stopped it has to go on.
+    until: Option<f64> = .None
+    last: Option<f64> = .None
+}
+priv const SOON: f64 = 50.0
+priv const FAST: f64 = 350.0
+priv const FAST_ENOUGH: f64 = 150.0
+
+/// Whether there is something to get at this time.
+priv fn Boost.is_late(b: Boost, at: f64) -> bool { b.until is .Some(until) && at > until }
+/// A finger has stopped the fling.
+fn Boost.note_stop(mut b: Boost, at: f64) {
+    b.last = .None
+    b.until = .Some(at + SOON)
+}
+/// The finger begins to scroll.
+fn Boost.note_begin(mut b: Boost, at: f64) {
+    if b.first.is_none() { return }
+    if b.is_late(at) { b = .{} } else { b.until = .Some(at + SOON) }
+}
+/// The finger scrolls by so much.
+fn Boost.note_step(mut b: Boost, by: Way, at: f64) {
+    if b.first.is_none() || b.until is .None { return }
+    let time = at - (b.last ?? at)
+    let is_slow = time >= 1.0 && by.square() * 1_000_000.0 < FAST_ENOUGH * FAST_ENOUGH * time * time
+    if b.is_late(at) || b.first.along(by) <= 0.0 || is_slow { b = .{} } else { b = Boost { last: .Some(at), until: .Some(at + SOON), ..b } }
+}
+/// The finger lets go with a speed. Gives the speed of the new fling.
+fn Boost.take(mut b: Boost, own: Way, at: f64) -> Way {
+    let counts = b.until is .Some(until) && at <= until
+    let is_fast = b.now.square() >= FAST * FAST && own.square() >= FAST * FAST
+    let speed = if counts && is_fast && b.first.along(own) > 0.0 { own.and(b.first) } else { own }
+    b = Boost { first: speed, now: speed }
+    speed
+}

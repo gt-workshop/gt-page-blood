@@ -1,0 +1,125 @@
+/// How ICU divides Thai, Lao, Khmer and Burmese. From one word to the next it takes the longest that two more words of the
+/// dictionary can follow. What is in none goes on until a word begins again.
+namespace segments
+
+priv fn Script.tree(script: Script) -> Tree {
+    match script {
+        .Thai => THAI
+        .Lao => LAO
+        .Khmer => KHMER
+        .Burmese => BURMESE
+        .Chinese => CHINESE
+    }
+}
+/// How many letters always stay together when there are no more.
+fn Script.most_whole(script: Script) -> u64 { if script is .Thai { 4 } else { 3 } }
+/// Only after a word with fewer letters comes what isn't in the dictionary along with it.
+priv fn Script.short_word(script: Script) -> u64 { if script is .Khmer { 10 } else { 3 } }
+/// It doesn't when so many letters begin a word.
+priv fn Script.long_start(script: Script) -> u64 { if script is .Khmer { 5 } else { 3 } }
+/// Whether a word can start with a letter, after something that is in no dictionary.
+priv fn Script.can_start(script: Script, c: u32) -> bool {
+    match script {
+        .Thai => c <= 0xe2e || c >= 0xe40 && c <= 0xe44
+        .Lao => c <= 0xeae || c >= 0xec0 && c <= 0xec4 || c == 0xedc || c == 0xedd
+        .Khmer => c <= 0x17b3
+        .Burmese => c <= 0x102a
+        .Chinese => true
+    }
+}
+/// Whether what is in no dictionary can end with a letter.
+priv fn Script.can_end(script: Script, c: u32) -> bool {
+    match script {
+        .Thai => c != 0xe31 && !(c >= 0xe40 && c <= 0xe44)
+        .Lao => !(c >= 0xec0 && c <= 0xec4)
+        .Khmer => c != 0x17d2
+        .Burmese | .Chinese => true
+    }
+}
+
+/// The words that start at a letter, and how many letters somebody has looked at to know that.
+priv struct Choice { at: u64 = NOWHERE, words: Vec<Entry> = [], seen: u64 = 0 }
+priv const NOWHERE: u64 = 0xffffffff
+
+/// The letters of a run, and the words that can come next, after that one, and after both. The ones behind a word mostly are
+/// those that the next word has to choose from, so they stay until then.
+priv struct Search { script: Script, tree: Tree, letters: Vec<Letter>, choices: Vec<Choice>, word: u64 = 0 }
+
+/// Adds the places between the words of a run, up to the first one behind `last`.
+priv fn divide_thai(text: str, run: Run, last: u64, mut ends: Vec<u64>) {
+    let s = Search { script: run.script, tree: run.script.tree(), letters: [], choices: [Choice {}, Choice {}, Choice {}] }
+    let at = run.from
+    while at < run.to {
+        let c = chars.at(text, at)
+        s.letters.push(Letter { c, number: s.tree.number_of(c), at })
+        at += chars.width(c)
+    }
+    if s.letters.len() <= run.script.most_whole() { return }
+    let i = s.end_of_word(0)
+    while i < s.letters.len() {
+        ends.push(s.letters[i].at)
+        if s.letters[i].at > last { return }
+        i = s.end_of_word(i)
+    }
+}
+
+/// Finds the words that start at letter `i`, which comes so many words after the one that is next. Says which choice it is.
+priv fn Search.look(mut s: Search, ahead: u64, i: u64) -> u64 requires i < s.letters.len() {
+    let k = (s.word + ahead) % 3
+    if s.choices[k].at != i {
+        s.choices[k].seen = s.tree.find(s.letters, i, mut s.choices[k].words)
+        s.choices[k].at = i
+    }
+    k
+}
+priv fn Search.has_word(mut s: Search, ahead: u64, i: u64) -> bool { !s.choices[s.look(ahead, i)].words.is_empty() }
+
+/// Where the word ends that starts with letter `i`, with all that belongs to it.
+priv fn Search.end_of_word(mut s: Search, i: u64) -> u64 requires i < s.letters.len() {
+    let script = s.script
+    let count = s.letters.len()
+    let end = s.best_end(i)
+    if end < count && end - i < script.short_word() && !s.has_word(1, end) {
+        if end == i || s.choices[s.look(1, end)].seen < script.long_start() {
+            end += 1
+            while end < count && !(script.can_end(s.letters[end - 1].c) && script.can_start(s.letters[end].c) && s.has_word(2, end)) { end += 1 }
+        }
+    }
+    while end < count && Word.of(s.letters[end].c) is .Mark { end += 1 }
+    if script is .Thai && end < count { end = s.past_signs(end) }
+    s.word += 1
+    end
+}
+
+/// The signs that shorten a Thai word or repeat it belong to it.
+priv fn Search.past_signs(mut s: Search, i: u64) -> u64 requires i < s.letters.len() {
+    let end = i
+    if !(s.letters[i].c is 0xe2f | 0xe46) || s.has_word(1, i) { return i }
+    if s.letters[end].c == 0xe2f && !(s.letters[end - 1].c is 0xe2f | 0xe46) { end += 1 }
+    if end < s.letters.len() && s.letters[end].c == 0xe46 && s.letters[end - 1].c != 0xe46 { end += 1 }
+    end
+}
+
+/// Where the best word ends that starts with letter `i`, or `i` if there is none.
+priv fn Search.best_end(mut s: Search, i: u64) -> u64 requires i < s.letters.len() {
+    let count = s.letters.len()
+    let first = s.look(0, i)
+    let n = s.choices[first].words.len()
+    if n == 0 { return i }
+    let best = i + s.choices[first].words[n - 1].length
+    if n == 1 || best == count { return best }
+    while n > 0 {
+        n -= 1
+        let end = i + s.choices[first].words[n].length
+        let second = s.look(1, end)
+        let k = s.choices[second].words.len()
+        if k == 0 { continue }
+        best = end
+        if end + s.choices[second].words[k - 1].length == count { return best }
+        while k > 0 {
+            k -= 1
+            if s.has_word(2, end + s.choices[second].words[k].length) { return best }
+        }
+    }
+    best
+}
