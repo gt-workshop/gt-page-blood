@@ -92,13 +92,25 @@ export { default as Page } from './Page';`,
 export const { UserError, fixSession } = page;
 
 globalThis.Worker = class {
+  #view = page.EditorView.last;
   #analyzer = page.createAnalyzer((reply) => this.#say(reply));
-  #say(data) {
-    setTimeout(() => this.isOver || this.onmessage({ data }), WORK_MS);
+  #graded;
+  #say(data, ms = WORK_MS) {
+    setTimeout(() => this.isOver || this.onmessage({ data }), ms);
   }
   postMessage(data) {
-    if (!data.blocks) return this.#analyzer.update(data);
-    this.#say(data.blocks.map((one) => page.valueRanges(one, page.readYaml)));
+    const { doc } = this.#view.state;
+    if (!data.blocks) {
+      this.#graded = doc;
+      return this.#analyzer.update(data);
+    }
+    // With other settings the original reads a document that it has just graded once more, if somebody undid an edit in a block
+    // with data before that was graded. Ours never reads the same document twice, so its grade comes sooner.
+    const ms = doc === this.#graded ? 0 : WORK_MS;
+    this.#say(
+      data.blocks.map((one) => page.valueRanges(one, page.readYaml)),
+      ms
+    );
   }
   terminate() {
     this.isOver = true;

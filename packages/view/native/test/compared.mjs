@@ -64,11 +64,11 @@ const placeOf = (one) =>
 
 /**
  * Where whoever pastes what was copied as HTML gets something else. Chrome copies whole addresses, and a window has none of its
- * own.
+ * own. A page says to a dialog with an attribute where it begins, which means nothing elsewhere.
  */
 const compareMarkup = (theirs, ours, open) =>
   compareCopied(
-    { 'text/html': theirs.markup },
+    { 'text/html': theirs.markup?.replaceAll(' autofocus=""', '') },
     {
       'text/html': ours.markup?.replaceAll(
         ' href="#',
@@ -86,6 +86,8 @@ export function nameOf(step) {
       return `${[...held, step.key].join('+')}${step.phase === 'press' ? '' : ` ${step.phase}`}`;
     case 'mouse':
       return `${[...held, step.what].join('+')} ${step.at} ${step.x} ${step.y}${step.button ? ` button ${step.button}` : ''}${step.clicks > 1 ? ` click ${step.clicks}` : ''}`;
+    case 'touch':
+      return `finger ${step.what} ${step.at} ${step.x} ${step.y} after ${step.ms} ms`;
     case 'show':
       return `show ${step.lines.length}`;
     case 'edit':
@@ -110,7 +112,10 @@ export async function compare(
 ) {
   const found = { sessions: 0, steps: 0, differences: [] };
   const waiting = [...sessions.entries()];
-  const chrome = await openChrome({ bars: sessions.some((one) => one.bars) });
+  const chrome = await openChrome({
+    bars: sessions.some((one) => one.bars),
+    fingers: sessions.some((one) => one.fingers),
+  });
   const work = async () => {
     const page = await chrome.open();
     while (waiting.length > 0) {

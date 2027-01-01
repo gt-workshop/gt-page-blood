@@ -15,6 +15,8 @@ if (given?.some((seed) => !Number.isSafeInteger(seed) || seed < 0))
 
 /** Whether somebody asks for what these seeds make. */
 export const isGiven = given !== undefined;
+/** Whether nobody has tried yet what comes now. */
+export const isNew = !isGiven && SEEDS === 'new';
 
 /** A new one for all that runs in this program, so that SEED alone brings all of it back. */
 let fresh: number | undefined;

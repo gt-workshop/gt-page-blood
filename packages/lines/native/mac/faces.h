@@ -1,4 +1,5 @@
 // A font as CoreText has it: one file or one font of the system, in one weight and one size.
+#include "pairs.h"
 #include <CoreText/CoreText.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -17,6 +18,9 @@ typedef struct Face {
   // Chrome takes the letters for the size in CSS, and enlarges them.
   double zoom;
   uint32_t weight;
+  // What the tables of one of our fonts say about pairs of letters, and its weight as they count it.
+  const Pairs *pairs;
+  int place;
   bool is_italic, has_no_kerning, has_no_ligatures;
   // What Chrome adds behind every letter because the font asks for it, in 65,536ths of a pixel, and whether it asks.
   int32_t tracking;

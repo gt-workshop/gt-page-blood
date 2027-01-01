@@ -1,0 +1,233 @@
+/// Tells a tap, a hold and scrolling apart.
+///
+/// What Chromium does is in `gesture_detector.cc` and `gesture_provider.cc` of `ui/events/gesture_detection`, and its numbers for
+/// Windows and Linux are in `gesture_configuration_aura.cc` of `ui/events/gestures`. Nothing moves the page before the finger
+/// has shown what it wants:
+///
+/// - A finger that goes no further than 15 points from where it came down, or 20 for a pen, can still tap. On a screen that
+///   doesn't say how large a finger is, it can go twice as far.
+/// - Further away it scrolls. Two fingers scroll by what they move on average, with the same room for each of them.
+/// - Two fingers tap together if none of them leaves its room, they are less than 300 points from each other and the first one
+///   leaves within 800 ms.
+/// - A finger that stops what slides does nothing else, unless it scrolls. So nobody taps by accident on something that only
+///   came below the finger like this. (`components/input/touchscreen_tap_suppression_controller.cc`, not on a Mac.)
+///
+/// A page can keep a browser from making gestures of a finger when it hears of it. Nothing in GT Page does that, so that isn't
+/// here. Nor is the short press at 550 ms, which only begins a drag in Chrome.
+namespace fingers
+
+/// All fingers that touch the glass, and what came of them so far.
+pub struct Hand {
+    pub glass: Glass = .{}
+    priv fingers: Vec<Finger> = []
+    /// The first one, as it came down.
+    priv first: Finger = Finger { id: 0, x: 0.0, y: 0.0, at: 0.0 }
+    /// All that were there when a second one had come, and when that was.
+    priv pair: Vec<Finger> = []
+    priv pair_at: f64 = 0.0
+    /// How many there were at most since the first one came.
+    priv most: u64 = 0
+    /// Where their middle was when one of them came or left last, and when they last scrolled.
+    priv from: Way = .{}
+    priv middle: Way = .{}
+    /// Whether none of them has gone too far for a tap.
+    priv is_near: bool = false
+    /// What was below them lets them scroll these ways.
+    priv ways: Ways = .{}
+    /// Whether the page still hears of them.
+    priv is_heard: bool = false
+    priv tapping: Tapping = .{}
+    priv trails: Trails = .{}
+    priv lane: Lane = .{}
+    priv spread: Spread = .{}
+    priv scrolling: Scrolling = .{}
+}
+
+/// How far a finger can go from where it came down and still tap, in points, the same for a pen, and a bit more for places
+/// between two points.
+priv const ROOM: f64 = 15.0
+priv const PEN_ROOM: f64 = 20.0
+priv const BIT: f64 = 0.05
+/// How many times as far it can go when the screen doesn't say how large it is.
+priv const UNKNOWN: f64 = 2.0
+/// How far two fingers can be from each other to tap together, and how long they have for it, in milliseconds.
+priv const PAIR_ROOM: f64 = 300.0
+priv const PAIR_TIME: f64 = 800.0
+
+/// A hand that hasn't touched anything yet.
+pub fn Hand.new() -> Hand { Hand {} }
+
+/// Whether fingers are on the glass.
+pub fn Hand.is_there(h: Hand) -> bool { !h.fingers.is_empty() }
+
+/// Takes in what a finger does, and gives what comes of that at once. One that comes down also says which ways it can scroll
+/// what is below it.
+pub fn Hand.take(mut h: Hand, change: Change, f: Finger, ways: Ways = .{}) -> Vec<Gesture> {
+    let out = h.pass(f.at)
+    let known = h.fingers.find_index({ one => one.id == f.id })
+    match change {
+        .Down => if known is .None { h.come(f, ways, mut out) }
+        .Move => if known is .Some(i) && h.fingers[i].place() != f.place() {
+            h.say(change, f, mut out)
+            h.move_finger(i, f, mut out)
+        }
+        .Up => if known is .Some(i) {
+            h.say(change, f, mut out)
+            h.lift(i, f, mut out)
+        }
+        .Gone => {
+            h.hide(mut out)
+            h.give_up(f.at, mut out)
+        }
+    }
+    move out
+}
+priv fn Hand.come(mut h: Hand, f: Finger, ways: Ways, mut out: Vec<Gesture>) {
+    let is_first = h.fingers.is_empty()
+    h.ways = if is_first { ways } else { h.ways.and(ways) }
+    h.is_heard = h.is_heard || is_first
+    h.say(.Down, f, mut out)
+    if is_first { h.begin(f, mut out) } else { h.join(f, mut out) }
+}
+priv fn Ways.and(a: Ways, b: Ways) -> Ways {
+    Ways { across: a.across && b.across, down: a.down && b.down, with_two: a.with_two && b.with_two }
+}
+
+/// The page hears of a finger.
+priv fn Hand.say(h: Hand, change: Change, finger: Finger, mut out: Vec<Gesture>) {
+    if h.is_heard { out.push(.Itself { change, finger }) }
+}
+/// The page doesn't hear of them any more.
+fn Hand.hide(mut h: Hand, mut out: Vec<Gesture>) {
+    for f in h.fingers { h.say(.Gone, f, mut out) }
+    h.is_heard = false
+}
+
+priv fn Hand.begin(mut h: Hand, f: Finger, mut out: Vec<Gesture>) {
+    let was_sliding = h.stop_with_finger(f.at, mut out)
+    h.start_taps(f, was_sliding, mut out)
+    h.first = f
+    h.fingers.push(f)
+    h.pair.clear()
+    h.most = 1
+    h.from = f.place()
+    h.middle = h.from
+    h.is_near = true
+    h.trails.forget()
+    h.trails.add(h.fingers, f.at)
+    h.lane = Lane { x: f.x, y: f.y }
+    h.spread = .{}
+}
+/// Another finger comes.
+priv fn Hand.join(mut h: Hand, f: Finger, mut out: Vec<Gesture>) {
+    h.cancel(mut out)
+    h.fingers.push(f)
+    h.give_up_taps()
+    h.most = std.num.max(h.most, h.fingers.len())
+    h.from = middle_of(h.fingers)
+    h.middle = h.from
+    if h.fingers.len() == 2 {
+        h.pair = h.fingers.clone()
+        h.pair_at = f.at
+    }
+    if h.most > 2 || !is_closer(f, h.first, PAIR_ROOM) { h.tapping.can_be_two = false }
+    h.trails.drop(f.id)
+    h.trails.add(h.fingers, f.at)
+    if h.spread.is_on { h.tapping.can_be = false }
+    let _ = h.spread.see(h.fingers, true)
+}
+
+priv fn Hand.move_finger(mut h: Hand, i: u64, f: Finger, mut out: Vec<Gesture>) {
+    h.fingers[i] = f
+    let lead = h.fingers[0]
+    if h.spread.is_on { h.tapping.can_be = false } else { h.lane.see(lead.x, lead.y, lead.room()) }
+    h.trails.add(h.fingers, f.at)
+    let middle = middle_of(h.fingers)
+    let by = middle.without(h.middle)
+    let is_far = !h.are_near()
+    let scrolls = if h.is_near { is_far } else { by.x.abs() > LEAST_STEP || by.y.abs() > LEAST_STEP }
+    if h.is_near {
+        if is_far {
+            h.is_near = false
+            h.stop_waiting()
+        }
+        if middle.without(h.from).square() > (ROOM + BIT) * (ROOM + BIT) { h.tapping.can_go_on = false }
+    }
+    if is_far || h.most > 2 { h.tapping.can_be_two = false }
+    if scrolls {
+        h.middle = middle
+        h.scroll(by, f.at, mut out)
+    } else { h.rest_in_scroll(f.at) }
+    // Fingers that go against each other stay where they are on average, and begin all the same.
+    if h.spread.see(h.fingers, false) { h.begin_scroll(middle, .{}, f.at, mut out) }
+}
+/// How far a finger can go and still tap.
+fn Finger.room(f: Finger) -> f64 { if f.is_pen { PEN_ROOM } else { ROOM } }
+/// Whether all fingers are still where they came down.
+priv fn Hand.are_near(h: Hand) -> bool {
+    if h.most > 2 { return false }
+    for f in h.fingers {
+        let .Some(from) = h.start_of(f.id) else { return false }
+        let room = (f.room() + BIT) * if from.size == 0.0 { UNKNOWN } else { 1.0 }
+        if f.place().without(from.place()).square() > room * room { return false }
+    }
+    true
+}
+/// A finger as it came down, or as it was when the second one came.
+fn Hand.start_of(h: Hand, id: u32) -> Option<Finger> {
+    if h.first.id == id { return .Some(h.first) }
+    for f in h.pair { if f.id == id { return .Some(f) } }
+    .None
+}
+priv fn is_closer(a: Finger, b: Finger, room: f64) -> bool { a.place().without(b.place()).square() < room * room }
+
+/// A finger leaves.
+priv fn Hand.lift(mut h: Hand, i: u64, f: Finger, mut out: Vec<Gesture>) {
+    h.trails.note_end(f.at)
+    if h.spread.is_on { h.tapping.can_be = false }
+    if h.fingers.len() > 1 { h.part(i, f, mut out) } else { h.leave(f, mut out) }
+}
+/// The others stay.
+priv fn Hand.part(mut h: Hand, i: u64, f: Finger, mut out: Vec<Gesture>) {
+    let own = h.trails.speed(f.id)
+    let is_against = h.fingers.any({ one => one.id != f.id && own.along(h.trails.speed(one.id)) < 0.0 })
+    if is_against { h.trails.forget() }
+    h.trails.drop(f.id)
+    if h.fingers.len() == 2 && f.at - h.pair_at <= PAIR_TIME { h.tap_two(mut out) }
+    h.tapping.can_be_two = false
+    // The last one takes its place.
+    let last = h.fingers.try_pop() ?? return
+    if i < h.fingers.len() { h.fingers[i] = last }
+    h.from = middle_of(h.fingers)
+    h.middle = h.from
+    let _ = h.spread.see(h.fingers, true)
+}
+/// It was the only one.
+priv fn Hand.leave(mut h: Hand, f: Finger, mut out: Vec<Gesture>) {
+    let speed = h.trails.speed(f.id)
+    let was_spreading = h.spread.is_on
+    h.fingers.clear()
+    h.stop_waiting()
+    h.trails.forget()
+    h.spread = .{}
+    h.tapping.left_at = f.at
+    if h.is_near && h.most == 1 { h.leave_near(f, was_spreading, mut out) }
+    if !h.is_near {
+        h.tapping.times = 0
+        if h.let_go(f, speed, mut out) { return }
+    }
+    h.finish_scroll()
+}
+/// The system takes the fingers away.
+priv fn Hand.give_up(mut h: Hand, at: f64, mut out: Vec<Gesture>) {
+    if h.fingers.is_empty() { return }
+    h.cancel(mut out)
+    h.give_up_taps()
+    h.fingers.clear()
+    h.trails.forget()
+    h.spread = .{}
+    h.is_near = false
+    h.most = 0
+    h.finish_scroll()
+    h.finish_steps(at, mut out)
+}

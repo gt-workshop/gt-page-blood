@@ -23,20 +23,20 @@ priv fn Window.is_part_of_menu(w: Window, at: u32) -> bool {
 /// What the window should do when somebody does one of them.
 pub fn Window.act(mut w: Window, on: Item, name: str) -> Option<access.live.Wish> {
     let at = match on {
-        .Page => return if name == "AXShowMenu" { .Some(.ShowMenu(view.NOWHERE)) } else { .None }
+        .Page => return if name == "AXShowMenu" { .Some(.ShowMenu(.{})) } else { .None }
         .Thing(at) => w.meant(at)
         .Column { .. } | .Headings { .. } => return .None
     }
-    let node = w.register.entry(at).node
+    let target = w.register.target(at)
     match name {
         "AXPress" if w.can_press(at) => {
             w.expect_press(at)
-            .Some(.Press(node))
+            .Some(.Press(target))
         }
-        "AXShowMenu" => .Some(.ShowMenu(node))
-        "AXScrollToVisible" => .Some(.Reveal(node))
-        "AXIncrement" => .Some(.More(node))
-        "AXDecrement" => .Some(.Less(node))
+        "AXShowMenu" => .Some(.ShowMenu(target))
+        "AXScrollToVisible" => .Some(.Reveal(target))
+        "AXIncrement" => .Some(.More(target))
+        "AXDecrement" => .Some(.Less(target))
         _ => .None
     }
 }
@@ -88,23 +88,24 @@ priv fn Window.can_take_value(w: Window, at: u32) -> bool {
 pub fn Window.give(w: Window, to: Item, name: str, numbers: [f64], words: str) -> Option<access.live.Wish> {
     if name == "AXFocused" {
         if numbers.is_empty() || numbers[0] == 0.0 || !w.can_change(to, name) { return .None }
-        return if to is .Thing(at) { .Some(.Focus(w.register.entry(at).node)) } else if to is .Page { .Some(.Focus(view.NOWHERE)) } else { .None }
+        return if to is .Column { .. } | .Headings { .. } { .None } else { .Some(.Focus(w.register.target(thing_of(to)))) }
     }
     let .Thing(at) = to else { return .None }
     if name == "AXSelectedTextMarkerRange" { return w.select_between(at, numbers) }
-    let t = w.thing(at)
-    if !t.role.is_text_field() || t.state.is_disabled { return .None }
-    let node = w.register.entry(at).node
+    let state = w.thing(at).state
+    if !w.thing(at).role.is_text_field() || state.is_disabled { return .None }
     match name {
-        "AXValue" if !t.state.is_read_only => .Some(.Write { node, text: words.clone() })
+        "AXValue" if !state.is_read_only => .Some(.Write { in: w.register.target(at), text: words.clone() })
         "AXSelectedTextRange" if numbers.len() == 2 => {
-            let from = chars.units_after(t.value, 0, count_of(numbers[0]))
-            .Some(.Select { node, from, to: chars.units_after(t.value, from, count_of(numbers[1])) })
+            let (t, from) = (w.texts(), count_of(numbers[0]))
+            .Some(w.selecting(t.spot_after(at, from), t.spot_after(at, from + count_of(numbers[1]))))
         }
         _ => .None
     }
 }
-priv fn count_of(n: f64) -> u64 { std.num.max(n, 0.0).to_u64() }
+/// A place in a text or a size that the system says. When it hasn't found one, that is beyond every text. This still is, but
+/// nobody who adds another one to it gets a number that is too large.
+fn count_of(n: f64) -> u64 { std.num.clamp(n, 0.0, 4294967296.0).to_u64() }
 
 /// Two markers say what should be selected. VoiceOver gives them for all that it reads, and only something that people write in
 /// takes them, or else the two would follow each other around.
@@ -112,6 +113,10 @@ priv fn Window.select_between(w: Window, at: u32, numbers: [f64]) -> Option<acce
     if !w.is_editable(at) { return .None }
     let r = w.range(numbers)?
     let field = w.register.field_around(r.from.thing)?
-    if r.to.thing != r.from.thing || !w.is_field(field) || w.thing(field).state.is_disabled { return .None }
-    .Some(.Select { node: w.register.entry(field).node, from: r.from.at, to: r.to.at })
+    if w.register.field_around(r.to.thing) != .Some(field) || w.thing(field).state.is_disabled { return .None }
+    .Some(w.selecting(r.from, r.to))
+}
+priv fn Window.selecting(w: Window, from: access.texts.Spot, to: access.texts.Spot) -> access.live.Wish {
+    let (a, b) = (w.texts().innermost(from), w.texts().innermost(to))
+    .Select { from: w.register.point_in(a.thing, a.at), to: w.register.point_in(b.thing, b.at) }
 }

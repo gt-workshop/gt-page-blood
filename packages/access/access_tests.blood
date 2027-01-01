@@ -29,6 +29,88 @@ test "what is hidden isn't there" {
     assert heard(tree, .{}) == "Paragraph\n  Text \"Here\"\nDetails\n  Summary \"More\", collapsed\n    Text \"More\"\n"
 }
 
+test "notes stand for themselves in the main part, but not in a part of it" {
+    let main = drawn { mut v => v.el(.Main, "") { mut v => v.say(.Aside, "", "Notes") } }
+    assert heard(main, .{}) == "Main\n  Complementary\n    Text \"Notes\"\n"
+    let article = drawn { mut v => v.el(.Article, "") { mut v => v.say(.Aside, "", "Notes") } }
+    assert heard(article, .{}) == "Article\n  Text \"Notes\"\n"
+}
+
+/// A footer in an element with a tag, a role and a name.
+priv fn foot_in(tag: view.Tag, role: str, name: str) -> str {
+    let tree = drawn { mut v =>
+        v.el(tag, "") { mut v => if !role.is_empty() { v.role(role) }; v.label(name); v.say(.Footer, "", "End") }
+    }
+    heard(tree, .{})
+}
+test "the foot of a section isn't that of the page, but that of something called a region is" {
+    assert foot_in(.Section, "", "").contains("  SectionFooter\n")
+    assert foot_in(.Section, "", "Notes").contains("  SectionFooter\n")
+    assert foot_in(.Div, "region", "Notes").contains("  ContentInfo\n")
+}
+
+test "what opens in front of everything isn't in the box around it" {
+    let tree = drawn { mut v => v.div("") { mut v => v.say(.Div, "", "Open") } }
+    let looks = [plain_look(n.tag) for n in tree.nodes]
+    looks[1].place = .Free
+    assert read(tree, looks, .{}).all.len() == 3
+    assert read(tree, looks, Now { open: [1] }).all.len() == 2
+}
+
+test "a space between two words is there, whatever isn't drawn beside it" {
+    let tree = drawn { mut v =>
+        v.p("") { mut v =>
+            v.el(.B, "") { mut v => v.text("Save"); v.say(.I, "", "unseen") }
+            v.text(" ")
+            v.say(.B, "", "now")
+        }
+    }
+    let looks = [plain_look(n.tag) for n in tree.nodes]
+    looks[place_of(tree, .I).to_u64()].flow = .None
+    assert read(tree, looks, .{}).outline() == "Paragraph\n  Text \"Save\"\n  Text \" \"\n  Text \"now\"\n"
+}
+
+test "a space at the start of a line is there if words stand before it, even outside of the paragraph" {
+    for (is_first, said) in [(true, ""), (false, "  Text \" \"\n")] {
+        let tree = drawn { mut v =>
+            v.say(.B, "", "One")
+            v.p("") { mut v =>
+                if !is_first { v.el(.B, "") { _ => () } }
+                v.text(" ")
+                v.say(.B, "", "two")
+            }
+        }
+        assert heard(tree, .{}) == "Text \"One\"\nParagraph\n$said  Text \"two\"\n"
+    }
+}
+
+test "a space alone has no place where boxes are spread" {
+    let tree = drawn { mut v => v.p("") { mut v => v.text(" ") } }
+    let look = Look { flow: .Block, keeps_spaces: true }
+    assert read(tree, [look, look], .{}).outline() == "Paragraph\n  Text \" \"\n"
+    // Nothing is left in the paragraph then, so nobody hears of it.
+    look.spreads = true
+    assert read(tree, [look, look], .{}).outline() == ""
+}
+
+test "what can be dragged is a group, unless it was given a role" {
+    for (role, said) in [("", "Group"), ("region", "Generic"), ("nonsense", "Generic")] {
+        let tree = drawn { mut v =>
+            v.div("") { mut v =>
+                v.attr(.Draggable, "true")
+                if !role.is_empty() { v.role(role) }
+                v.text("Move")
+            }
+        }
+        let found = things(tree, .{})
+        assert found.find(0) is .Some(at) && "${found.all[at.to_u64()].role}" == "Role.$said"
+    }
+}
+
+test "only what opens something is a summary" {
+    assert heard(drawn { mut v => v.say(.Summary, "", "More") }, .{}) == "Text \"More\"\n"
+}
+
 test "what the program draws in a guest is there while the guest shows it" {
     let tree = drawn { mut v =>
         v.el(.Inside, "") { mut v =>
@@ -59,6 +141,11 @@ test "an open dialog is all there is" {
     assert said.contains("    TextField \"Name\" = \"Rivers\", focused, invalid, described as \"There is a folder")
     assert said.contains("  Alert, live Assertive\n")
     assert heard(tree, .{}).starts_with("Button \"Behind\"\n")
+}
+
+test "the text that a field had at first is no part of it" {
+    let tree = drawn { mut v => v.el(.Textarea, "") { mut v => v.label("Notes"); v.value("New"); v.text("Old") } }
+    assert heard(tree, .{}) == "TextField \"Notes\" = \"New\", with lines\n"
 }
 
 test "what a field holds is what was typed" {
@@ -126,9 +213,45 @@ test "an element knows what it has to do with others" {
     assert all.find(4) is .Some(at) && all.all[at.to_u64()].state.selected is .Yes && all.around(at) == 1
 }
 
-/// A table of one cell.
-priv fn small_table(mut v: view.View<Said>) {
-    v.el(.Table, "") { mut v => v.el(.Tr, "") { mut v => v.say(.Td, "", "One") } }
+test "details that stand in a line leave lines in the box around them" {
+    let tree = drawn { mut v =>
+        v.div("") { mut v =>
+            v.el(.Details, "") { mut v => v.flag(.Open, true); v.say(.Summary, "", "More"); v.div("") { _ => () } }
+        }
+    }
+    let looks = [plain_look(n.tag) for n in tree.nodes]
+    assert read(tree, looks, .{}).all[0].role is .Details
+    looks[1].flow = .Inline
+    let all = read(tree, looks, .{}).all
+    assert all[0].role is .Generic && all[1].role is .Details
+}
+
+test "what follows a summary is in a box of its own" {
+    for (tag, has_space) in [(view.Tag.Summary, false), (view.Tag.B, true)] {
+        let tree = drawn { mut v =>
+            v.div("") { mut v => v.el(.Details, "") { mut v => v.flag(.Open, true); v.say(tag, "", "More"); v.text(" "); v.say(.B, "", "words") } }
+        }
+        let looks = [plain_look(n.tag) for n in tree.nodes]
+        looks[2].flow = .Inline
+        let said = read(tree, looks, .{}).outline()
+        assert said.contains("  Text \" \"\n") == has_space && said.ends_with("  Text \"words\"\n")
+    }
+}
+
+/// A table of one row.
+priv fn small_table(mut v: view.View<Said>, cells: u32) {
+    v.el(.Table, "") { mut v => v.el(.Tr, "") { mut v => for _ in 0..cells { v.say(.Td, "", "One") } } }
+}
+
+/// Whether somebody hears of a table, and not only of what is in it.
+priv fn has_table(t: view.Tree) -> bool { things(t, .{}).all.any({ one => one.role is .Table }) }
+
+test "a table in a document has rows and cells, whoever may write there" {
+    for (can_write, cells, is_table) in [("true", 1u32, true), ("false", 1u32, false), ("false", 2u32, true)] {
+        let tree = drawn { mut v => v.div("") { mut v => v.attr(.Contenteditable, can_write); small_table(mut v, cells) } }
+        assert has_table(tree) == is_table
+    }
+    assert !has_table(drawn { mut v => small_table(mut v, 2) })
 }
 
 test "a document has the focus as a whole, and what is in it is a part of its text" {
@@ -141,13 +264,13 @@ test "a document has the focus as a whole, and what is in it is a part of its te
                 v.a("") { mut v => v.href("/map"); v.text("The map") }
                 v.span("") { mut v => v.style("text-decoration", "line-through"); v.text("is old") }
             }
-            small_table(mut v)
+            small_table(mut v, 1)
             v.div("") { mut v =>
                 v.attr(.Contenteditable, "false")
                 v.button("") { mut v => v.text("Edit") }
             }
         }
-        small_table(mut v)
+        small_table(mut v, 1)
     }
     let said = heard(tree, Now { focus: 0 })
     assert said.starts_with("TextField \"Document body\", focused\n  Paragraph\n    Link \"The map\", to /map\n")

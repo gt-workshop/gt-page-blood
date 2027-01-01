@@ -204,12 +204,16 @@ export function person({ open, keep, world, size, media }) {
     mouse = to;
     await tellMouse(MOVE);
   }
+  /** Does something while keys are held down, which the window hears of by themselves, before and after that. */
   async function holding(names, act) {
     const before = held;
     for (const name of names ?? [])
       held |= HELD[name.replace('Mod', 'Meta')] ?? 0;
+    const isHeld = held !== before;
+    if (isHeld) await window.post(MODIFIERS, held);
     await act();
     held = before;
+    if (isHeld) await window.post(MODIFIERS, held);
   }
   async function press(to, { times = 1, button = 'left', holding: names }) {
     await holding(names, async () => {
@@ -435,9 +439,22 @@ export function person({ open, keep, world, size, media }) {
     },
     /** Scrolls elements so far, see ./random.mjs. */
     async scrollTo(elements) {
+      // The window only guesses how high blocks are that nobody has seen yet, so that a place far down is another one there. Who
+      // has seen everything above it comes to the same place as in a browser.
+      for (let y = 0; y < Math.max(...elements.map((to) => to[3])); y += 500)
+        await window.ask({
+          scroll: elements.map(([name, i, left, top]) => [
+            name,
+            i,
+            left,
+            Math.min(top, y),
+          ]),
+        });
       await window.ask({ scroll: elements });
     },
     wait: (ms) => pass(ms),
+    /** The window lets films run to their end after each step. */
+    watch: (options) => after(options),
     async sleep(ms, options) {
       world.time.now += ms;
       await window.ask({ sleep: ms });
