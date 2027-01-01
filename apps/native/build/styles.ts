@@ -1,4 +1,4 @@
-/** The stylesheets of the app, which are those of the website's editor. */
+/** The stylesheets of the app, which are those of the website's editor and of what only the app has. */
 import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { root } from './folders.ts';
@@ -9,8 +9,12 @@ const style = (path: string) => join(root, 'apps/page/src', path);
 export const STYLES = {
   'styles.css': [
     'workspace/host.css',
+    'workspace/githubCommit.css',
+    'workspace/githubSettings.css',
     'editor/page.css',
     'editor/surfaces.css',
+    'workspace/githubProject.css',
+    'workspace/githubTree.css',
   ].map(style),
   'mdx.css': ['editor/mdx.css', 'editor/mdxDocs.css'].map(style),
 };
