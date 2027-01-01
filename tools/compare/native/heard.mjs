@@ -8,23 +8,55 @@ import { thing } from '../../../packages/access/test/ours.mjs';
 
 /** What the list of a select is in Chrome's protocol. There are boxes around its options that belong to the browser. */
 const LIST = 'MenuListPopup';
+/** What a line of a text is there. */
+const LINE = 'InlineTextBox';
 /** How somebody can write in it: `plaintext` is a field of the browser, and `richtext` a document. */
 const editable = ({ properties }) =>
   properties?.find(({ name }) => name === 'editable')?.value.value;
 
+/** The place of the message beside a field among the numbers of the nodes. */
+const MESSAGE = 'message';
+/** What the protocol would say of it. Playing a scene keeps Chrome from showing it, see ../page/still.mjs. */
+const alert = (words) => ({
+  ...{ nodeId: MESSAGE, backendDOMNodeId: MESSAGE, childIds: [] },
+  ...{ role: { value: 'alert' }, chromeRole: { value: 2 } },
+  name: {
+    value: words,
+    sources: [{ type: 'attribute', value: { value: words } }],
+  },
+  properties: [{ name: 'live', value: { value: 'assertive' } }],
+});
+
 /**
  * What Chrome tells of a page: the `ids` of its nodes in the order in which somebody hears them, and the `things` they are.
- * The elements in `outer` are only there in a browser.
+ * Chrome numbers the elements, and these are special:
+ *
+ * - those in `outer` are only there in a browser,
+ * - those in `rooms` hear everything for React, which Chrome takes for a reason to tell them,
+ * - those in `documents` have a text that is compared by itself.
  */
-export function read(nodes, outer = []) {
+export function read(
+  all,
+  { outer = [], rooms = [], documents = [], message } = {}
+) {
+  // A text that comes from a stylesheet has no number of its own.
+  const nodes = all.map((node) =>
+    node.backendDOMNodeId || node.role?.value === LINE
+      ? node
+      : { ...node, backendDOMNodeId: `text ${node.nodeId}` }
+  );
+  if (message) {
+    nodes.push({ ...alert(message), parentId: nodes[0].nodeId });
+    nodes[0] = { ...nodes[0], childIds: [MESSAGE, ...nodes[0].childIds] };
+  }
   const byId = new Map(nodes.map((node) => [node.nodeId, node]));
   const ids = new Set();
   function add(node, isOwn) {
     const id = node.backendDOMNodeId;
     const role = node.role?.value;
     const isInList = isOwn || role === LIST;
-    // The first one is the page itself, and lines of a text have no number.
-    const isHeard = id && node.parentId && !node.ignored;
+    // The first one is the page itself.
+    const isHeard = role !== LINE && node.parentId && !node.ignored;
     if (isHeard && !outer.includes(id) && (!isInList || role === 'option'))
       ids.add(id);
     // The browser keeps to itself what is in its fields.
@@ -33,32 +65,60 @@ export function read(nodes, outer = []) {
   }
   add(nodes[0]);
   const things = said({ nodes }, ids);
-  // The window says so only when somebody asks, and what is in a document is compared by itself.
-  for (const node of nodes)
-    if (editable(node) === 'richtext' && things.has(node.backendDOMNodeId))
-      things.get(node.backendDOMNodeId).value = '';
+  // The window says so only when somebody asks.
+  for (const id of documents) if (things.has(id)) things.get(id).value = '';
   // Nobody finds something in the window that isn't heard there by itself.
   for (const { ties } of things.values())
     for (const [why, to] of Object.entries(ties))
       ties[why] = to.filter((id) => ids.has(id));
-  return { ids: [...ids], things };
+  return { ids: [...ids], things, rooms: rooms.filter((id) => ids.has(id)) };
+}
+
+/** What finds the special elements in a page, see [[read]]. React marks those in which it hears everything. */
+const SPECIAL = {
+  outer: () => [...document.querySelectorAll('body, #root')],
+  rooms: () =>
+    [...document.querySelectorAll('body *')].filter((element) =>
+      Object.keys(element).some((key) => key.startsWith('_reactListening'))
+    ),
+  documents: () => [...document.querySelectorAll('.ProseMirror')],
+};
+/**
+ * Runs in the page: what the message beside a field says. Chrome tells it until the field is right or loses the focus.
+ */
+function messageNow() {
+  const field = document.activeElement;
+  const noted = window.__still.hints.splice(0).at(-1);
+  const text = noted?.match(/^hint at (?:".*"|undefined): (.*)$/s)?.[1];
+  if (text) window.__told = { field, text };
+  const told = window.__told;
+  return told?.field === field && !field.validity?.valid
+    ? told.text
+    : undefined;
 }
 
 /** Asks Chrome about the page that it shows now. */
 export async function listen(page) {
   const devtools = await page.context().newCDPSession(page);
-  const { root } = await devtools.send('DOM.getDocument');
-  const { nodeIds } = await devtools.send('DOM.querySelectorAll', {
-    ...{ nodeId: root.nodeId, selector: 'body, #root' },
-  });
-  const outer = [];
-  for (const nodeId of nodeIds) {
-    const { node } = await devtools.send('DOM.describeNode', { nodeId });
-    outer.push(node.backendNodeId);
+  const special = { message: await page.evaluate(messageNow) };
+  for (const [what, find] of Object.entries(SPECIAL)) {
+    special[what] = [];
+    const { result: list } = await devtools.send('Runtime.evaluate', {
+      expression: `(${find})()`,
+    });
+    const { result: found } = await devtools.send('Runtime.getProperties', {
+      ...{ objectId: list.objectId, ownProperties: true },
+    });
+    for (const { name, value } of found) {
+      if (!/^\d+$/.test(name)) continue;
+      const { objectId } = value;
+      const { node } = await devtools.send('DOM.describeNode', { objectId });
+      special[what].push(node.backendNodeId);
+    }
   }
   const { nodes } = await devtools.send('Accessibility.getFullAXTree');
   await devtools.detach();
-  return read(nodes, outer);
+  return read(nodes, special);
 }
 
 /** How much speaks for it that two things are the same one. */
@@ -118,14 +178,34 @@ function known(heard) {
 const quoted = (value) =>
   typeof value === 'string' ? `“${value}”` : String(value ?? 'nothing');
 
-/** Everything that a screen reader would hear differently, in words, and how many things there are. */
-export function compareHeard(theirs, heard) {
-  const ours = known(heard);
-  const mine = [...ours.things.values()].map(told);
-  const places = pair(
-    theirs.ids.map((id) => theirs.things.get(id)),
+/** The same without one of the things. What is in it is in the one around it then. */
+function without({ ids, things, rooms }, gone) {
+  const { parent } = things.get(gone);
+  const rest = ids
+    .filter((id) => id !== gone)
+    .map((id) => {
+      const thing = things.get(id);
+      return [id, thing.parent === gone ? { ...thing, parent } : thing];
+    });
+  return { ids: rest.map(([id]) => id), things: new Map(rest), rooms };
+}
+const pairOf = ({ ids, things }, mine) =>
+  pair(
+    ids.map((id) => things.get(id)),
     mine
   );
+
+/** Everything that a screen reader would hear differently, in words, and how many things there are. */
+export function compareHeard(original, heard) {
+  const ours = known(heard);
+  const mine = [...ours.things.values()].map(told);
+  let theirs = original;
+  let places = pairOf(theirs, mine);
+  // Nothing but React makes Chrome tell a room that has no place in ours.
+  const own = new Set(places.map((i) => original.ids[i]));
+  for (const room of original.rooms)
+    if (!own.has(room)) theirs = without(theirs, room);
+  if (theirs !== original) places = pairOf(theirs, mine);
   // Those of Chrome that have no place in ours come after all others.
   const found = new Set(places);
   const ids = mine.map((_, i) => theirs.ids[places[i]]);

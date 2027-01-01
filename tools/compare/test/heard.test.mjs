@@ -3,10 +3,16 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { compareHeard, inWords, pair, read } from '../native/heard.mjs';
 
-/** Nodes as Chrome's protocol gives them. Each is `[role, name, what is in it, its properties]`. */
-function protocol(page) {
+/**
+ * Nodes as Chrome's protocol gives them. Each is `[role, name, what is in it, its properties, its value]`, and the first
+ * one on the page has the number 102.
+ */
+function protocol(page, special) {
   const nodes = [];
-  function add([role, name = '', inside = [], properties = {}], parentId) {
+  function add(
+    [role, name = '', inside = [], properties = {}, text],
+    parentId
+  ) {
     const [value, number] = role.split(' ');
     const node = {
       ...{ nodeId: nodes.length + 1, parentId, backendDOMNodeId: 0 },
@@ -15,18 +21,20 @@ function protocol(page) {
         value: name,
         sources: [{ type: 'contents', value: { value: name } }],
       },
+      value: { value: text },
       properties: Object.entries(properties).map(([one, is]) => ({
         ...{ name: one, value: { value: is } },
       })),
     };
-    // A line of a text is no node of the page.
-    if (value !== 'InlineTextBox') node.backendDOMNodeId = 100 + node.nodeId;
+    // A line of a text is no node of the page, and neither is what a stylesheet says.
+    if (value !== 'InlineTextBox' && name !== HINT)
+      node.backendDOMNodeId = 100 + node.nodeId;
     nodes.push(node);
     node.childIds = inside.map((one) => add(one, node.nodeId));
     return node.nodeId;
   }
   add(['RootWebArea 0', 'Page', page]);
-  return read(nodes);
+  return read(nodes, special);
 }
 /** What a window says it has told. Each thing is `[number, the one around it, role, name, states]`. */
 const told = (things) =>
@@ -36,6 +44,7 @@ const told = (things) =>
     ...[[0, 0, 10, 10], []],
   ]);
 const press = { focusable: true };
+const HINT = 'Start writing…';
 const PAGE = [
   [
     'main 118',
@@ -111,6 +120,55 @@ test('what belongs to the browser isn’t heard', () => {
     ['Size', 'Small', 'Search', 'River']
   );
   assert.equal(heard[1].parent, ids[0]);
+});
+
+test('an element where React listens is heard only if the window has it, too', () => {
+  const page = protocol([['generic 88', '', PAGE]], { rooms: [102] });
+  assert.deepEqual(compareHeard(page, told(WINDOW)).said, []);
+  const [main, ...rest] = WINDOW;
+  const inGroup = [[2, -1, 'Generic', ''], main.with(1, 2), ...rest];
+  assert.deepEqual(compareHeard(page, told(inGroup)).said, []);
+  const another = protocol([['generic 88', '', PAGE]]);
+  assert.deepEqual(compareHeard(another, told(WINDOW)).said, [
+    'parent of Main: nothing and should be 102, in “”',
+    'missing: generic 88 “”',
+  ]);
+});
+
+test('the message beside a field is heard before everything else', () => {
+  const page = protocol(PAGE, { message: 'Please fill in this field.' });
+  const alert = (words) => {
+    const [[number, around, line, ...rest]] = told([
+      [2, -1, 'Alert', words, 'live=Assertive'],
+    ]);
+    return [number, around, line.replace('Contents', 'Given'), ...rest];
+  };
+  const window = told(WINDOW);
+  const same = [alert('Please fill in this field.'), ...window];
+  assert.deepEqual(compareHeard(page, same).said, []);
+  assert.deepEqual(compareHeard(page, window).said, [
+    'missing: alert 2 “Please fill in this field.”',
+  ]);
+});
+
+test('a hint from a stylesheet is heard, and the text of a document only when somebody asks', () => {
+  const states = { ...press, required: false };
+  const body = [
+    'textbox 170',
+    'Body',
+    [['StaticText 158', HINT]],
+    states,
+    HINT,
+  ];
+  const page = protocol([body], { documents: [102] });
+  const window = [
+    [4, -1, 'TextField', 'Body', 'focusable'],
+    [8, 4, 'Text', HINT],
+  ];
+  assert.deepEqual(compareHeard(page, told(window)).said, []);
+  assert.deepEqual(compareHeard(page, told(window.slice(0, 1))).said, [
+    `missing: StaticText 158 “${HINT}”`,
+  ]);
 });
 
 test('the same names find each other', () => {
