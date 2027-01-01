@@ -19,8 +19,8 @@ export function plain(html) {
       const all = [...given.matchAll(/ ([\w:-]+)="([^"]*)"/g)]
         // React leaves out the last semicolon of a style.
         .map(([, name, value]) => [name.toLowerCase(), value.replace(/;$/, '')])
-        // What a list holds is compared by itself.
-        .filter(([name]) => name !== 'selected')
+        // What a list holds is compared by itself, and some pictures have a mark for styles that GT Page doesn't have.
+        .filter(([name]) => name !== 'selected' && name !== 'data-slot')
         .sort(([a], [b]) => (a < b ? -1 : 1))
         .map(([name, value]) => {
           // What the choices of one list have in common is made up like an id.
