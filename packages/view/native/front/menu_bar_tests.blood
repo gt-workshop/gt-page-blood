@@ -23,13 +23,17 @@ priv fn play_below_bar(scene: |mut Trial| -> ()) needs { Host, std.test.Asserts 
     }?
 }
 /// What the keys are for: nothing of the bar, a name in brackets, or the lines of a menu, with the one in brackets that would be
-/// chosen.
+/// chosen. A menu of the page is called "here".
 priv fn Trial.bar(t: Trial) -> str {
     let bar: view MenuBar = t.program.screen.menu_bar
     let .Some(open) = bar.open else { return if bar.at is .Some(n) { "[${bar.menus[n].name}]" } else { "" } }
-    let lines = bar.menus[open.n].lines
-    let drawn = [if open.at == .Some(i) { "[${lines[i].label}]" } else if lines[i].label.is_empty() { "-" } else { lines[i].label.clone() } for i in 0..lines.len()]
-    "${bar.menus[open.n].name}: ${std.text.join(drawn, " ")}"
+    let drawn = [
+        {
+            let label = std.text.join([letter.clone() for (letter, _) in open.rows[i].label.letters], "")
+            if open.at == .Some(i) { "[$label]" } else if label.is_empty() { "-" } else { label }
+        } for i in 0..open.rows.len()
+    ]
+    "${if open.n is .Some(n) { bar.menus[n].name.clone() } else { "here" }}: ${std.text.join(drawn, " ")}"
 }
 priv fn Trial.move_over(mut t: Trial, x: i32, y: i32) needs { Host } { t.tell(ui.engine.EV_MOVE, x * 16, y * 16) }
 priv const ALT: u32 = 4
@@ -283,6 +287,90 @@ test "the bar and its menu have their colors, and keep their size when the page 
             // The system tells of that size in the points of the page.
             t.tell(ui.engine.EV_RESIZE, 200 * 16, 150 * 16)
             assert t.program.screen.window.top == 13.0 && t.program.screen.window.height == 137.0
+        }?
+    }
+}
+
+priv const FOR_A_TEXT: [BarLine; 4] = [
+    BarLine { label: "Cut", keys: "Ctrl+X" }, BarLine { label: "Copy", keys: "Ctrl+C", number: 1 }, BarLine {}, BarLine { label: "All", number: 2 }
+]
+/// The button for menus goes down there, and the menu opens.
+priv fn Trial.ask_for_menu(mut t: Trial, x: i32, y: i32) needs { Host } {
+    t.tell(ui.engine.EV_DOWN, x * 16, y * 16, 1 << 16)
+    t.program.screen.open_menu_at(FOR_A_TEXT, x.to_f64(), y.to_f64())
+    t.program.screen.let_go()
+    t.step()
+}
+priv fn Trial.menu_place(t: Trial) -> paint.Rect { if t.program.screen.menu_bar.open is .Some(open) { open.place } else { paint.rect(0.0, 0.0, 0.0, 0.0) } }
+
+test "a menu opens at a place of the page, and what somebody chooses there isn't for the bar" {
+    provide { Unseen } {
+        play_below_bar { mut t =>
+            assert t.program.screen.shows_menus()
+            t.ask_for_menu(50, 90)
+            let _ = t.said()
+            assert t.bar() == "here: Cut Copy - All" && t.menu_place().x == 50.0 && t.menu_place().y == 90.0
+            assert t.program.screen.menus_for_readers() is .Some(now) && now.open is .Some(open) && open.of.to_u64() == now.names.len()
+            // The button comes up again. The names of the bar are only for its own menus.
+            t.tell(ui.engine.EV_UP, 50 * 16, 90 * 16, 1 << 16)
+            t.tell(ui.engine.EV_MOVE, 50 * 16, -10 * 16)
+            assert t.bar() == "here: Cut Copy - All"
+            assert t.bar_after("ArrowDown") == "here: [Cut] Copy - All" && t.bar_after("ArrowUp") == "here: Cut Copy - [All]"
+            assert t.bar_after("Enter") == "" && t.program.screen.take_chosen() is .None
+            assert t.program.screen.take_chosen_there() == .Some(2) && t.program.screen.take_chosen_there() is .None
+            t.ask_for_menu(50, 90)
+            assert t.bar_after("Escape") == "" && t.program.screen.take_chosen_there() is .None
+            // A press beside it only closes it here, and so does one in the edge above its lines.
+            for (x, y) in [(10i32, 10i32), (55, 93)] {
+                t.ask_for_menu(50, 90)
+                let _ = t.said()
+                t.click(x, y)
+                assert t.bar() == "" && t.said() == "" && t.program.screen.take_chosen_there() is .None
+            }
+        }?
+    }
+}
+
+test "such a menu stays in the window, and the press that has opened it below the mouse chooses nothing" {
+    provide { Unseen } {
+        play_below_bar { mut t =>
+            let end = t.program.screen.window.height
+            t.ask_for_menu(390, 260)
+            let at = t.menu_place()
+            assert at.right() == 390.0 && at.bottom() == 260.0 && at.h < 260.0
+            let _ = t.bar_after("Escape")
+            // The window is too low for it, so it begins over the bar.
+            t.tell(ui.engine.EV_RESIZE, 400 * 16, 120 * 16)
+            t.ask_for_menu(100, 40)
+            assert end == 274.0 && t.menu_place().y == -26.0 && t.menu_place().holds(100.0, 40.0)
+            t.tell(ui.engine.EV_MOVE, 102 * 16, 40 * 16)
+            t.tell(ui.engine.EV_UP, 102 * 16, 40 * 16, 1 << 16)
+            assert t.bar() == "here: Cut [Copy] - All" && t.program.screen.take_chosen_there() is .None
+            t.click(102, 40)
+            assert t.bar() == "" && t.program.screen.take_chosen_there() == .Some(1)
+            // With the button still down, somebody can go to a line and let go there.
+            t.ask_for_menu(100, 90)
+            t.tell(ui.engine.EV_MOVE, 110 * 16, 40 * 16)
+            t.tell(ui.engine.EV_UP, 110 * 16, 40 * 16, 1 << 16)
+            assert t.bar() == "" && t.program.screen.take_chosen_there() is .Some(_)
+        }?
+    }
+}
+
+test "such a menu is also there while the window fills the screen and hides the bar" {
+    provide { Unseen } {
+        play_below_bar { mut t =>
+            t.program.screen.hide_menu_bar(true)
+            t.step()
+            assert t.program.screen.window.top == 0.0 && t.program.screen.shows_menus()
+            t.ask_for_menu(50, 90)
+            let _ = t.said()
+            assert t.bar() == "here: Cut Copy - All" && t.has(60.0, 95.0, 0xffffff)
+            // Screen readers find only the menu then.
+            let .Some(now) = t.program.screen.menus_for_readers() else { assert false; return }
+            assert now.names.is_empty() && now.open is .Some(open) && open.of == 0 && told(open.lines).starts_with("Cut Ctrl+X 50,")
+            t.type_letter('a')
+            assert t.bar() == "" && t.program.screen.take_chosen_there() == .Some(2) && t.said() == ""
         }?
     }
 }
