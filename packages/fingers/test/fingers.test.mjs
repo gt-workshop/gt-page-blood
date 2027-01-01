@@ -35,7 +35,7 @@ async function play(seed) {
       now += events.at(-1)[4];
       if (Math.hypot(...(own.speed ?? [0])) > FAST)
         now += chance.pick([4, 20, 45, 200]);
-      else if (own.did.includes('GestureTapCancel')) await stop(ours, place);
+      else if (own.did.includes('GestureScrollBegin')) await stop(ours, place);
       else now += chance.pick([100, 300, 500]);
     }
     await stop(ours, place);
@@ -94,7 +94,10 @@ test('what slides comes to rest at the same place', async () => {
 
 /** Gestures of which Chrome says that it has made them, and not only changed the page. */
 const COMPARED = /^Gesture(TapDown|Tap|TapCancel|ScrollBegin|FlingStart)$/;
-/** No Mac has a touch screen, and there Chrome lets a finger tap that stops something, and slide back what slowed down. */
+/**
+ * No Mac has a touch screen, and there Chrome lets a finger tap that stops something, and slide back what slowed down. And
+ * without a least width for a finger, a tap is where that leaves.
+ */
 const isMac = process.platform === 'darwin';
 
 /** What is different in a round. */
@@ -112,10 +115,15 @@ function differences(events, ours, theirs) {
     (isMac && isStill && /^(click|GestureTap)/.test(line)) ||
     (isVague && line === 'GestureFlingStart');
   const heard = theirs.heard.filter((line) => !isOfMac(line));
+  const told = (line) =>
+    isMac ? line.replace(/^click \S+ \S+/, 'click') : line;
   for (const name of ['0', '1', '2', 'click']) {
     // What several fingers do at about the same time can come in another order.
     const about = (line) => line.split(' ').slice(0, 2).includes(name);
-    same('The page hears', ours.heard.filter(about), heard.filter(about));
+    const [own, chrome] = [ours.heard, heard].map((all) =>
+      all.filter(about).map(told)
+    );
+    same('The page hears', own, chrome);
   }
   // Chrome makes these too when what is below the fingers doesn't let them scroll, and only keeps them for itself.
   const scrolls = heard.some((line) => line.startsWith('gone'));
