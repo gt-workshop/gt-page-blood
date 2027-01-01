@@ -1,0 +1,118 @@
+/// What the views share. The tests of `doc.web` and `doc.native` compare all of it with ProseMirror, as somebody would use it.
+namespace doc
+
+/// Letters in a row, which are a word for every system.
+priv fn letters(text: str) -> Vec<Extent> {
+    let out: Vec<Extent> = []
+    let at: u64 = 0
+    while at < text.len() {
+        let end = chars.skip(text, at, chars.is_letter)
+        if end > at { out.push(Extent { from: at, to: end }) }
+        at = std.num.max(end, at + chars.width(chars.at(text, at)))
+    }
+    out
+}
+priv fn text(anchor: u64, head: u64) -> Option<Selection> { .Some(.Text { anchor, head }) }
+priv fn node(from: u64) -> Option<Selection> { .Some(.Node { from, to: from + 1 }) }
+
+test "one click selects a place, two a word and three a block" {
+    let p = Pool.new()
+    let s = sample(mut p, "p(one <a>two) <b>{hr}")
+    let hit = Hit { pos: s.at("a") + 1, inside: .Some(0), side: 1 }
+    let found = [p.clicked(s.doc, hit, Clicks.of(n), true, { words => letters(words) }) for n in [1u32, 2, 3, 4]]
+    assert(found == [text(6, 6), text(5, 8), text(1, 8), text(1, 8)])
+    // Nothing can be in a rule. The third click only selects it while the mouse is where it was.
+    let rule = Hit { pos: s.at("b"), inside: .Some(s.at("b")), side: -1 }
+    for (clicks, is_first) in [(Clicks.Once, true), (.Thrice, true), (.Thrice, false)] {
+        let found = p.clicked(s.doc, rule, clicks, is_first) { words => letters(words) }
+        assert(if is_first { found == node(s.at("b")) } else { found is .None })
+    }
+}
+test "another click selects the node around the one that is selected" {
+    let p = Pool.new()
+    let s = sample(mut p, "bq(p(one))")
+    let hit = Hit { pos: 3, inside: .Some(1) }
+    let first = p.node_around(s.doc, Selection.cursor_at(3), hit)
+    assert(first == .Some(.Node { from: 1, to: 6 }))
+    assert(p.node_around(s.doc, first ?? Selection.cursor_at(3), hit) == .Some(.Node { from: 0, to: 7 }))
+}
+
+test "a word goes on where its looks change, and beside it only the signs or the space count" {
+    let p = Pool.new()
+    let s = sample(mut p, "p(a strong(bro)ken<a>, <b> line{br}x)")
+    let (sign, space) = (s.at("a"), s.at("b"))
+    for (pos, wanted) in [
+        (4u64, text(3, sign)), (sign, text(3, sign)), (sign + 1, text(sign, sign + 1)), (space, text(sign + 1, space + 1))
+        (space + 1, text(space + 1, space + 5)), (space + 6, text(space + 6, space + 7))
+    ] { assert(p.word_around(s.doc, pos, { words => letters(words) }) == wanted) }
+}
+
+test "what was selected first stays selected, and is found again after changes around it" {
+    let p = Pool.new()
+    let s = sample(mut p, "p(one two three)")
+    let two = Extent { from: 5, to: 8 }
+    assert(p.with_anchor(s.doc, .Text { anchor: 9, head: 14 }, two) == .Text { anchor: 5, head: 14 })
+    assert(p.with_anchor(s.doc, .Text { anchor: 1, head: 4 }, two) == .Text { anchor: 8, head: 1 })
+    assert(p.with_anchor(s.doc, .Text { anchor: 5, head: 8 }, two) == .Text { anchor: 5, head: 8 })
+    assert(Selection.Text { anchor: 8, head: 5 }.as_anchor() == .{ from: 8, to: 8 })
+    assert(Selection.Node { from: 2, to: 9 }.as_anchor() == .{ from: 2, to: 9 })
+    let after = [sample(mut p, now).doc for now in ["p(one two three)", "p(one two, three)", "p(number one two three)", "p(one t-wo three)"]]
+    assert([two.follow(p, s.doc, now) for now in after] == [.Some(two), .Some(two), .Some(.{ from: 12, to: 15 }), .None])
+}
+
+test "the arrow keys select what nobody can write in, and go past what can't be selected" {
+    let p = Pool.new()
+    let s = sample(mut p, "p(a{object}b{br}c) <a>{hr} p(d)")
+    let (hr, all) = (s.at("a"), Selection.All { to: p.content(s.doc).size() })
+    let go = [
+        (Selection.cursor_at(2), Side.After, false, node(2)), (Selection.cursor_at(3), .Before, false, node(2))
+        (.Node { from: 2, to: 3 }, .After, false, text(3, 3)), (.Node { from: 2, to: 3 }, .Before, false, text(2, 2))
+        // The break isn't selected, and beside text the browser knows the way.
+        (Selection.cursor_at(4), .After, false, text(5, 5)), (Selection.cursor_at(3), .After, false, .None)
+        // At the edge of a block, a node is next or nothing.
+        (Selection.cursor_at(6), .After, true, node(hr)), (Selection.cursor_at(1), .Before, true, .None)
+        (.Node { from: hr, to: hr + 1 }, .After, false, text(hr + 2, hr + 2)), (.Text { anchor: 1, head: 3 }, .After, false, .None)
+    ]
+    for (from, way, is_at_edge, wanted) in go { assert(p.select_sideways(s.doc, from, .{ way }, { => is_at_edge }) == wanted) }
+    // To the end of the line, the browser goes by itself. With Shift, the selection goes over what is no text.
+    assert(p.select_sideways(s.doc, Selection.cursor_at(2), .{ way: .After, is_to_end: true }, { => false }) is .None)
+    assert(p.select_sideways(s.doc, .Text { anchor: 1, head: 4 }, .{ way: .After, extends: true }, { => false }) == text(1, 5))
+    for (from, is_last, wanted) in [
+        (Selection.cursor_at(6), true, node(hr)), (Selection.cursor_at(6), false, .None), (.Text { anchor: 1, head: 6 }, true, .None)
+        (.Node { from: hr, to: hr + 1 }, false, text(hr + 2, hr + 2)), (all, false, text(hr + 3, hr + 3))
+    ] { assert(p.select_vertically(s.doc, from, .After, { => is_last }) == wanted) }
+}
+test "a node beside the cursor is deleted as a whole, and nothing over the edges of blocks" {
+    let p = Pool.new()
+    let s = sample(mut p, "p(a{object}b) p(c)")
+    for (from, way, is_at_edge, wanted) in [
+        (Selection.cursor_at(2), Side.After, false, Erased.Node(.{ from: 2, to: 3 }))
+        (Selection.cursor_at(3), .Before, false, .Node(.{ from: 2, to: 3 }))
+        (Selection.cursor_at(3), .After, false, .Usual), (.Text { anchor: 1, head: 4 }, .After, false, .Usual)
+        (Selection.cursor_at(4), .After, true, .Nothing), (.Text { anchor: 1, head: 6 }, .After, false, .Nothing)
+        (.Node { from: 2, to: 3 }, .Before, false, .Nothing)
+    ] { assert(p.erase_beside(s.doc, from, way, { => is_at_edge }) == wanted) }
+}
+
+test "a picture can be dragged at once, and is selected where it is dropped" {
+    let p = Pool.new()
+    let s = sample(mut p, "p(one) <a>{img} p(two)<b>")
+    let (from, near) = (s.at("a"), s.at("b"))
+    let cursor = Selection.cursor_at(1)
+    assert(p.handle_at(s.doc, cursor, .{ pos: from, inside: .Some(from) }) == .Some(from))
+    assert(p.handle_at(s.doc, cursor, .{ pos: 2, inside: .Some(0) }) is .None)
+    // A block that is selected can be dragged as well.
+    assert(p.handle_at(s.doc, .Node { from: 0, to: 5 }, .{ pos: 2, inside: .Some(0) }) == .Some(0))
+    let picture = Placed { pos: from, node: p.node_at(s.doc, from) ?? return std.test.fail_msg("no picture") }
+    let slice = p.selected(s.doc, picture.selection(p))
+    let tr = Transaction.new(p, s.doc)
+    assert(tr.drop_in(mut p, slice, near, .Some(.{ slice, node: .Some(picture) }))? == node(near - 1))
+    assert(p.show(tr.doc) == shown("p(one) p(two) {img}"))
+    // Somebody else writes before it, or takes it away, while it is dragged.
+    let more = Transaction.new(p, s.doc)
+    more.insert_text_at(mut p, "No. ", 1, 1)?
+    assert(picture.follow(p, s.doc, more.doc) is .Some(there) && there.pos == from + 4)
+    let less = Transaction.new(p, s.doc)
+    less.delete(mut p, from, from + 1)?
+    assert(picture.follow(p, s.doc, less.doc) is .None)
+}

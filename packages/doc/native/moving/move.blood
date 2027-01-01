@@ -63,8 +63,7 @@ pub fn moved<S: Places>(mut s: S, p: doc.Pool, d: doc.Node, before: Ends, way: t
     let hidden = s.hidden()
     let e = before.seen(p, d, hidden)?
     let now = e
-    // Which end of a selection moves that the mouse has made depends on where it goes.
-    if extends && e.is_range() && !e.is_directed && e.is_back() != way.is_back() {
+    if extends && e.is_range() && e.selected().turns(way) {
         now.anchor = e.head
         now.head = e.anchor
     }
@@ -99,18 +98,14 @@ priv fn Ends.grown(e: Ends, p: doc.Pool, d: doc.Node) -> Ends {
     Ends { anchor, head, is_directed: true }
 }
 
+priv fn Ends.selected(e: Ends) -> typing.Selected { typing.Selected { is_back: e.is_back(), is_directed: e.is_directed } }
 /// Both ends when the head, or what has to move instead, goes to a place.
 priv fn Ends.extended(e: Ends, way: typing.Way, by: typing.Unit, to: Stop) -> Ends {
     if !e.is_range() { return Ends { anchor: e.anchor, head: to } }
-    match by {
-        // The head stops at the anchor before it goes over to the other side.
-        .Word | .Line | .Paragraph => {
-            let crosses = to.is_before(e.anchor) != e.is_back()
-            Ends { anchor: e.anchor, head: if crosses { e.anchor } else { to } }
-        }
-        // Up to an end, a selection only grows.
-        .LineEnd | .ParagraphEnd | .DocumentEnd if way.is_back() != e.is_back() => Ends { anchor: to, head: e.head }
-        _ => Ends { anchor: e.anchor, head: to }
+    match e.selected().extends(way, by, to.is_before(e.anchor) != e.is_back()) {
+        .Moves => Ends { anchor: e.anchor, head: to }
+        .Stops => Ends { anchor: e.anchor, head: e.anchor }
+        .Grows => Ends { anchor: to, head: e.head }
     }
 }
 
@@ -176,27 +171,16 @@ priv fn Move.out_of_paragraph<S: Places>(m: Move, mut s: S, p: doc.Pool, d: doc.
 /// Line by line for as long as the cursor stays on the page.
 priv fn Move.over_page<S: Places>(m: Move, mut s: S, p: doc.Pool, d: doc.Node, hidden: Hidden, from: Place) -> Option<Place> {
     let is_back = m.way.is_back()
-    let step = s.page_step()
+    let page = s.page_step()
     let start = middle_at(mut s, p, d, from)?
-    let far = 0.0
-    let at = from
-    let found: Option<Place> = .None
-    loop {
-        let .Some(next) = line_beside(mut s, p, d, hidden, at, m.x, is_back) else { break }
-        if next.stop == at.stop { break }
-        let .Some(y) = middle_at(mut s, p, d, next) else { break }
-        let way = if is_back { start - y } else { y - start }
-        if way > step { break }
-        if way >= far {
-            far = way
-            found = .Some(next)
-        }
-        at = next
+    let found = m.way.over_page(from, start, page) { at =>
+        let next = line_beside(mut s, p, d, hidden, at, m.x, is_back)?
+        if next.stop == at.stop { .None } else { .Some((next, middle_at(mut s, p, d, next)?)) }
     }
     .Some(Place { stop: found?.stop, side: if is_back { .Before } else { .After } })
 }
-/// How far down the middle of the cursor is at a place, in whole pixels, as Chrome counts pages. In front of a component it
-/// doesn't know that if a line break or a picture is before it.
+/// How far down the middle of the cursor is at a place. In front of a component Chrome doesn't know that if a line break or a
+/// picture is before it.
 priv fn middle_at<S: Places>(mut s: S, p: doc.Pool, d: doc.Node, place: Place) -> Option<f64> {
     if place.stop is .Ahead(_) { return .None }
     let r = s.cursor(p, place)
@@ -204,8 +188,7 @@ priv fn middle_at<S: Places>(mut s: S, p: doc.Pool, d: doc.Node, place: Place) -
         if is_beside_rule(p, d, place.stop) { r.top += IN_RULE }
         r.bottom = r.top + LETTER
     }
-    let top = r.top.floor()
-    .Some(top + ((r.bottom.ceil() - top) / 2.0).floor())
+    .Some(typing.middle_of(r.top, r.bottom, 1.0))
 }
 /// How high a cursor is that is beside a picture, a rule or a table, and not in a line. It is at the top of it.
 priv const LETTER: f64 = 20.0
