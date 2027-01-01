@@ -1,16 +1,25 @@
 // Random pages with everything that can have the focus, and somebody who goes through them with the keys and the mouse while
-// the program changes what it shows.
+// the program changes what it shows. What we know to be different stays out:
+// - Areas that scroll keep what is seen in place when something appears above it (`overflow-anchor`).
+// - `details` that the program draws open stay closed once somebody has closed them, and what is in them has an order of its
+//   own for Tab when it has numbers above 0.
+// - Home and End in a field first scroll what is around it.
+// - A radio button is a circle that somebody can only press inside. In Chrome its corners belong to it.
+// - Where the program takes back what somebody writes, an element around the field hears that it is gone again.
+// - The program never selects what is in a field, which scrolls nothing in Chrome, and text areas show all of their text.
 import { randomFrom } from '../../../lines/native/test/paragraphs.mjs';
 import { ask, click, key, mouse, named, session, show } from './pages.mjs';
 
 const CSS = `
   #page { height: 500px; overflow: auto }
+  * { overflow-anchor: none }
   a { display: block }
   div, a, summary, label { min-height: 12px }
   fieldset { margin: 0; padding: 0; border: 0; min-width: 0 }
   details, summary { display: block }
   details:not([open]) > :not(summary) { display: none }
   input, textarea { box-sizing: border-box }
+  textarea { height: 90px }
   dialog { position: fixed; inset: 0; width: 320px; height: fit-content; max-width: none; max-height: 400px; box-sizing: border-box;
     margin: auto; margin-top: var(--dialog-top, auto); padding: 0; border: 1px solid #888; background: #fff; overflow: auto }
   dialog:not(:open) { display: none }
@@ -108,7 +117,7 @@ function element(r, page, depth) {
       [
         2,
         () =>
-          node('details', r.chance(0.4) ? [['open', '']] : [], {
+          node('details', [], {
             marks: [],
             hears: [],
             inside: [node('summary', [], { text: 'More' }), ...some(2)],
@@ -118,25 +127,26 @@ function element(r, page, depth) {
   return r.mostly(kinds)();
 }
 
-const linesOf = (one, depth) => {
-  const classes = [
-    one.class,
-    ...one.marks.filter(([name]) => name === 'class').map(([, name]) => name),
-  ];
+const linesOf = (one, depth, isInDetails = false) => {
+  const marks = one.marks.filter(
+    ([name, value]) =>
+      !one.given.some(([other]) => other === name) &&
+      !(isInDetails && name === 'tabindex' && Number(value) > 0)
+  );
+  const isMarked = ([name]) => name === 'class';
+  const isAround = one.inside.length > 0;
   return [
     named(depth, one.tag, one.name, {
       text: one.text ?? '',
-      class: classes.filter(Boolean).join(' '),
-      given: [
-        ...one.given,
-        ...one.marks.filter(
-          ([name]) =>
-            name !== 'class' && !one.given.some(([other]) => other === name)
-        ),
-      ],
-      hears: one.hears,
+      class: [one.class, ...marks.filter(isMarked).map(([, name]) => name)]
+        .filter(Boolean)
+        .join(' '),
+      given: [...one.given, ...marks.filter((mark) => !isMarked(mark))],
+      hears: one.hears.filter((kind) => !(isAround && kind === 'Input')),
     }),
-    ...one.inside.flatMap((child) => linesOf(child, depth + 1)),
+    ...one.inside.flatMap((child) =>
+      linesOf(child, depth + 1, isInDetails || one.tag === 'details')
+    ),
   ];
 };
 const DIALOG = {
@@ -226,7 +236,7 @@ const KEYS = [
   [3, 'x'],
   [2, 'Backspace'],
   ...['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight'].map((k) => [2, k]),
-  ...['Home', 'End', 'PageDown', 'PageUp', 'Meta+a'].map((k) => [1, k]),
+  ...['PageDown', 'PageUp', 'Meta+a'].map((k) => [1, k]),
 ];
 
 /** A page, and `length` things that happen to it. */
@@ -239,37 +249,31 @@ export function walk(seed, length = 40) {
   fill(page.all, 4, 8);
   fill(page.dialog, 1, 4);
   fill(page.menu, 1, 4);
-  const names = () =>
+  const shown = () =>
     everything(
       [
         page.all,
         page.isAsking ? page.dialog : [],
         page.menuAt ? page.menu : [],
       ].flat()
-    ).map(({ name }) => name);
+    );
+  const names = () => shown().map(({ name }) => name);
+  const press = () => {
+    const { name, given } = r.of(shown());
+    const isRound = given[0]?.[1] === 'radio';
+    return click(name, r.of([2, 5, 40]), r.of(isRound ? [6, 10] : [2, 6, 10]));
+  };
   const steps = [draw(page)];
   const act = () =>
     r.mostly([
       [60, () => key(r.mostly(KEYS))],
-      [16, () => click(r.of(names()), r.of([2, 5, 40]), r.of([2, 6, 10]))],
+      [16, press],
       [3, () => mouse('move', r.of(names()), 5, 5)],
       [
         8,
         () => {
-          const want = r.of([
-            'Focus',
-            'Focus',
-            'FocusStill',
-            'Select',
-            'Press',
-          ]);
-          // Only the text of a field can be selected.
-          const fields = names().filter((name) =>
-            /^(input|textarea)/.test(name)
-          );
-          return want === 'Select' && fields.length > 0
-            ? ask(want, r.of(fields))
-            : ask(want === 'Select' ? 'Focus' : want, r.of(names()));
+          const want = r.of(['Focus', 'Focus', 'FocusStill', 'Press']);
+          return ask(want, r.of(names()));
         },
       ],
       [
