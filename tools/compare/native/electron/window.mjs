@@ -1,19 +1,27 @@
-// Runs in Electron: one empty window of the size that it is started with, whose page is as that of the original's app.
+// Runs in Electron. Opens a window for each message from ../electron.mjs, in place of the one before. Its page is as that of
+// the original's app, and keeps nothing of what others have stored.
 import { app, BrowserWindow } from 'electron';
 
-const [width, height] = process.argv.at(-1).split('x').map(Number);
-await app.whenReady();
-const window = new BrowserWindow({
-  width,
-  height,
-  useContentSize: true,
-  webPreferences: {
-    nodeIntegration: false,
-    contextIsolation: true,
-    sandbox: true,
-    backgroundThrottling: false,
-    spellcheck: false,
-  },
+let window;
+// It has no window for a moment between two scenes.
+app.on('window-all-closed', () => {});
+process.on('message', ({ name, width, height }) => {
+  window?.destroy();
+  window = new BrowserWindow({
+    width,
+    height,
+    useContentSize: true,
+    webPreferences: {
+      partition: name,
+      nodeIntegration: false,
+      contextIsolation: true,
+      sandbox: true,
+      backgroundThrottling: false,
+      spellcheck: false,
+    },
+  });
+  window.removeMenu();
+  window.loadURL(`about:blank#${name}`);
 });
-window.removeMenu();
-await window.loadURL('about:blank');
+await app.whenReady();
+process.send('ready');

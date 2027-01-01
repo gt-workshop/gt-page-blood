@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setTimeout } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
 const require = createRequire(
@@ -12,53 +13,76 @@ const require = createRequire(
 );
 const WINDOW = fileURLToPath(new URL('electron/window.mjs', import.meta.url));
 
-/** Starts a program with one window, and gives it with the address at which Playwright can talk to it. */
-function start(args) {
-  const program = spawn(require('electron'), args, {
+/** Starts a program that can have one window, and gives it with the address at which Playwright can talk to it. */
+function start(folder, scale, hasBars) {
+  const args = [
+    '--remote-debugging-port=0',
+    `--user-data-dir=${folder}`,
+    `--force-device-scale-factor=${scale}`,
+    '--lang=en-US',
+    // Ubuntu lets no program without a profile of its own make a sandbox.
+    '--no-sandbox',
+    '--disable-partial-raster',
+    '--disable-smooth-scrolling',
+    '--host-resolver-rules=MAP localhost localhost, MAP * ~NOTFOUND',
+    ...(hasBars ? [] : ['--hide-scrollbars']),
+  ];
+  const program = spawn(require('electron'), [...args, WINDOW], {
     env: { ...process.env, TZ: 'America/New_York' },
-    stdio: ['ignore', 'ignore', 'pipe'],
+    stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
   });
-  return new Promise((found, failed) => {
-    let said = '';
+  let said = '';
+  const address = new Promise((found) => {
     program.stderr.setEncoding('utf8').on('data', (text) => {
       said += text;
       const [, address] = said.match(/^DevTools listening on (\S+)/m) ?? [];
-      if (address) found({ program, address });
+      if (address) found(address);
     });
+  });
+  const isReady = new Promise((ready) => program.once('message', ready));
+  const hasEnded = new Promise((_, failed) => {
     program.on('error', failed);
     program.on('exit', () => failed(new Error(`Electron has ended: ${said}`)));
   });
+  hasEnded.catch(() => {});
+  const both = Promise.all([address, isReady]);
+  return Promise.race([both, hasEnded]).then(([address]) => ({
+    program,
+    address,
+  }));
 }
 
 /**
- * Something like a browser of Playwright's. Each of its contexts is a program of its own with one window and one page. All
- * of them have the clipboard of the computer, so only one scene can play at a time.
+ * Something like a browser of Playwright's, whose contexts have one page each. Every context that is open has a program for
+ * itself, and the next one takes it over. All of them have the clipboard of the computer, so only one scene can play at a
+ * time.
  */
 export function electron(chromium, scale, hasBars) {
   const folder = mkdtempSync(join(tmpdir(), 'electron-'));
+  const programs = [];
+  const free = [];
   let count = 0;
   return {
     async newContext({
       viewport = { width: 400, height: 300 },
       ...media
     } = {}) {
-      const { program, address } = await start([
-        '--remote-debugging-port=0',
-        `--user-data-dir=${join(folder, `${count++}`)}`,
-        `--force-device-scale-factor=${scale}`,
-        '--lang=en-US',
-        // Ubuntu lets no program without a profile of its own make a sandbox.
-        '--no-sandbox',
-        '--disable-partial-raster',
-        '--disable-smooth-scrolling',
-        '--host-resolver-rules=MAP localhost localhost, MAP * ~NOTFOUND',
-        ...(hasBars ? [] : ['--hide-scrollbars']),
-        WINDOW,
-        `${viewport.width}x${viewport.height}`,
-      ]);
-      const browser = await chromium.connectOverCDP(address);
+      let own = free.pop();
+      if (!own) {
+        own = await start(
+          join(folder, `${programs.length}`),
+          ...[scale, hasBars]
+        );
+        programs.push(own.program);
+      }
+      const name = `scene-${count++}`;
+      own.program.send({ name, ...viewport });
+      const browser = await chromium.connectOverCDP(own.address);
       const [context] = browser.contexts();
-      const page = context.pages()[0] ?? (await context.waitForEvent('page'));
+      const find = () =>
+        context.pages().find((page) => page.url() === `about:blank#${name}`);
+      while (!find()) await setTimeout(20);
+      const page = find();
       await page.emulateMedia({
         colorScheme: media.colorScheme ?? 'light',
         reducedMotion: media.reducedMotion ?? 'no-preference',
@@ -67,14 +91,19 @@ export function electron(chromium, scale, hasBars) {
       await page.setViewportSize(viewport);
       context.newPage = async () => page;
       context.close = async () => {
-        const ended = new Promise((go) => program.on('exit', go));
         await browser.close();
-        program.kill();
-        await ended;
+        free.push(own);
       };
       return context;
     },
+    async newPage(options) {
+      const context = await this.newContext(options);
+      const page = await context.newPage();
+      page.close = () => context.close();
+      return page;
+    },
     async close() {
+      for (const program of programs) program.kill();
       // Windows holds on to files for a moment after a program has ended.
       rmSync(folder, { recursive: true, force: true, maxRetries: 9 });
     },
