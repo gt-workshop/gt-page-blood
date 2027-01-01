@@ -90,6 +90,7 @@ async function installersThere() {
 /** What a visitor's own settings and the scripts can add to a page. */
 const LATER = [
   '<html data-theme="dark" data-library-hidden data-writing-hidden data-custom-editor>',
+  '<div data-suggestions="true">',
   '<dialog open data-held>',
 ];
 
@@ -185,11 +186,13 @@ export const site: Site = {
         html: (styles) => writePage({ ...head, styles }, lost),
       },
     ];
-    const early =
-      head.early + made.early(join(import.meta.dirname, 'early.js'));
+    const own = (script: string) =>
+      made.early(join(import.meta.dirname, script));
+    const early = head.early + own('early.js');
+    const firstWords = `<script>${own('first-words.js')}</script>`;
     const scripts = made.script('editor');
     const more = await insertMdx(made);
-    const versions = await editor();
+    const versions = await editor(firstWords);
     const first = versions.map(({ body }) => body).concat(LATER);
     for (const { body, has } of versions)
       pages.push({

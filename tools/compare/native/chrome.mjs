@@ -45,6 +45,7 @@ export async function openBrowser(scale = 2) {
     context.newPage = async () => {
       const page = await newPage();
       const devtools = await context.newCDPSession(page);
+      await devtools.send('Animation.enable');
       const measure = ({ width, height }) =>
         devtools.send('Emulation.setDeviceMetricsOverride', {
           width,
@@ -67,11 +68,19 @@ export async function openBrowser(scale = 2) {
           optimizeForSpeed: true,
           ...(clip && { clip }),
         });
+      const hurry = (playbackRate) =>
+        devtools.send('Animation.setPlaybackRate', { playbackRate });
       page.takePicture = async () => {
+        const isMoving = await page.evaluate(creep, true);
+        if (isMoving) await hurry(1);
         await page.evaluate(drawAnew, true);
         await draw({ x: 0, y: 0, width: 1, height: 1, scale: 1 });
         await page.evaluate(drawAnew, false);
         const { data } = await draw();
+        if (isMoving) {
+          await hurry(0);
+          await page.evaluate(creep, false);
+        }
         return Buffer.from(data, 'base64');
       };
       return page;
@@ -79,6 +88,27 @@ export async function openBrowser(scale = 2) {
     return context;
   };
   return { browser, clipboard };
+}
+
+/**
+ * Runs in the page: lets all that moves there do so a millionth as fast, and says whether there is anything. After that
+ * it's where it was. What grows is drawn once, in its full size, and that picture is made smaller while it does. Only when
+ * it stands still Chrome draws its letters in the size of that moment, which nobody gets to see.
+ */
+function creep(isOn) {
+  if (isOn)
+    window.__creeping = document
+      .getAnimations()
+      .filter(({ playState }) => playState === 'running')
+      .map((animation) => {
+        const { playbackRate, currentTime } = animation;
+        animation.playbackRate = playbackRate / 1e6;
+        return { animation, playbackRate, currentTime };
+      });
+  else
+    for (const { animation, ...was } of window.__creeping)
+      Object.assign(animation, was);
+  return window.__creeping.length > 0;
 }
 
 /**

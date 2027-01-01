@@ -1,4 +1,6 @@
 // What a person does in a scene, in a native window. These are the steps of ../person.mjs as far as they make sense there.
+import { preferred } from './window.mjs';
+
 const PACE = 1000;
 const KEY = 50;
 /** How long somebody outside waits for the window, in real time. */
@@ -79,13 +81,15 @@ const formatsOf = (content) =>
 export class NotPlayed extends Error {}
 
 /**
- * `open` opens the window again in a size, with what is stored by then, and at an address if it gets one. `keep` gets what a
- * capture shows. `world` is around it, and `size` is how wide and high the window is at first.
+ * `open` opens the window again, with what is stored by then, and at an address if it gets one. `keep` gets what a capture
+ * shows. `world` is around it, `size` is that of the window, and `media` is what its system prefers.
  */
-export function person({ open, keep, world, size }) {
-  let window = open(size);
+export function person({ open, keep, world, size, media }) {
+  let window = open();
   let mouse = { x: -1, y: -1 };
   let held = 0;
+  /** Whether somebody is in another program now. */
+  let isAway = false;
   /** Other keys that are held down. */
   const down = new Set();
 
@@ -137,17 +141,17 @@ export function person({ open, keep, world, size }) {
     return { x: x + w / 2, y: y + h / 2 };
   }
 
-  const center = ([x, y, w, h], at) =>
-    at ? { x: x + at.x, y: y + at.y } : { x: x + w / 2, y: y + h / 2 };
-  /** The part of something that is in the window. Somebody who clicks on it in a browser clicks in the middle of that. */
-  const inWindow = ([x, y, w, h]) => {
-    const [left, top] = [Math.max(x, 0), Math.max(y, 0)];
-    const [right, bottom] = [
-      Math.min(x + w, size[0]),
-      Math.min(y + h, size[1]),
-    ];
-    return [left, top, right - left, bottom - top];
+  /** The middle of the part that is in the window. Playwright clicks there. */
+  const middle = (from, length, room) => {
+    const [start, end] = [from, from + length].map((n) =>
+      Math.min(Math.max(n, 0), room)
+    );
+    return start < end ? (start + end) / 2 : from + length / 2;
   };
+  const center = ([x, y, w, h], at) =>
+    at
+      ? { x: x + at.x, y: y + at.y }
+      : { x: middle(x, w, size[0]), y: middle(y, h, size[1]) };
   const place = async (target) => {
     if (Array.isArray(target))
       return center(await reach(...target), target[2]?.at);
@@ -257,8 +261,10 @@ export function person({ open, keep, world, size }) {
 
   const steps = {
     async click(role, name, options = {}) {
-      const at = await reach(role, name, options);
-      await press(center(options.at ? at : inWindow(at), options.at), options);
+      await press(
+        center(await reach(role, name, options), options.at),
+        options
+      );
       await after(options);
     },
     async clickText(text, options = {}) {
@@ -360,12 +366,15 @@ export function person({ open, keep, world, size }) {
     },
     async compose(...texts) {
       const last = texts.pop();
+      await steps.beginToCompose(...texts);
+      await window.ask({ compose: [last, true] });
+      await after();
+    },
+    async beginToCompose(...texts) {
       for (const text of texts) {
         await window.ask({ compose: [text, false] });
         await pass(KEY);
       }
-      await window.ask({ compose: [last, true] });
-      await after();
     },
     async walk(times, { back = false, ...options } = {}) {
       for (let i = 0; i < times; i++) {
@@ -396,7 +405,12 @@ export function person({ open, keep, world, size }) {
     },
     async resize(width, height, options) {
       size = [width, height];
-      await window.ask({ size });
+      await window.ask({ size: [width, height] });
+      await after(options);
+    },
+    /** Changes what the system prefers, such as `{ forcedColors: 'active' }`. */
+    async prefer(settings, options) {
+      await window.ask(preferred(Object.assign(media, settings)));
       await after(options);
     },
     /** Scrolls elements so far, see ./random.mjs. */
@@ -438,21 +452,27 @@ export function person({ open, keep, world, size }) {
         return { x, y, width, height };
       },
     }),
-    async comeBack(options) {
+    async goAway(options) {
       await window.post(LEAVE);
+      isAway = true;
+      await after(options);
+    },
+    async comeBack(options) {
+      if (!isAway) await window.post(LEAVE);
       await window.post(RETURN);
+      isAway = false;
       await after(options);
     },
     async restart(options) {
       await window.close();
       world.computer.start();
-      window = open(size);
+      window = open();
       await after(options);
     },
     /** The app only has one other address, which is its safe mode. */
     async go(address, options) {
       await window.close();
-      window = open(size, address);
+      window = open(address);
       await after(options);
     },
     bring: (...files) => world.bring(files),

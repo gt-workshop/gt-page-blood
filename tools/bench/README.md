@@ -26,6 +26,8 @@ Leave the computer alone meanwhile: other programs make all of these numbers wor
 
 The work, the way of measuring and the limits are those of [the original's benchmark](../../apps/desktop/bench/README.md), so its numbers of earlier versions can be compared with these. Every run has a profile of its own. It checks the saved text, the grade against `gt-grader`, and that the page has graded in its worker and asked no other site for anything. Each version goes first every other time. One more run before the others doesn't count.
 
+In a new profile, our page can be edited [before its program is there](../../apps/web/README.md#the-editor), and the original's only after that. So `coldStart` and `opening` don't say how long our program takes, and `reopen` does.
+
 [`pnpm measure:app`](../compare/README.md#measuring) says what is behind such a number: the work, the bytes and the memory, also in much longer documents.
 
 The limits are for ours alone. They leave room for the computers that run [our checks](../../.github/workflows/check.yml), and a good result is far below them.

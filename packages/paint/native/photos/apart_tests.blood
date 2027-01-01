@@ -1,0 +1,77 @@
+/// Tests of how light and tints of a photo are found and put together. `test/photos.test.mjs` holds photos against Chrome.
+namespace paint.native.photos
+
+/// The start of a JPEG that has three numbers for each of four by four pixels, the first one so often for each of the others.
+priv fn photo_with(kind: u8, light: u8) -> Vec<u8> { jpeg([(kind, [8, 0, 4, 0, 4, 3, 1, light, 0, 2, 0x11, 1, 3, 0x11, 1])]) }
+
+test "a photo says how many pixels share a tint" {
+    assert shared_in(photo_with(0xc0, 0x22)) == .Some(Shared { across: 2, down: 2 }) && shared_in(photo_with(0xc2, 0x21)) == .Some(Shared { across: 2, down: 1 })
+    assert shared_in(photo_with(0xc1, 0x11)) == .Some(Shared { across: 1, down: 1 })
+    // Chrome reads the others as red, green and blue.
+    assert shared_in(photo_with(0xc0, 0x12)) == .None && shared_in(photo_with(0xc0, 0x41)) == .None
+    assert shared_in(jpeg([(0xc0, [8, 0, 4, 0, 4, 1, 1, 0x11, 0])])) == .None && shared_in([0x89, 1, 2]) == .None
+}
+
+/// Numbers that are far from those beside them, but not so far that a color can't be shown.
+priv fn uneven(w: u32, h: u32, each: u32) -> Layer {
+    let bytes: Vec<u8> = []
+    for y in 0..h { for x in 0..w { for c in 0..each { bytes.push(((x * 37 + y * 59 + c * 23) % 76 + 90).to_u8()) } } }
+    Layer { w, h, each: each.to_u64(), bytes }
+}
+priv fn tint_at(tints: Layer, x: u32, y: u32, c: u64) -> i32 { tints.bytes[(y * tints.w + x).to_u64() * 2 + c].to_i32() }
+/// A tint of a pixel, as it is when a photo is read. It has a quarter of the next one in each direction in which it is shared.
+priv fn spread(tints: Layer, s: Shared, x: u32, y: u32, c: u64) -> i32 {
+    let (own, row) = (x / s.across, y / s.down)
+    if s.across == 1 || tints.w < 3 { return tint_at(tints, own, row, c) }
+    let beside = if x % 2 == 0 { std.num.max(own, 1) - 1 } else { std.num.min(own + 1, tints.w - 1) }
+    let other = if s.down == 1 { row } else if y % 2 == 0 { std.num.max(row, 1) - 1 } else { std.num.min(row + 1, tints.h - 1) }
+    let (near, far) = (tint_at(tints, own, row, c) * 3 + tint_at(tints, own, other, c), tint_at(tints, beside, row, c) * 3 + tint_at(tints, beside, other, c))
+    (near * 3 + far + (if x % 2 == 0 { 8 } else { 7 })) >> 4
+}
+/// The photo that has this light and these tints, as it is read.
+priv fn photo_of(light: Layer, tints: Layer, s: Shared) -> image.Image {
+    let out: Vec<u8> = []
+    for y in 0..light.h {
+        for x in 0..light.w {
+            let l = light.bytes[(y * light.w + x).to_u64()].to_f64()
+            let (blue, red) = ((spread(tints, s, x, y, 0) - 128).to_f64(), (spread(tints, s, x, y, 1) - 128).to_f64())
+            for v in [l + red * 1.402, l - blue * 0.344136 - red * 0.714136, l + blue * 1.772, 255.0] { out.push(v.round().to_u8()) }
+        }
+    }
+    image.Image { w: light.w, h: light.h, pixels: out }
+}
+/// How far two pictures are from each other where they differ most.
+priv fn apart_by(a: Vec<u8>, b: Vec<u8>) -> u8 {
+    assert a.len() == b.len()
+    let most: u8 = 0
+    for i in 0..a.len() { most = std.num.max(most, std.num.max(a[i], b[i]) - std.num.min(a[i], b[i])) }
+    most
+}
+
+test "light and tints of a photo are found again" {
+    for s in [Shared { across: 1, down: 1 }, Shared { across: 2, down: 1 }, Shared { across: 2, down: 2 }] {
+        for (w, h) in [(16u32, 12u32), (17, 13), (6, 1), (5, 3), (3, 2), (2, 2), (1, 7), (1, 1)] {
+            let (light, tints) = (uneven(w, h, 1), uneven((w + s.across - 1) / s.across, (h + s.down - 1) / s.down, 2))
+            let photo = photo_of(light, tints, s)
+            let found = tints_of(photo, s)
+            assert found.w == tints.w && found.h == tints.h
+            // Each color of a pixel was rounded, and each tint twice.
+            assert apart_by(brightness_of(photo).bytes, light.bytes) <= 1 && apart_by(found.bytes, tints.bytes) <= 2
+        }
+    }
+}
+/// The color that a screen shows for a light and two tints.
+priv fn shown(light: u32, blue: u32, red: u32) -> (u8, u8, u8) {
+    let c = color_of(light << 16, blue << 16, red << 16)
+    (whole(c[0]), whole(c[1]), whole(c[2]))
+}
+test "light and tints make the colors of a screen" {
+    assert shown(77, 128, 128) == (77, 77, 77) && shown(100, 138, 118) == (86, 104, 118)
+    // None of them is too large to be reckoned with.
+    assert shown(255, 255, 255) == (255, 121, 255) && shown(0, 0, 0) == (0, 135, 0) && shown(255, 0, 0) == (76, 255, 28)
+}
+test "a photo in its own size stays as it was read" {
+    let s = Shared { across: 2, down: 2 }
+    let photo = photo_of(uneven(9, 7, 1), uneven(5, 4, 2), s)
+    assert photo_in(photo.clone(), s, Head { width: 9, height: 7 }, false, .None).pixels == photo.pixels
+}

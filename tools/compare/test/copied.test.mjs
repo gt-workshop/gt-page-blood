@@ -4,6 +4,8 @@ import { after, before, test } from 'node:test';
 import { openBrowser } from '../browser.mjs';
 import { NOTHING } from '../clipboard.mjs';
 import { compareCopied } from '../native/copied.mjs';
+import { noise } from '../noise.mjs';
+import { readCopied } from '../page/copied.mjs';
 
 let browser;
 before(async () => {
@@ -69,4 +71,21 @@ test('whether something was copied at all', async () => {
   ]);
   // What was there before the scene stays when somebody cuts an empty selection.
   assert.deepEqual(await compare({ 'text/plain': NOTHING }, undefined), []);
+});
+
+test('a copy in a page is told in lines, without the order of its styles', async () => {
+  const page = await browser.newPage();
+  const html = `<div id="root"><p title="One" style="margin: 0px; color: red;">Hill</p>${THEIRS}</div>`;
+  assert.deepEqual(
+    (await page.evaluate(readCopied, { html, noise })).split('\n'),
+    [
+      'html',
+      '  head',
+      '  body',
+      '    p style="color: red; margin: 0px" title="One"',
+      '      "Hill"',
+      '    h2 id="(made up)" style="color: rgb(10, 20, 30); font-weight: 600; margin: 0px; orphans: 2"',
+      '      "Hill"',
+    ]
+  );
 });

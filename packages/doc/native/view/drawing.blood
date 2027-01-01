@@ -19,11 +19,18 @@ pub fn View.fit(
     v.width = width
     let _ = v.measure_bars(mut screen, true)
     v.lay_out(p, mut screen, [])
-    screen.leave_below(v.paper.below())
-    v.paper.height()
+    let (height, below) = v.extent()
+    v.told = .Some((height, below))
+    screen.leave_below(below)
+    height
 }
-/// The same with the margin below it, to find out whether either of them has changed.
+/// How high the document is, and the margin below it.
 priv fn View.extent(v: View) -> (f64, f64) { (v.paper.height(), v.paper.below()) }
+priv fn View.has_told_all(v: View) -> bool { v.told == .Some(v.extent()) }
+/// Paints the document again. The window makes room for it first if it has become higher or lower.
+priv fn View.show_again(v: View, mut screen: view.native.Screen) {
+    if v.has_told_all() { screen.repaint() } else { screen.lay_out_again() }
+}
 /// Lays out what can be seen again, after something has changed, and lets the window follow. It scrolls to what somebody
 /// should see now.
 pub fn View.fit_again(
@@ -31,10 +38,9 @@ pub fn View.fit_again(
 ) needs { lines.Measure, std.sys.Fs } {
     // The window has been drawn again, so the element of the document may look different now.
     if v.width == 0.0 || !screen.is_settled() { return screen.lay_out_again() }
-    let before = v.extent()
     v.lay_out(p, mut screen, [])
     v.grant(p, mut screen)
-    if v.extent() == before { screen.repaint() } else { screen.lay_out_again() }
+    v.show_again(mut screen)
 }
 
 /// Lays out what can be seen, and blocks that somebody needs although they are elsewhere.
@@ -47,24 +53,27 @@ fn View.lay_out(
     if node == view.NOWHERE { return }
     let window = screen.size()
     v.window = window
-    // Before the document has a height, nothing of it can be seen. It can go down to the lower edge of the window.
-    let top = std.num.max(v.seen.y - v.y, 0.0)
-    let seen = doc.native.paper.Reach { from: top, to: std.num.max(top + v.seen.h, window.height - v.y) }
-    let is_scrolled = v.scroller(screen) is .Some(s) && s.at > 0.0
+    let scrolled = if v.scroller(screen) is .Some(s) { s.at } else { 0.0 }
     let goes_to_end = std.mem.replace(mut v.goes_to_end, false)
     for _ in 0..2 {
+        // Before the document has a height, nothing of it can be seen. It can go down to the lower edge of the window.
+        let top = std.num.max(v.seen.y - v.y, 0.0)
+        let seen = doc.native.paper.Reach { from: top, to: std.num.max(top + v.seen.h, window.height - v.y) }
         let around = doc.native.paper.Around { pool: p, families: screen.layout.families(), window }
         let outer = doc.native.paper.Outer { scene: screen.scene, tree: screen.tree, node }
         // A browser lets everything go down while it is at the very top.
-        if !is_scrolled { v.paper.hold_start() } else if goes_to_end { v.paper.hold_end() }
+        if scrolled <= 0.0 { v.paper.hold_start() } else if goes_to_end { v.paper.hold_end() }
         let moved = v.paper.fit(mut screen.looks, around, outer, v.width, seen, also)
-        if moved != 0.0 && is_scrolled {
-            v.move_by(-moved)
-            v.move_glide(-moved)
-            screen.shift(moved)
+        // It can't be scrolled further up than to its start.
+        let by = std.num.max(moved, -scrolled)
+        if by != 0.0 && scrolled > 0.0 {
+            v.move_by(-by)
+            v.move_glide(-by)
+            screen.shift(by)
+            scrolled += by
         }
         let has_pictures = v.find_pictures(p, mut screen)
-        if !v.measure_bars(mut screen, false) && !has_pictures { return }
+        if !v.measure_bars(mut screen, false) && !has_pictures && by == moved { return }
     }
 }
 /// Paints what can be seen of the document.
@@ -72,13 +81,12 @@ pub fn View.paint(
     mut v: View, p: doc.Pool, mut screen: view.native.Screen, place: view.native.Place
 ) needs { lines.Measure, std.sys.Fs } {
     v.take_place(screen, place)
-    let before = v.extent()
     v.lay_out(p, mut screen, [])
     v.grant(p, mut screen)
     // Something else can be below the mouse now.
     if v.look_below(p, mut screen) is .Layout { v.lay_out(p, mut screen, []) }
     let sought = v.lay_out_sought(p, mut screen)
-    if v.extent() != before { screen.lay_out_again() }
+    if !v.has_told_all() { screen.lay_out_again() }
     let s = v.shown.selection
     let is_shown = screen.shows_selection(screen.named(v.name))
     let selected: Option<(u64, u64)> = if !is_shown || s is .Node { .. } || s.is_empty() { .None } else { .Some((s.from(), s.to())) }
@@ -95,7 +103,7 @@ pub fn View.paint(
 /// Goes on with what moves by itself, after the time that [[view.native.Screen.wake]] was told.
 pub fn View.tick(mut v: View, p: doc.Pool, mut screen: view.native.Screen) needs { lines.Measure, std.sys.Fs } {
     v.go_on(p, mut screen)
-    screen.repaint()
+    v.show_again(mut screen)
 }
 
 /// How long the cursor can be seen, and then can't, in milliseconds.

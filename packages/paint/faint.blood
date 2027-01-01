@@ -1,0 +1,74 @@
+/// Painting something that is half seen as a whole.
+///
+/// A browser paints the whole first and makes it half seen after that, so nothing of it shines through the rest of it. Here
+/// each thing goes straight into the window, in a color that leads to the same.
+namespace paint
+
+/// A change, and what is painted already of a whole that it makes half seen.
+struct Begun { change: Change, under: Vec<Under> = [] }
+/// Something that is painted, and its color if it is a plain box. Of a hollow one there only is the line.
+struct Under { at: Rect, color: Option<styles.Color> = .None, hollow: f64 = 0.0 }
+
+/// What a mark becomes that is painted next.
+fn Begun.take(mut b: Begun, move mark: Mark) -> Mark {
+    if b.change.seen >= 1.0 || !mark.shows() { return b.change.on(move mark, .None) }
+    let (at, under) = match mark {
+        .Fill(f) if f.color.a > 0.0 => (f.at, Under { at: f.at, color: .Some(f.color) })
+        .Fill(f) => (f.at, Under { at: f.at, hollow: f.line })
+        .Text(t) => (first_letter(t), Under { at: letters(t) })
+        .Picture(p) => (p.at, Under { at: p.at })
+        .Shadow(_) | .Clip(_) | .End | .Spot(_) => return b.change.on(move mark, .None)
+    }
+    let ground = b.ground(at)
+    b.under.push(move under)
+    b.change.on(move mark, ground)
+}
+/// Where letters are, give or take. What the first of them stands on counts for all, because the others can be cut off.
+fn first_letter(t: Text) -> Rect { rect(t.x, t.baseline - 0.7 * t.size * t.scale, 0.3 * t.size * t.scale, 0.7 * t.size * t.scale) }
+priv fn letters(t: Text) -> Rect { rect(t.x, t.baseline - t.size * t.scale, t.width * t.scale, 1.25 * t.size * t.scale) }
+
+/// The color in which a place is painted already, which is clear if it isn't. There is none when it has more than one.
+priv fn Begun.ground(b: Begun, at: Rect) -> Option<styles.Color> {
+    let out: Option<styles.Color> = .Some(styles.CLEAR)
+    for u in b.under {
+        if !u.at.grown(-NOTHING).meets(at) || u.hollow > 0.0 && u.at.grown(NOTHING - u.hollow).has(at) { continue }
+        out = match (u.color, out) {
+            (.Some(c), _) if c.a >= 1.0 && u.at.grown(NOTHING).has(at) => .Some(c)
+            (.Some(c), .Some(before)) if u.at.grown(NOTHING).has(at) => .Some(c.over(before))
+            _ => .None
+        }
+    }
+    out
+}
+/// So much of a point can't be seen.
+const NOTHING: f64 = 0.01
+
+/// The color that something gets because the whole is half seen. `under` is the color of what is painted there already, see
+/// [[Begun.ground]]. Over the color behind the whole, all looks as it does in a browser then. It covers no more than that
+/// takes, so that anything else shines through, such as the letters of a row that another one passes.
+fn Change.tint(c: Change, color: styles.Color, under: Option<styles.Color>) -> styles.Color {
+    if c.seen >= 1.0 { return color }
+    let faint = styles.Color { a: c.seen, ..color }
+    let .Some(own) = under else {
+        let .Some(behind) = c.behind else { return styles.Color { a: color.a * c.seen, ..color } }
+        return styles.Color { a: color.a, ..faint.over(behind) }
+    }
+    if own.a <= 0.0 { return styles.Color { a: color.a * c.seen, ..color } }
+    let behind = c.behind ?? styles.Color { a: 1.0, ..own }
+    let (now, then) = (styles.Color { a: own.a * c.seen, ..own }.over(behind), faint.over(behind))
+    let most = std.num.max(least_cover(now.r, then.r), std.num.max(least_cover(now.g, then.g), least_cover(now.b, then.b)))
+    let cover = std.num.max(most, c.seen * (1.0 - own.a) / (1.0 - c.seen * own.a))
+    if cover <= 0.0 { return styles.CLEAR }
+    styles.Color {
+        r: led(now.r, then.r, cover)
+        g: led(now.g, then.g, cover)
+        b: led(now.b, then.b, cover)
+        a: color.a * cover
+    }
+}
+/// How much of a part of a color has to be covered at least to make it another one.
+priv fn least_cover(now: f64, then: f64) -> f64 {
+    if then < now { (now - then) / now } else if then > now { (then - now) / (1.0 - now) } else { 0.0 }
+}
+/// What has to cover so much of it for that.
+priv fn led(now: f64, then: f64, cover: f64) -> f64 { std.num.clamp(now + (then - now) / cover, 0.0, 1.0) }

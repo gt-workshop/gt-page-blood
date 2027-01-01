@@ -1,55 +1,79 @@
 /// Boxes in a row that reach over its edges, because their margins above or below are less than nothing. `ui` has no such
 /// margins, so each stands in a column that is only as high as its margins leave it.
+///
+/// A long list can have one in each of its rows. So all that don't stand in each other get their sizes at once.
 namespace layout
 
 @derive(Copy)
 struct Over {
     box: u32
     row: u32
+    /// How many others it stands in.
+    level: u32
     /// How far it stands below the top of its column.
     top: f64 = 0.0
 }
 
 /// Writes such a box into a row. `b` is its size there.
 fn Draft.put_over_edges(mut d: Draft, p: Plan, looks: styles.Page, i: u32, c: u32, b: ui.Box, fills: bool) {
-    d.overs.push(Over { box: c, row: i })
+    d.overs.push(Over { box: c, row: i, level: d.level })
     d.known[(c - d.first).to_u64()].fills_row = fills
     d.note_around(c)
     let g = d.view.open_col_at("around", c.to_u64(), ui.Box { w: b.w, min_w: b.min_w, max_w: b.max_w, h: .Hug })
     let high: ui.Sizing = if b.h is .Fill { .Hug } else { b.h }
+    d.level += 1
     d.write(p, looks, c, ui.Box { w: if b.w is .Fixed { .. } { b.w } else { .Fill }, h: high, min_w: 0.0, max_w: 0.0, ..b })
+    d.level -= 1
     d.view.end(move g)
+}
+/// How many of them stand in each other at most.
+priv fn Draft.levels(d: Draft) -> u32 {
+    let out: u32 = 0
+    for o in d.overs { out = std.num.max(out, o.level + 1) }
+    out
 }
 
 /// Finds out how high they are, and what that leaves for their rows, from the innermost to the outermost.
 fn Draft.measure_overs(mut d: Draft, p: Plan, looks: styles.Page, width: f64, height: f64) {
-    for n in 0..d.overs.len() {
-        let c = d.overs[d.overs.len() - 1 - n].box
-        let at = (c - d.first).to_u64()
-        let own = d.laid.nat[d.known[at].slot.to_u64()].h.to_f64()
-        d.known[at].height = own
-        d.known[at].keeps_height = true
-        d.set_height(d.known[at].around, std.num.max(own + down(d.margins(p, looks, c)), 0.0))
+    let levels = d.levels()
+    for k in 0..levels {
+        for n in 0..d.overs.len() {
+            let o = d.overs[n]
+            if o.level == levels - 1 - k { d.measure_over(p, looks, o.box) }
+        }
         d.run(width, height)
     }
     d.place_overs(p, looks, width, height)
 }
+priv fn Draft.measure_over(mut d: Draft, p: Plan, looks: styles.Page, i: u32) {
+    let at = (i - d.first).to_u64()
+    let own = d.laid.nat[d.known[at].slot.to_u64()].h.to_f64()
+    d.known[at].height = own
+    d.known[at].keeps_height = true
+    d.set_height(d.known[at].around, std.num.max(own + down(d.margins(p, looks, i)), 0.0))
+}
 /// Gives them their places now that the rows have their heights, from the outermost to the innermost.
 fn Draft.place_overs(mut d: Draft, p: Plan, looks: styles.Page, width: f64, height: f64) {
-    for n in 0..d.overs.len() {
-        let o = d.overs[n]
-        let (about, m) = (d.about(o.box), d.margins(p, looks, o.box))
-        let line = d.view.decl.parent[about.around.to_u64()].to_u64()
-        let pad = d.view.decl.pad[line]
-        let room = (d.laid.target[line].h - pad.top - pad.bottom).to_f64()
-        let (own, side) = (about.height, side_of(.Normal, p.frame(looks, o.row).align_items))
-        let before = part_before(side, room - std.num.max(own + down(m), 0.0))
-        let high = if about.fills_row { room - down(m) } else { own }
-        d.overs[n].top = m.top - before + (if about.fills_row { 0.0 } else { part_before(side_of(p.frame(looks, o.box).align_self, p.frame(looks, o.row).align_items), room - own - down(m)) })
-        if std.f64.abs(d.laid.target[about.slot.to_u64()].h.to_f64() - high) <= CLOSE { continue }
-        d.set_height(about.slot, high)
-        d.run(width, height)
+    for level in 0..d.levels() {
+        let has_new = false
+        for n in 0..d.overs.len() { if d.overs[n].level == level && d.place_over(p, looks, n) { has_new = true } }
+        if has_new { d.run(width, height) }
     }
+}
+/// Says whether it gets another height for that.
+priv fn Draft.place_over(mut d: Draft, p: Plan, looks: styles.Page, n: u64) -> bool {
+    let o = d.overs[n]
+    let (about, m) = (d.about(o.box), d.margins(p, looks, o.box))
+    let line = d.view.decl.parent[about.around.to_u64()].to_u64()
+    let pad = d.view.decl.pad[line]
+    let room = (d.laid.target[line].h - pad.top - pad.bottom).to_f64()
+    let (own, side) = (about.height, side_of(.Normal, p.frame(looks, o.row).align_items))
+    let before = part_before(side, room - std.num.max(own + down(m), 0.0))
+    let high = if about.fills_row { room - down(m) } else { own }
+    d.overs[n].top = m.top - before + (if about.fills_row { 0.0 } else { part_before(side_of(p.frame(looks, o.box).align_self, p.frame(looks, o.row).align_items), room - own - down(m)) })
+    if std.f64.abs(d.laid.target[about.slot.to_u64()].h.to_f64() - high) <= CLOSE { return false }
+    d.set_height(about.slot, high)
+    true
 }
 /// How much of what is left stands before something on this side.
 priv fn part_before(side: ui.Align, left: f64) -> f64 { match side { .Center => left / 2.0, .End => left, _ => 0.0 } }
