@@ -56,7 +56,6 @@ test(
       '  asked 1 times',
       '  afterwards: "n", "" at 1 of 1',
       'in an unfinished text: "かな", "な" at 1 of 2',
-      '  the dictionary: "かな", "な" at 1 of 2',
       '  asked 0 times',
       '  afterwards: "かな", "な" at 1 of 2',
       'reads aloud: "Aloud"',

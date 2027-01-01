@@ -1,5 +1,6 @@
 // Pictures of all sizes and formats, shown in Chrome and scaled by ours. Each pixel has to have the same color. Some say
 // that the camera was held on its side, or that their colors are those of another screen.
+import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Chance } from '../../../../../tools/bloodjs/test/chance.mts';
 import {
@@ -9,7 +10,7 @@ import {
 import { native } from '../../../../../tools/bloodjs/test/native.mjs';
 import { seedsOr } from '../../../../../tools/bloodjs/test/seeds.mts';
 import { decode, encode } from '../../../../../tools/compare/picture.mjs';
-import { grayPng, held, profile, saying } from './files.mjs';
+import { grayPng, held, icon, profile, saying } from './files.mjs';
 
 /** How many pixels of the screen there are to a CSS pixel. */
 const SCALE = 2;
@@ -126,6 +127,19 @@ async function pictureOf(page, seed) {
   return { seed, format, says, address, shown };
 }
 
+/** A random icon, with a few pictures. Everybody calls it a PNG, because documents have no icons. */
+async function iconOf(_, seed) {
+  const c = new Chance(seed);
+  const edge = () => 1 + c.below(c.pick([16, 48, 256]));
+  const pictures = Array.from({ length: 1 + c.below(3) }, () => {
+    const own = noise(c, [edge(), edge()], false);
+    return { ...own, png: encode(own) };
+  });
+  const address = inAddress('png', icon(c, pictures));
+  const shown = [1 + c.below(300), 1 + c.below(300)];
+  return { seed, format: 'png', says: ['icon'], address, shown };
+}
+
 /** Shows a picture on a white page, and gives its pixels and how large it is by itself. */
 async function screenshot(page, { address, shown }) {
   await page.setContent('<body style="margin: 0; background: white">');
@@ -178,7 +192,8 @@ function difference({ seed, format, says, size, shown, theirs }, answer) {
   return most > near.most || isFar ? said : undefined;
 }
 
-test('pictures look as in Chrome', { timeout: 300_000 }, async () => {
+/** Shows the pictures of these seeds in Chrome, and compares them with ours. */
+async function compare(seeds, makeOne) {
   const browser = await playwright.chromium.launch({
     executablePath: CHROME,
     args: [`--force-device-scale-factor=${SCALE}`, '--window-size=1400,1000'],
@@ -186,8 +201,8 @@ test('pictures look as in Chrome', { timeout: 300_000 }, async () => {
   const all = [];
   try {
     const page = await browser.newPage({ viewport: null });
-    for (const seed of seedsOr(1, 40)) {
-      const one = await pictureOf(page, seed);
+    for (const seed of seeds) {
+      const one = await makeOne(page, seed);
       all.push({ ...one, ...(await screenshot(page, one)) });
     }
   } finally {
@@ -205,4 +220,25 @@ test('pictures look as in Chrome', { timeout: 300_000 }, async () => {
     throw new Error(
       `${wrong.length} of ${all.length} pictures:\n  ${wrong.join('\n  ')}`
     );
+}
+
+test('pictures look as in Chrome', { timeout: 300_000 }, () =>
+  compare(seedsOr(1, 40), pictureOf)
+);
+test('icons look as in Chrome', { timeout: 300_000 }, () =>
+  compare(seedsOr(1, 40), iconOf)
+);
+test('broken icons do no harm', () => {
+  const questions = seedsOr(1, 4000).map((seed) => {
+    const c = new Chance(seed);
+    const own = noise(c, [1 + c.below(20), 1 + c.below(20)], false);
+    const file = Buffer.from(icon(c, [{ ...own, png: encode(own) }]));
+    // Its list and the start of its picture are in the first 62 bytes.
+    for (let i = 0; i <= c.below(3); i++)
+      file[c.below(62)] = c.pick([0, 1, 255, c.below(256)]);
+    const end = c.below(3) ? file.length : c.below(file.length);
+    return `20 20 ${inAddress('png', file.subarray(0, end))}`;
+  });
+  // The program would end at a mistake of its own, and have no answers at all.
+  assert.equal(scaled(questions).length, questions.length);
 });

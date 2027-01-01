@@ -1,6 +1,7 @@
-// What somebody has set on their desktop: whether they want less motion, how the cursor in a text blinks, and how large text is.
-// Its portal knows, and says when that changes. This listens in a thread of its own, because a desktop that has just started can take a while to
-// answer.
+// What somebody has set on their desktop: whether they want less motion, how the cursor in a text blinks, how large text is, and
+// what desktop.c keeps. Its portal knows, and says when that changes. This listens in a thread of its own, because a desktop that
+// has just started can take a while to answer.
+#include "desktop.h"
 #include <dlfcn.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -45,8 +46,10 @@ static struct { const char *group, *name; int type; uint32_t number; double valu
   {"org.freedesktop.appearance", "reduced-motion", NUMBER, 0, 0}, {"org.gnome.desktop.interface", "enable-animations", BOOLEAN, 0, true},
   {"org.gnome.desktop.interface", "cursor-blink", BOOLEAN, 0, true}, {"org.gnome.desktop.interface", "cursor-blink-time", INTEGER, 0, 1200},
   {"org.gnome.desktop.interface", "text-scaling-factor", EXACT, 0, 0},
+  {"org.freedesktop.appearance", "color-scheme", NUMBER, 0, 0}, {"org.gnome.desktop.interface", "font-name", TEXT, 0, 0},
+  {"org.gnome.desktop.interface", "gtk-theme", TEXT, 0, 0},
 };
-enum { REDUCED, ANIMATED, BLINKS, BLINK_TIME, TEXT_SIZE, COUNT };
+enum { REDUCED, ANIMATED, BLINKS, BLINK_TIME, TEXT_SIZE, COLORS, FONT, THEME, COUNT };
 static atomic_bool is_still;
 static atomic_uint blink = 600;
 // How large text is now and was at the start, or 0 as long as nobody has said that.
@@ -61,13 +64,21 @@ static void ask(void *bus, int i) {
 }
 // Takes the value of a setting, which lies in one or two others.
 static void learn(int i, Place at) {
+  // The reason why there is none is a plain text.
+  if (dbus_message_iter_get_arg_type(&at) != VARIANT) return;
   while (dbus_message_iter_get_arg_type(&at) == VARIANT) {
     Place outer = at;
     dbus_message_iter_recurse(&outer, &at);
   }
   if (dbus_message_iter_get_arg_type(&at) != settings[i].type) return;
-  union { uint32_t whole; double exact; } value = {0};
+  union { uint32_t whole; double exact; const char *text; } value = {0};
   dbus_message_iter_get_basic(&at, &value);
+  if (i >= COLORS) {
+    if (i == COLORS) note_dark(value.whole == 1);
+    else if (i == FONT) note_font(value.text);
+    else note_theme(value.text);
+    return gt_app_wake();
+  }
   settings[i].value = settings[i].type == EXACT ? value.exact : value.whole;
   bool stays = settings[REDUCED].value == 1 || !settings[ANIMATED].value;
   uint32_t time = settings[BLINKS].value ? settings[BLINK_TIME].value / 2 : 0;
@@ -93,40 +104,46 @@ static void hear(void *message) {
     if (!dbus_message_iter_init(message, &at)) return;
     bool is_news = dbus_message_is_signal(message, SETTINGS, "SettingChanged");
     if (is_news ? is_next(&at, settings[i].group) && is_next(&at, settings[i].name) : dbus_message_get_reply_serial(message) == settings[i].number) learn(i, at);
+    if (i == FONT && dbus_message_get_reply_serial(message) == settings[i].number) end_waiting();
   }
 }
 static void *listen(void *none) {
+  look_at_desktop();
   void *bus = is_loaded() ? dbus_bus_get_private(SESSION, NULL) : NULL;
-  if (!bus) return none;
-  dbus_connection_set_exit_on_disconnect(bus, false);
-  dbus_bus_add_match(bus, "type='signal',sender='" PORTAL "',interface='" SETTINGS "',member='SettingChanged'", NULL);
-  for (int i = 0; i < COUNT; i++) ask(bus, i);
-  while (dbus_connection_read_write(bus, -1))
-    for (void *message; (message = dbus_connection_pop_message(bus)); dbus_message_unref(message)) hear(message);
+  if (bus) {
+    dbus_connection_set_exit_on_disconnect(bus, false);
+    dbus_bus_add_match(bus, "type='signal',sender='" PORTAL "',interface='" SETTINGS "',member='SettingChanged'", NULL);
+    for (int i = 0; i < COUNT; i++) ask(bus, i);
+    while (dbus_connection_read_write(bus, -1))
+      for (void *message; (message = dbus_connection_pop_message(bus)); dbus_message_unref(message)) hear(message);
+  }
+  end_waiting();
   return none;
 }
 
-// The first time, it begins to listen. Only the main thread asks.
-static void begin(void) {
+// Only the main thread asks.
+void begin_to_listen(void) {
   static bool has_begun;
   pthread_t thread;
-  if (!has_begun && !pthread_create(&thread, NULL, listen, NULL)) pthread_detach(thread);
+  if (has_begun) return;
   has_begun = true;
+  if (pthread_create(&thread, NULL, listen, NULL)) end_waiting();
+  else pthread_detach(thread);
 }
 bool gt_app_keeps_still(void) {
-  begin();
+  begin_to_listen();
   return atomic_load(&is_still);
 }
 // How long the cursor can be seen and then can't, in milliseconds, or 0 when it doesn't blink. Chromium takes half of the
 // desktop's time for each.
 double gt_app_blink(void) {
-  begin();
+  begin_to_listen();
   return atomic_load(&blink);
 }
 // How many times as large as usual everything is. X11 has told `ui` about the size at the start, which never makes anything
 // smaller, so only what has changed since then counts there.
 double gt_app_text_size(uint64_t window) {
-  begin();
+  begin_to_listen();
   double now = atomic_load(&text_size), first = atomic_load(&first_text_size);
   if (!window || !now) return 1;
   return blood_linux_x11_window() ? (now > 1 ? now : 1) / (first > 1 ? first : 1) : now;
@@ -136,14 +153,3 @@ uint32_t gt_app_selected(bool is_dark) { return (void)is_dark, 0; }
 uint32_t gt_app_selected_behind(bool is_dark) { return (void)is_dark, 0; }
 // There is only one setting for everything that moves.
 bool gt_app_glides(void) { return !gt_app_keeps_still(); }
-
-// What GTK has in its windows as long as nobody has chosen anything else. Chromium makes whole pixels of "10 points".
-uint64_t gt_app_font(uint8_t *name, size_t room) {
-  static const char usual[] = "Sans";
-  if (room < sizeof usual) return 0;
-  memcpy(name, usual, sizeof usual);
-  return sizeof usual - 1;
-}
-double gt_app_letters(void) { return 13; }
-// Nothing that looks like one of the desktop's windows depends on that.
-bool gt_app_is_dark(void) { return false; }

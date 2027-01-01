@@ -1,10 +1,10 @@
-/// GIFs with several frames, which go on by themselves. Their times are those of Chrome
+/// Pictures with several frames, which go on by themselves. Their times are those of Chrome
 /// (`cc/trees/image_animation_controller.cc`).
 namespace paint.native.photos
 
-/// A GIF, and the frame of it that is shown now.
+/// A picture that moves, and the frame of it that is shown now.
 pub struct Motion {
-    priv reader: image.GifReader
+    priv reader: Reader
     /// How long this frame stays, in milliseconds.
     priv stays: f64
     priv next: Next = .Unseen
@@ -12,6 +12,9 @@ pub struct Motion {
     priv is_alone: bool = true
     /// How often all frames have been shown.
     priv plays: u32 = 0
+    /// Only PNGs say which colors they mean and how the camera was held. Chrome doesn't look for that in a WebP that moves.
+    priv profile: Option<Profile>
+    priv turn: Turn
 }
 @derive(Copy)
 priv enum Next {
@@ -20,20 +23,52 @@ priv enum Next {
     At(f64)
     Never
 }
-
-/// A GIF at its first frame, or nothing for any other file.
-pub fn motion_of(file: [u8]) -> Option<Motion> {
-    if !std.bytes.starts_with(file, b"GIF8") { return .None }
-    let reader = (try image.gif_open(file, MOST)).ok()?
-    let stays = next_frame(file, mut reader)?
-    .Some(Motion { reader: move reader, stays })
+/// What reads the frames, one after the other.
+priv enum Reader {
+    Gif(image.GifReader)
+    Listed(Frames)
+    /// It is being changed.
+    Nobody
 }
-/// Reads the next frame, and says how long it stays. There is none at the end, or where the file is broken.
-priv fn next_frame(file: [u8], mut reader: image.GifReader) -> Option<f64> {
-    let read = (try image.gif_next(file, mut reader)).ok()?
-    let frame = read?
+
+/// A picture that moves at its first frame, or nothing for any other file.
+pub fn motion_of(file: [u8]) -> Option<Motion> {
+    let reader = reader_of(file)?
+    let stays = reader.next_frame(file)?
+    let is_png = file[0] == 0x89
+    let profile: Option<Profile> = if is_png { profile_of(file, file[25] & 2 == 0) } else { .None }
+    .Some(Motion { reader, stays, profile, turn: if is_png { turn_of(file) } else { .{} } })
+}
+priv fn reader_of(file: [u8]) -> Option<Reader> {
+    if std.bytes.starts_with(file, b"GIF8") { return .Some(.Gif((try image.gif_open(file, MOST)).ok()?)) }
+    .Some(.Listed(Frames.of(listed_in(file)?)))
+}
+/// Reads the next frame, and says how long it stays. There is none at the end, or where a GIF is broken.
+priv fn Reader.next_frame(mut r: Reader, file: [u8]) -> Option<f64> {
+    let stays: Option<f64> = .None
+    match std.mem.replace(mut r, .Nobody) {
+        .Gif(g) => {
+            if (try image.gif_next(file, mut g)).ok() is .Some(.Some(frame)) { stays = .Some(frame.delay_ms.to_f64()) }
+            r = .Gif(move g)
+        }
+        .Listed(f) => {
+            stays = f.next(file)
+            r = .Listed(move f)
+        }
+        .Nobody => ()
+    }
     // Some old ones say nothing or next to nothing, and no browser is that fast.
-    .Some(if frame.delay_ms <= 10 { 100.0 } else { frame.delay_ms.to_f64() })
+    .Some(if stays? <= 10.0 { 100.0 } else { stays? })
+}
+/// Whether it has been played often enough, after so many times.
+priv fn Reader.is_over(r: Reader, plays: u32) -> bool {
+    match r {
+        // A GIF says how often it is played again after the first time, and 0 is for ever. One that says nothing is played once.
+        .Gif(g) => if g.loop_count() is .Some(again) { again != 0 && plays > again } else { true }
+        // The others say how often they are played at all.
+        .Listed(f) => f.list.plays != 0 && plays >= f.list.plays
+        .Nobody => true
+    }
 }
 
 /// Goes on to the frame that belongs to this time, in milliseconds, and says whether that is another one. The time begins when
@@ -60,21 +95,22 @@ pub fn Motion.until(m: Motion) -> Option<f64> { if m.next is .At(at) { .Some(at)
 
 /// Takes the next frame, which can be the first one again.
 priv fn Motion.step(mut m: Motion, file: [u8]) -> Option<f64> {
-    if next_frame(file, mut m.reader) is .Some(stays) {
+    if m.reader.next_frame(file) is .Some(stays) {
         m.is_alone = false
         return .Some(stays)
     }
     m.plays += 1
-    // A file says how often it is played again after the first time, and 0 is for ever. One that says nothing is played once.
-    let is_over = if m.reader.loop_count() is .Some(again) { again != 0 && m.plays > again } else { true }
-    if m.is_alone || is_over { return .None }
-    let first = motion_of(file)?
-    let stays = first.stays
-    m.reader = move first.reader
-    .Some(stays)
+    if m.is_alone || m.reader.is_over(m.plays) { return .None }
+    m.reader = reader_of(file)?
+    m.reader.next_frame(file)
 }
 
 /// The pixels of the frame that is shown now, as [[pixels_of]] gives those of other pictures.
 pub fn Motion.pixels(m: Motion, width: u32, height: u32) -> image.Image {
-    shown_in(m.reader.frame().to_owned(), Head { width, height }, .None)
+    let frame = match m.reader {
+        .Gif(g) => g.frame().to_owned()
+        .Listed(f) => f.picture.clone()
+        .Nobody => image.Image { w: 1, h: 1, pixels: [0, 0, 0, 0] }
+    }
+    m.turn.turned(shown_in(move frame, m.turn.of(Head { width, height }), m.profile))
 }
