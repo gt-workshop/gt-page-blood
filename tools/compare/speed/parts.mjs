@@ -13,6 +13,17 @@ const PAUSE = 60;
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/** Goes on for a while, in which a long document gets what nobody sees yet, and notes when that is over. */
+async function rest(page) {
+  await sleep(3000);
+  await page.evaluate(() => performance.mark('rest ends'));
+}
+/** The work after a mark until then. */
+function workAfter(trace, mark) {
+  const { main, longest } = trace.work(mark, 'rest ends');
+  return { 'work after it': main, 'longest block after it': longest };
+}
+
 /** Helps in the page, before anything else runs. */
 function helper() {
   /** Looks once in every frame until something is there, and marks the moment at which that frame has been drawn. */
@@ -142,8 +153,12 @@ async function laterVisit({ front, openProfile }, documents) {
   const page = await context.newPage();
   await sleep(500);
   front.sent.length = 0;
-  const { trace } = await record(context.browser(), () => visit(page, front));
+  const { trace } = await record(context.browser(), async () => {
+    await visit(page, front);
+    await rest(page);
+  });
   const numbers = await visited(page, trace);
+  Object.assign(numbers, workAfter(trace, 'first letter'));
   numbers.requests = front.sent.length;
   await context.close();
   return numbers;
@@ -208,8 +223,7 @@ async function typing({ browser, front }, words) {
     }
     await page.evaluate(() => performance.mark('typing ends'));
     // The checks run once somebody stops.
-    await sleep(3000);
-    await page.evaluate(() => performance.mark('rest ends'));
+    await rest(page);
   });
   const { keys, text } = await page.evaluate(() => ({
     keys: window.__keys,
@@ -266,6 +280,7 @@ async function opening({ browser, front }) {
     });
     await row.click();
     await page.evaluate(() => window.__checked);
+    await rest(page);
   });
   await context.close();
   const { main, longest, workers } = trace.work('click', 'checked');
@@ -275,6 +290,7 @@ async function opening({ browser, front }) {
     'work until then': main,
     'longest block until then': longest,
     'work in the background until then': workers,
+    ...workAfter(trace, 'checked'),
   };
 }
 
