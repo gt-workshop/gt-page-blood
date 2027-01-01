@@ -6,9 +6,9 @@ import { WORK_MS } from './theirs.mjs';
 const { fast } = await build(
   `
 pub fn start(has_chatgpt: bool) -> page.State {
-    provide { host.Settings.Brief, pangram.Memory.Brief } {
+    provide { host.Settings.Brief, chatgpt.Memory.Brief, pangram.Memory.Brief } {
         // It remembers that somebody is connected.
-        if has_chatgpt { host.Settings.set("chatgpt", "active") ?? () }
+        if has_chatgpt { host.Settings.set("chatgpt", "active:x") ?? () }
         let s = page.start(1440.0, false)
         if has_chatgpt { page.connections.add(mut s, "x") }
         s
@@ -31,7 +31,7 @@ pub fn loaded(content: str) -> page.Msg {
 }
 /// What comes of the work for ChatGPT.
 pub fn opened(profile: str) -> page.Msg {
-    .Chatgpt(.Done(.Opened { profile: try chatgpt.Profile.read(profile), fixes: chatgpt.Cache {} }))
+    .Chatgpt(.Done(.Opened { profile: try chatgpt.Profile.read(profile), fixes: chatgpt.Cache {}, notice: .None }))
 }
 pub fn listed(reader: chatgpt.Reader) -> page.Msg {
     let models: Vec<chatgpt.Model> = [chatgpt.Model { id: "gpt-6.2-sol", name: "GPT-6.2-Sol", is_default: true }]

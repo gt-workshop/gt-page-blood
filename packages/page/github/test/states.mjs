@@ -22,7 +22,7 @@ export { GitHubLookup, GitHubResume } from './GitHubTarget';`,
 const { fast } = await build(
   `
 pub fn start() -> page.State {
-    provide { host.Settings.Brief, pangram.Memory.Brief } {
+    provide { host.Settings.Brief, chatgpt.Memory.Brief, pangram.Memory.Brief } {
         let s = page.start(1440.0, false)
         page.connections.add(mut s, "active:x")
         s
@@ -45,7 +45,7 @@ fn shown(mut v: view.View<page.Msg>, s: page.State) {
     page.github.dialogs(mut v, s)
 }
 ${PERSON}`,
-  ['github', 'host', 'page', 'pangram', 'view'],
+  ['chatgpt', 'github', 'host', 'page', 'pangram', 'view'],
   { onlyFast: true }
 );
 export const ours = fast;

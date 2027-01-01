@@ -6,22 +6,32 @@ priv fn connected() -> Profile needs { std.sys.Random } fails { Trouble } { Prof
 
 test "a profile comes back as it was saved" {
     provide { host.Secrets.Brief, host.Settings.Brief, Dice } {
-        let fresh = open_profile(false)?
-        assert fresh.host_id.starts_with("urn:uuid:") && fresh.active is .None && !fresh.enabled && Hint.read() == .Nobody
+        let fresh = open_anew("x")?
+        assert fresh.host_id.starts_with("urn:uuid:") && fresh.active is .None && !fresh.enabled && Hint.read("x") == .Nobody
         // Nothing is written before somebody signs in.
-        assert host.Secrets.get(SECRET)? is .None
-        let p = connected()?
-        p.save()?
-        let back = open_profile(true)?
+        assert host.Secrets.get(SECRET)? is .None && host.Settings.get(SAVED) is .None
+        let p = Profile { build: "x", ..connected()? }
+        provide { Memory.Brief } {
+            p.save()?
+            assert Hint.read("x") == .Active && Hint.read("y") == .Paused
+        }
+        let back = open_anew("x")?
         assert back.write() == p.write() && back.enabled && back.active is .Some(c) && c.access_token == "access"
-        assert Hint.read() == .Active
-        Profile { enabled: false, ..p.clone() }.save()?
-        assert Hint.read() == .Paused
-        let left = p.signed_out(true)
-        left.save()?
-        assert Hint.read() == .Nobody && open_profile(false)?.account is .Some(a) && a.email == .Some("a@example.com")
-        assert !left.write().contains("access") && left.reconsent && !left.enabled
+        let _ = open_anew("y")?
+        assert Hint.read("x") == .Paused && Hint.read("y") == .Active
+        provide { Memory.Brief } {
+            Profile { enabled: false, ..p.clone() }.save()?
+            assert Hint.read("x") == .Paused
+            let left = p.signed_out(true)
+            left.save()?
+            assert !left.write().contains("access") && left.reconsent && !left.enabled
+        }
+        assert Hint.read("x") == .Nobody && open_anew("x")?.account is .Some(a) && a.email == .Some("a@example.com")
     }
+}
+/// Opens the profile as the app does after its start.
+priv fn open_anew(build: str) -> Profile needs { host.Secrets, host.Settings, std.sys.Random } fails { Trouble } {
+    provide { Memory.Brief } { open_profile(build)? }
 }
 
 test "a model stays with its client, and signing in never turns fixes on" {
@@ -42,12 +52,12 @@ test "tokens that can't be right sign nobody in, and other damage is reported" {
         ]
         for text in wrong {
             host.Secrets.set(SECRET, text)?
-            let found = open_profile(false)?
+            let found = open_anew("x")?
             assert found.active is .None && found.reconsent && !found.enabled && found.account is .Some
         }
         for text in ["", "[]", "{}", p.write().replace("urn:uuid:", "x"), p.write().replace("\"enabled\":true", "\"enabled\":1")] {
             host.Secrets.set(SECRET, text)?
-            assert (try open_profile(false)) is .Err(.Storage) && Hint.read() == .Nobody
+            assert (try open_anew("x")) is .Err(.Storage) && Hint.read("x") == .Nobody
         }
     }
 }
@@ -59,12 +69,11 @@ priv layer Refused: host.Secrets {
     fn remove(name: str) fails { host.Locked } { fail host.Locked { detail: "No" } }
 }
 
-test "a refusal is remembered, but not one that nobody saw" {
-    provide { Refused, host.Settings.Brief, Dice } {
-        Hint.save(.Active)
-        assert (try open_profile(true)) is .Err(.Storage) && Hint.read() == .Active
-        assert (try open_profile(false)) is .Err(.Storage) && Hint.read() == .Nobody
-        assert (try connected()?.save()) is .Err(.Storage) && Hint.read() == .Nobody
+test "a refusal is remembered" {
+    provide { Refused, host.Settings.Brief, Memory.Brief, Dice } {
+        Hint.Active.save("x")
+        assert (try open_profile("x")) is .Err(.Storage) && Hint.read("x") == .Nobody
+        assert (try connected()?.save()) is .Err(.Storage) && Hint.read("x") == .Nobody && Memory.earlier().profile is .None
     }
 }
 
