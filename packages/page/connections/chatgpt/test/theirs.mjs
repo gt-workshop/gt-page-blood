@@ -1,5 +1,5 @@
 // The original as the tests run it: its main process, its queue and its screens as they are. Each object is one run of the
-// app.
+// app, whose window can be loaded again.
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
@@ -40,24 +40,33 @@ export class Theirs {
   cards = new Map();
   canFix = false;
 
-  /** `computer` has the folder, the keychain, and what the browser was sent to and got. */
+  /** `computer` has the folder, the keychain, which build this is for it, and what the browser was sent to and got. */
   constructor(computer) {
     this.computer = computer;
-    const { directory, safeStorage, opened } = computer;
     this.main = createChatGPT(
-      { directory, safeStorage, keychainIdentity: 'x' },
-      async (url) => void opened.push(url),
+      computer,
+      async (url) => void computer.opened.push(url),
       async () => {}
     );
     Theirs.current = this;
+    this.#open();
+  }
+  #open() {
     this.page = new Screen(() => element(Screens, { app: this }));
     this.page.change();
   }
-  /** Ends the app. */
+  /** Ends the app, or only its window. */
   close() {
     this.page.close();
     this.queue?.stop();
     this.main.close();
+  }
+  reload() {
+    this.close();
+    this.queue = this.report = this.suggest = undefined;
+    this.canFix = false;
+    this.cards = new Map();
+    this.#open();
   }
   /** What its page asks the main process. */
   async answer({ signal, ...options }) {
@@ -119,7 +128,7 @@ export class Theirs {
     const profile = read('chatgpt.enc');
     return {
       profile: profile && JSON.parse(profile),
-      hint: read('chatgpt.startup')?.replace(':x', ''),
+      hint: read('chatgpt.startup'),
     };
   }
 }

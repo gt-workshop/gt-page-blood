@@ -15,21 +15,30 @@ pub fn perform(move job: Job, page: |bool| -> host.Page) -> Msg
         .Visit => .Visited(host.Visits.next([CALLBACK_PATH]))
         .Refuse(visit) => show_tab(visit, host.Page.guarded(403, "application/json", r#"{"error":"expired"}"#))
         .Answer { visit, is_connected } => show_tab(visit, page(is_connected))
-        .Exchange { visit, attempt, code } => .Granted { visit, account: try attempt.finish(code) }
+        .Exchange { visit, attempt, code } => {
+            let account = try attempt.finish(code)
+            if std.tasks.scope_cancelled() {
+                // The window has closed, and nobody wants this account any more.
+                host.Visits.answer(visit, page(false))
+                if account is .Ok(own) { give_back(own) }
+            }
+            .Granted { visit, account }
+        }
         .Keep { visit, account } => {
-            let kept = host.with_account(SECRET) { =>
+            let trouble = host.with_account(SECRET, { =>
                 stop_automatic()
                 try save_account(account)
-            }
-            .Kept { visit, account, trouble: kept.err() }
+            }).err()
+            // The window has closed, but the next one finds the account.
+            if std.tasks.scope_cancelled() { host.Visits.answer(visit, page(trouble is .None)) }
+            .Kept { visit, account, trouble }
         }
         .Undo => {
             host.with_account(SECRET) { => forget_account() }
             .Undone
         }
         .Revoke(account) => {
-            // Nothing stops this either, but nobody has to wait for it.
-            defer { account.revoke() ?? () }
+            give_back(account)
             .Nothing
         }
         .Unlock { run, build } => .Unlocked { run, pass: host.with_account(SECRET) { => try unlock(build) } }
@@ -48,6 +57,8 @@ priv fn begin() -> Attempt
     needs { host.Net, host.Settings, host.Browser, host.Visits, std.sys.Random, std.tasks.Tasks } fails { Trouble } {
     host.Visits.listen() catch { host.Occupied { .. } => fail .Listen }
     let name = register(last_name())?
+    // Without its window, nobody would wait for the browser.
+    if std.tasks.scope_cancelled() { fail .Login }
     keep_name(name)
     let attempt = Attempt.new(name)?
     host.Browser.open(attempt.page()) catch { host.NoBrowser { .. } => fail .Login }
@@ -58,6 +69,8 @@ priv fn show_tab(visit: u32, move page: host.Page) -> Done needs { host.Visits }
     host.Visits.answer(visit, move page)
     .Nothing
 }
+/// Ends a session that nobody wants. Nothing stops that, and nobody waits for it.
+priv fn give_back(a: Account) needs { host.Net } { defer { a.revoke() ?? () } }
 
 priv fn ask_within(text: str, pass: Pass, wait: std.time.Duration) -> Vec<Passage>
     needs { host.Net, std.tasks.Tasks } fails { Trouble } {

@@ -34,12 +34,18 @@ export function read() {
   };
   /** What a closed `details` holds has a place in Chrome too, though nobody can see it. */
   const hides = (node) => node.localName === 'details' && !node.open;
-  function visit(node, depth, isHidden = false) {
+  /** And so have the lines after the last one that a passage may have. */
+  const endOf = (node) =>
+    getComputedStyle(node).webkitLineClamp === 'none'
+      ? undefined
+      : node.getBoundingClientRect().bottom;
+  function visit(node, depth, isHidden = false, end = Infinity) {
     if (node.nodeType === Node.TEXT_NODE) {
       if (!node.data) return;
       const range = document.createRange();
       range.selectNodeContents(node);
-      const rect = isHidden ? undefined : around(range.getClientRects());
+      const lines = [...range.getClientRects()].filter(({ top }) => top < end);
+      const rect = isHidden ? undefined : around(lines);
       out.push([depth, '', node.data, rect]);
       return;
     }
@@ -58,7 +64,8 @@ export function read() {
         visit(
           child,
           depth + 1,
-          isHidden || (hides(node) && child.localName !== 'summary')
+          isHidden || (hides(node) && child.localName !== 'summary'),
+          endOf(node) ?? end
         );
   }
   const root = document.querySelector('#root');

@@ -165,6 +165,18 @@ export const scenes = [
     },
   },
   {
+    name: 'a document is dragged while the writing analysis is open',
+    stored,
+    async play({ scroll, click, drag, capture }) {
+      await show(scroll, 124);
+      await click('button', /^Readability/);
+      await drag(note(121), note(127));
+      await capture('down, and it stays');
+      await drag(note(129), note(119));
+      await capture('up, and it closes');
+    },
+  },
+  {
     name: 'a document is dragged between folders',
     stored,
     async play({ scroll, drag, drop, capture }) {
@@ -179,6 +191,20 @@ export const scenes = [
       await capture('dropped there');
       await drag(note(95), note(102), { drop: false });
       await capture('to the top');
+    },
+  },
+  {
+    name: 'a document is dropped into a folder that ends far below',
+    stored,
+    async play({ scroll, drag, drop, press, capture }) {
+      await scroll(LIST, 32 * 88);
+      // Left of the documents in a folder is the folder around it.
+      await drag(note(95), { x: 15, y: 532 }, { drop: false });
+      await capture('beside the list');
+      await drop();
+      await capture('the list has followed it');
+      await press('ArrowUp');
+      await capture('the focus goes on from there');
     },
   },
   {

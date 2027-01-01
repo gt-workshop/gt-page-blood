@@ -1,0 +1,163 @@
+diff --git a/ui/win/d3d12_win.c b/ui/win/d3d12_win.c
+index 327a4ce..3acd51a 100644
+--- a/ui/win/d3d12_win.c
++++ b/ui/win/d3d12_win.c
+@@ -39,6 +39,10 @@
+ #include <stdlib.h>
+ #include <string.h>
+ 
++// GT Page: targets and pictures hold sRGB numbers, which the graphics processor mixes as they are.
++#define DXGI_FORMAT_B8G8R8A8_UNORM_SRGB DXGI_FORMAT_B8G8R8A8_UNORM
++#define DXGI_FORMAT_R8G8B8A8_UNORM_SRGB DXGI_FORMAT_R8G8B8A8_UNORM
++
+ // Exact IID_IDXGIFactory6 from Windows SDK dxgi1_6.h (older Windows 10 SDKs such as
+ // 10.0.19041.0 may not export it from dxguid.lib).
+ static const GUID UI_IID_IDXGIFactory6 = {
+@@ -233,6 +237,8 @@ static UiClearTypeCfg g_ct_cfg = { .env_mode = -1, .gen = 1uLL };
+ //   bits 20..27: cleartype_level * 255 (0..255, i.e. 0.0..1.0)
+ //   bit  28    : BGR subpixel order
+ static uint32_t pack_ct_params(const UiClearTypeParams *p) {
++    // GT Page: with 2.2 the shader gives back a letter's coverage nearly as it is, as browsers take it.
++    return 2200u | (255u << 20u) | ((p && p->bgr) ? (1u << 28u) : 0u);
+     float g = (p && isfinite(p->gamma) && p->gamma > 0.0f) ? p->gamma : 1.8f;
+     if (g < 1.0f) g = 1.0f;
+     if (g > 3.0f) g = 3.0f;
+@@ -258,6 +264,7 @@ static uint32_t pack_ct_params(const UiClearTypeParams *p) {
+ #define UI_GRAY_SRGB_ALPHA_BIT (1u << 29u)
+ 
+ static uint32_t pack_gray_params(const UiClearTypeParams *p) {
++    return 1000u | UI_GRAY_SRGB_ALPHA_BIT; // GT Page: browsers take a letter's coverage as it is.
+     float g = (p && isfinite(p->gamma) && p->gamma > 0.0f) ? p->gamma : 1.8f;
+     if (g < 1.0f) g = 1.0f;
+     if (g > 3.0f) g = 3.0f;
+@@ -1236,11 +1243,11 @@ static void fill_target_clear_rgba(const UiGpu *g, bool theme_light, float out[4
+     if (g->surf.kind == UI_WIN_SURFACE_DCOMP) {
+         out[0] = 0.0f; out[1] = 0.0f; out[2] = 0.0f; out[3] = 0.0f;
+     } else if (theme_light) {
+-        float v = ui_win_srgb_to_lin(236u);
++        float v = 236.0f / 255.0f; // GT Page
+         out[0] = v; out[1] = v; out[2] = v; out[3] = 1.0f;
+     } else {
+-        float d = ui_win_srgb_to_lin(22u);
+-        out[0] = d; out[1] = d; out[2] = ui_win_srgb_to_lin(24u); out[3] = 1.0f;
++        float d = 22.0f / 255.0f; // GT Page
++        out[0] = d; out[1] = d; out[2] = 24.0f / 255.0f; out[3] = 1.0f;
+     }
+ }
+ 
+@@ -3807,6 +3814,36 @@ void ui_gpu_set_icon_run_prefix(UiGpu *g, uint32_t count) {
+     if (g) g->icon_run_prefix = count;
+ }
+ 
++// GT Page: turns a color, which arrives as premultiplied light, into premultiplied sRGB numbers. CSS mixes those.
++static void css(uint8_t *color) {
++    static _Thread_local struct { uint64_t light, css; } known[64]; // A frame has few colors.
++    uint64_t light;
++    memcpy(&light, color, sizeof(light));
++    uint32_t i = (uint32_t)((light * 0x9E3779B97F4A7C15uLL) >> 58);
++    if (known[i].light != light) {
++        uint16_t part[4];
++        memcpy(part, &light, sizeof(part));
++        float a = ui_f16_bits_to_f32(part[3]);
++        for (uint32_t c = 0u; c < 3u && a > 0.0f; c++) {
++            float l = fminf(fmaxf(ui_f16_bits_to_f32(part[c]) / a, 0.0f), 1.0f);
++            part[c] = ui_f32_to_f16_bits(a * (l <= 0.0031308f ? l * 12.92f : 1.055f * powf(l, 1.0f / 2.4f) - 0.055f));
++        }
++        known[i].light = light;
++        memcpy(&known[i].css, part, sizeof(part));
++    }
++    memcpy(color, &known[i].css, sizeof(light));
++}
++
++// GT Page: copies what is drawn, things of `size` bytes with colors at `colors`, to the graphics processor.
++static void copy_css(void *to, const void *from, uint32_t count, size_t size, const size_t *colors, uint32_t color_count) {
++    _Alignas(16) uint8_t one[sizeof(QuadInst)]; // The largest of them.
++    for (size_t i = 0u; i < count; i++) {
++        memcpy(one, (const uint8_t *)from + i * size, size);
++        for (uint32_t c = 0u; c < color_count; c++) css(one + colors[c]);
++        memcpy((uint8_t *)to + i * size, one, size);
++    }
++}
++
+ uint64_t ui_gpu_render(
+     UiGpu *g,
+     const QuadInst *quads, uint32_t quad_count,
+@@ -4053,7 +4090,8 @@ uint64_t ui_gpu_render(
+     memcpy(slot_cpu + g->off_uni, &u, sizeof(u));
+     if (qn > 0u) {
+         snap_hairline_quads(g->quads, qn, kx, ky);
+-        memcpy(slot_cpu + g->off_quads, g->quads, (size_t)qn * sizeof(QuadInst));
++        copy_css(slot_cpu + g->off_quads, g->quads, qn, sizeof(QuadInst), // GT Page
++            (const size_t[]){ offsetof(QuadInst, fill), offsetof(QuadInst, second_ink) }, 2u);
+     }
+     bool any_ct_glyph = false;
+     if (!bg_opaque && gn > 0u) {
+@@ -4099,12 +4137,15 @@ uint64_t ui_gpu_render(
+             report_inst_short(&g->tri_short_reported, tri_spec.label, cap, tn);
+             tn = clamp_layer_counts(cap, &base_t, &ov_t);
+         }
+-        if (tn > 0u) memcpy(g->tri_ptr[ri], g->tris, (size_t)tn * sizeof(TriInst));
++        if (tn > 0u) copy_css(g->tri_ptr[ri], g->tris, tn, sizeof(TriInst), // GT Page
++            (const size_t[]){ offsetof(TriInst, ink_a), offsetof(TriInst, ink_b), offsetof(TriInst, ink_c) }, 3u);
+     }
+-    if (gn > 0u) memcpy(slot_cpu + g->off_glyphs, g->glyphs, (size_t)gn * sizeof(GlyphInst));
++    copy_css(slot_cpu + g->off_glyphs, g->glyphs, gn, sizeof(GlyphInst), // GT Page
++        (const size_t[]){ offsetof(GlyphInst, color) }, 1u);
+     if (upload_cn > 0u) memcpy(slot_cpu + g->off_clips, g->clips, (size_t)upload_cn * sizeof(ClipRect));
+     const StrokeInst *s_src = strokes_sorted ? strokes : g->strokes;
+-    if (sn > 0u) memcpy(slot_cpu + g->off_strokes, s_src, (size_t)sn * sizeof(StrokeInst));
++    copy_css(slot_cpu + g->off_strokes, s_src, sn, sizeof(StrokeInst), // GT Page
++        (const size_t[]){ offsetof(StrokeInst, ink) }, 1u);
+     lf->base_s_band_n = collect_stroke_bands(s_src, 0u, base_s, base_max_band, lf->base_s_bands);
+     lf->ov_s_band_n = collect_stroke_bands(s_src, base_s, ov_s, ov_max_band, lf->ov_s_bands);
+     if (in_n > 0u) {
+@@ -4117,7 +4158,8 @@ uint64_t ui_gpu_render(
+         }
+         if (in_n > 0u) {
+             snap_1to1_images(g, g->imgs, in_n, kx, ky);
+-            memcpy(g->img_ptr[ri], g->imgs, (size_t)in_n * sizeof(ImageInst));
++            copy_css(g->img_ptr[ri], g->imgs, in_n, sizeof(ImageInst), // GT Page
++                (const size_t[]){ offsetof(ImageInst, tint) }, 1u);
+         }
+     }
+ 
+@@ -4919,13 +4961,9 @@ static bool write_png_rgba(const char *path, const uint8_t *rgba, uint32_t w, ui
+     return ok;
+ }
+ 
+-static inline uint8_t lin_to_srgb_u8(float c) {
+-    if (!(c > 0.0f)) return 0u;
+-    if (c >= 1.0f) return 255u;
+-    float s = c <= 0.0031308f ? c * 12.92f : 1.055f * powf(c, 1.0f / 2.4f) - 0.055f;
+-    if (!(s > 0.0f)) return 0u;
+-    if (s >= 1.0f) return 255u;
+-    return (uint8_t)roundf(s * 255.0f);
++// GT Page: a number of a color without the alpha that it was multiplied by.
++static inline uint8_t straight_u8(uint8_t c, float af) {
++    return (uint8_t)fminf(roundf((float)c / af), 255.0f);
+ }
+ 
+ bool ui_gpu_save_png(UiGpu *g, const char *path) {
+@@ -4940,8 +4978,7 @@ bool ui_gpu_save_png(UiGpu *g, const char *path) {
+     if (!px) return false;
+     bool ok = ui_gpu_read_pixels(g, px, total) == total;
+     if (ok) {
+-        // D3D12 writes linear-premultiplied texels into B8G8R8A8_UNORM_SRGB (srgb(C_lin * a), a).
+-        // Unpremultiply in linear space and encode straight-alpha RGBA8 gamma-sRGB for PNG.
++        // GT Page: the target holds premultiplied sRGB numbers, and a PNG wants them straight.
+         for (size_t i = 0u; i < total; i += 4u) {
+             uint8_t bl = px[i + 0u];
+             uint8_t gr = px[i + 1u];
+@@ -4953,9 +4990,9 @@ bool ui_gpu_save_png(UiGpu *g, const char *path) {
+                 px[i + 0u] = r; px[i + 1u] = gr; px[i + 2u] = bl; px[i + 3u] = 255u;
+             } else {
+                 float af = (float)al / 255.0f;
+-                px[i + 0u] = lin_to_srgb_u8(ui_win_srgb_to_lin(r)  / af);
+-                px[i + 1u] = lin_to_srgb_u8(ui_win_srgb_to_lin(gr) / af);
+-                px[i + 2u] = lin_to_srgb_u8(ui_win_srgb_to_lin(bl) / af);
++                px[i + 0u] = straight_u8(r, af);
++                px[i + 1u] = straight_u8(gr, af);
++                px[i + 2u] = straight_u8(bl, af);
+                 px[i + 3u] = al;
+             }
+         }

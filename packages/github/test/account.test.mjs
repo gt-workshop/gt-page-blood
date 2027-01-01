@@ -354,7 +354,6 @@ async function original({ next, server }) {
 }
 
 test('whole sessions ask and answer as the original does', async () => {
-  console.log(`seed ${seed}`);
   const seen = {};
   for (let round = 0; round < 150; round++) {
     const options = [
