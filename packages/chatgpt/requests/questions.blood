@@ -1,0 +1,100 @@
+/// What ChatGPT is asked about passages.
+namespace chatgpt
+
+/// Asks for a fix for a passage, or for a decision on one.
+@derive(Eq, Show)
+pub struct Question {
+    pub passage: Passage
+    /// The draft to decide on. Without one, ChatGPT writes the first.
+    pub review: Option<Review>
+}
+
+/// A draft that was tried in the document.
+@derive(Eq, Show)
+pub struct Review {
+    pub draft: Draft
+    /// The checks that mark the sentence after the edit: the one that the draft is for, or one that the draft brings in.
+    pub problems: Vec<str>
+}
+
+/// Whether all questions can go into one request.
+priv fn are_sound(questions: Vec<Question>) -> bool {
+    if questions.is_empty() || questions.len() > BATCH { return false }
+    let is_review = questions[0].review is .Some
+    questions.all({ q => q.review is .Some == is_review && is_sound_passage(q.passage) && (q.review is .None || q.review is .Some(r) && is_sound_review(r, q.passage)) })
+}
+priv fn is_sound_passage(p: Passage) -> bool {
+    let fits = chars.units(p.text) <= TEXT && chars.units(p.before) <= CONTEXT && chars.units(p.after) <= CONTEXT
+    fits && !is_blank(p.text) && advice(p.check) is .Some
+}
+priv fn is_sound_review(r: Review, p: Passage) -> bool {
+    let d = r.draft
+    let is_change = d.replacement != (d.original ?? p.text) && (d.original is .None || !d.replacement.is_empty())
+    is_change && is_replacement(d.replacement) && p.edit(d) is .Some
+        && r.problems.len() <= CHECKS.len() && r.problems.all({ check => advice(check) is .Some })
+}
+
+/// A request with its instructions, its passages and the form of the answer. It has nothing of the document but the
+/// passages and the words beside them, and OpenAI doesn't keep it.
+priv fn body_for(model: str, questions: Vec<Question>) -> str {
+    let is_review = questions[0].review is .Some
+    let passages = json.list([described(questions[i], i) for i in 0..questions.len()])
+    let format: Vec<(str, json.Value)> = [
+        ("type", json.text("json_schema")), ("name", json.text(if is_review { "writing_review" } else { "writing_fixes" }))
+        ("strict", json.boolean(true)), ("schema", form_of_answer(is_review))
+    ]
+    let fields: Vec<(str, json.Value)> = [
+        ("model", json.text(model))
+        ("instructions", json.text(if is_review { REVIEWING } else { DRAFTING }))
+        ("input", json.list([object_of([("role", json.text("user")), ("content", json.text(passages.write()))])]))
+        ("text", object_of([("format", object_of(format))]))
+        ("stream", json.boolean(true)), ("store", json.boolean(false))
+    ]
+    object_of(fields).write()
+}
+
+/// A passage as ChatGPT reads it. The number only belongs to this request.
+priv fn described(q: Question, id: u64) -> json.Value {
+    let p = q.passage
+    let fields: Vec<(str, json.Value)> = [
+        ("id", json.number(id.to_f64())), ("type", json.text(p.check)), ("text", json.text(p.text))
+        ("before", json.text(p.before)), ("after", json.text(p.after)), ("comment", json.text(advice(p.check) ?? ""))
+    ]
+    if q.review is .Some(review) { fields.push(("review", described_review(review, p))) }
+    object_of(fields)
+}
+/// A draft with the sentence that comes of it, which is always made here.
+priv fn described_review(r: Review, p: Passage) -> json.Value {
+    let edit = p.edit(r.draft) ?? Edit { before: 0, after: 0, result: "", copies_context: false }
+    let problems = [object_of([("type", json.text(check)), ("comment", json.text(advice(check) ?? ""))]) for check in r.problems]
+    let fields: Vec<(str, json.Value)> = if r.draft.original is .Some(text) { [("original", json.text(text))] } else { [] }
+    fields.push(("replacement", json.text(r.draft.replacement)))
+    fields.push(("result", json.text(edit.result)))
+    fields.push(("copiesContext", json.boolean(edit.copies_context)))
+    fields.push(("problems", json.list(problems)))
+    object_of(fields)
+}
+
+/// The form of the answer, as a JSON schema.
+priv fn form_of_answer(is_review: bool) -> json.Value {
+    let text_or_null = json.list([json.text("string"), json.text("null")])
+    let wanted: Vec<(str, json.Value)> = [("id", object_of([("type", json.text("integer"))]))]
+    if is_review {
+        let words = json.list([json.text("approve"), json.text("revise"), json.text("decline")])
+        wanted.push(("decision", object_of([("type", json.text("string")), ("enum", words)])))
+    }
+    for name in ["original", "replacement"] { wanted.push((name.clone(), object_of([("type", text_or_null.clone())]))) }
+    exactly([("fixes", object_of([("type", json.text("array")), ("items", exactly(wanted))]))])
+}
+/// The form of an object that has all of these keys and no others.
+priv fn exactly(wanted: Vec<(str, json.Value)>) -> json.Value {
+    object_of([
+        ("type", json.text("object")), ("additionalProperties", json.boolean(false))
+        ("required", json.list([json.text(key) for (key, _) in wanted])), ("properties", object_of(wanted))
+    ])
+}
+priv fn object_of(fields: Vec<(str, json.Value)>) -> json.Value {
+    let out = json.object()
+    for (key, value) in fields { out.put(key, value.clone()) }
+    out.done()
+}
