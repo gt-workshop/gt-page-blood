@@ -4,7 +4,17 @@
  * app, and is the computer around it.
  */
 import type { Site } from '../build/site.ts';
-import { headOf, SHEETS, site as website } from '../page/site.ts';
+import { headOf, SHEETS, style, site as website } from '../page/site.ts';
+
+/** The styles for GitHub are where the original has them among the others. */
+const [host, ...editor] = SHEETS;
+const github = (name: string) => style(`workspace/github${name}.css`);
+const STYLES = [
+  host,
+  ...['Commit', 'Settings'].map(github),
+  ...editor,
+  ...['Project', 'Tree'].map(github),
+];
 
 export const site: Site = {
   blood: ['site', 'site.node', 'page.web.app.main'],
@@ -22,7 +32,7 @@ export const site: Site = {
     return [
       {
         path: '/',
-        styles: SHEETS,
+        styles: STYLES,
         // The same head as in the original's apps/page/desktop/index.html.
         html: (styles) => `<!doctype html>
 <html lang="en-US">
