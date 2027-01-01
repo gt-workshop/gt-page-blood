@@ -16,6 +16,12 @@ fn tell(answer: Result<host.Response, host.NoAnswer>) -> str {
 }
 fn ask(move r: host.Request) -> str needs { host.Net, std.tasks.Tasks } { tell(try host.Net.send(move r)) }
 pub fn get(url: str, wait_ms: u32, most: u32) -> str needs { std.tasks.Tasks } { provide { host.web.Fetch } { ask(host.Request { url: url.clone(), wait_ms, most }) } }
+pub fn raw(url: str) -> str needs { std.tasks.Tasks } {
+    provide { host.web.Fetch } {
+        let answer = host.Net.send(host.Request.get(url)) ?? host.Response { status: 0 }
+        "\${answer.is_utf8} \${answer.has_mark} \${answer.body}"
+    }
+}
 pub fn strict(url: str) -> str needs { std.tasks.Tasks } { provide { host.web.Fetch } { ask(host.Request { url: url.clone(), redirects: .Refuse }) } }
 pub fn post(url: str, body: str) -> str needs { std.tasks.Tasks } { provide { host.web.Fetch } { ask(host.Request.post(url, body.clone()).header("X-Name", "Ada")) } }
 pub fn keep(name: str, text: str) -> str {
@@ -35,6 +41,12 @@ const server = createServer(async (request, response) => {
   if (path === '/moved')
     return response.writeHead(302, { Location: '/plain' }).end();
   if (path === '/long') return response.end('é'.repeat(5000));
+  if (path === '/who')
+    return response.end(
+      `${request.headers.referer} ${request.headers['cache-control']}`
+    );
+  if (path === '/mark') return response.end('\uFEFFé');
+  if (path === '/latin') return response.end(Buffer.from([0x63, 0xe9]));
   if (path === '/echo') {
     let text = '';
     for await (const part of request) text += part;
@@ -52,6 +64,16 @@ test('a page gets the answer, whatever it is', async () => {
   assert.equal(await fast.get(`${at}/none`, 5000, 100), '404 - at /none');
   assert.equal(await fast.get(`${at}/moved`, 5000, 100), '200 - at /plain');
   assert.equal(await fast.post(`${at}/echo`, 'hé'), '200 Ada POST hé');
+});
+
+test('a page hears how a text was written', async () => {
+  assert.equal(await fast.raw(`${at}/long`), 'true false ' + 'é'.repeat(5000));
+  assert.equal(await fast.raw(`${at}/mark`), 'true true é');
+  assert.equal(await fast.raw(`${at}/latin`), 'false false c\uFFFD');
+});
+
+test('a server always hears the question, and not who asks', async () => {
+  assert.equal(await fast.raw(`${at}/who`), 'true false undefined no-cache');
 });
 
 test('a page hears why there is no answer', async () => {
