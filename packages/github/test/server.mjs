@@ -245,14 +245,20 @@ export class Server {
       const entries = repo.entries(tree, query.has('recursive'));
       return json({ sha: tree, tree: entries.slice(0, this.most), truncated: entries.length > this.most });
     }
+    // Nothing can be made of what isn't there, such as a name that an earlier answer got wrong.
+    const has = (part, ...shas) => shas.every((sha) => repo.objects.get(sha)?.[part]);
     if (kind === 'trees') {
+      if (!has('entries', data.base_tree)) return json({}, 422);
       const files = new Map(repo.entries(data.base_tree, true).filter(({ type }) => type !== 'tree').map(({ path, ...entry }) => [path, entry]));
       for (const { path, mode, content } of data.tree) files.set(path, { ...repo.blob(content), mode });
       return json({ sha: repo.tree(files) }, 201);
     }
-    if (kind === 'commits') return json({ sha: repo.commit(data.tree, data.parents, data.message) }, 201);
+    if (kind === 'commits') {
+      if (!has('entries', data.tree) || !has('tree', ...data.parents)) return json({}, 422);
+      return json({ sha: repo.commit(data.tree, data.parents, data.message) }, 201);
+    }
     const branch = method === 'POST' ? data.ref.slice('refs/heads/'.length) : name.slice('heads/'.length);
-    if (kind !== 'refs' || (method === 'POST') === repo.branches.has(branch)) return json({}, 422);
+    if (kind !== 'refs' || (method === 'POST') === repo.branches.has(branch) || !has('tree', data.sha)) return json({}, 422);
     if (method === 'PATCH' && !repo.objects.get(data.sha).parents.includes(repo.branches.get(branch))) return json({}, 422);
     repo.branches.set(branch, data.sha);
     return json({ ref: 'refs/heads/' + branch, object: { type: 'commit', sha: data.sha } });
