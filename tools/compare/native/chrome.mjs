@@ -5,6 +5,7 @@ import { openClipboard } from '../clipboard.mjs';
 import { play } from '../play.mjs';
 import { HERE } from '../systems.mjs';
 import { withBars } from './bars.mjs';
+import { electron } from './electron.mjs';
 import { sixteenthsOf } from './person.mjs';
 import { read } from './read.mjs';
 
@@ -12,27 +13,11 @@ const require = createRequire(
   new URL('../../../apps/web/package.json', import.meta.url)
 );
 const { chromium } = require('playwright-core');
-/**
- * The browser that nobody sees. The small one has letters of its own everywhere but on a Mac. The full one asks the system how
- * they look, as the app's does. `COMPARE_CHROME` is the path of another one, such as one with the version that the app has.
- */
-const BROWSER = HERE === 'mac' ? 'chromium-headless-shell' : 'chromium';
+/** Where the browser is that Playwright starts when nobody sees it. */
 const pathOfBrowser = () =>
-  process.env.COMPARE_CHROME ||
   require('playwright-core/lib/coreBundle')
-    .registry.registry.findExecutable(BROWSER)
+    .registry.registry.findExecutable('chromium-headless-shell')
     .executablePath();
-
-/**
- * Runs in the page before its own code. Where a desktop of Linux has several pixels for each point, Chrome puts letters on
- * parts of a pixel, and a line of them often one pixel higher. Without a desktop it doesn't know of these pixels, and only
- * does so for a text that asks for it.
- */
-function seeDesktop() {
-  const sheet = new CSSStyleSheet();
-  sheet.replaceSync('* { text-rendering: geometricPrecision }');
-  document.adoptedStyleSheets = [sheet];
-}
 
 /** Runs in the page: whether nothing in it has the focus. */
 const hasNoFocus = () => document.activeElement === document.body;
@@ -59,27 +44,32 @@ function countAsWindow({ mouse }) {
  * A browser that draws so many pixels for each point, such as two, as a Mac's own display has them. When it only pretends
  * to, which is what Playwright makes of a scale, letters have other edges. It has no scroll bars, or some that stay.
  */
-export async function openBrowser(scale = 2, hasBars = false) {
-  const browser = await chromium.launch({
+const launch = (scale, hasBars) =>
+  chromium.launch({
     headless: true,
-    channel: BROWSER,
-    executablePath: hasBars ? withBars(pathOfBrowser()) : pathOfBrowser(),
-    ...(hasBars && { ignoreDefaultArgs: ['--hide-scrollbars'] }),
+    ...(hasBars && {
+      executablePath: withBars(pathOfBrowser()),
+      ignoreDefaultArgs: ['--hide-scrollbars'],
+    }),
     args: [
       '--disable-partial-raster',
       `--force-device-scale-factor=${scale}`,
       // Tabs as people have them in Chrome now. This browser is ahead of that, and its tabs go further.
       '--disable-blink-features=TabStopThresholdCh',
       '--host-resolver-rules=MAP localhost localhost, MAP * ~NOTFOUND',
-      // A wheel and keys scroll in movements there that take some time, on the real clock.
-      ...(HERE === 'mac' ? [] : ['--disable-smooth-scrolling']),
     ],
   });
+
+/** What the original plays in: a browser on a Mac, and elsewhere the Electron of its app. */
+export async function openBrowser(scale = 2, hasBars = false) {
+  const browser =
+    HERE === 'mac'
+      ? await launch(scale, hasBars)
+      : electron(chromium, scale, hasBars);
   const clipboard = await openClipboard(browser);
   const newContext = browser.newContext.bind(browser);
   browser.newContext = async (options) => {
     const context = await newContext(options);
-    if (HERE === 'linux' && scale > 1) await context.addInitScript(seeDesktop);
     const newPage = context.newPage.bind(context);
     context.newPage = async () => {
       const page = await newPage();
