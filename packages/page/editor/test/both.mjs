@@ -1,7 +1,14 @@
 // A document in the original's editor and in ours, and what has to be the same about them.
 import assert from 'node:assert/strict';
 import { randomPosition } from '../../../doc/test/random.mjs';
-import { history, loadEditor, schema, state } from './original.mjs';
+import { markup } from '../../test/markup.mjs';
+import {
+  history,
+  loadEditor,
+  renderToStaticMarkup,
+  schema,
+  state,
+} from './original.mjs';
 import { ours } from './ours.mjs';
 
 const json = (value) => JSON.parse(JSON.stringify(value));
@@ -16,18 +23,6 @@ export const usual = (pos) => {
   const size = pixels(pos);
   return size && Math.round(Number(((size * 72) / 96).toFixed(2)));
 };
-
-/** The markup with a line for each element and its attributes in the same order. */
-const plain = (html) =>
-  html
-    .replace(/<\/(path|line|rect|circle)>/g, '')
-    .replace(/<(\w+)((?: [\w:-]+="[^"]*")*) ?\/?>/g, (_, tag, given) => {
-      const all = (given.match(/ [\w:-]+="[^"]*"/g) ?? [])
-        // The value of the list is compared by itself.
-        .filter((one) => one !== ' selected=""')
-        .map((one) => one.replace(/^ [^=]*/, (name) => name.toLowerCase()));
-      return `\n<${tag}${all.sort().join('')}>`;
-    });
 
 export const PLATFORMS = { Mac: 'MacIntel', Windows: 'Win32' };
 const originals = {};
@@ -130,8 +125,8 @@ export class Both {
       shown
     );
     assert.equal(
-      plain(ours.html(this.ours)),
-      plain(this.original.renderToStaticMarkup(this.toolbar())),
+      markup(ours.html(this.ours)),
+      markup(renderToStaticMarkup(this.toolbar())),
       shown
     );
     const style = this.controls().get('Text style').value;

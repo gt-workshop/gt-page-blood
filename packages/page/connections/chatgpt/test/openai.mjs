@@ -1,8 +1,8 @@
 // A made-up OpenAI for both versions. It says the same to both, in the order in which they ask, and keeps what they ask.
 // An answer that a model writes has to wait until the test gives it. New tokens and a list of models sometimes do.
 import { generateKeyPairSync, sign } from 'node:crypto';
-import { someDraft } from './documents.mjs';
-import { below, pick, rarely } from './random.mjs';
+import { someDraft } from '../../../../chatgpt/test/documents.mjs';
+import { below, pick, rarely } from '../../../../chatgpt/test/random.mjs';
 
 const { publicKey, privateKey } = generateKeyPairSync('rsa', {
   modulusLength: 2048,
@@ -129,10 +129,13 @@ function written(request) {
     event({ type: odd(20, 'response.completed', ['response.incomplete']) });
   return { status: 200, body };
 }
+/** What comes of ending a session. */
+const ended = () => odd(3, bad(200), [bad(400), bad(503), NOBODY]);
 /** What the test gives to a request that waits. While a model `isLost`, it never answers. */
 export function replyTo(request, isLost) {
   if (request.url.endsWith('/models')) return models();
   if (request.url.endsWith('/token')) return renewed();
+  if (request.url.endsWith('/revoke')) return ended();
   if (isLost) return bad(500);
   const problems = [400, 401, 403, 429, 500, 503].map((status) => bad(status));
   return odd(8, written(request), [...problems, NOBODY]);
@@ -178,8 +181,7 @@ export class OpenAI {
   }
   #made(url, body) {
     if (url.endsWith('/models')) return models();
-    if (url.endsWith('/revoke'))
-      return odd(3, bad(200), [bad(400), bad(503), NOBODY]);
+    if (url.endsWith('/revoke')) return ended();
     if (body.includes('grant_type=refresh_token')) return renewed();
     return signedIn(new URL(this.opened.at(-1)).searchParams.get('nonce'));
   }
