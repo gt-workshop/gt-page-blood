@@ -1,0 +1,182 @@
+/// Fingers on a window that nobody sees.
+namespace view.native
+
+priv const TOUCHED: str = "
+    body { margin: 0; font-size: 16px; line-height: 20px }
+    button, input { display: block; border: 0; padding: 0; margin: 0; width: 200px; height: 40px; font: inherit }
+    button { background: #fff }
+    button:hover { background: #f00 }
+    button:active { background: #0f0 }
+    .outer { height: 200px; overflow: auto }
+    .list { height: 100px; overflow: auto }
+    .list div, .rest { height: 1000px }
+    .grip { height: 40px; touch-action: none }
+"
+/// A button, a grip that hears of fingers, a list in a list, and a field.
+priv fn draw_touched(_c: Count, mut v: view.View<Msg>) {
+    v.button("") { mut v => tell_all(mut v) }
+    v.el(.Input, "") { mut v =>
+        v.name("field")
+        v.attr(.Value, "one two three")
+    }
+    v.div("outer") { mut v =>
+        v.name("outer")
+        v.div("list") { mut v =>
+            v.name("list")
+            v.div("") { mut v => tell_all(mut v) }
+        }
+        v.div("grip") { mut v => tell_all(mut v) }
+        v.div("rest") { mut _v => }
+    }
+}
+/// Lets an element say what it hears of pointers, with a star for a finger.
+priv fn tell_all(mut v: view.View<Msg>) {
+    let all: Vec<(view.Event.Kind, str)> = [
+        (.PointerEnter, "over"), (.PointerDown, "down"), (.PointerMove, "move"), (.PointerUp, "up"), (.PointerCancel, "gone"), (.LostCapture, "lost")
+        (.MouseMove, "mouse"), (.MouseDown, "press"), (.Click, "click"), (.DoubleClick, "twice"), (.ContextMenu, "menu")
+    ]
+    for (kind, word) in all { v.on_pointer(kind) { p => .Send(.Say(if p.touch { "$word*" } else { "$word" })) } }
+}
+
+const DOWN: u32 = 0
+const MOVE: u32 = 1
+const UP: u32 = 2
+const AWAY: u32 = 3
+/// Lets a finger do something, and 10 ms pass after that.
+priv fn Trial.finger(mut t: Trial, does: u32, x: i32, y: i32, id: u32 = 0) needs { Host, std.sys.Clock.TestControl } {
+    t.tell(TOUCH, x * 16, y * 16, does << DOES | 20 << WIDE | id << ID)
+    t.pass(10)
+}
+/// Moves one from a place up or down to another in so many steps, and lets it leave after a rest, so that nothing slides.
+priv fn Trial.draw_finger(mut t: Trial, x: i32, from: i32, to: i32) needs { Host, std.sys.Clock.TestControl } {
+    t.finger(DOWN, x, from)
+    for i in 1i32..=10 { t.finger(MOVE, x, from + (to - from) * i / 10) }
+    t.pass(200)
+    t.finger(UP, x, to)
+}
+priv fn Trial.tap(mut t: Trial, x: i32, y: i32) needs { Host, std.sys.Clock.TestControl } {
+    t.finger(DOWN, x, y)
+    t.finger(UP, x, y)
+}
+priv fn Trial.has_gone(t: Trial, name: str) -> f64 { t.program.screen.scrolled(t.program.screen.named(name)).y }
+
+test "a finger scrolls what is below it, and what it has scrolled at first gets all of it" {
+    provide { Unseen } {
+        play_on(TOUCHED, draw_touched) { mut t =>
+            // The first 15 points could still be a tap. It can go a bit too far, as in Chromium.
+            t.draw_finger(50, 170, 100)
+            assert (t.has_gone("list") - 55.0).abs() <= 2.0 && t.has_gone("outer") == 0.0
+            assert t.said() == "over*, down*, move*, move*, move*, gone*, lost*"
+            t.program.screen.set_scroll(t.program.screen.named("list"), layout.Scroll { y: 890.0 })
+            t.draw_finger(50, 170, 100)
+            assert t.has_gone("list") == 900.0 && t.has_gone("outer") == 0.0
+            // There is nothing more to see in it, so the next finger scrolls what is around it.
+            t.draw_finger(50, 170, 100)
+            assert t.has_gone("list") == 900.0 && (t.has_gone("outer") - 55.0).abs() <= 2.0
+            assert t.program.screen.selected() is .None
+        }?
+    }
+}
+
+test "what a finger lets go of slides on, and the next finger only stops it" {
+    provide { Unseen } {
+        play_on(TOUCHED, draw_touched) { mut t =>
+            t.finger(DOWN, 50, 170)
+            for i in 1i32..=6 { t.finger(MOVE, 50, 170 - 10 * i) }
+            t.finger(UP, 50, 110)
+            let before = t.has_gone("list")
+            t.pass(50)
+            t.pass(50)
+            let after = t.has_gone("list")
+            assert after > before + 20.0
+            let _ = t.said()
+            t.tap(50, 120)
+            assert t.said() == "over*, down*, up*, lost*"
+            let there = t.has_gone("list")
+            t.pass(100)
+            assert t.has_gone("list") == there
+            t.pass(500)
+            t.tap(50, 120)
+            assert t.said() == "over*, down*, up*, lost*, mouse, press, click*"
+        }?
+    }
+}
+
+test "a wheel, a button of the mouse and a key that scrolls stop what slides" {
+    provide { Unseen } {
+        play_on(TOUCHED, draw_touched) { mut t =>
+            for (kind, a, b) in [(ui.engine.EV_SCROLL, 0i32, -16i32), (ui.engine.EV_DOWN, 160, 160), (ui.engine.EV_KEY, 0x22, 0)] {
+                t.finger(DOWN, 50, 170)
+                for i in 1i32..=6 { t.finger(MOVE, 50, 170 - 10 * i) }
+                t.finger(UP, 50, 110)
+                assert t.program.screen.fingers_scroll()
+                t.tell(kind, a, b)
+                assert !t.program.screen.fingers_scroll()
+            }
+        }?
+    }
+}
+
+test "a tap is a click of the mouse, looks pressed for a moment, and then as if the mouse was there" {
+    provide { Unseen } {
+        play_on(TOUCHED, draw_touched) { mut t =>
+            let (red, lime) = (styles.Color { r: 1.0, g: 0.0, b: 0.0, a: 1.0 }, styles.Color { r: 0.0, g: 1.0, b: 0.0, a: 1.0 })
+            t.finger(DOWN, 50, 20)
+            assert t.color_at(50.0, 20.0) == styles.WHITE && t.said() == "over*, down*"
+            t.finger(MOVE, 55, 20)
+            t.finger(UP, 55, 20)
+            assert t.said() == "move*, up*, lost*, mouse, press, click*" && t.color_at(50.0, 20.0) == lime
+            t.pass(150)
+            assert t.color_at(50.0, 20.0) == red
+            t.tap(55, 20)
+            assert t.said() == "over*, down*, up*, lost*, mouse, press, click*, twice"
+            // One that stays looks pressed before it leaves, and no more once it scrolls.
+            t.tap(300, 20)
+            assert t.color_at(50.0, 20.0) == styles.WHITE
+            t.finger(DOWN, 50, 20)
+            t.pass(150)
+            assert t.color_at(50.0, 20.0) == lime
+            t.finger(AWAY, 50, 20)
+            assert t.color_at(50.0, 20.0) == red
+        }?
+    }
+}
+
+test "what keeps fingers from scrolling hears of them until they leave" {
+    provide { Unseen } {
+        play_on(TOUCHED, draw_touched) { mut t =>
+            t.finger(DOWN, 50, 200)
+            for y in [180i32, 160] { t.finger(MOVE, 50, y) }
+            t.finger(UP, 50, 160)
+            t.pass(100)
+            assert t.said() == "over*, down*, move*, move*, up*, lost*" && t.has_gone("outer") == 0.0
+        }?
+    }
+}
+
+/// What is selected in the field.
+priv fn Trial.chosen_there(t: Trial) -> str {
+    if t.program.screen.field(t.program.screen.named("field")) is .Some(f) { f.selected() } else { "" }
+}
+test "two taps select a word, and so does a finger that stays, which also asks for the menu" {
+    provide { Unseen } {
+        play_on(TOUCHED, draw_touched) { mut t =>
+            t.tap(44, 60)
+            let field = t.program.screen.named("field")
+            assert t.program.screen.focus.at == field && t.chosen_there() == ""
+            t.tap(44, 60)
+            assert t.chosen_there().trim() == "two"
+            t.pass(500)
+            t.tap(200, 60)
+            t.finger(DOWN, 12, 60)
+            t.pass(650)
+            assert t.chosen_there() == "one"
+            let wants = t.program.screen.take_own_menu()
+            t.finger(UP, 12, 60)
+            let wants_later = t.program.screen.take_own_menu()
+            // On Windows the menu would take it for a choice that the finger leaves.
+            let at = if std.os.target() is .Windows { wants_later } else { wants }
+            assert at == .Some((12.0, 60.0)) && (wants is .None || wants_later is .None)
+        }?
+    }
+}
