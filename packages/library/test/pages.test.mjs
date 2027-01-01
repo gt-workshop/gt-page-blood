@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createIntegrations } from '../../../apps/page/src/library/integrations.ts';
 import { both } from './both.mjs';
-import { library } from './program.mjs';
 import { chance, pick, seed, some } from './random.mjs';
 
 const [ask, askNatively] = await both(
@@ -50,7 +49,7 @@ fn from_site(url: str) -> str needs { std.sys.Clock, std.sys.Random, host.Net, h
     }
 }
 `,
-  library
+  ['library']
 );
 
 const registry = createIntegrations();

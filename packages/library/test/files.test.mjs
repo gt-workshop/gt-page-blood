@@ -6,7 +6,6 @@ import {
 } from '../../../apps/page/src/library/documents.ts';
 import { markdown } from '../../../apps/page/src/library/markdown.ts';
 import { both } from './both.mjs';
-import { library } from './program.mjs';
 import { chance, draft, line, pick, seed, some } from './random.mjs';
 
 const [ask, askNatively] = await both(
@@ -27,7 +26,7 @@ fn source(v: json.Value, form: str) -> str needs { library.Pictures } {
     json.encode(library.source_text(d, if form == "md" { .Markdown } else { .Mdx }) ?? return "1")
 }
 `,
-  library
+  ['library']
 );
 const rounds = 400;
 

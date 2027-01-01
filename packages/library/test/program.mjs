@@ -1,41 +1,34 @@
 // Builds small programs around the package, in a workspace of their own, which is there until the tests are done.
 import { execFileSync } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import {
+  copyPackages,
+  workspaceOf,
+} from '../../../tools/bloodjs/test/packages.mjs';
 
 export const root = fileURLToPath(new URL('../../..', import.meta.url));
-/** The package with everything that it uses. */
-export const library = [
-  ...['chars', 'doc', 'doc.html', 'doc.markdown', 'host', 'json', 'library'],
-  ...['markdown', 'script', 'segments', 'texts', 'urls'],
-];
 const caps =
   '[.Fs, .Net, .Process, .Env, .Stdio, .Tty, .Clock, .Random, .Scheduler]';
 
 /**
- * A folder with the package `demo`, which has this source, the package `native`, which has `main`, and the packages of
- * ours that they use.
+ * A folder with the package `demo`, which has this source, the package `native`, which has `main`, and these packages of
+ * ours with all that they use.
  */
 export function workspace(source, uses, main) {
   const dir = mkdtempSync(join(tmpdir(), 'library-'));
   after(() => rmSync(dir, { recursive: true }));
-  const folder = (name) => name.replaceAll('.', '/');
-  for (const name of uses)
-    cpSync(join(root, 'packages', folder(name)), join(dir, folder(name)), {
-      recursive: true,
-    });
+  const { members, deps } = copyPackages(uses, dir, caps);
   const own = main ? ['demo', 'native'] : ['demo'];
-  const members = [...own, ...uses].map((name) => `"${folder(name)}"`);
-  const deps = uses.map((name) => `Dep { name: "${name}", caps: ${caps} }`);
   const files = {
-    'workspace.blood': `Workspace { members: [${members.join(', ')}] }\n`,
-    'demo/package.blood': `Package { name: "demo", deps: [${deps.join(', ')}] }\n`,
+    'workspace.blood': workspaceOf([...own, ...members]),
+    'demo/package.blood': `Package { name: "demo", deps: [${deps}] }\n`,
     'demo/demo.blood': `namespace demo\n${source}`,
     ...(main && {
-      'native/package.blood': `Package { name: "native", caps: ${caps}, deps: [Dep { name: "demo", caps: ${caps} }, ${deps.join(', ')}] }\n`,
+      'native/package.blood': `Package { name: "native", caps: ${caps}, deps: [Dep { name: "demo", caps: ${caps} }, ${deps}] }\n`,
       'native/main.blood': `namespace native\n${main}`,
     }),
   };

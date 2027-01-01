@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { buildFast, library, root, workspace } from '../../test/program.mjs';
+import { buildFast, root, workspace } from '../../test/program.mjs';
 import { chance, draft, seed } from '../../test/random.mjs';
 import { chrome } from './chrome.mjs';
 
@@ -38,7 +38,7 @@ pub fn copy(v: json.Value) -> str needs { std.tasks.Tasks } {
     }
 }
 `,
-  [...library, 'js', 'library.web']
+  ['library.web']
 );
 const { open } = await chrome(
   `import { formatErrors, userMessage } from './editor/locale.ts';
