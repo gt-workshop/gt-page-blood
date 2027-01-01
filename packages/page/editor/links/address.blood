@@ -1,0 +1,106 @@
+/// What counts as an address when someone types it or pastes it.
+namespace page.editor.links
+
+/// The address that a whole text is: `https://gt.page` for `gt.page`, and `mailto:` before an email address. A text that
+/// has an address somewhere in it gives nothing.
+pub fn auto_link_href(text: str) -> Option<str> {
+    if chars.any(text, 0, text.len(), ends_address) { return .None }
+    if is_mail(text) { return .Some(if is_mail_link(text) { text.clone() } else { "mailto:$text" }) }
+    let is_page = is_page_link(text)
+    if !is_page && !names_site(text) { return .None }
+    let href = if is_page { text.clone() } else { "https://$text" }
+    let url = urls.parse(href)?
+    if url.username.is_empty() && url.password.is_empty() && is_host(url.hostname) { .Some(href) } else { .None }
+}
+
+/// The address for what someone wrote into the field of a link, or nothing when it can't be one. In a document that comes
+/// from `markdown`, a place in its repository stays as it is written, and so does `prior`, which was there before.
+pub fn link_address(text: str, markdown: bool, prior: str = "") -> Option<str> {
+    let value = library.trim(text)
+    if value.is_empty() { return .None }
+    let is_safe = doc.markdown.is_safe_link(value)
+    if markdown && !is_safe && doc.markdown.is_link(value) && (value == prior || is_place(value)) { return .Some(value) }
+    if auto_link_href(value) is .Some(href) { return .Some(href) }
+    if is_mail_link(value) { return if is_mail(before_query(value)) { .Some(value) } else { .None } }
+    // An address that someone wrote on purpose can also lead to a host of their own, or have spaces in its path.
+    if value.byte(0) is '/' | '\\' | '?' | '#' || !is_safe && has_scheme(value) && !is_local(value) { return .None }
+    let href = if is_safe { value } else { "https://$value" }
+    let url = urls.parse(href)?
+    // Chrome writes a space in a host as `%20` instead of refusing it.
+    if url.username.is_empty() && url.password.is_empty() && !url.hostname.contains("%") { .Some(href) } else { .None }
+}
+
+/// Whether an address leads to a page on the web or to someone's mail, which opens in a window of its own.
+pub fn can_open_link(s: page.State, href: str) -> bool { !s.is_framed && doc.markdown.is_safe_link(href) && urls.parse(href) is .Some(_) }
+
+priv fn is_page_link(text: str) -> bool { library.starts_with(text, "https://") || library.starts_with(text, "http://") }
+priv fn is_mail_link(text: str) -> bool { library.starts_with(text, "mailto:") }
+
+/// A character that is in no address, such as a space.
+priv fn ends_address(c: u32) -> bool { chars.is_space(c) || c < 0x20 || c >= 0x7f && c < 0xa0 || c is '<' | '>' | '"' | '\\' }
+
+/// Whether a text is an email address, with `mailto:` or without.
+priv fn is_mail(text: str) -> bool {
+    let from: u64 = if is_mail_link(text) { 7 } else { 0 }
+    let at = text.find_from("@", from) ?? return false
+    let name = text[from..at].clone()
+    !name.is_empty() && !name.starts_with(".") && !name.ends_with(".") && !name.contains("..")
+        && is_made_of(name, { c => std.text.is_ascii_alnum(c) || c is '.' | '_' | '+' | '%' | '-' })
+        && is_site(text[at + 1..text.len()])
+}
+/// Whether a text without `https://` starts with the name of a site. `guide.md` is a file, although there is `.md`.
+priv fn names_site(text: str) -> bool {
+    let host = text[0..first_of(text, { c => c is '/' | ':' | '?' | '#' })]
+    is_site(host) && !names_markdown(host)
+}
+/// Whether a text is the name of a site, such as `gt.page`: words with dots between them, of which the last has only
+/// letters.
+priv fn is_site(name: str) -> bool {
+    let parts = name.split(".")
+    if parts.len() < 2 { return false }
+    for i in 0..parts.len() - 1 { if !is_site_part(parts[i]) { return false } }
+    let last = parts[parts.len() - 1]
+    last.len() >= 2 && last.len() <= 63 && is_made_of(last, std.text.is_ascii_alpha)
+}
+/// Letters and digits, with `-` only between them.
+priv fn is_site_part(part: str) -> bool {
+    !part.is_empty() && is_made_of(part, { c => std.text.is_ascii_alnum(c) || c == '-' })
+        && part.byte(0) != '-' && part.byte(part.len() - 1) != '-'
+}
+/// Whether a host in an address is one that other computers could reach, with letters, digits, dots and `-`, or a number
+/// of IPv6.
+priv fn is_host(name: str) -> bool {
+    if name.starts_with("[") && name.ends_with("]") && name.len() > 2 {
+        return is_made_of(name[1..name.len() - 1], { c => std.text.is_ascii_hexdigit(c) || c == ':' })
+    }
+    !name.is_empty() && is_made_of(name, { c => std.text.is_ascii_alnum(c) || c is '.' | '-' })
+}
+
+/// Whether an address leads to a place in the repository: `#usage`, `/docs`, `../notes` or a file in Markdown.
+priv fn is_place(address: str) -> bool {
+    if address.byte(0) is '#' | '/' | '?' || address.starts_with("./") || address.starts_with("../") { return true }
+    for i in 0..=address.len() {
+        if (i == address.len() || address.byte(i) is '?' | '#') && names_markdown(address[0..i]) { return true }
+    }
+    false
+}
+priv fn names_markdown(file: str) -> bool {
+    library.ends_with(file, ".md") || library.ends_with(file, ".mdx") || library.ends_with(file, ".markdown")
+}
+/// Whether an address starts with a scheme, such as `ftp:`.
+priv fn has_scheme(address: str) -> bool {
+    if !std.text.is_ascii_alpha(address.byte(0)) { return false }
+    let end = first_of(address, { c => !(std.text.is_ascii_alnum(c) || c is '_' | '+' | '.' | '-') })
+    end < address.len() && address.byte(end) == ':'
+}
+/// `localhost:` and a port, which only looks like a scheme.
+priv fn is_local(address: str) -> bool {
+    library.starts_with(address, "localhost:") && address.len() > 10 && std.text.is_ascii_digit(address.byte(10))
+}
+priv fn before_query(address: str) -> view str { address[0..first_of(address, { c => c == '?' })] }
+
+/// Where the first character of a kind is, or the end of the text.
+priv fn first_of(text: str, kind: |u8| -> bool) -> u64 { std.text.find_byte_from(text, 0, kind) ?? text.len() }
+priv fn is_made_of(text: str, kind: |u8| -> bool) -> bool {
+    for i in 0..text.len() { if !kind(text.byte(i)) { break false } } else { true }
+}
