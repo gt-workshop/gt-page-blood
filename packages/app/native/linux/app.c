@@ -29,6 +29,9 @@ int64_t gt_app_open_menu(uint64_t window, const uint8_t *rows, size_t size, doub
   return (void)window, (void)rows, (void)size, (void)x, (void)y, -1;
 }
 
+// Programs draw these themselves here.
+void gt_app_hint(uint64_t window, const uint8_t *text, size_t size) { (void)window, (void)text, (void)size; }
+
 void gt_app_wake(void) { blood_linux_wake_ui(); }
 void gt_app_wait(uint32_t ms) { blood_ui_wait(ms); }
 
