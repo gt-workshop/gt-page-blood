@@ -36,6 +36,8 @@ const scene = begin([rivers], stored);
 /** Writes after the third line, without letting more time pass. */
 async function write(person, text = ' Wet') {
   await person.clickText('stayed in.', { side: 'end' });
+  // Otherwise it is saved in the very millisecond in which GT Page looks for news, and nobody can say what comes first.
+  await person.wait(10);
   await person.type(text, { time: 0 });
 }
 /** Google's answer to what was written for a version that isn't the latest. */

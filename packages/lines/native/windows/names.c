@@ -51,7 +51,7 @@ bool read_name(const char *name, size_t size, Wanted *out) {
   memcpy(out->path, name, size);
   // A folder may have this sign in its name too.
   char *words = strrchr(out->path, '#');
-  if (!words) return false;
+  if (!words || strpbrk(words, "/\\")) return false;
   *words++ = 0;
   for (char *word = words; *word;) {
     size_t end = strcspn(word, ","), stop = strcspn(word, "=,");
