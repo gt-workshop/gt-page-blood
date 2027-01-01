@@ -11,10 +11,7 @@ priv fn keeper() -> Keeper { Keeper { follow: follow, finish: finish } }
 /// Tells the program where its components are now, and lets their elements say what they are.
 priv fn follow(paper: js.Ref<Paper>, program: view.dom.Running<page.State, page.Msg, page.Job>) {
     let (has_moved, changed) = paper.use { mut p => (std.mem.replace(mut p.components.has_moved, false), std.mem.take(mut p.components.changed)) }
-    program.reach { mut s =>
-        if has_moved || s.editor.mdx.has_lost() { return page.editor.mdx.place_all(mut s) { id => spot_of(frame_of(paper, id)?) } }
-        for id in changed { if frame_of(paper, id) is .Some(frame) && spot_of(frame) is .Some(spot) { page.editor.mdx.place(mut s, spot) } }
-    }
+    program.reach { mut s => page.editor.mdx.follow_elements(mut s, has_moved, changed) { id => spot_of(frame_of(paper, id)?) } }
     let looks = program.look { s => changed_looks(paper, s, changed) }
     for look in move looks { dress(look.frame, look.worn) }
 }
@@ -65,23 +62,27 @@ priv fn dress_new(paper: js.Ref<Paper>, program: view.dom.Running<page.State, pa
 /// Lets the elements of a component say what it is, and hides what isn't open.
 priv fn dress(frame: js.Ref<Frame>, worn: page.editor.mdx.Worn) {
     let (dom, bar) = frame.use { mut f => (f.dom, f.bar) }
-    say(dom, "data-docs", worn.kind)
-    say(dom, "data-tone", worn.tone)
-    if worn.is_closed { dom.set_attribute("data-jsx-collapsed", "") } else { dom.remove_attribute("data-jsx-collapsed") }
+    say(dom, worn.says())
     dress_panels(frame, worn.open_tab)
-    let (is_group, was_group) = (worn.open_tab is .Some(_), dom.has_class("jsx-tabs"))
+    let (is_group, was_group) = (worn.open_tab is .Some(_), dom.has_class(page.editor.mdx.GROUP))
     if is_group == was_group { return }
-    if is_group { dom.add_class("jsx-tabs") } else { dom.remove_class("jsx-tabs") }
+    if is_group { dom.add_class(page.editor.mdx.GROUP) } else { dom.remove_class(page.editor.mdx.GROUP) }
     frame.use { mut f =>
         if f.stop_watching is .Some(stop) { stop.call() }
         // Panels beside the editor make it narrower.
         f.stop_watching = if is_group { .Some(js.watch_sizes([bar], js.on_done { => scroll_to_open_tab(bar) })) } else { .None }
     }
 }
-/// Gives an element an attribute, or takes it away when there is nothing to say.
-priv fn say(n: js.Node, name: str, value: str) {
-    if value.is_empty() { return n.remove_attribute(name) }
-    if !(n.attribute(name) is .Some(old) && old == value) { n.set_attribute(name, value) }
+/// Gives an element attributes, and takes away those without a value.
+priv fn say(n: js.Node, all: Vec<(view.Attr, Option<str>)>) {
+    for (attr, value) in all {
+        let name = view.dom.attr_name(attr)
+        let .Some(text) = value else {
+            n.remove_attribute(name)
+            continue
+        }
+        if !(n.attribute(name) is .Some(old) && old == text) { n.set_attribute(name, text) }
+    }
 }
 
 /// Lets the elements in a group of tabs say that they are its panels, and shows only the open one.
@@ -91,16 +92,10 @@ priv fn dress_panels(frame: js.Ref<Frame>, open_tab: Option<u64>) {
     let old = frame.use { mut f => std.mem.replace(mut f.panels, panels.clone()) }
     for panel in old {
         if panels.any({ other => other.same(panel) }) { continue }
-        for name in ["hidden", "role", "id", "aria-labelledby"] { panel.remove_attribute(name) }
+        say(panel, [(name, .None) for (name, _) in page.editor.mdx.panel_says(id, 0, false)])
     }
     let .Some(open) = open_tab else { return }
-    for i in 0..panels.len() {
-        let panel = panels[i]
-        if i == open { panel.remove_attribute("hidden") } else if !panel.has_attribute("hidden") { panel.set_attribute("hidden", "") }
-        say(panel, "role", "tabpanel")
-        say(panel, "id", page.editor.mdx.panel_id(id, i))
-        say(panel, "aria-labelledby", page.editor.mdx.tab_id(id, i))
-    }
+    for i in 0..panels.len() { say(panels[i], page.editor.mdx.panel_says(id, i, i == open)) }
 }
 priv fn children_of(n: js.Node) -> Vec<js.Node> { js.expr("Array.from(#0.children)") }
 
