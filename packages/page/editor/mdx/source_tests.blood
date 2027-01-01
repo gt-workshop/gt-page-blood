@@ -1,0 +1,127 @@
+namespace page.editor.mdx
+
+/// Opens the source of the component at a position.
+priv fn open_at(mut p: page.Person, pos: u64) needs { library.Store, host.Settings, host.Window, std.sys.Clock, std.sys.Random } {
+    let .Some(o) = p.s.editor.open else { return }
+    let target = doc.markdown.Target { node: o.pool.node_at(o.now.doc, pos) ?? o.now.doc, pos }
+    p.tell(.Editor(.Mdx(.Open(doc.markdown.SourceRequest { doc: o.now.doc, selection: o.now.selection, target: .Some(target) }))))
+}
+/// The title of the dialog, and what its command says.
+priv fn said(p: page.Person) -> str {
+    let .Some(own) = p.s.editor.mdx.source else { return "" }
+    "${own.title()} | ${own.command()}${if own.is_ready() { "" } else { " (off)" }}"
+}
+priv const INSERT_BUTTON: str = "Insert JSX or edit MDX source"
+
+test "the source of a component takes its place, and the document has the focus again" {
+    provide { page.Desk, library.Store.Brief([written("a", "One\n\n<Note>Hi</Note>\n\nEnd")]) } {
+        let p = page.open_page(1280.0)
+        open_at(mut p, 5)
+        assert said(p) == "Edit “Note” source | Apply changes (off)" && !p.sees("jsx-modes")
+        assert p.asks() == "focus mdx-source-field" && p.html_of("dialog-body jsx-source").contains("--rows:6;")
+        assert p.types("MDX source", "<Note>Hello</Note>") && said(p) == "Edit “Note” source | Apply changes"
+        assert p.submits() && !p.s.has_dialog() && source_of(p) == "One\n\n<Note>Hello</Note>\n\nEnd"
+        assert p.asks() == "focus document, focus document"
+        assert p.press("Undo (⌘Z)") && source_of(p) == "One\n\n<Note>Hi</Note>\n\nEnd"
+        // Without a source the component goes away.
+        open_at(mut p, 5)
+        assert p.types("MDX source", " \n") && said(p) == "Edit “Note” source | Delete component"
+        assert p.submits() && source_of(p) == "One\n\nEnd"
+    }
+}
+
+test "a fragment has no name" {
+    provide { page.Desk, library.Store.Brief([written("a", "<>\n\nHi\n\n</>")]) } {
+        let p = page.open_page(1280.0)
+        open_at(mut p, 0)
+        assert said(p) == "Edit “Fragment” source | Apply changes (off)"
+    }
+}
+
+test "the dialog says what is wrong until someone goes on typing" {
+    provide { page.Desk, library.Store.Brief([written("a", "<Note>Hi</Note>")]) } {
+        let p = page.open_page(1280.0)
+        open_at(mut p, 0)
+        let (one, mistake) = ("This source doesn’t form a single JSX element. Enter one element or wrap multiple elements in a fragment.",
+            "This source isn’t valid MDX. Check the JSX tags, quotes and braces. Line 3, column 1")
+        for (source, problem) in [("<Note/>\n\nOops", one), ("<Note>\n\n</Other>", mistake)] {
+            assert p.types("MDX source", source) && !p.sees("dialog-error")
+            assert p.submits() && p.reads("dialog-error") == problem && source_of(p) == "<Note>Hi</Note>"
+        }
+        assert p.types("MDX source", "<Note/>") && !p.sees("dialog-error")
+        // The document has changed meanwhile.
+        type_in(mut p, "x")
+        assert p.submits() && p.reads("dialog-error").contains("The document changed while you were editing the source.")
+    }
+}
+
+test "something new starts from an example, and each kind keeps its own text" {
+    provide { page.Desk, library.Store.Brief([written("a", "# One\n\nTwo")]) } {
+        let p = page.open_page(1280.0)
+        assert p.press(INSERT_BUTTON) && said(p) == "Insert JSX | Insert JSX" && p.asks().contains("select mdx-source-field")
+        assert p.reads("jsx-modes") == "ComponentTabsDocument source" && p.html().contains("--rows:10;")
+        assert p.press("Tabs") && said(p) == "Insert tabs | Insert tabs" && p.asks() == "select mdx-source-field"
+        assert p.types("MDX source", "<Tabs></Tabs>") && p.press("Document source")
+        assert said(p) == "Edit document source | Apply changes (off)" && p.asks() == "focus mdx-source-field"
+        assert p.html_of("dialog-body jsx-source").contains("# One\n\nTwo")
+        // What someone wrote isn't an example.
+        assert p.press("Tabs") && p.asks() == "focus mdx-source-field" && p.html().contains("&lt;Tabs&gt;&lt;/Tabs&gt;")
+        assert p.press("Component") && p.types("MDX source", "  ") && said(p) == "Insert JSX | Insert JSX (off)"
+        // An empty source can't be given, and nothing is lost by accident.
+        assert p.submits() && p.s.has_dialog()
+        assert p.press("Cancel") && p.reads("dialog-actions") == "Discard your changes?Keep editingDiscard"
+        assert p.press("Keep editing") && p.press("Cancel") && p.press("Discard") && !p.s.has_dialog()
+    }
+}
+
+test "the example is selected once it is in the document" {
+    provide { page.Desk, library.Store.Brief([page.page_with("a", "", [])]) } {
+        let p = page.open_page(1280.0)
+        assert p.press(INSERT_BUTTON) && p.press("Tabs") && p.submits()
+        let .Some(o) = p.s.editor.open else { assert false }
+        assert o.pool.text_between(o.now.doc, o.now.selection.from(), o.now.selection.to(), .{}) == "Write here."
+        assert source_of(p).contains("<Tab value=\"Tab 2\">")
+    }
+}
+
+test "the source of a whole document can change all of it" {
+    provide { page.Desk, library.Store.Brief([written("a", "One\n\nTwo")]) } {
+        let p = page.open_page(1280.0)
+        assert p.press(INSERT_BUTTON) && p.press("Document source") && p.types("MDX source", "Three\n\n<Banner />") && p.submits()
+        assert source_of(p) == "Three\n\n<Banner />" && p.press("Undo (⌘Z)") && source_of(p) == "One\n\nTwo"
+    }
+}
+
+test "the field is as high as its first source, but not too high" {
+    provide { page.Desk, library.Store.Brief([written("a", "<Note>\n\nA\n\nB\n\nC\n\nD\n\n</Note>"), page.page_with("b", "", [])]) } {
+        let p = page.open_page(1280.0)
+        open_at(mut p, 0)
+        let .Some(own) = p.s.editor.mdx.source else { assert false }
+        for (first, rows) in [("", 6u64), ("a\nb\nc\nd\ne\nf", 7), ("$LONG$LONG", 6), ("a\nb\nc\nd\n$LONG$LONG\nx", 8), ("\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n", 20)] {
+            std.test.assert_eq(first, Source { drafts: [Draft.of(first)], ..own.clone() }.rows(), rows)
+        }
+    }
+}
+/// 50 characters, which take up more bytes.
+priv const LONG: str = "ääääääääääääääääääääääääääääääääääääääääääääääääää"
+
+test "Command or Control with Enter gives the command" {
+    provide { page.Desk, library.Store.Brief([written("a", "<Note>Hi</Note>")]) } {
+        let p = page.open_page(1280.0)
+        open_at(mut p, 0)
+        assert p.types("MDX source", "<A/>")
+        let enter = view.Key { key: "Enter", held: view.Held { meta: true } }
+        assert p.keys(FIELD, view.Key { composing: true, ..enter.clone() }) && p.s.has_dialog()
+        assert p.keys(FIELD, view.Key { key: "Enter" }) && p.s.has_dialog()
+        assert p.keys(FIELD, enter) && !p.s.has_dialog() && source_of(p) == "<A/>"
+    }
+}
+
+test "the dialog closes with the document that it is about" {
+    provide { page.Desk, library.Store.Brief([written("a", "<Note>Hi</Note>"), page.page_with("b", "", [])]) } {
+        let p = page.open_page(1280.0)
+        open_at(mut p, 0)
+        p.tell(.Files(.Open("b")))
+        assert p.s.files.active == "b" && !p.s.has_dialog()
+    }
+}
