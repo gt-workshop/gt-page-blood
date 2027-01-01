@@ -478,7 +478,7 @@ const CHANGES = {
   },
 };
 /** The range of blocks around two positions, for both. */
-export function blockRanges(both, from, to) {
+function blockRanges(both, from, to) {
   const { doc, p } = both;
   const range = both.tr.doc.resolve(from).blockRange(both.tr.doc.resolve(to));
   const [a, b] = [from, to].map((pos) =>
