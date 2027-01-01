@@ -8,6 +8,7 @@
 //   pnpm alone all test json view              all packages as they are now, and the tests of two of them
 //
 // The folder is ~/.cache/gt-page/alone/json. Change files in the repository, never there.
+// Only as many of these run at a time as the computer has memory for. The others wait for their turn.
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
@@ -24,6 +25,7 @@ import { homedir } from 'node:os';
 import { basename, delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { layOut, lockWithout, useOurs } from '../tools/ui/ui.mjs';
+import { takeTurn } from './turns.mjs';
 
 const STEPS = ['check', 'lint', 'test', 'js'];
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -34,11 +36,22 @@ if (!names) {
 }
 const isAll = names === 'all';
 const named = isAll ? [] : names.split(',');
-const stages = join(
-  process.env.GT_PAGE_CACHE ?? join(homedir(), '.cache/gt-page'),
-  'alone'
-);
+const cache = process.env.GT_PAGE_CACHE ?? join(homedir(), '.cache/gt-page');
+const stages = join(cache, 'alone');
 const stage = join(stages, checkout(), isAll ? 'all' : named.join('+'));
+
+const [program, ...args] =
+  !command.length || STEPS.includes(command[0])
+    ? [process.execPath, 'scripts/check-blood.mjs', ...command, ...named]
+    : command;
+/** Whether it needs much memory. What another one of these has started shares its turn, and GitHub's machines do one thing. */
+const needsTurn =
+  (program === 'blood' ||
+    args.includes('scripts/check-blood.mjs') ||
+    args.includes('--test')) &&
+  !process.env.GT_PAGE_HAS_TURN &&
+  !process.env.CI;
+if (needsTurn) await takeTurn(join(cache, 'turns'));
 
 /** Each checkout of the repository has folders of its own. Those of the first clone on a machine need no name. */
 function checkout() {
@@ -191,13 +204,9 @@ const PATH = [
   process.env.PATH,
   `${homedir()}/.blood/bin`,
 ].join(delimiter);
-const [program, ...args] =
-  !command.length || STEPS.includes(command[0])
-    ? [process.execPath, 'scripts/check-blood.mjs', ...command, ...named]
-    : command;
 const run = spawnSync(program, args, {
   cwd: stage,
-  env: { ...process.env, PATH },
+  env: { ...process.env, PATH, ...(needsTurn && { GT_PAGE_HAS_TURN: '1' }) },
   stdio: 'inherit',
 });
 if (run.error) console.error(run.error.message);
