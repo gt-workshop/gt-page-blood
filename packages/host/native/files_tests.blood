@@ -1,0 +1,62 @@
+namespace host.native
+
+priv fn mode_of(path: str) -> u32 needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.stat(path)?.mode.to_u32() & 0o777 }
+priv fn bytes(text: str) -> Vec<u8> { std.bytes.of_str(text) }
+
+test "files are kept in folders of their own, which only the person can read" {
+    provide { std.sys.Env.Snapshot, std.sys.SystemFs } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move dir)
+        let folder = dir.join("GT Page/files")?
+        provide { Files(folder) } {
+            assert host.Files.read("github/sessions.json")? is .None
+            host.Files.write("github/sessions.json", bytes("one"))?
+            host.Files.write("github/sessions.json", bytes("two"))?
+            assert host.Files.read("github/sessions.json")? == .Some(bytes("two"))
+        }
+        assert mode_of(dir.join("GT Page")?)? == 0o700 && mode_of("$folder/github")? == 0o700
+        assert mode_of("$folder/github/sessions.json")? == 0o600
+        // Nothing is left of the files in the making.
+        assert std.sys.Fs.list("$folder/github")?.len() == 1
+        provide { Files(folder) } {
+            host.Files.remove("github/sessions.json")?
+            host.Files.remove("github/sessions.json")?
+            assert host.Files.read("github/sessions.json")? is .None
+        }
+    }
+}
+
+test "a build that isn't a release leaves the files of a release alone" {
+    provide { std.sys.Env.Snapshot, std.sys.SystemFs } {
+        let dir = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move dir)
+        let names = ["GT Page", "GT Page Dev", "GT Page Local"]
+        for name in names { write_in(dir.join(name)?, name)? }
+        for name in names { assert read_in(dir.join(name)?)? == name }
+    }
+}
+priv fn write_in(folder: str, text: str) needs { std.sys.Fs } fails { host.NoFile } { provide { Files(folder) } { host.Files.write("chatgpt", bytes(text))? } }
+priv fn read_in(folder: str) -> str needs { std.sys.Fs } fails { host.NoFile } { provide { Files(folder) } { std.text.from_utf8_lossy(host.Files.read("chatgpt")? ?? []) } }
+
+test "a name can't lead out of the folder" {
+    provide { std.sys.MemFs } {
+        provide { Files("/app") } {
+            for name in ["", "/etc/hosts", "../hosts", "a/../../b", "a//b", "a/", ".hidden", "a/.b", "a\\b", "c:d", "a\nb", "a?", "a.", "a "] {
+                assert (try host.Files.write(name, [1])) is .Err(_)
+                assert (try host.Files.read(name)) is .Err(_)
+                assert (try host.Files.remove(name)) is .Err(_)
+            }
+            host.Files.write("fixes/2026-12 é.json", [1])?
+            assert host.Files.read("fixes/2026-12 é.json")? == .Some([1])
+        }
+    }
+}
+
+test "a folder that can't be used says so" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("/app", bytes("a file"))?
+        provide { Files("/app") } {
+            assert (try host.Files.write("a", [1])) is .Err(host.NoFile { detail }) && !detail.is_empty()
+        }
+    }
+}
