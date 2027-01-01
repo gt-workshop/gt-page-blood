@@ -19,15 +19,15 @@ Keep credentials, blind corpora, generated files and reports out of Git.
 | Part    | What it checks                                                                                                                          | Time   |
 | ------- | --------------------------------------------------------------------------------------------------------------------------------------- | ------ |
 | `types` | Types and ownership of all Blood code                                                                                                   | 30 s   |
-| `lint`  | Blood's advice, oxlint, the format of all files, and what messages say                                                                  | 20 s   |
+| `lint`  | Blood's advice, oxlint, the format of all files, and what messages say                                                                  | 90 s   |
 | `tools` | Tests of `scripts` and `tools`                                                                                                          | 5 s    |
-| `unit`  | Tests in Blood, which run natively                                                                                                      | 12 min |
-| `npm`   | `gt-grader`: types, tests, size, the quality of its findings, its packages, and its answers beside those of its last TypeScript version | 4 min  |
+| `unit`  | Tests in Blood, which run natively                                                                                                      | 11 min |
+| `npm`   | `gt-grader`: types, tests, size, the quality of its findings, its packages, and its answers beside those of its last TypeScript version | 2 min  |
 | `web`   | The websites: lint, types, production builds and tests                                                                                  | 1 min  |
 | `app`   | The app for computers: lint, types and tests of its packaging                                                                           | 30 s   |
-| `js`    | Tests of the packages in JavaScript, many of them beside the original                                                                   | 11 min |
+| `js`    | Tests of the packages in JavaScript, many of them beside the original                                                                   | 17 min |
 
-These are times of an M3 Max that was busy with other work at a load of 100 to 200. Most of `unit` and `js` is computing, 5 and 13 minutes of it in all, so a free machine needs a fraction. The first run also builds our compiler and all test programs.
+These are times of an M3 Max that was busy with other work at a load of 100 to 350. `unit` computes for 5 minutes and `js` for 28, spread over several cores, so a free machine needs a fraction. The first run also builds our compiler and all test programs.
 
 Many tests in JavaScript try new random input each time. One that fails names its seed, and `SEED=123 pnpm alone google js` tries it again. If it fails on `main` too, it's a find rather than your mistake: say so and carry on.
 
