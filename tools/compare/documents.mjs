@@ -148,6 +148,15 @@ export function library(...documents) {
   }));
 }
 
+/** A document with a title and a few blocks. A text on its own is a paragraph. */
+export const notes = (...blocks) => ({
+  title: 'Notes',
+  content: [
+    title('Notes'),
+    ...blocks.map((one) => (typeof one === 'string' ? p(one) : one)),
+  ],
+});
+
 /** Some ordinary documents, for scenes that are about something else. */
 export const few = () =>
   library(
