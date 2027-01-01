@@ -8,10 +8,11 @@ import {
   type Browser,
   type Page,
 } from 'playwright-core';
+import { CHROME } from '../../../tools/bloodjs/test/chrome.mts';
 
 const engines = [
-  () => chromium.launch({ channel: 'chrome' }),
-  // Playwright has its own builds of these two, which not every computer has.
+  () => chromium.launch({ executablePath: CHROME }),
+  // `pnpm browsers` installs these two as well, but most tests don't need them.
   ...[firefox, webkit]
     .filter((one) => existsSync(one.executablePath()))
     .map((one) => () => one.launch()),

@@ -10,7 +10,7 @@ node tools/bench/run.mjs --only ours      # what `pnpm build:web` has built befo
 node tools/bench/run.mjs --json           # all numbers, for another program
 ```
 
-Leave the computer alone meanwhile: other programs make all of these numbers worse. Windows stay hidden. The websites need Google Chrome.
+Leave the computer alone meanwhile: other programs make all of these numbers worse. Windows stay hidden. The websites open in a browser that `pnpm browsers` installs.
 
 | Name           | What it measures                                                                                               |  Limit in ms |
 | -------------- | -------------------------------------------------------------------------------------------------------------- | -----------: |

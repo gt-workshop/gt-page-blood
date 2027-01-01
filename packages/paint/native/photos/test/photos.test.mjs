@@ -1,8 +1,11 @@
 // Pictures of all sizes and formats, shown in Chrome and scaled by ours. Each pixel has to have the same color. Some say
 // that the camera was held on its side, or that their colors are those of another screen.
-import { createRequire } from 'node:module';
 import { test } from 'node:test';
 import { Chance } from '../../../../../tools/bloodjs/test/chance.mjs';
+import {
+  CHROME,
+  playwright,
+} from '../../../../../tools/bloodjs/test/chrome.mts';
 import { native } from '../../../../../tools/bloodjs/test/native.mjs';
 import { seedsOr } from '../../../../../tools/bloodjs/test/seeds.mts';
 import { decode, encode } from '../../../../../tools/compare/picture.mjs';
@@ -169,11 +172,8 @@ function difference({ seed, format, says, size, shown, theirs }, answer) {
 }
 
 test('pictures look as in Chrome', { timeout: 300_000 }, async () => {
-  const require = createRequire(
-    new URL('../../../../../apps/web/package.json', import.meta.url)
-  );
-  const browser = await require('playwright-core').chromium.launch({
-    channel: 'chrome',
+  const browser = await playwright.chromium.launch({
+    executablePath: CHROME,
     args: [`--force-device-scale-factor=${SCALE}`, '--window-size=1400,1000'],
   });
   const all = [];

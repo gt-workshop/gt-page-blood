@@ -2,14 +2,10 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { after, test as once } from 'node:test';
-import { build, root } from './build.mjs';
-
-const { chromium, webkit } = createRequire(
-  join(root, 'apps/desktop/package.json')
-)('playwright-core');
+import { CHROME, playwright } from '../../../../tools/bloodjs/test/chrome.mts';
+import { build } from './build.mjs';
 
 const dir = build('behaviors');
 const PAGE = `<!doctype html><style>
@@ -36,8 +32,8 @@ const server = createServer(async (request, response) => {
   response.setHeader('content-type', 'text/javascript').end(file);
 });
 await new Promise((done) => server.listen(0, 'localhost', done));
-const browser = await chromium.launch({ channel: 'chrome' });
-const safari = await webkit.launch();
+const browser = await playwright.chromium.launch({ executablePath: CHROME });
+const safari = await playwright.webkit.launch();
 after(async () => {
   await Promise.all([browser.close(), safari.close()]);
   server.close();
