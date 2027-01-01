@@ -16,6 +16,7 @@ import { randomSession, sessions as selecting } from './selecting.mjs';
 import { sessions as selects } from './selects.mjs';
 import { sessions as sizes } from './sizes.mjs';
 import { sessions as sliders } from './sliders.mjs';
+import { stay } from './stays.mjs';
 import { walk } from './walks.mjs';
 
 const only = process.env.WINDOW_ONLY ?? '';
@@ -38,6 +39,9 @@ play('the cross of a search field and the corner of a long one', controls);
 play('what is undone in a field', fields);
 play('forms that are not right yet', forms);
 play('what scrolls in a field and around it', scrolls);
+play('what stays in sight in a list that changes', () =>
+  seedsOr(1, 40).map((seed) => stay(seed))
+);
 play('sliders', sliders);
 play('sizes that change', sizes);
 play('bars that stay beside what is scrolled', bars);
