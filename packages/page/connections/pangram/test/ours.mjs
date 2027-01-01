@@ -19,6 +19,7 @@ pub fn open(build: str) -> page.State needs { host.Settings, pangram.Memory } {
     let s = page.start(1440.0, false)
     page.connections.add(mut s, build)
     s.own.add(page.own.parts())
+    s.own.has_browser = true
     s.files.is_ready = true
     s
 }
