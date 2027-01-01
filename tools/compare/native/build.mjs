@@ -45,7 +45,7 @@ export async function buildProgram() {
     'all',
     ...['blood', 'build', 'page.native.trial.main'],
     // With symbols, the program says where it was if it ends by itself.
-    ...['--release', '--symbols', '-o', program]
+    ...['--release', '--asan', '--symbols', '-o', program]
   );
   return places;
 }

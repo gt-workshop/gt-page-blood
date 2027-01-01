@@ -1,0 +1,81 @@
+name: Try the Mac's and Windows' code with sanitizers, in all scenes
+
+# Only for trying what one branch is at.
+on:
+  push:
+    branches: [t3/blood-native-code-scenes-try]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: try-native-code-scenes
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+      - run: pnpm install --frozen-lockfile
+      - uses: ./.github/actions/blood
+      - run: pnpm compare:native --build
+      - run: tar -cf - -C "$HOME" .cache/gt-page/compare-app .cache/gt-page/compare-native | zstd -T0 > built.tar.zst
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: built
+          path: built.tar.zst
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  play:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
+    runs-on: macos-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter gt-page-web exec playwright-core install chromium-headless-shell
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: built
+      - run: tar -xf built.tar.zst -C "$HOME"
+      - name: Play a part of the scenes
+        env:
+          PART: ${{ matrix.part }}
+          ASAN_OPTIONS: detect_stack_use_after_return=1:log_path=${{ github.workspace }}/asan
+          UBSAN_OPTIONS: print_stacktrace=1
+        run: |
+          mkdir -p results
+          pnpm compare:native --built --part "$PART/3" --scale 2 --results "results/part-$PART" > said.txt 2>&1 || true
+          tail -60 said.txt
+          ls asan* 2>/dev/null | wc -l
+          cat asan* 2>/dev/null | head -400 || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: results-${{ matrix.part }}
+          path: |
+            results/*/results.json
+            said.txt
+            asan*
+          compression-level: 6
+          retention-days: 3
