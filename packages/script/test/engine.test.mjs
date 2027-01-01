@@ -2,9 +2,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { asked, ASKS } from './asked.mjs';
+import { Buffers } from './buffers.mjs';
 import { CASES } from './cases.mjs';
+import { Dates } from './dates.mjs';
 import { Losses } from './losses.mjs';
 import { ours, theirs } from './machines.mjs';
+import { Patterns } from './patterns.mjs';
 import { Chance, seed } from './random.mjs';
 import { Stories } from './stories.mjs';
 import { FAILURES, USES, walk } from './walks.mjs';
@@ -86,6 +89,12 @@ test('random programs', () =>
   compareMany((chance) => new Stories(chance).program()));
 test('random programs that lose things', () =>
   compareMany((chance) => new Losses(chance).program()));
+test('random uses of regular expressions', () =>
+  compareMany((chance) => new Patterns(chance).program()));
+test('random dates', () =>
+  compareMany((chance) => new Dates(chance).program()));
+test('random uses of buffers', () =>
+  compareMany((chance) => new Buffers(chance).program()));
 
 test('what proxies are asked for', () => {
   const different = [];
