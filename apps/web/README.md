@@ -59,7 +59,7 @@ For gt.page and the docs, the original has to run, as [compare.ts](compare.ts) s
 
 ## Deploying
 
-Each site is a project of its own on Vercel, and both take this folder. [vercel.json](vercel.json) has the commands and [package.json](package.json) the version of Node, so a project only needs these settings:
+Each site is a project of its own on Vercel, and both take this folder. The commands are in [vercel.json](vercel.json) and the version of Node in [package.json](package.json), and both count more than what a project has set. So only these settings are left:
 
 - **Root Directory:** `apps/web`, where the old sites had `apps/page` and `apps/docs`. Vercel includes the files outside of it unless somebody has turned that off.
 - **Build machine:** any. The smallest has enough memory.
