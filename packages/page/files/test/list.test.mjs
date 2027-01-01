@@ -113,6 +113,7 @@ fn Memory.add_listeners(m: Memory, own: str, mut all: Vec<(str, u32)>) {
     tests: [
       'page/person_tests.blood',
       'page/google/google_tests.blood',
+      'page/links/links_tests.blood',
       'page/files/drag_tests.blood',
       'page/files/files_tests.blood',
       'page/files/arrival_tests.blood',
