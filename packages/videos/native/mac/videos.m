@@ -20,8 +20,9 @@
   // When the system could play it, and what was told of it since.
   double ready_at, time;
   BOOL is_turning, is_told, is_waiting, has_failed;
-  // What lets it float, the view that the system takes it from, and whether anybody was told that it floats.
+  // What lets it float, the layer and the view that the system takes it from, and whether anybody was told that it floats.
   AVPictureInPictureController *floating;
+  AVPlayerLayer *layer;
   NSView *behind;
   BOOL is_afloat, is_told_afloat;
 }
@@ -112,6 +113,9 @@ uint64_t gt_videos_open(const uint8_t *address, size_t size, uint32_t is_silent)
     film->player.muted = film->is_silent;
     // It is seen in this window and nowhere else.
     film->player.allowsExternalPlayback = NO;
+    // Only a film in a layer can float. Whenever a player gets a layer or loses one, it jumps to the nearest whole picture, so this one
+    // has it from the beginning, and nobody sees it there.
+    film->layer = [AVPlayerLayer playerLayerWithPlayer:film->player];
     __weak GTFilm *own = film;
     film->observers = @[
       observe(AVPlayerItemDidPlayToEndTimeNotification, item, ^{ own.is_over = YES; }),
@@ -176,7 +180,7 @@ static void start_floating(GTFilm *film, AVPictureInPictureController *own, int 
     start_floating(film, own, tries - 1);
   });
 }
-// The system can only take a film out of a layer. So there is one behind all that the window shows, where the video is.
+// The system takes the film out of its layer, which is where the video is and behind all that the window shows.
 void gt_videos_float(uint64_t number, double x, double y, double width, double height) {
   @autoreleasepool {
     GTFilm *film = films[@(number)];
@@ -184,13 +188,12 @@ void gt_videos_float(uint64_t number, double x, double y, double width, double h
     if (film->is_silent) { film->is_afloat = YES; return; }
     NSView *root = NSApp.keyWindow.contentView;
     if (!root || ![floating_kind() isPictureInPictureSupported]) return;
-    AVPlayerLayer *layer = [AVPlayerLayer playerLayerWithPlayer:film->player];
-    layer.frame = CGRectMake(x, root.bounds.size.height - y - height, width, height);
+    film->layer.frame = CGRectMake(x, root.bounds.size.height - y - height, width, height);
     film->behind = [[NSView alloc] initWithFrame:root.bounds];
     film->behind.wantsLayer = YES;
-    [film->behind.layer addSublayer:layer];
+    [film->behind.layer addSublayer:film->layer];
     [root addSubview:film->behind positioned:NSWindowBelow relativeTo:nil];
-    film->floating = [[floating_kind() alloc] initWithPlayerLayer:layer];
+    film->floating = [[floating_kind() alloc] initWithPlayerLayer:film->layer];
     film->floating.delegate = film;
     start_floating(film, film->floating, 40);
   }
