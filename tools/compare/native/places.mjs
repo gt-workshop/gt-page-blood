@@ -125,8 +125,9 @@ const INSIDE = 'inside';
 
 /** What follows a dragged picture. In a window the document paints it, so only the pictures say whether it's right. */
 const PAINTED = ['image-ghost', 'image-drop'];
-/** What is in the document belongs to its own view, and only one of the two sides knows what is in an icon. */
-const isClosed = (node) => node.tag === 'svg' || has(node, 'writing-surface');
+/** What is in the document belongs to its own view, and only one of the two sides knows what is in an icon or a video. */
+const isClosed = (node) =>
+  ['svg', 'video'].includes(node.tag) || has(node, 'writing-surface');
 const inside = (node) =>
   isClosed(node)
     ? []

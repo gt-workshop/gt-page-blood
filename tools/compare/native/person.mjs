@@ -418,6 +418,8 @@ export function person({ open, keep, world, size, media }) {
       await window.ask({ scroll: elements });
     },
     wait: (ms) => pass(ms),
+    /** The window lets films run to their end after each step. */
+    watch: (options) => after(options),
     async sleep(ms, options) {
       world.time.now += ms;
       await window.ask({ sleep: ms });
