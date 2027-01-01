@@ -35,11 +35,18 @@ pub struct Letters {
 pub struct Color { pub r: u8, pub g: u8, pub b: u8, pub a: u8 }
 pub fn Color.is_white(c: Color) -> bool { c.r == 255 && c.g == 255 && c.b == 255 && c.a == 255 }
 
-/// All sheets of a window. What follows is there for each node of its tree, as far as it is a text or stands between texts.
+/// A word in the text of something, as offsets into that.
+@derive(Copy, Eq, Show)
+pub struct Word { pub from: u64, pub to: u64 }
+
+/// All sheets of a window. `parts` and `letters` are there for each node of its tree, as far as it is a text or stands between
+/// texts.
 pub struct Written {
     pub sheets: Vec<Sheet> = []
     pub parts: Vec<Part> = []
     pub letters: Vec<Option<Letters>> = []
+    /// The words that the system thinks are wrong, each with the node of its text, in order.
+    pub wrong: Vec<(u32, Word)> = []
 }
 
 /// A place in the text of something, as an offset into what it says. What it is in can be a node of the window, or of a
@@ -81,15 +88,23 @@ priv struct Skip { at: u64, more: u64 }
 pub fn Register.write(mut r: Register, move w: Written) { r.write_in(0, move w) }
 /// The same for a section.
 fn Register.write_in(mut r: Register, slot: u32, move w: Written) {
-    let Written { sheets, parts, letters } = w
+    let Written { sheets, parts, letters, wrong } = w
     let found: Vec<u32> = [bone.number for bone in r.sections[slot.to_u64()].bones]
     for i in 0..found.len() {
         if found[i] != view.NOWHERE {
             r.entries[found[i].to_u64()].part = parts[i]
             r.entries[found[i].to_u64()].letters = letters[i]
+            r.entries[found[i].to_u64()].wrong = []
         } else if parts[i].sheet != view.NOWHERE && r.sections[slot.to_u64()].bones[i].tag is .Text {
             sheets[parts[i].sheet.to_u64()].quiet.push(parts[i])
         }
+    }
+    for (node, word) in wrong {
+        let at = found[node.to_u64()].to_u64()
+        if at == view.NOWHERE.to_u64() { continue }
+        let e: view Entry = r.entries[at]
+        let said = Word { from: e.said(e.part.from + word.from), to: e.said(e.part.from + word.to) }
+        r.entries[at].wrong.push(said)
     }
     r.sections[slot.to_u64()].sheets = sheets
     r.sections[slot.to_u64()].parts = parts
@@ -203,22 +218,25 @@ fn line_of(l: lines.Layout, at: u64, is_before: bool) -> u64 {
 /// that box stands beside. Chrome asks for no more than that, even where there are more lines in the box.
 priv fn Register.stands_beside(r: Register, e: Entry, line: u64, is_after: bool) -> bool {
     if r.sheets_of(e.section)[e.part.sheet.to_u64()].has_beside(e.part, line, is_after) { return true }
-    let (slot, up) = r.part_around(e.section, e.part.sheet, e.node)
-    while up.sheet != view.NOWHERE {
-        let around = r.sheets_of(slot)[up.sheet.to_u64()]
-        if around.has_beside(up, line_of(around.lines, up.from, false), is_after) { return true }
-        (slot, up) = r.part_around(slot, up.sheet, e.node)
+    let up = r.spot_of(e.section, e.part.sheet, e.node)
+    while up.part.sheet != view.NOWHERE {
+        let around = r.sheets_of(up.section)[up.part.sheet.to_u64()]
+        if around.has_beside(up.part, line_of(around.lines, up.part.from, false), is_after) { return true }
+        up = r.spot_of(up.section, up.part.sheet, e.node)
     }
     false
 }
-/// Where in a line the box with a sheet stands, and the section that has this line. What the window draws for a part of its
-/// guest stands in a line of that, where there is room for it.
-priv fn Register.part_around(r: Register, slot: u32, sheet: u32, node: u32) -> (u32, Part) {
-    let inside = r.sheets_of(slot)[sheet.to_u64()].inside
-    if inside.sheet != view.NOWHERE || slot != 0 { return (slot, inside) }
-    let there = r.guest.room_for(node) ?? return (slot, inside)
+/// Where in a line a box stands, and the section that has this line.
+@derive(Copy)
+priv struct Spot { section: u32, part: Part }
+/// The same for the box with a sheet. What the window draws for a part of its guest stands in a line of that, where there is
+/// room for it.
+priv fn Register.spot_of(r: Register, section: u32, sheet: u32, node: u32) -> Spot {
+    let own = Spot { section, part: r.sheets_of(section)[sheet.to_u64()].inside }
+    if own.part.sheet != view.NOWHERE || section != 0 { return own }
+    let there = r.guest.room_for(node) ?? return own
     let parts: view Vec<Part> = r.sections[there.section.to_u64()].parts
-    (there.section, if there.of.to_u64() < parts.len() { parts[there.of.to_u64()] } else { inside })
+    if there.of.to_u64() < parts.len() { Spot { section: there.section, part: parts[there.of.to_u64()] } } else { own }
 }
 /// Texts that nobody is told about are passed over, but nothing is looked for behind a space of this kind.
 priv fn Sheet.has_beside(s: Sheet, part: Part, line: u64, is_after: bool) -> bool {

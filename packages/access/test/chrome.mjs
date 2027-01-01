@@ -1,0 +1,80 @@
+// Shows pages in Chrome, and takes what it tells screen readers about them, with all that it takes to draw them.
+import { createRequire } from 'node:module';
+import { join } from 'node:path';
+import { root } from './ours.mjs';
+
+const STYLES = [
+  ...['display', 'visibility', 'position', 'overflow-x', 'overflow-y', 'float'],
+  'white-space-collapse',
+];
+/** What a page knows about its elements and a snapshot of it doesn't. */
+const SETS = {
+  focus: ':focus',
+  modal: ':modal',
+  popover: ':popover-open',
+  invalid: ':invalid',
+  required: ':required',
+};
+
+const PAGE = '<!doctype html><html lang=en><title>Page</title>';
+
+/** Runs in the page: shows it, and does what has happened in it. */
+function show({ html, acts }) {
+  for (const one of document.querySelectorAll('dialog[open]')) one.close();
+  document.activeElement?.blur?.();
+  document.body.innerHTML = html;
+  for (const [what, number] of acts) {
+    const e = document.querySelector(`[data-i="${number}"]`);
+    if (!e?.isConnected) continue;
+    if (what === 'wrong') e.setCustomValidity?.('wrong');
+    if (what === 'modal' && !e.open) e.showModal?.();
+    if (what === 'popover') e.showPopover?.();
+    if (what === 'focus') e.focus();
+  }
+}
+
+export async function openChrome() {
+  const { chromium } = createRequire(join(root, 'apps/desktop/package.json'))(
+    'playwright-core'
+  );
+  const browser = await chromium.launch({ channel: 'chrome' });
+  const page = await browser.newPage();
+  const devtools = await page.context().newCDPSession(page);
+  await page.route('**/*', (route) =>
+    route.fulfill({ contentType: 'text/html', body: PAGE })
+  );
+  await page.goto('http://access.test/');
+  return {
+    close: () => browser.close(),
+    /** What Chrome knows about a page, as capture of written.mjs takes it. */
+    async look(made) {
+      await page.evaluate(show, made);
+      return capture(devtools);
+    },
+  };
+}
+
+/** Takes all that there is to know about the page that is shown now. */
+export async function capture(devtools) {
+  const { nodes } = await devtools.send('Accessibility.getFullAXTree');
+  const snapshot = await devtools.send('DOMSnapshot.captureSnapshot', {
+    computedStyles: STYLES,
+    includeDOMRects: true,
+  });
+  const { root: top } = await devtools.send('DOM.getDocument', { depth: 0 });
+  const sets = {};
+  for (const [name, selector] of Object.entries(SETS)) {
+    const { nodeIds } = await devtools.send('DOM.querySelectorAll', {
+      nodeId: top.nodeId,
+      selector,
+    });
+    const found = nodeIds.map((nodeId) =>
+      devtools.send('DOM.describeNode', { nodeId })
+    );
+    sets[name] = (await Promise.all(found)).map(
+      ({ node }) => node.backendNodeId
+    );
+  }
+  return { nodes, snapshot, sets };
+}
+export { STYLES };

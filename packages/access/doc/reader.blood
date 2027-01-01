@@ -20,6 +20,8 @@ pub struct Shown {
     pub pool: view doc.Pool
     pub paper: view doc.native.paper.Paper
     pub looks: view styles.Page
+    /// The words that the system thinks are wrong.
+    pub wrong: view spelling.Marks
     /// The corner of the paper in the window, and how many pixels of the screen each of its points has.
     pub x: f64
     pub y: f64
@@ -31,15 +33,19 @@ pub struct Reader {
     priv about: Option<About> = .None
     /// What was told about each block that isn't in another one, by the number of the block.
     sections: Map<u32, Section> = Map.new()
-    /// The same blocks as the paper compares them with what it shows, and where all in them was.
+    /// The same blocks as the paper compares them with what it shows, and how they were seen.
     priv versions: Map<u32, doc.native.paper.Version> = Map.new()
-    priv seats: Map<u32, Vec<Seat>> = Map.new()
+    priv sights: Map<u32, Sight> = Map.new()
     priv order: Vec<access.live.Standing> = []
     /// The block that had the hint, or 0 for none.
     priv hinted: u32 = 0
-    /// What the paper has counted until then.
+    /// What the paper has counted until then, and the wrong words that it had.
     priv counted: Counted = .{}
+    priv wrong: Vec<spelling.Part> = []
 }
+/// Where everything in a block was, and its wrong words, counted from its start.
+@derive(Eq)
+priv struct Sight { seats: Vec<Seat>, wrong: Vec<spelling.Part> }
 /// One that knows nothing yet.
 pub fn Reader.new() -> Reader { Reader {} }
 @derive(Copy, Eq)
@@ -69,8 +75,9 @@ pub fn Reader.read(mut r: Reader, d: Shown, about: About, selection: Option<doc.
         r.about = .Some(about.clone())
         r.versions = Map.new()
     }
-    if is_other || now != r.counted {
+    if is_other || now != r.counted || d.wrong.all != r.wrong {
         r.counted = now
+        r.wrong = d.wrong.all.clone()
         let told = r.tell_blocks(d, about)
         let order = [access.live.Standing { section: b.id, x: b.at.x, y: b.at.y } for b in d.paper.blocks()]
         for b in d.paper.blocks() { if r.lay_out(d, b) is .Some(one) { out.laid_out.push(move one) } }
@@ -100,7 +107,7 @@ priv fn Reader.tell_blocks(mut r: Reader, d: Shown, about: About) -> Vec<access.
         let Setter { tree, parts, bars, hint_at, .. } = s
         r.versions.insert(b.id, d.paper.version(d.pool, i))
         r.sections.insert(b.id, Section { parts, bars, hint_at, count: tree.nodes.len() })
-        let _ = r.seats.remove(b.id)
+        let _ = r.sights.remove(b.id)
         out.push(access.live.Told { section: b.id, tree, found })
     }
     out
@@ -112,10 +119,12 @@ priv fn empty_one(d: Shown) -> u32 {
 }
 /// Says where a block is with all that is in it, if that isn't known yet.
 priv fn Reader.lay_out(mut r: Reader, d: Shown, b: doc.native.paper.Block) -> Option<access.live.LaidOut> {
-    let seats = seats_of(d, b)
-    if r.seats.get_view(b.id) is .Some(known) && known == seats { return .None }
-    let out = r.sections.get_view(b.id)?.laid_out(d, b)
-    r.seats.insert(b.id, seats)
+    let now = Sight { seats: seats_of(d, b), wrong: d.wrong_in(b) }
+    if r.sights.get_view(b.id) is .Some(known) && known == now { return .None }
+    let s: view Section = r.sections.get_view(b.id)?
+    let out = s.laid_out(d, b)
+    out.written.wrong = s.words_at(now.wrong)
+    r.sights.insert(b.id, move now)
     .Some(out)
 }
 priv fn Reader.bars(r: Reader, order: [access.live.Standing], name: str) -> Vec<access.live.Bar> {
@@ -134,6 +143,6 @@ priv fn Reader.forget_others(mut r: Reader, order: [access.live.Standing]) {
     for id in [id for id in r.sections.keys_view() if !there.contains(id)] {
         let _ = r.sections.remove(id)
         let _ = r.versions.remove(id)
-        let _ = r.seats.remove(id)
+        let _ = r.sights.remove(id)
     }
 }
