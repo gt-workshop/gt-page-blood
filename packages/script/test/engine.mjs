@@ -12,28 +12,45 @@ const module = await core.newQuickJSWASMModuleFromVariant(
   variant.default ?? variant
 );
 
-/** What a program gives as a value, or `{ error }`. */
-export function evaluate(code, { strict = true, ms = 2000 } = {}) {
-  return core.Scope.withScope(({ manage }) => {
+/** Gives `use` a new engine, which stops after some milliseconds. */
+function within(ms, use) {
+  return core.Scope.withScope((scope) => {
     const deadline = performance.now() + ms;
-    const runtime = manage(
+    const runtime = scope.manage(
       module.newRuntime({
         interruptHandler: () => performance.now() >= deadline,
         memoryLimitBytes: 16 * 1024 * 1024,
         maxStackSizeBytes: 512 * 1024,
       })
     );
-    const vm = manage(runtime.newContext());
-    const result = manage(
-      vm.evalCode(code, 'rule.ts', { type: 'global', strict })
-    );
-    if (result.error) return { error: vm.dump(result.error) };
-    return { value: vm.dump(result.value) };
+    return use(scope.manage(runtime.newContext()), scope, deadline);
+  });
+}
+const run = (vm, scope, source, strict) =>
+  scope.manage(vm.evalCode(source, 'rule.ts', { type: 'global', strict }));
+
+/** What a program is worth, or its error. */
+export function evaluate(source, { strict = true, ms = 2000 } = {}) {
+  return within(ms, (vm, scope) => {
+    const { error, value } = run(vm, scope, source, strict);
+    return error ? { error: vm.dump(error) } : { value: vm.dump(value) };
   });
 }
 /** The same, where an error is one of the test. */
-export function run(code, options) {
-  const { error, value } = evaluate(code, options);
+export function valueOf(source, options) {
+  const { error, value } = evaluate(source, options);
   if (error) throw Error(`The original fails: ${JSON.stringify(error)}`);
   return value;
+}
+/** The same as `gives ..` or `throws ..`, written down by the function that the program `tell` gives. */
+export function told(source, tell, { strict = true, ms = 1000 } = {}) {
+  return within(ms, (vm, scope, deadline) => {
+    const show = run(vm, scope, tell, true).value;
+    const { error, value } = run(vm, scope, source, strict);
+    // Some steps of this engine don't look at the clock.
+    if (performance.now() >= deadline) return 'takes too long';
+    const text = vm.callFunction(show, vm.undefined, error ?? value);
+    if (scope.manage(text).error) return 'takes too long';
+    return (error ? 'throws ' : 'gives ') + vm.getString(text.value);
+  });
 }
