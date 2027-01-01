@@ -1,6 +1,16 @@
 // Single files that were opened with their link in the app, and committed one by one.
 import { AT, begin, connect, LIMIT, refusal, repo } from '../app/github.mjs';
-import { bullets, few, h, library, link, mdx, p } from '../documents.mjs';
+import {
+  bullets,
+  few,
+  h,
+  image,
+  library,
+  link,
+  mdx,
+  p,
+} from '../documents.mjs';
+import { encode } from '../picture.mjs';
 
 export const covers = [
   'workspace/GitHubCommit.tsx',
@@ -63,6 +73,20 @@ const start = draft('docs/start.mdx', [
   ),
 ]);
 const edited = setup('Install the package. Now.');
+/** A picture that can't be kept in fewer bytes. */
+const NOISE = Buffer.from(
+  Array.from({ length: 200 * 200 * 4 }, (_, i) =>
+    i % 4 === 3 ? 255 : (i * i * 7919 + i * 104_729) >>> 9
+  )
+);
+const withPicture = draft('docs/setup.md', [
+  h(1, 'Setup'),
+  p(
+    image(
+      `data:image/png;base64,${encode({ width: 200, height: 200, pixels: NOISE }).toString('base64')}`
+    )
+  ),
+]);
 
 /** Opens a link by pasting it into a document. */
 async function paste(person, address) {
@@ -441,7 +465,8 @@ export const scenes = [
       await person.capture('refused');
     },
     {
-      stored: { documents: [edited], full: true },
+      // There's room for the file, but not for another one.
+      stored: { documents: [withPicture], space: 450_000 },
       github: {
         repos: [repo('ada/manual', { 'docs/setup.md': '# Setup\n\nWait.\n' })],
       },

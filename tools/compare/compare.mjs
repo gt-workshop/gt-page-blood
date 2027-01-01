@@ -31,8 +31,10 @@ const { values: options, positionals: words } = parseArgs({
     full: { type: 'boolean' },
     keep: { type: 'boolean' },
     without: { type: 'string', multiple: true },
+    unchecked: { type: 'boolean' },
   },
 });
+const { unchecked } = options;
 /** Parts of the page that don't count in this run, as one selector. */
 const without = options.without?.join(', ');
 
@@ -205,6 +207,7 @@ async function lane() {
       browser,
       clipboard,
       without,
+      unchecked,
     });
     if (!both[0] || !both[1]) continue;
     plays.delete(task.scene);
@@ -233,6 +236,7 @@ console.log(
   `\n${parts.join(', ')}. ${totals.captures} captures of each version in ${seconds} s.`
 );
 if (without) console.log(`Left out of this run: ${without}`);
+if (unchecked) console.log('All writing checks were off in this run.');
 if (unplayed.length)
   console.log(
     `Left out of this run: ${unplayed.length} scenes of the app, which only --same can play so far.`
