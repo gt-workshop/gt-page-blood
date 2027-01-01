@@ -39,12 +39,12 @@ fn Screen.asks_for_place(s: Screen, e: ui.engine.HostEvent) -> bool {
 }
 /// The system says where the mouse is before each turn of the wheel, which is nothing new.
 priv fn Screen.is_old_move(s: Screen, e: ui.engine.HostEvent) -> bool {
-    s.mouse.is_here && s.mouse.x == points(e.a) && s.mouse.y == points(e.b) && s.mouse.held == held_of(e.mods)
+    s.mouse.is_here && s.mouse.x == points(e.a) && s.mouse.y == points(e.b) && s.mouse.held == s.held_of(e.mods)
 }
 
 /// Takes in an event. False for one that isn't about what the window shows.
 fn Screen.take(mut s: Screen, e: ui.engine.HostEvent) -> bool needs { lines.Measure, ui.WindowHost } {
-    let held = held_of(e.mods)
+    let held = s.held_of(e.mods)
     if e.kind != ui.engine.EV_TICK { s.readers.is_due = true }
     s.leave_handles(e)
     if s.take_while_carrying(e, held) || s.take_while_panning(e, held) || s.tell_menu_bar(e, held) { return true }
@@ -64,12 +64,13 @@ fn Screen.take(mut s: Screen, e: ui.engine.HostEvent) -> bool needs { lines.Meas
             let button = button_of(e.mods)
             if e.kind == ui.engine.EV_DOWN { s.press_mouse(button, clicks_of(e.mods)) } else { s.release_mouse(button) }
         }
-        ui.engine.EV_SCROLL => s.turn_wheel(points(e.a), points(e.b), e.mods)
+        ui.engine.EV_SCROLL => s.turn_wheel(points(e.a), points(e.b), e.mods, s.time_of(e))
         KEY_COMMANDS => s.take_commands(s.given(e.a))
         TOUCH => s.take_finger(e, held)
-        ui.engine.EV_KEY => s.press_key(key_of(e.a, held, e.mods & REPEATS != 0), typed_by(e.a, held))
+        PART => s.take_part(e)
+        ui.engine.EV_KEY => s.press_key(key_of(e.a, held, e.mods & REPEATS != 0), s.typed_by(e.a, held))
         ui.engine.EV_KEY_UP => s.release_key(name_of(e.a))
-        ui.engine.EV_TEXT => s.press_letter(written(e.b), held, e.mods & REPEATS != 0, writes_with(held))
+        ui.engine.EV_TEXT => s.press_letter(written(e.b), held, e.mods & REPEATS != 0, s.writes_with(held))
         ui.engine.EV_COMMIT => s.take_words(e)
         ui.engine.EV_PREEDIT => s.take_unfinished(e)
         ui.engine.EV_BLUR => s.activate(false)
@@ -161,9 +162,9 @@ priv const SHIFT: u32 = 2
 priv const OPTION: u32 = 4
 priv const OTHER: u32 = 8
 priv const REPEATS: u32 = 16
-pub fn held_of(mods: u32) -> view.Held {
+pub fn Screen.held_of(s: Screen, mods: u32) -> view.Held {
     let (shortcut, other) = (mods & SHORTCUT != 0, mods & OTHER != 0)
-    let (meta, ctrl) = if typing.here() is .Mac { (shortcut, other) } else { (other, shortcut) }
+    let (meta, ctrl) = if s.system.has_command() { (shortcut, other) } else { (other, shortcut) }
     view.Held { shift: mods & SHIFT != 0, ctrl, alt: mods & OPTION != 0, meta }
 }
 /// The button as browsers count them: the main one, the one in the middle and the one for menus.
@@ -181,11 +182,11 @@ priv const CLICKS: u32 = 24
 // Text. A letter has a key of its own too, which everybody hears of first.
 
 /// What a key writes that the system tells of as a key: a space, which never breaks a line with Option.
-priv fn typed_by(key: i32, held: view.Held) -> str {
-    if key != ' ' || held.command() || !writes_with(held) { "" } else if held.alt { "\u{a0}" } else { " " }
+priv fn Screen.typed_by(s: Screen, key: i32, held: view.Held) -> str {
+    if key != ' ' || held.command() || !s.writes_with(held) { "" } else if held.alt { "\u{a0}" } else { " " }
 }
 /// Whether keys write while this is held. On Linux, `ui` also says what they would write with Alt, which Chromium leaves for menus.
-priv fn writes_with(held: view.Held) -> bool { !(held.alt && std.os.target() is .Linux) }
+priv fn Screen.writes_with(s: Screen, held: view.Held) -> bool { !(held.alt && s.system is .Linux) }
 
 /// A letter that was typed while nobody writes, so that no input method has looked at it.
 priv fn Screen.press_letter(mut s: Screen, text: str, held: view.Held, is_repeat: bool, writes: bool) {
@@ -218,12 +219,12 @@ priv const GOES_FOR_UNFINISHED: u32 = 24
 priv fn Screen.take_unfinished(mut s: Screen, e: ui.engine.HostEvent) needs { lines.Measure, ui.WindowHost } {
     let bytes: Vec<u8> = Vec.filled((e.mods & 0xffffff).to_u64(), 0)
     let _ = s.window.ui.ime_preedit(mut bytes)
-    if s.controls.is_away { return }
+    if s.controls.is_away { return s.coming_parts.clear() }
     let text = move bytes.into_str_lossy()
     let gone = (e.mods >> GOES_FOR_UNFINISHED).to_u64()
     if gone > 0 { s.swap_typed("", gone) }
-    let end = text.len()
-    let (from, to) = (std.num.max(e.a, 0).to_u64(), std.num.max(e.b, 0).to_u64())
+    let (end, behind) = (text.len(), s.cursor_behind(text.len()))
+    let (from, to) = (behind ?? std.num.max(e.a, 0).to_u64(), behind ?? std.num.max(e.b, 0).to_u64())
     s.mark(Marked { text, from: std.num.min(from, end), to: std.num.min(to, end) })
 }
 fn written(character: i32) -> str { std.text.from_scalar(std.num.max(character, 0).to_u32()) }

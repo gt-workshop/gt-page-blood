@@ -21,6 +21,12 @@ People sign in to GitHub with [GT Page's own GitHub App](../page/GITHUB.md#brows
 
 An app that is packaged without a signature keeps its secrets in the keychain under **GT Page Local**, one from `pnpm dev` under **GT Page Dev**, and a release under **GT Page**. So nobody who works on the app is asked about the secrets of the one they use. Each of the three also has a folder of that name for its documents and settings, so none of them touches what another one keeps. macOS knows an unsigned app by the hash of its program, and asks again about its own secrets after each change of that. What it has given once stays in memory until the app ends, so it asks at most once for each connected account.
 
+## When a mistake ends the app
+
+Blood then says which line of the code it was, and nobody reads that after a click. So the app keeps it in `errors.txt`, below a line about each start with the versions of the app and the system: in `~/Library/Application Support/GT Page` on a Mac, in `%APPDATA%\GT Page` on Windows, and in `~/.config/GT Page` on Linux, unless the desktop puts it into its journal, which `journalctl --user` shows. Ask for it when somebody says that the window was suddenly gone. Nothing of a document is in there, and it stays on the computer.
+
+A mistake in the first ten seconds could come from the document that was open last, and end every start. The next start opens a blank one then and says where the others are. An empty file, `starting` in the same folder, tells it: everything but a mistake takes that away again, see [starts.blood](../../packages/app/native/starts.blood).
+
 ## Installers
 
 | For                | Command                                       | Files in `dist/downloads`                                    |

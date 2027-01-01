@@ -1,0 +1,126 @@
+/// The parts of a text that an input method is still putting together, and the lines below them. Japanese has letters that no word has
+/// been made of yet, and words of which somebody chooses one after the other. Chromium asks the input methods which lines they want. On
+/// a Mac they say so. On Windows ours only hears what goes on, and has the lines of Microsoft's.
+namespace view.native
+
+/// Such a part, in bytes of the text.
+@derive(Copy, Eq, Show)
+pub struct Part {
+    pub from: u64
+    pub to: u64
+    stage: Stage
+}
+/// What goes on with it.
+@derive(Copy, Eq, Show)
+enum Stage {
+    /// It is as somebody has typed it, in Japanese or another language.
+    Kana
+    Letters
+    /// Somebody chooses a word for it, or has made it longer or shorter, and will.
+    Chosen
+    Changed
+    /// It has one, but another part is being chosen.
+    Done
+    /// On a Mac, where this is the line. Its color has eight bits each for red, green and blue.
+    Lined { color: u32, is_thick: bool }
+}
+
+/// The kind of event that tells of one, before that for the text itself. See `words-windows.patch` and `words-mac.patch` in `tools/ui`.
+const PART: u32 = 23
+/// What such an event says on a Mac.
+const LINED_THIN: u32 = 16
+const LINED_THICK: u32 = 17
+
+/// The number of that language in Windows, which such an event has above the first eight bits of what is said.
+const JAPANESE: u32 = 0x11
+
+/// Takes in such an event. The first part is the one at the start.
+fn Screen.take_part(mut s: Screen, e: ui.engine.HostEvent) {
+    if e.a <= 0 { s.coming_parts.clear() }
+    let stage: Stage = match e.mods & 255 {
+        1 => .Chosen
+        2 => .Done
+        3 => .Changed
+        LINED_THIN | LINED_THICK => .Lined { color: e.mods >> 8, is_thick: e.mods & 255 == LINED_THICK }
+        _ => if e.mods >> 8 == JAPANESE { .Kana } else { .Letters }
+    }
+    s.coming_parts.push(Part { from: std.num.max(e.a, 0).to_u64(), to: std.num.max(e.b, 0).to_u64(), stage })
+}
+/// Where the cursor is in a text of this size that comes with such parts, if it is somewhere else than Windows says: that puts it in
+/// front of a word that is being chosen, and Microsoft's input methods show it behind everything then.
+fn Screen.cursor_behind(s: Screen, size: u64) -> Option<u64> {
+    if s.coming_parts.any({ p => p.stage is .Chosen }) { .Some(size) } else { .None }
+}
+/// The text itself has come, with the cursor at this place.
+fn Screen.take_parts(mut s: Screen, text: str, cursor: u64) {
+    // A text of the same length is the one from before, and only the cursor has moved.
+    let is_same = !s.parts.is_empty() && s.parts[s.parts.len() - 1].to == text.len()
+    let newest: Option<u64> = if is_same { .None } else { .Some(cursor) }
+    s.parts.clear()
+    for p in std.mem.take(mut s.coming_parts) {
+        if p.stage is .Letters && p.to <= text.len() { s.parts.append_move(letters(text, p, newest)) } else { s.parts.push(p) }
+    }
+}
+/// The lines of Pinyin, which somebody types letter by letter. Each has its own, together with a `'` that begins the next syllable. It is
+/// solid below the newest one, which ends at this place, and below all of a text that is partly Chinese already.
+priv fn letters(text: str, p: Part, newest: Option<u64>) -> Vec<Part> {
+    if chars.at(text, p.from) >= CHINESE { return [Part { stage: .Done, ..p }] }
+    let (out, from, i): (Vec<Part>, u64, u64) = ([], p.from, p.from)
+    while i < p.to {
+        let c = chars.at(text, i)
+        i += chars.width(c)
+        if c == '\'' && i < p.to { continue }
+        out.push(Part { from, to: i, stage: if newest == .Some(i) { .Done } else { .Letters } })
+        from = i
+    }
+    out
+}
+/// The first character that no alphabet has.
+priv const CHINESE: u32 = 0x2e80
+
+/// Where each UTF-16 unit of such a text is in the window, and where the text ends, if `place` knows that of its bytes. On a Mac an
+/// input method asks for the letters that its list of choices is for.
+pub fn places_of(text: str, place: |u64| -> Option<paint.Rect>) -> Vec<paint.Rect> {
+    let (out, i): (Vec<paint.Rect>, u64) = ([], 0)
+    while i <= text.len() {
+        let .Some(at) = place(i) else { return [] }
+        let letter = if i < text.len() { chars.at(text, i) } else { 0 }
+        out.push(at)
+        if letter > LARGEST_IN_ONE { out.push(at) }
+        i += chars.width(letter)
+    }
+    out
+}
+/// The last character that has one UTF-16 unit, and not two.
+priv const LARGEST_IN_ONE: u32 = 0xffff
+
+/// How far into such a text the part begins that somebody chooses something for. A list of choices belongs there.
+pub fn Screen.chosen_at(s: Screen) -> u64 {
+    for p in s.parts { if p.stage is .Chosen | .Changed { return p.from } }
+    0
+}
+/// The lines below such a text from `start` to `end`, of which a part can be selected. What these count has to be bytes.
+pub fn Screen.lines_below(s: Screen, start: u64, end: u64, selected: (u64, u64)) -> Vec<(u64, u64, layout.MarkedPart)> {
+    lines_below(s.parts, start, end, selected)
+}
+fn lines_below(parts: Vec<Part>, start: u64, end: u64, selected: (u64, u64)) -> Vec<(u64, u64, layout.MarkedPart)> {
+    if parts.is_empty() {
+        // One below everything, and another one where somebody chooses something.
+        let all: [(u64, u64, layout.MarkedPart); 2] = [(start, end, .All), (selected.0, selected.1, .Chosen)]
+        return [l for l in all if l.0 < l.1]
+    }
+    let lines: Vec<(u64, u64, layout.MarkedPart)> = []
+    for p in parts {
+        let look: layout.MarkedPart = match p.stage {
+            .Kana => .Kana
+            .Letters => .Waiting
+            .Chosen => .Chosen
+            .Done => .All
+            .Lined { color, is_thick } => .Lined { color: styles.rgba(color << 8 | 255), is_thick }
+            // Microsoft's input methods want none there.
+            .Changed => continue
+        }
+        if start + p.to <= end { lines.push((start + p.from, start + p.to, look)) }
+    }
+    lines
+}

@@ -32,6 +32,7 @@ const EXCUSED = {
 // The JavaScript tests in these compare a window of ours with Chrome on a Mac. Other systems have other fonts, keys and rules
 // for the mouse, and without a graphics processor Chrome scales pictures in another way. Or they try what only a Mac does.
 const ON_A_MAC = [
+  'packages/app/native/test/keys.test.mjs',
   'packages/app/native/test/services.test.mjs',
   'packages/doc/native/paper/',
   'packages/fields/',
@@ -55,11 +56,11 @@ const isMac = process.platform === 'darwin';
  */
 const { SANITIZER } = process.env;
 const WATCH = SANITIZER ? [`--${SANITIZER}`] : [];
-// Libraries of the system that do some of that themselves. GLib is only built without `tsan`, which then can't see how its threads
-// wait for each other.
+// Libraries of the system that do some of that themselves. GLib and what draws on a Mac are only built without `tsan`, which then
+// can't see how their threads wait for each other.
 const NOT_OURS = {
   asan: ['leak:libsecret-1.so'],
-  tsan: ['race:libglib-2.0.so', 'race:libgio-2.0.so'],
+  tsan: ['race:libglib-2.0.so', 'race:libgio-2.0.so', 'race:Metal.framework'],
 };
 
 // Each file of tests builds programs, which takes several cores, and others may use this machine too.
@@ -82,8 +83,10 @@ function options(sanitizer) {
   writeFileSync(list, (NOT_OURS[sanitizer] ?? []).join('\n'));
   // To name functions it would start the system's `atos` on a Mac, for which macOS asks whoever sits there for a password.
   const symbolize = `symbolize=${isMac ? 0 : 1}`;
+  // What reads PDF files on a Mac looks for numbers in texts that have no end.
+  const strings = `strict_string_checks=${isMac ? 0 : 1}`;
   return {
-    ASAN_OPTIONS: `${symbolize}:detect_stack_use_after_return=1:strict_string_checks=1`,
+    ASAN_OPTIONS: `${symbolize}:detect_stack_use_after_return=1:${strings}`,
     LSAN_OPTIONS: `suppressions=${list}`,
     TSAN_OPTIONS: `${symbolize}:suppressions=${list}`,
     UBSAN_OPTIONS: `${symbolize}:print_stacktrace=1`,

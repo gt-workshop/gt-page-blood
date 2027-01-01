@@ -65,6 +65,8 @@ enum { OFFER_ACCEPT = 0, OFFER_FINISH = 3, OFFER_SET_ACTIONS = 4, SOURCE_OFFER =
 static const uint32_t OFFER_RECEIVE[] = { 1, 0 }, OFFER_DESTROY[] = { 2, 1 }, DEVICE_SET_SELECTION[] = { 1, 0 };
 enum { COMPOSITOR_CREATE_SURFACE = 0, SURFACE_DESTROY = 0, SURFACE_ATTACH = 1, SURFACE_DAMAGE = 2, SURFACE_COMMIT = 6, SURFACE_SET_SCALE = 8 };
 enum { SHM_CREATE_POOL = 0, POOL_CREATE_BUFFER = 0, POOL_DESTROY = 1, BUFFER_DESTROY = 0, BLUE_FIRST = 0 };
+// Who says that a surface is theirs, which only libraries do. It is there since 1.18, as libdecor is.
+static const char *const *(*wl_proxy_get_tag)(struct wl_proxy *);
 // What becomes of something that is dragged.
 enum { COPY = 1, MOVE = 2 };
 enum { WITH_DRAGS = 3, WITH_SCALES = 3 };
@@ -77,6 +79,7 @@ static void load(void) {
 #define LOAD_INTERFACE(name) if (!(name = dlsym(library, #name))) return;
   EACH_FUNCTION(LOAD)
   EACH_INTERFACE(LOAD_INTERFACE)
+  *(void **)&wl_proxy_get_tag = dlsym(library, "wl_proxy_get_tag");
   is_loaded = true;
 }
 
@@ -280,10 +283,12 @@ static void move_to(struct link *l, int32_t x, int32_t y) {
   if (l->over && listens) listener.over(listens, l->x, l->y, l->held);
 }
 static void on_enter(void *link, struct wl_proxy *device, uint32_t serial, struct wl_proxy *surface, int32_t x, int32_t y, struct wl_proxy *proxy) {
-  (void)device; (void)surface;
+  (void)device;
   struct link *l = link;
   free_offer(l->over);
-  l->over = take_last(l, CLIPBOARD, proxy);
+  // On GNOME libdecor draws the title and the edges on surfaces of their own. Nothing can be dropped there.
+  bool is_ours = !surface || !wl_proxy_get_tag || !wl_proxy_get_tag(surface);
+  l->over = is_ours ? take_last(l, CLIPBOARD, proxy) : NULL;
   l->entered = serial;
   dragged.is_known = true;
   move_to(l, x, y);

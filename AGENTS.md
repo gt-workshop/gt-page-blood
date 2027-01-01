@@ -8,6 +8,7 @@ Use the Node.js and pnpm versions pinned in the root and run `pnpm install --fro
 - **The original** in TypeScript is in `apps/page`, `apps/docs` and `apps/desktop`. Our tests and [tools/compare](tools/compare/README.md) read it to find out what is right, so don't change, move or delete anything there yourself. A feature or a fix belongs in the product. The commands of the original start with `original:`, such as `pnpm original:preview`.
 - **When the original changes** in its own repository, that comes here with a merge, and the product has to follow: see [how](packages/ORIGINAL.md#when-the-original-changes).
 - `apps/web` still takes the guides, stylesheets, fonts and pictures from the original.
+- **What is open** stands on [one page](packages/OPEN.md): what the product lacks, what it does otherwise than the original by mistake, and what only a person can try. Change it in the same commit as the code.
 
 For the grader, core engine or English packages, read [the grading instructions](npm/grader/AGENTS.md). Grader-relative paths start at `npm/grader`. All four npm packages must run without the editor, workspace links or external runtime dependencies.
 
@@ -23,19 +24,19 @@ Keep credentials, blind corpora, generated files and reports out of Git.
 | `lint`     | Blood's advice, oxlint, the format of all files, and what messages say                                                                  | 10 s   |
 | `tools`    | Tests of `scripts` and `tools`                                                                                                          | 5 s    |
 | `compiler` | Tests in Blood of our compiler to JavaScript                                                                                            | 75 s   |
-| `unit`     | Tests in Blood, which run natively                                                                                                      | 4 min  |
+| `unit`     | Tests in Blood, which run natively                                                                                                      | 5 min  |
 | `npm`      | `gt-grader`: types, tests, size, the quality of its findings, its packages, and its answers beside those of its last TypeScript version | 90 s   |
-| `web`      | The websites: lint, types, production builds and tests                                                                                  | 3 min  |
-| `app`      | The app for computers: lint, types and tests of its packaging                                                                           | 90 s   |
+| `web`      | The websites: lint, types, production builds and tests                                                                                  | 4 min  |
+| `app`      | The app for computers: lint, types and tests of its packaging                                                                           | 3 min  |
 | `js`       | Tests of the packages in JavaScript, many of them beside the original                                                                   | 35 min |
 
-These are times of a Linux machine at GitHub with four cores, where our compiler was there already. Building it takes four minutes there, which only the first run and one after a change to it do. On a Mac, `js` has another twelve minutes of tests, which compare the app's window with Chrome.
+These are times of a Linux machine at GitHub with four cores, where our compiler was there already. Building it takes four minutes there, which only the first run and one after a change to it do. On a Mac, `js` has more tests, which compare the app's window with Chrome and take another twenty minutes at GitHub.
 
 Random tests try the same input each time, so a red one is about your change. [The guide to our packages](packages/AGENTS.md) says when to try something new, and how.
 
 While you work on one package, `pnpm alone json` does all of that for this package by itself. `pnpm lint:fix packages/json` puts right what the linter and the formatter can.
 
-The same parts run [in GitHub's workflows](.github/workflows/check.yml), side by side in about 20 minutes, and in 35 after a change to our compiler. Their Macs take longest. For a branch that has been pushed, `gh workflow run check.yml --ref BRANCH` starts them. `pnpm compare:app` and `pnpm bench:app` are separate, because they need a built original. GitHub builds that too and plays all scenes in a few minutes: `gh workflow run compare.yml --ref BRANCH` in a browser, and `compare-native.yml` in the app's own window.
+The same parts run [in GitHub's workflows](.github/workflows/check.yml), side by side in about 30 minutes, and in 40 after a change to our compiler. Their Macs take longest. For a branch that has been pushed, `gh workflow run check.yml --ref BRANCH` starts them. `pnpm compare:app` and `pnpm bench:app` are separate, because they need a built original. GitHub builds that too and plays all scenes in a few minutes: `gh workflow run compare.yml --ref BRANCH` in a browser, and `compare-native.yml` in the app's own window.
 
 ## Blood
 

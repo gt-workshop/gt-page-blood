@@ -24,6 +24,8 @@ GT Page in a native window has no browser in it: our own code finds the place of
 
 The window is one of the system that plays, and the original's page believes to be on that system too, so their shortcuts, scroll bars and fonts are those of a Mac, of Linux or of Windows. The first run builds [the program](../../../packages/page/native/trial) and plays everything in Chrome, which takes some minutes. What Chrome showed is kept for the next time.
 
+On Linux and Windows, letters get their edges, their widths and their height from the desktop, and a browser that nobody sees has none. So there the Electron of the original's own app stands for Chrome, see [electron.mjs](electron.mjs). It comes by itself with the first run. You see its windows, and they share the clipboard and the mouse with the rest of the computer. So leave both alone meanwhile, and only one scene plays at a time.
+
 ## On GitHub's machines
 
 Four of GitHub's Macs play all of it at once, for a branch that you have pushed, and every night for `main`. Four machines with Linux or Windows do the same when you ask for them:
@@ -39,6 +41,8 @@ gh workflow run compare-native.yml --ref BRANCH -f bars=true               # wit
 gh workflow run compare-native.yml --ref BRANCH -f contrast=dark           # as with a contrast theme on Windows
 gh workflow run compare-native.yml --ref BRANCH -f heard=true              # as with a screen reader
 ```
+
+Ubuntu asks for letters with colored edges, which the window can't draw yet. That setting is taken away there, and then both have gray ones, as on Debian and Fedora.
 
 The page of the run has the table, what differs most often, and a link to the pictures. For each thing that differs, “Only this” says in how many moments there is nothing else, so these would look the same without it. “Hardly differ” counts the moments in which everything is at its place and fewer than 100 pixels are different, which nobody would notice. They still count as different. As long as much still differs, that alone doesn't make a run fail: it does when scenes weren't played, or when the program ended by itself.
 
@@ -66,6 +70,6 @@ The world outside is the same as in scenes of the app: the same servers with the
 | `--bars`                                 | Has scroll bars that stay and take room, as for somebody with a mouse   |
 | `--contrast dark`                        | Plays all of it with this contrast theme, or with the `light` one       |
 
-A Mac's own display has two pixels to a point, and most others have one. Windows can show everything larger, which makes 1.25 or 1.5 of it. Zooming in twice in the app's View menu makes 1.2 times as many, so 2.4 on a Mac. Most things are the same at each scale, but lines and letters are on other pixels, and what is rounded to whole pixels can have another size. With `--bars`, the list of text styles is 4 points wider than in Chrome: the original's Chromium keeps the room for a bar that it doesn't show there, and newer ones don't.
+A Mac's own display has two pixels to a point, and most others have one. Windows can show everything larger, which makes 1.25 or 1.5 of it, and there the window has a display with so many. Zooming in twice in the app's View menu makes 1.2 times as many, so on a Mac `--scale 2.4` zooms the page. Most things are the same at each scale, but lines and letters are on other pixels, and what is rounded to whole pixels can have another size. With `--bars`, the list of text styles is 4 points wider than in Chrome: the original's Chromium keeps the room for a bar that it doesn't show there, and newer ones don't.
 
 Each run keeps what it found in `results.json`, and [together.mjs](together.mjs) makes one report of several. [window.mjs](window.mjs) talks to the window. Anybody else can do that too, as [the random test of the window](../../../packages/page/native/test/window.test.mjs) does: each order is a line of JSON, and [player.blood](../../../packages/page/native/trial/player.blood) lists them.

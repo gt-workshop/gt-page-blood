@@ -10,24 +10,30 @@ pub struct Start {
     pub folder: Option<str> = .None
     /// The Electron app has put this one in its own place, and is still there.
     pub is_next: bool = false
+    /// What a desktop on Linux has given to this program, so that its window may come to the front. See [[System.take_token]].
+    pub token: str = ""
 }
-pub fn Start.read(arguments: [str]) -> Start needs { std.sys.Env } {
-    let start = Start { is_automatic: std.sys.Env.var(AUTOMATION) == .Some("1") }
+pub fn Start.read(arguments: [str], system: systems.System) -> Start needs { std.sys.Env } {
+    let start = Start { is_automatic: std.sys.Env.var(AUTOMATION) == .Some("1"), token: std.sys.Env.var(TOKEN) ?? "" }
     for a in arguments {
         if a == "--safe" { start.is_safe = true }
         if a == NEXT { start.is_next = true }
-        if (try a.strip_prefix(FOLDER)) is .Ok(folder) && !folder.is_empty() { start.folder = .Some(host.native.plain_path(folder, std.os.target())) }
+        if (try a.strip_prefix(FOLDER)) is .Ok(folder) && !folder.is_empty() { start.folder = .Some(host.native.plain_path(folder, system)) }
     }
     start
 }
 const AUTOMATION: str = "GT_PAGE_AUTOMATION"
+/// Where desktops with Wayland put it, as the protocol `xdg-activation-v1` says.
+priv const TOKEN: str = "XDG_ACTIVATION_TOKEN"
 const FOLDER: str = "--user-data-dir="
 /// To start its next version on Linux, an Electron app first starts that as a helper, which waits until it has ended. What
 /// stands behind this word is what the app itself is started with.
 priv const NEXT: str = "--type=relauncher"
 
-/// Where the app's own files are.
+/// Where the app runs, and where its own files are.
 pub struct Place {
+    /// The program asks for it once, and everything that has a rule of its own there gets it from here.
+    pub system: systems.System
     /// What people see as the app, and what a new version replaces: its folder on a Mac, the AppImage, and otherwise the
     /// program.
     pub app: str
@@ -36,17 +42,17 @@ pub struct Place {
     /// Whether it is an AppImage, which is one file that nobody installs.
     pub is_image: bool = false
 }
-pub fn Place.of(path: str, system: std.os.Os) -> Place needs { std.sys.Env, std.sys.Fs } {
+pub fn Place.of(path: str, system: systems.System) -> Place needs { std.sys.Env, std.sys.Fs } {
     let program = host.native.plain_path(path, system)
     let folder = std.path.parent(program) ?? ""
-    if system is .MacOs {
+    if system is .Mac {
         // GT Page.app/Contents/MacOS/GT Page
         let contents = std.path.parent(folder) ?? ""
-        return Place { app: std.path.parent(contents) ?? "", resources: std.path.join(contents, "Resources") }
+        return Place { system, app: std.path.parent(contents) ?? "", resources: std.path.join(contents, "Resources") }
     }
     let image = if system is .Linux { image_around(folder) } else { Option<str>.None }
     let is_image = image.is_some()
-    Place { app: move image ?? program, resources: std.path.join(folder, "resources"), is_image }
+    Place { system, app: move image ?? program, resources: std.path.join(folder, "resources"), is_image }
 }
 /// The AppImage with this folder in it. A terminal that is an AppImage names itself to all that somebody starts there, and
 /// must not be taken for this app.
@@ -74,7 +80,7 @@ priv const ABOUT: str = "about.json"
 pub fn About.read(resources: str) -> About needs { std.sys.Fs } {
     let v = json.parse(std.sys.Fs.read_text(std.path.join(resources, ABOUT)) ?? "") ?? return About {}
     let build: host.native.Build = match text_of(v, "build") { "release" => .Release, "local" => .Local, _ => .Development }
-    let own = v.get("google") ?? json.null()
+    let own = v.value_at("google")
     About {
         version: text_of(v, "version")
         grader: text_of(v, "grader")
@@ -88,8 +94,8 @@ pub fn About.read(resources: str) -> About needs { std.sys.Fs } {
 /// Which app this is for the accounts. Only a Mac may ask the person before another build can read what it keeps, so elsewhere
 /// nothing tells builds apart. One without an identity could be any of them. It gets another one at each start, and waits
 /// until somebody wants an account.
-fn About.for_keychain(own: About, system: std.os.Os) -> str needs { std.sys.Random } {
-    if !(system is .MacOs) { return "" }
+fn About.for_keychain(own: About, system: systems.System) -> str needs { std.sys.Random } {
+    if !(system is .Mac) { return "" }
     if !own.identity.is_empty() { return own.identity.clone() }
     (std.Uuid.v4() ?? return "unknown").text()
 }

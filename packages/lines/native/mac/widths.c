@@ -5,10 +5,12 @@
 
 bool lines_widths(uint64_t handle, bool is_leftward, const uint8_t *text, size_t size, int32_t *steps, size_t room);
 
-// Chrome counts in 65,536ths. It cuts off what is left of a letter's own width, unless HarfBuzz has worked it out.
+// Chrome counts in 65,536ths. It cuts off what is left of a letter's own width, unless HarfBuzz has worked it out. In a damaged
+// font a width can be too much for that or no number at all, and C doesn't say whether a program goes on after converting those.
 static int32_t own_step(const Face *face, double own) {
   bool is_rounded = face->is_tracked || face->zoom != 1;
-  return is_rounded ? (int32_t)lround(own * face->zoom * 65536.0) : (int32_t)((float)own * 65536.0f);
+  double step = is_rounded ? round(own * face->zoom * 65536.0) : (double)((float)own * 65536.0f);
+  return isnan(step) ? 0 : (int32_t)fmax(INT32_MIN, fmin(step, INT32_MAX));
 }
 // A space, which in some fonts is another one in numbers of equal width.
 static int32_t narrow_space(const Face *face) {
@@ -28,7 +30,7 @@ static int32_t exact_change(const Face *face, int32_t change, const CGGlyph *gly
   while (next < n && own[next].width == 0) next++;
   if (next == n) return change;
   int32_t exact = kern_of(face->pairs, face->place, face->size, glyphs[i], glyphs[next]);
-  return abs(exact - change) < 64 ? exact : change;
+  return llabs((int64_t)exact - change) < 64 ? exact : change;
 }
 
 // CoreText draws what nobody sees, such as a joiner, as a space that takes no room.
@@ -81,6 +83,11 @@ static bool is_joined(const Units *units, CFIndex at) {
   return units->units[at] == joins || (at + 1 < units->count && units->units[at + 1] == joins);
 }
 
+// Adds something to a step, as far as one can go.
+static void add(int32_t *step, int64_t more) {
+  int64_t all = *step + more;
+  *step = all < INT32_MIN ? INT32_MIN : all > INT32_MAX ? INT32_MAX : (int32_t)all;
+}
 // Adds the steps of a run at the first byte of each letter. Glyphs that belong to one letter count together.
 static void add_run(const Face *face, CTRunRef run, const Units *units, int32_t *steps) {
   enum { HERE = 256 };
@@ -109,27 +116,27 @@ static void add_run(const Face *face, CTRunRef run, const Units *units, int32_t 
   CFIndex first = units->count, last = first;
   // What goes between two letters from the right belongs to the one on the right, which comes next here.
   bool is_late = is_leftward;
-  int32_t late = 0;
+  int64_t late = 0;
   for (CFIndex k = 0; k < n; k++) {
     CFIndex i = is_leftward ? k : n - 1 - k;
     if (at[i] < first) first = at[i];
-    int32_t change = change_of(face, own[i].width, whole[i].width);
-    if (change && face->pairs) change = exact_change(face, change, glyphs, own, i, n);
+    int32_t rounded = change_of(face, own[i].width, whole[i].width);
+    int64_t change = rounded && face->pairs ? exact_change(face, rounded, glyphs, own, i, n) : rounded;
     if (face->has_halves && !is_leftward && k) {
       if (is_joined(units, at[i])) change = 0;
-      steps[units->bytes[last]] += change - (change >> 1);
+      add(&steps[units->bytes[last]], change - (change >> 1));
       change >>= 1;
     }
     last = first;
     if (is_late && own[i].width > 0 && k + 1 < n) {
-      int32_t now = late;
+      int64_t now = late;
       late = change;
       change = now;
     } else if (is_late) {
       change += late;
       late = 0;
     }
-    steps[units->bytes[first]] += own_step(face, own[i].width) + change;
+    add(&steps[units->bytes[first]], own_step(face, own[i].width) + change);
   }
   free(heap);
 }

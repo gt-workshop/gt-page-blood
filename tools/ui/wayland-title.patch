@@ -1,13 +1,13 @@
 diff --git a/ui/linux/gt_page_title.h b/ui/linux/gt_page_title.h
 new file mode 100644
-index 0000000..da000f2
+index 0000000..f7b7914
 --- /dev/null
 +++ b/ui/linux/gt_page_title.h
-@@ -0,0 +1,183 @@
+@@ -0,0 +1,173 @@
 +// GT Page: a title with its buttons, and edges to pull, where the desktop leaves them to the program, as GNOME does under
-+// Wayland. libdecor draws them the way GNOME's own programs have them. It is there on most computers with that desktop, and is
-+// only loaded when it is needed: GNOME does all of this for a window of X11, so that is what the window is there, unless a
-+// screen has a scale in between, such as 125 %, where such a window is soft.
++// Wayland. libdecor draws them the way GNOME's own programs have them. It comes with that desktop, and is only loaded where it
++// is needed. GNOME does all of this by itself for a window of X11, and that is what the window is without libdecor. But it
++// never tells such a one when two fingers have let go of a touchpad, and makes it soft on a screen with 125 % or 150 %.
 +#include <dlfcn.h>
 +#include <sys/syscall.h>
 +
@@ -55,49 +55,11 @@ index 0000000..da000f2
 +    return is_there = true;
 +}
 +// Whether this is the part of libdecor that draws, such as libdecor-gtk.so. It goes on without one if none is there, or if GTK
-+// refuses, as it does with GDK_BACKEND=x11, and then there would be a window without a title.
++// can't begin, and then there would be a window without a title.
 +static int gt_is_drawer(GtLoaded *one, size_t size, void *d) {
 +    (void)size, (void)d;
 +    const char *name = one->file ? strrchr(one->file, '/') : NULL;
 +    return name && strncmp(name, "/libdecor-", 10) == 0 && name[10] != '0';
-+}
-+
-+// How many points each screen has, which not even the scale of a desktop with scales in between says (xdg_output).
-+static const struct wl_interface gt_screen;
-+static const struct wl_interface *gt_for_screen[] = { &gt_screen, &wl_output_interface };
-+static const struct wl_message gt_screens_asks[] = { { "destroy", "", gt_no_kinds }, { "get_xdg_output", "no", gt_for_screen } };
-+static const struct wl_message gt_screen_asks[] = { { "destroy", "", gt_no_kinds } };
-+static const struct wl_message gt_screen_tells[] = {
-+    { "logical_position", "ii", gt_no_kinds }, { "logical_size", "ii", gt_no_kinds }, { "done", "", gt_no_kinds },
-+};
-+static const struct wl_interface gt_screens = { "zxdg_output_manager_v1", 1, 2, gt_screens_asks, 0, NULL };
-+static const struct wl_interface gt_screen = { "zxdg_output_v1", 1, 1, gt_screen_asks, 3, gt_screen_tells };
-+static void gt_screen_position(void *d, struct wl_proxy *from, int32_t x, int32_t y) { (void)d, (void)from, (void)x, (void)y; }
-+static void gt_screen_size(void *longest, struct wl_proxy *from, int32_t w, int32_t h) { (void)from, *(int32_t *)longest = w > h ? w : h; }
-+static void gt_screen_done(void *d, struct wl_proxy *from) { (void)d, (void)from; }
-+static const struct {
-+    void (*position)(void *, struct wl_proxy *, int32_t, int32_t), (*size)(void *, struct wl_proxy *, int32_t, int32_t);
-+    void (*done)(void *, struct wl_proxy *);
-+} gt_screen_l = { gt_screen_position, gt_screen_size, gt_screen_done };
-+
-+static bool gt_scale_is_between(LinuxShell *s) {
-+    if (!s->screens_name) return false;
-+    int32_t longest[MAX_OUTPUTS] = { 0 };
-+    struct wl_proxy *all = wl_registry_bind(s->wl_reg, s->screens_name, &gt_screens, 1), *each[MAX_OUTPUTS] = { 0 };
-+    for (uint32_t i = 0; all && i < s->out_n; i++) {
-+        if (s->wl_out[i]) each[i] = wl_proxy_marshal_flags(all, GT_FOR_SURFACE, &gt_screen, 1, 0, NULL, s->wl_out[i]);
-+        if (each[i]) wl_proxy_add_listener(each[i], (void (**)(void))&gt_screen_l, &longest[i]);
-+    }
-+    (void)wl_display_roundtrip(s->wl_dpy);
-+    bool is_between = false;
-+    for (uint32_t i = 0; i < s->out_n; i++) {
-+        float pixels = (float)(s->out_w_px[i] > s->out_h_px[i] ? s->out_w_px[i] : s->out_h_px[i]);
-+        float scale = longest[i] > 0 ? pixels / (float)longest[i] : 1.0f;
-+        if (fabsf(scale - roundf(scale)) > 0.01f) is_between = true;
-+        gt_scale_drop(&each[i]);
-+    }
-+    gt_scale_drop(&all);
-+    return is_between;
 +}
 +
 +static void gt_decor_error(struct libdecor *d, int number, const char *message) {
@@ -106,12 +68,16 @@ index 0000000..da000f2
 +}
 +static const GtDecorHears gt_decor_hears = { .error = gt_decor_error };
 +
++// Somebody can want all of GTK's windows to be those of X11, and then it can't draw a title here.
++static bool gt_is_for_x11(void) {
++    const char *wanted = getenv("GDK_BACKEND");
++    return wanted && wanted[0] && !strstr(wanted, "wayland") && !strchr(wanted, '*');
++}
 +// Whether the window gets its title from here. GTK, which draws it, only works on the program's first thread.
 +static bool gt_title_begin(LinuxShell *s) {
 +    static bool has_refused; // GTK can't be loaded a second time then, and would end in a window that never comes.
-+    if (has_refused || s->is_panel || syscall(SYS_gettid) != getpid()) return false;
-+    bool has_x11 = s->needs_desk || (s->xcb && !xcb_connection_has_error(s->xcb));
-+    if ((has_x11 && !gt_scale_is_between(s)) || !gt_decor_load()) return false;
++    if (has_refused || gt_is_for_x11() || s->is_panel || syscall(SYS_gettid) != getpid()) return false;
++    if (!gt_decor_load()) return false;
 +    s->decor = gt_decor_new(s->wl_dpy, &gt_decor_hears);
 +    if (s->decor && !dl_iterate_phdr(gt_is_drawer, NULL)) {
 +        gt_decor_unref(s->decor);
@@ -123,11 +89,35 @@ index 0000000..da000f2
 +static void gt_title_end(LinuxShell *s) {
 +    if (s->decor) gt_decor_unref(s->decor);
 +    s->decor = NULL;
-+    s->screens_name = 0u;
 +}
-+// Lets it do what it has to between the turns of the window. It would wait for ever on a connection that has ended.
++// Whether the desktop is dark now, or -1 as long as the app hasn't heard of that, which it does in a thread of its own.
++static atomic_int gt_title_dark = -1;
++void blood_linux_is_dark(bool is_dark);
++void blood_linux_is_dark(bool is_dark) { atomic_store(&gt_title_dark, is_dark); }
++// libdecor only asks for that when it begins, and only draws a title again when that is another one.
++static void gt_title_paint(LinuxShell *s) {
++    static int known = -1;
++    int is_dark = atomic_load(&gt_title_dark), was_dark = is_dark;
++    if (is_dark == known || !s->frame) return;
++    known = is_dark;
++    void *(*all)(void) = NULL, *gtk = dlopen("libgtk-3.so.0", RTLD_NOW | RTLD_NOLOAD);
++    void (*get)(void *, const char *, ...) = NULL, (*set)(void *, const char *, ...) = NULL;
++    if (gtk) { *(void **)&all = dlsym(gtk, "gtk_settings_get_default"); *(void **)&get = dlsym(gtk, "g_object_get"); *(void **)&set = dlsym(gtk, "g_object_set"); }
++    if (!all || !get || !set || !all()) return;
++    get(all(), "gtk-application-prefer-dark-theme", &was_dark, NULL);
++    if (was_dark == is_dark) return;
++    set(all(), "gtk-application-prefer-dark-theme", is_dark, NULL);
++    gt_decor_frame_set_title(s->frame, "");
++    gt_decor_frame_set_title(s->frame, s->title);
++}
++// Lets it do what it has to between the turns of the window, but not once the desktop has gone: it would wait for ever, and GTK
++// would end the program before anything is saved.
 +static void gt_title_turn(LinuxShell *s) {
-+    if (s->decor && wl_display_get_error(s->wl_dpy) == 0) (void)gt_decor_dispatch(s->decor, 0);
++    if (!s->decor || wl_display_get_error(s->wl_dpy) != 0) return;
++    struct pollfd desk = { .fd = wl_display_get_fd(s->wl_dpy) }; // A connection that has ended is always news.
++    if (poll(&desk, 1, 0) != 0) return;
++    gt_title_paint(s);
++    (void)gt_decor_dispatch(s->decor, 0);
 +}
 +
 +// Says how large the window is, without the title, and that it has heard `to`, if the desktop has asked for something.
@@ -187,22 +177,33 @@ index 0000000..da000f2
 +    if (s->configured) gt_frame_fit(s, NULL);
 +}
 +UI_LINUX_INTERNAL void gt_title_say(LinuxShell *s) { gt_decor_frame_set_title(s->frame, s->title); }
+diff --git a/ui/linux/shell_linux.c b/ui/linux/shell_linux.c
+index ca75f2f..acbf03c 100644
+--- a/ui/linux/shell_linux.c
++++ b/ui/linux/shell_linux.c
+@@ -2859,6 +2859,7 @@ uint64_t blood_linux_present(
+     return 0;
+ }
+ 
++void blood_linux_is_dark(bool is_dark) { (void)is_dark; } // GT Page
+ uint64_t blood_linux_toggle_fullscreen(uint64_t host) {
+     (void)host;
+     errno = ENOSYS;
 diff --git a/ui/linux/shell_linux.h b/ui/linux/shell_linux.h
-index 889a310..47de766 100644
+index 889a310..94dfcd6 100644
 --- a/ui/linux/shell_linux.h
 +++ b/ui/linux/shell_linux.h
-@@ -139,6 +139,10 @@ typedef struct LinuxShell {
+@@ -139,6 +139,9 @@ typedef struct LinuxShell {
      struct wl_proxy      *viewporter, *viewport, *scaler, *own_scale;
      bool                  knows_scale;
      int32_t               shown_w, shown_h; // how large the desktop has the window, in its own points, or in pixels under X11
 +    // GT Page: see gt_page_title.h. Only where the desktop leaves the title to the program.
 +    struct libdecor       *decor;
 +    struct libdecor_frame *frame;
-+    uint32_t               screens_name;
      struct xdg_wm_base   *xdg_base;
      struct zxdg_decoration_manager_v1 *deco_mgr;
      struct zxdg_toplevel_decoration_v1 *deco;
-@@ -328,6 +332,8 @@ UI_LINUX_INTERNAL float    ui_scale_of(const LinuxShell *s);
+@@ -328,6 +331,8 @@ UI_LINUX_INTERNAL float    ui_scale_of(const LinuxShell *s);
  UI_LINUX_INTERNAL float    effective_scale(const LinuxShell *s);
  UI_LINUX_INTERNAL void     ui_linux_wayland_gpu_dims(LinuxShell *s, float es, uint32_t *gw_out, uint32_t *gh_out, float *es_out);
  UI_LINUX_INTERNAL bool     wayland_fit_scale(LinuxShell *s); // GT Page
@@ -212,7 +213,7 @@ index 889a310..47de766 100644
  UI_LINUX_INTERNAL void     set_size(LinuxShell *s, uint32_t w, uint32_t h);
  UI_LINUX_INTERNAL void     shell_die(LinuxShell *s);
 diff --git a/ui/linux/wayland_linux.c b/ui/linux/wayland_linux.c
-index 9d158ca..d5a758a 100644
+index 9d158ca..0443463 100644
 --- a/ui/linux/wayland_linux.c
 +++ b/ui/linux/wayland_linux.c
 @@ -710,7 +710,8 @@ static void toplevel_min_size(LinuxShell *s) {
@@ -274,15 +275,7 @@ index 9d158ca..d5a758a 100644
  static const struct xdg_surface_listener surf_l = { .configure = surf_configure };
  
  #if UI_LINUX_HAS_TEXT_INPUT
-@@ -1408,6 +1415,7 @@ static void reg_global(void *d, struct wl_registry *reg, uint32_t name, const ch
-     WaylandRegistry *state = d;
-     LinuxShell *s = state->shell;
-     if (gt_scale_bind(s, reg, name, iface)) return; // GT Page
-+    if (strcmp(iface, gt_screens.name) == 0) s->screens_name = name; // GT Page: only bound if somebody asks
-     // Freeze role before s->wl_surf exists; Wayland forbids changing a surface's role.
-     if (s->is_panel && !s->wl_surf && !state->manager && strcmp(iface, zwlr_layer_shell_v1_interface.name) == 0) {
-         state->manager = wl_registry_bind(reg, name, &zwlr_layer_shell_v1_interface, ver < 4u ? ver : 4u);
-@@ -1499,6 +1507,7 @@ static void app_id_of(const char *title, char *out, size_t cap) {
+@@ -1499,6 +1506,7 @@ static void app_id_of(const char *title, char *out, size_t cap) {
  }
  
  static void destroy_toplevel(LinuxShell *s) {
@@ -290,7 +283,7 @@ index 9d158ca..d5a758a 100644
      if (s->deco) { zxdg_toplevel_decoration_v1_destroy(s->deco); s->deco = NULL; }
      if (s->xdg_top) { xdg_toplevel_destroy(s->xdg_top); s->xdg_top = NULL; }
      if (s->xdg_surf) { xdg_surface_destroy(s->xdg_surf); s->xdg_surf = NULL; }
-@@ -1510,6 +1519,7 @@ static void destroy_toplevel(LinuxShell *s) {
+@@ -1510,6 +1518,7 @@ static void destroy_toplevel(LinuxShell *s) {
  
  // Gives the surface its xdg-shell window; the caller commits. On false, destroy_toplevel cleans up.
  static bool create_toplevel(LinuxShell *s, const char *app_id) {
@@ -298,7 +291,7 @@ index 9d158ca..d5a758a 100644
      s->xdg_surf = xdg_wm_base_get_xdg_surface(s->xdg_base, s->wl_surf);
      if (!s->xdg_surf) return false;
      xdg_surface_add_listener(s->xdg_surf, &surf_l, s);
-@@ -1550,7 +1560,8 @@ UI_LINUX_INTERNAL void teardown_wayland(LinuxShell *s) {
+@@ -1550,7 +1559,8 @@ UI_LINUX_INTERNAL void teardown_wayland(LinuxShell *s) {
      }
      destroy_toplevel(s);
      wayland_drop_frame(s);
@@ -308,7 +301,7 @@ index 9d158ca..d5a758a 100644
      if (s->wl_surf) { wl_surface_destroy(s->wl_surf); s->wl_surf = NULL; }
      release_wl_keyboard(s);
      release_wl_pointer(s);
-@@ -1597,7 +1608,10 @@ UI_LINUX_INTERNAL bool open_wayland(LinuxShell *s) {
+@@ -1597,7 +1607,10 @@ UI_LINUX_INTERNAL bool open_wayland(LinuxShell *s) {
      if (wl_registry_add_listener(s->wl_reg, &reg_l, reg) < 0) { free(reg); goto fail; }
      if (wl_display_roundtrip(s->wl_dpy) < 0 || wl_display_roundtrip(s->wl_dpy) < 0) goto fail;
      if (!s->wl_comp || (!reg->manager && !s->xdg_base)) goto fail;
@@ -320,7 +313,7 @@ index 9d158ca..d5a758a 100644
      int32_t sc = 1;
      if (s->wl_comp_ver >= 3u) {
          for (uint32_t i = 0; i < s->out_n; i++) if (s->out_scale[i] > sc) sc = s->out_scale[i];
-@@ -1708,6 +1722,7 @@ UI_LINUX_INTERNAL bool wayland_wait(LinuxShell *s, uint64_t host, int timeout) {
+@@ -1708,6 +1721,7 @@ UI_LINUX_INTERNAL bool wayland_wait(LinuxShell *s, uint64_t host, int timeout) {
  }
  
  UI_LINUX_INTERNAL void wayland_dispatch_pending(LinuxShell *s) {
@@ -328,7 +321,7 @@ index 9d158ca..d5a758a 100644
      if (wl_display_dispatch_pending(s->wl_dpy) < 0 ||
          !wl_clip_dispatch_src_pending(s) ||
          wl_display_get_error(s->wl_dpy) != 0) shell_die(s);
-@@ -1836,7 +1851,8 @@ fail:
+@@ -1836,7 +1850,8 @@ fail:
  
  UI_LINUX_INTERNAL void wayland_set_title(LinuxShell *s) {
      if (!s || !s->xdg_top) return;

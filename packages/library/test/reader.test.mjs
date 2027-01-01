@@ -27,7 +27,7 @@ pub fn answer(q: Vec<str>) -> str {
     for content in contents.items() {
         let blocks: Vec<doc.Node> = []
         for block in content.items_at("content") { blocks.push(node_of(mut p, mut known, block) ?? return "4") }
-        let kind = doc.Kind.from_json("doc", content.get("attrs") ?? json.null()) ?? return "5"
+        let kind = doc.Kind.from_json("doc", content.value_at("attrs")) ?? return "5"
         let page = p.node(move kind, move blocks)
         reader.follow(p, page, mut e)
         let d = e.whole() ?? return "6"

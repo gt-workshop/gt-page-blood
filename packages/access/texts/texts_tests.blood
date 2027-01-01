@@ -49,6 +49,21 @@ test "sentences" {
     assert in_brackets(text, .Sentence) == found
 }
 
+test "a cursor at the end of a field has no letter" {
+    let w = window(view.draw<u32>({ mut v =>
+        v.div("") { mut v => v.role(.Textbox); v.attr(.Contenteditable, "true"); v.say(.P, "", "Rivers") }
+        v.say(.P, "", "Lakes")
+    }))
+    let t = Texts { live: w }
+    let at = t.find("Rivers")
+    let (before, end) = (Spot { thing: at, at: 5 }, Spot { thing: at, at: 6 })
+    let last = t.widened(Range { from: before, to: before }, .Letter)
+    assert t.read(last, .None) == "s" && t.read(t.widened(Range { from: end, to: end }, .Letter), .None) == ""
+    // Who reads letter by letter goes on behind the field.
+    let (next, moved) = t.moved(last, .Letter, 2)
+    assert moved == 2 && t.read(next, .None) == "L"
+}
+
 test "buttons between texts" {
     let w = window(view.draw<u32>({ mut v =>
         v.p("") { mut v =>
@@ -101,14 +116,14 @@ test "a button whose name is not its text" {
 }
 
 /// A paragraph with room for 31 letters in a line, and with a link in it.
-priv fn laid_out() -> access.live.Register needs { lines.Measure } {
+priv fn laid_out(most_lines: u32 = 0) -> access.live.Register needs { lines.Measure } {
     let t = view.draw<u32>({ mut v => v.p("") { mut v =>
         v.text("The quick brown fox jumps over ")
         v.a("") { mut v => v.href("/dog"); v.text("the lazy dog, and then it sleeps") }
         v.text(" in the sun.")
     } })
     let r = window(t)
-    let p = lines.Paragraph.new(.{}, lines.Rules { scale: 1.0 })
+    let p = lines.Paragraph.new(.{}, lines.Rules { scale: 1.0, most_lines })
     let parts: Vec<access.live.Part> = []
     let at: u64 = 0
     for n in t.nodes {
@@ -142,6 +157,50 @@ test "lines" {
         assert t.text(t.line(Spot { thing: the, at: 31, is_before: true })) == "The quick brown fox jumps over "
         for at in [0u64, 3, 30] { assert t.line(Spot { thing: lazy, at, is_before: true }) == t.line(Spot { thing: lazy, at }) }
         assert t.shown(t.previous_start(t.end_of(sun), .Line)) == "the lazy dog, and then it |sleeps"
+    }
+}
+
+test "somebody reads on behind the two lines that a quote shows" {
+    provide { lines.Measure.Even } {
+        let w = laid_out(2)
+        let t = Texts { live: w }
+        let (lazy, sun) = (t.find("the lazy dog, and then it sleeps"), t.find(" in the sun."))
+        // The second line ends before “sleeps”. The questions about what follows went round and round there.
+        assert t.shown(t.next_end(Spot { thing: lazy, at: 3 }, .Line)) == "the lazy dog, and then it |sleeps"
+        assert t.shown(t.next_end(Spot { thing: lazy, at: 3 }, .Paragraph)) == " in the sun.|"
+        assert t.shown(t.next_end(Spot { thing: lazy, at: 26 }, .Word)) == "the lazy dog, and then it sleeps|"
+        assert t.shown(t.previous_start(t.end_of(sun), .Paragraph)) == "|The quick brown fox jumps over "
+        assert t.text(Range { from: t.start_of(lazy), to: t.end_of(sun) }) == "the lazy dog, and then it sleeps in the sun."
+    }
+}
+
+/// How many steps it takes to get from a place to the end of all that there is to read, or to the start. Never more than 100.
+priv fn Texts.steps(t: Texts, from: Spot, unit: Unit, is_back: bool) -> u64 {
+    let (at, steps) = (from, 0u64)
+    while steps < 100 && (if is_back { t.previous_start(at, unit) } else { t.next_end(at, unit) }) is .Some(next) {
+        at = next
+        steps += 1
+    }
+    steps
+}
+test "somebody gets through a text that has other words than its lines" {
+    provide { lines.Measure.Even } {
+        for text in ["the lazy dog, and then it sleeps until noon", "the lazy d", "the lazy dog, and then 漢字漢字漢字", "é"] {
+            let w = laid_out()
+            let at = Texts { live: w }.find("the lazy dog, and then it sleeps")
+            w.entries[at.to_u64()].thing.name = text.clone()
+            let size = text.len()
+            for i in 0..size {
+                let (s, before) = (w.stretch(at, size, i, false), w.stretch(at, size, i + 1, true))
+                assert s.from <= i && i < s.to && s.to <= size
+                assert before.from <= i && i < before.to && before.to <= size
+            }
+            let t = Texts { live: w }
+            assert t.text(Range { from: t.start_of(at), to: t.end_of(at) }) == text
+            for unit in [Unit.Word, .Sentence, .Line, .Paragraph, .Look] {
+                assert t.steps(t.start_of(view.NOWHERE), unit, false) < 100 && t.steps(t.end_of(view.NOWHERE), unit, true) < 100
+            }
+        }
     }
 }
 

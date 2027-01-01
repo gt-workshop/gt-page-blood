@@ -117,7 +117,7 @@ struct Seen { is_done: bool = true, asks: Vec<str> = [], copying: Option<u32> = 
 
 fn visit(content: json.Value, selected: json.Value, may: May, steps: Vec<Step>) -> str {
     let s = provide { host.Settings.Brief } { page.start(1440.0, false) }
-    s.platform = .Mac
+    s.system = .Mac
     s.now = 1000
     s.is_framed = may.is_framed
     let source: Option<str> = if may.has_files { .Some("https://example.com/docs/start.md") } else { .None }

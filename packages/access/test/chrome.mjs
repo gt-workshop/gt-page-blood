@@ -16,7 +16,7 @@ const SETS = {
 
 /** The triangle of a `summary` counts as a word before a space at its start. In the app every one starts with words. */
 const PAGE =
-  '<!doctype html><html lang=en><title>Page</title><style>summary{list-style:none}</style>';
+  '<!doctype html><html lang=en-US><title>Page</title><style>summary{list-style:none}</style>';
 
 /** Runs in the page: shows it, and does what has happened in it. */
 function show({ html, acts }) {
@@ -37,8 +37,12 @@ function show({ html, acts }) {
   }
 }
 
-export async function openChrome() {
-  const browser = await playwright.chromium.launch({ executablePath: CHROME });
+/** Starts Chrome. `options` are more of them for Playwright. */
+export async function openChrome(options = {}) {
+  const browser = await playwright.chromium.launch({
+    executablePath: CHROME,
+    ...options,
+  });
   const page = await browser.newPage();
   const devtools = await page.context().newCDPSession(page);
   await page.route('**/*', (route) =>
@@ -47,6 +51,7 @@ export async function openChrome() {
   const begin = () => page.goto('http://access.test/');
   await begin();
   return {
+    page,
     close: () => browser.close(),
     /**
      * What Chrome knows about a page, as `written` of written.mjs takes it. In a tab that has shown many pages, it says something

@@ -57,7 +57,24 @@ static void choose_item(NSMenuItem *item) {
     if (!NSApp.mainWindow.attachedSheet || item.tag == show_line || item.tag == quit_line) choose(item.tag);
 }
 
+// When a window with the keys goes away, the system gives them to another one, but only in a loop of its own. `ui` does that for
+// its windows, and this for the system's: a panel for files, what such a panel asks, a question, and “About GT Page”. At any
+// other time they can be with a field of another program, such as the one for emoji.
+static void give_keys(NSWindow *to) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!NSApp.isActive || NSApp.keyWindow) return;
+        NSWindow *next = to.isVisible ? to : NSApp.mainWindow;
+        while (next.attachedSheet) next = next.attachedSheet;
+        [next makeKeyWindow];
+    });
+}
+
 @implementation GTApp
+- (void)sheetHasGone:(NSNotification *)news { give_keys(news.object); }
+- (void)windowGoes:(NSNotification *)news {
+    (void)news;
+    give_keys(nil);
+}
 - (void)choose:(NSMenuItem *)item { choose_item(item); }
 // A field in one of the system's panels does these by itself. The window gets them as a choice.
 - (void)pasteAsPlainText:(NSMenuItem *)item { choose_item(item); }
@@ -120,6 +137,7 @@ uint64_t gt_app_theme(uint8_t *name, size_t room) { return (void)name, (void)roo
 bool gt_app_is_dark(void) { return false; }
 // A Mac lets every app come to the front.
 void gt_app_let_front(void) {}
+void gt_app_take_token(const uint8_t *token, size_t size) { (void)token, (void)size; }
 
 // The menu bar. Each row has its depth, its keys, the Mac's own action and its label.
 
@@ -169,6 +187,9 @@ void gt_app_menus(uint64_t window, const uint8_t *rows, size_t size, int64_t sho
             NSApp.delegate = app;
             [NSAppleEventManager.sharedAppleEventManager setEventHandler:app andSelector:@selector(quit:answer:)
                                                            forEventClass:kCoreEventClass andEventID:kAEQuitApplication];
+            NSNotificationCenter *news = NSNotificationCenter.defaultCenter;
+            [news addObserver:app selector:@selector(sheetHasGone:) name:NSWindowDidEndSheetNotification object:nil];
+            [news addObserver:app selector:@selector(windowGoes:) name:NSWindowWillCloseNotification object:nil];
         }
         // The menu that a line of each depth goes into now.
         NSMutableArray<NSMenu *> *into = [NSMutableArray arrayWithObject:[[NSMenu alloc] initWithTitle:@""]];
@@ -290,16 +311,20 @@ bool gt_app_ask(uint64_t number, const uint8_t *message, size_t message_size, co
         NSAlert *question = alert(gt_app_text(message, message_size), gt_app_text(detail, detail_size));
         NSButton *safe = [question addButtonWithTitle:gt_app_text(stay, stay_size)];
         [question addButtonWithTitle:gt_app_text(go, go_size)];
-        // Both Return and Escape stay.
-        safe.keyEquivalent = @"\e";
-        question.window.defaultButtonCell = safe.cell;
         gt_app_front(number);
         __block NSModalResponse answer = NSAlertFirstButtonReturn;
         [question beginSheetModalForWindow:window completionHandler:^(NSModalResponse given) {
             answer = given;
             [NSApp stopModal];
         }];
+        // Both Return and Escape stay. A button only has one key, and the system has given it Return.
+        id escape = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *event) {
+            if (![event.characters isEqual:@"\e"]) return event;
+            [safe performClick:nil];
+            return nil;
+        }];
         [NSApp runModalForWindow:window];
+        [NSEvent removeMonitor:escape];
         return answer == NSAlertSecondButtonReturn;
     }
 }

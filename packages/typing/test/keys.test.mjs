@@ -12,7 +12,7 @@ import { isMac, keyOf, press, run } from './keys.mjs';
 const ask = native(
   `pub fn answer(question: str) -> str {
     let parts = question.split("+")
-    let (here, key) = (typing.here(), parts[parts.len() - 1].clone())
+    let (here, key) = (systems.here(), parts[parts.len() - 1].clone())
     let held = view.Held {
         shift: parts.contains("Shift"), ctrl: parts.contains("Control"), alt: parts.contains("Alt"), meta: parts.contains("Meta")
     }

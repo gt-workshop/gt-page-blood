@@ -1,12 +1,9 @@
 // The limits, and the numbers of many runs in a few words.
 
-/**
- * What counts, with its limit. They leave room for a machine in the cloud, and include the time until grading starts. The one
- * with Windows has no graphics card, and some of its letters take up to 100 ms.
- */
+/** What counts, with its limit. They leave room for a machine in the cloud, and include the time until grading starts. */
 const LIMITS = {
   coldStart: ['median', 2000],
-  typing: ['p95', process.platform === 'win32' ? 150 : 50],
+  typing: ['p95', mostForLetter()],
   initialGrade: ['median', 500],
   regrade: ['median', 350],
   reopen: ['median', 2000],
@@ -18,6 +15,15 @@ const PARTS = {
   inputToFrame: 'p95',
   frameToTask: 'p95',
 };
+
+/**
+ * The one with Windows has no graphics card, and some of its letters take up to 100 ms. The Mac there mostly takes 20, but was slow
+ * in everything in 2 of 38 runs: the app took 1,020 ms to start instead of 590, and a letter 48.
+ */
+function mostForLetter() {
+  if (process.platform === 'win32') return 150;
+  return process.platform === 'darwin' && process.env.CI ? 75 : 50;
+}
 
 /** One row for each number, from all runs. A time that is missing or impossible is an error, never a good result. */
 export function summarize(trials) {

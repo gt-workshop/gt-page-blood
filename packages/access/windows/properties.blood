@@ -1,0 +1,182 @@
+/// What Windows can ask about everything.
+namespace access.windows
+
+/// The answer to a question about something, by the system's number for it.
+pub fn Window.property(w: Window, of: Item, id: i32) -> Answer {
+    match of {
+        .Frame => match id { IS_CONTROL | IS_CONTENT => .Flag(true), _ => .Nothing }
+        .Pane => if id == CONTROL_TYPE { .Whole(PANE) } else { w.part_property(id) }
+        .Page => w.page_property(id)
+        .Thing(at) => w.thing_property(at, id)
+        .Bar | .Name(_) | .Menu | .Line(_) => w.menu_property(of, id)
+    }
+}
+
+priv fn Window.page_property(w: Window, id: i32) -> Answer {
+    match id {
+        CONTROL_TYPE => .Whole(DOCUMENT)
+        ARIA_ROLE => .Words("document")
+        ARIA_PROPERTIES => {
+            let busy = if w.is_loaded { "" } else { "busy=true;" }
+            .Words("${busy}readonly=true;expanded=false;multiline=false;multiselectable=false;required=false;hasactions=false")
+        }
+        AUTOMATION_ID => .Words("RootWebArea")
+        NAME => .Words(w.title.to_owned())
+        HAS_FOCUS => .Flag(w.focus() is .Page)
+        CAN_HAVE_FOCUS | IS_READ_ONLY => .Flag(true)
+        CLICKABLE_POINT => w.middle_of(.Page)
+        VALUE | CLASS_NAME | FULL_DESCRIPTION => .Words("")
+        _ => w.part_property(id)
+    }
+}
+
+/// What holds for everything that is no thing.
+fn Window.part_property(w: Window, id: i32) -> Answer {
+    match id {
+        IS_CONTROL | IS_CONTENT | IS_ENABLED => .Flag(true)
+        HAS_FOCUS | CAN_HAVE_FOCUS | IS_OFFSCREEN | IS_PASSWORD | IS_REQUIRED | IS_DIALOG => .Flag(false)
+        FRAMEWORK => .Words(framework())
+        CULTURE => .Language(w.language.to_owned())
+        ORIENTATION | LIVE_SETTING => .Whole(0)
+        HEADING_LEVEL => .Whole(NO_HEADING)
+        // Nothing in the window says such a thing, but an empty answer is another one than none.
+        CONTROLLER_FOR | DESCRIBED_BY | FLOWS_FROM | FLOWS_TO => .Items([])
+        _ => .Nothing
+    }
+}
+/// The name under which screen readers know that there is a page as in a browser, where they have keys of their own.
+priv fn framework() -> str { "Chrome" }
+/// What Windows calls the absence of a heading. Those of the first size have the next number.
+priv const NO_HEADING: i32 = 80050
+
+fn Window.middle_of(w: Window, of: Item) -> Answer {
+    let r = w.place(of)
+    .Numbers([r.x + std.f64.floor(r.w / 2.0), r.y + std.f64.floor(r.h / 2.0)])
+}
+
+priv fn Window.thing_property(w: Window, at: u32, id: i32) -> Answer {
+    let t = w.live.thing(at)
+    let s = t.state
+    match id {
+        CONTROL_TYPE => .Whole(w.kind_of(at).control)
+        KIND_IN_WORDS => known(w.kind_of(at).word)
+        // NVDA goes by this first, and would say "button, checked". Without it, it takes what the system knows.
+        ARIA_ROLE => .Words(if t.role is .ToggleButton { "" } else { w.kind_of(at).role.to_owned() })
+        ARIA_PROPERTIES => .Words(w.aria_properties(at))
+        NAME => if t.role is .ListMarker && !w.live.children(at).is_empty() { .Nothing } else { .Words(w.name_of(at)) }
+        // Chrome also gives the one that is the name once more, and then NVDA says it twice.
+        FULL_DESCRIPTION => .Words(if t.description == t.name { "" } else { t.description.clone() })
+        HELP_TEXT => w.help_of(at)
+        KEYS => known(t.keys)
+        AUTOMATION_ID => .Words(t.id.clone())
+        CLASS_NAME => .Words(t.class.clone())
+        IS_CONTROL | IS_CONTENT => .Flag(w.is_control(at))
+        HAS_FOCUS => .Flag(w.focus() is .Thing(it) && it == at)
+        CAN_HAVE_FOCUS => .Flag(w.live.can_focus(at))
+        IS_ENABLED => .Flag(!s.is_disabled)
+        IS_PASSWORD => .Flag(s.is_password)
+        IS_REQUIRED => .Flag(s.is_required)
+        IS_OFFSCREEN => .Flag(!w.live.is_in_sight(at))
+        IS_DIALOG => .Flag(t.role is .Dialog | .AlertDialog)
+        IS_VALID => if s.is_invalid || is_part_of_form(t.tag) { .Flag(!s.is_invalid) } else { .Nothing }
+        CLICKABLE_POINT => if w.live.is_in_sight(at) { w.middle_of(.Thing(at)) } else { .Nothing }
+        ORIENTATION => w.direction_of(t)
+        LIVE_SETTING => .Whole(match s.live { .Silent => 0, .Polite => 1, .Assertive => 2 })
+        LEVEL => counted(t.level)
+        // What opens something and a button in no group are the only ones of their kind.
+        PLACE_IN_SET => if t.role is .Select { .Nothing } else if t.place == 0 && is_one_alone(t.role) { .Whole(1) } else { counted(t.place) }
+        SIZE_OF_SET => if w.size_of_set(at) is .Some(n) { .Whole(n.to_i32()) } else { .Nothing }
+        HEADING_LEVEL => .Whole(NO_HEADING + if t.role is .Heading && t.level <= 9 { t.level.to_i32() } else { 0 })
+        LANDMARK => if landmark_of(t) is .Some(mark) { .Whole(mark.number) } else { .Nothing }
+        LANDMARK_IN_WORDS => if landmark_of(t) is .Some(mark) { known(mark.word) } else { .Nothing }
+        LABELED_BY => if w.text_that_names(at) is .Some(it) { .Item(.Thing(it)) } else { .Nothing }
+        CONTROLLER_FOR => {
+            let all = w.live.tied(at, .Controls)
+            all.append_move(w.live.tied(at, .Message))
+            .Items([Item.Thing(one) for one in all])
+        }
+        FRAMEWORK | CULTURE | DESCRIBED_BY | FLOWS_FROM | FLOWS_TO => w.part_property(id)
+        _ => w.pattern_property(at, id)
+    }
+}
+/// Some words, or nothing if there are none, and the same for what counts from 1.
+priv fn known(text: str) -> Answer { if text.is_empty() { .Nothing } else { .Words(text.clone()) } }
+priv fn counted(n: u32) -> Answer { if n == 0 { .Nothing } else { .Whole(n.to_i32()) } }
+/// Some things, or nothing if there are none.
+fn some_of(things: [u32]) -> Answer { if things.is_empty() { .Nothing } else { .Items([Item.Thing(at) for at in things]) } }
+
+/// What something is called. An item of a list is called what is in it, without its dot.
+fn Window.name_of(w: Window, at: u32) -> str {
+    let t = w.live.thing(at)
+    if !(t.role is .ListItem) || !t.name.is_empty() || t.named_by is .Given { return t.name.clone() }
+    let out = ""
+    for one in w.live.children(at) { if !(w.live.thing(one).role is .ListMarker) { out.push(w.live.read(one)) } }
+    // What has no text says nothing here.
+    std.text.replace(out, "\u{fffc}", "")
+}
+
+/// Whether people fill it in or send it, so that what it holds can be wrong.
+priv fn is_part_of_form(tag: view.Tag) -> bool {
+    match tag { .Button | .Fieldset | .Input | .Output | .Select | .Textarea => true, _ => false }
+}
+
+/// How many items people count in something, or in what it is an item of.
+priv fn Window.size_of_set(w: Window, at: u32) -> Option<u32> {
+    let t = w.live.thing(at)
+    if t.count > 0 { return .Some(t.count) }
+    if is_one_alone(t.role) { return .Some(1) }
+    if !is_set(t.role) { return .None }
+    let up = w.live.parent(at)
+    if t.role is .Group && up != view.NOWHERE && is_set(w.live.thing(up).role) { return .None }
+    .Some(w.counted_in(at))
+}
+priv fn is_one_alone(role: access.Role) -> bool { role is .Radio | .Summary }
+priv fn is_set(role: access.Role) -> bool {
+    match role {
+        .Select | .Descriptions | .Group | .List | .ListBox | .Menu | .MenuBar | .SelectList | .PopUpButton | .RadioGroup => true
+        .TabList | .Tree => true
+        _ => false
+    }
+}
+priv fn Window.counted_in(w: Window, at: u32) -> u32 {
+    for one in w.live.children(at) {
+        let t = w.live.thing(one)
+        if is_set(t.role) { continue }
+        let n = if is_item(t.role) { t.count } else { w.counted_in(one) }
+        if n > 0 { return n }
+    }
+    0
+}
+
+/// What people see of it only at a second look: what an empty field shows, or what comes up when the pointer rests on it. This
+/// isn't its name once more either.
+priv fn Window.help_of(w: Window, at: u32) -> Answer {
+    let t = w.live.thing(at)
+    let help = if !t.placeholder.is_empty() { t.placeholder } else if t.described_by is .Title { t.description } else { "" }
+    if help == t.name { .Nothing } else { known(help) }
+}
+
+/// Which way the parts of something lie beside each other. Nobody knows it for some where it would matter.
+priv fn Window.direction_of(w: Window, t: access.Thing) -> Answer {
+    let matters = match t.role {
+        .ComboboxGroup | .ComboboxButton | .ListBox | .Menu | .MenuBar | .RadioGroup | .Slider | .Separator => true
+        .TabList | .Toolbar | .Tree => true
+        _ => false
+    }
+    if !matters { return .Whole(0) }
+    match t.state.lies { .Unsaid => .Nothing, .Across => .Whole(1), .Upright => .Whole(2) }
+}
+
+/// The text that names something, if another thing does. What has its name inside of itself needs none.
+priv fn Window.text_that_names(w: Window, at: u32) -> Option<u32> {
+    match w.kind_of(at).control {
+        BUTTON | CHECKBOX | DATA_ITEM | MENU | MENU_BAR | RADIO_BUTTON | SEPARATOR | STATUS_BAR => return .None
+        TAB_ITEM | TEXT | TOOL_BAR | TOOL_TIP | TREE_ITEM => return .None
+        _ => ()
+    }
+    for one in w.live.tied(at, .Name) {
+        if w.live.thing(one).role is .Text { return .Some(one) }
+        for inside in w.live.children(one) { if w.live.thing(inside).role is .Text { return .Some(inside) } }
+    }
+    .None
+}

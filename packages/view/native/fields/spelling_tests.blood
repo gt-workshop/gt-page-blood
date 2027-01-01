@@ -13,6 +13,7 @@ priv const SECRET: i32 = 60
 priv const QUIET: i32 = 80
 priv const FIXED: i32 = 100
 priv const BARE: i32 = 120
+priv const PICKED: i32 = 140
 
 struct Notes { title: str }
 
@@ -41,6 +42,12 @@ priv fn draw_notes(n: Notes, mut v: view.View<str>) {
         v.attr(.Autocorrect, "off")
         v.attr(.Spellcheck, "false")
     }
+    // All of it is selected as soon as somebody comes.
+    v.el(.Input, "") { mut v =>
+        v.name("picked")
+        v.attr(.Value, "12 34")
+        v.on(.Focus, "picked")
+    }
 }
 
 struct Notebook { program: Program<Notes, str, str> }
@@ -52,7 +59,7 @@ fn with_notes(
     let sheet = styles.read([styles.File { name: "a.css", text: NOTES }])?
     let window = paint.native.open(paint.native.Opening { title: "Notes", width: 400.0, height: 300.0, fonts: [], folder: "", is_hidden: true })
     let .Some(w) = move window else { return std.test.skip("There are no windows here") }
-    let app = App<Notes, str, str> { draw: draw_notes, on: { mut n, move text, mut _ => n.title = move text } }
+    let app = App<Notes, str, str> { draw: draw_notes, on: { mut n, move text, mut c => if text == "picked" { c.select(text) } else { n.title = move text } } }
     let b = Notebook { program: Program.new(app, Notes { title: title.clone() }, move w, move sheet, ["Even"]) }
     b.step()
     scene(mut b)
@@ -156,7 +163,7 @@ test "what was found stays in a long text, and goes from a short one" {
 test "the button for menus selects the wrong word, and a correction can be undone" {
     provide { Unseen, spelling.Checker.Taught } {
         // On a Mac any other word is selected too, and elsewhere only the cursor goes there. That menu has no corrections.
-        for (system, other) in [(typing.System.Mac, "A words |here|"), (.Windows, "A words h|ere"), (.Linux, "A words h|ere")] {
+        for (system, other) in [(systems.System.Mac, "A words |here|"), (.Windows, "A words h|ere"), (.Linux, "A words h|ere")] {
             with_notes("A wrods here") { mut b =>
                 // Nobody looks at a field before it has the focus.
                 b.click(TITLE, 0)
@@ -204,6 +211,57 @@ test "with Shift, the button for menus moves the end of what is selected, and th
             assert b.text("title") == "A |[wrods] here|" && b.program.screen.own_menu.take() is .Some(_)
             b.click(FIXED, 10, FOR_MENUS)
             assert b.program.screen.own_menu is .None
+        }?
+    }
+}
+
+test "what the page selects in a field because somebody comes stays for the menu" {
+    provide { Unseen, spelling.Checker.Taught } {
+        with_notes("") { mut b =>
+            b.click(PICKED, 12, FOR_MENUS)
+            assert b.text("picked") == "|12 34|" && b.program.screen.own_menu.take() is .Some(_)
+            // Nobody sees any more that it is selected, so it doesn't count later.
+            b.click(PICKED, 12)
+            b.program.edit(.SelectAll)
+            b.click(TITLE, 0)
+            b.click(PICKED, 12)
+            assert b.text("picked") != "|12 34|"
+        }?
+    }
+}
+
+test "the page knows where the mouse is again once such a menu is closed" {
+    provide { Unseen, spelling.Checker.Taught } {
+        with_notes("A wrods here") { mut b =>
+            let colors = BarColors { bar: 0xffffff, names: 0, menu: 0xffffff, lines: 0, gap: 0xcccccc, chosen: 0xeeeeee, chosen_lines: 0 }
+            b.program.screen.show_menu_bar([BarMenu { name: "File", lines: [.{ label: "Quit" }] }], BarLook { size: 12.0, colors })
+            b.step()
+            let top = (b.program.screen.window.top * 16.0).to_i32()
+            b.tell(ui.engine.EV_DOWN, 20 * 16, 10 * 16 + top, FOR_MENUS)
+            let .Some((x, y)) = b.program.screen.own_menu.take() else { assert false; return }
+            b.program.screen.open_menu_at([.{ label: "Cut" }], x, y)
+            b.program.screen.let_go()
+            b.tell(ui.engine.EV_UP, 20 * 16, 10 * 16 + top, FOR_MENUS)
+            b.tell(ui.engine.EV_MOVE, 30 * 16, 20 * 16 + top)
+            b.tell(ui.engine.EV_KEY, 27, 0)
+            b.tell(ui.engine.EV_MOVE, 120 * 16, 90 * 16 + top)
+            assert b.program.screen.mouse.x == 120.0 && b.program.screen.mouse.y == 90.0 && (x, y) == (20.0, 10.0)
+        }?
+    }
+}
+
+test "the keys for menus ask for the one of a field too, but not on a Mac" {
+    provide { Unseen, spelling.Checker.Taught } {
+        with_notes("A wrods here") { mut b =>
+            let is_mac = systems.here() is .Mac
+            b.click(TITLE, 20)
+            let (menu, f10): (i32, i32) = (0xF735, 0xF70D)
+            for (key, mods, asks) in [(menu, 0u32, true), (f10, SHIFT, true), (f10, 0, false), (menu, SHIFT, false)] {
+                b.tell(ui.engine.EV_KEY, key, 0, mods)
+                let asked = b.program.screen.own_menu.take()
+                assert asked == if asks && !is_mac { .Some((20.0, 10.0)) } else { .None }
+            }
+            assert b.text("title") == "A |[wrods] here"
         }?
     }
 }

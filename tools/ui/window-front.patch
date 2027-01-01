@@ -1,0 +1,255 @@
+diff --git a/ui/linux/gt_page_front.h b/ui/linux/gt_page_front.h
+new file mode 100644
+index 0000000..ed23f51
+--- /dev/null
++++ b/ui/linux/gt_page_front.h
+@@ -0,0 +1,87 @@
++// GT Page: lets a window of Wayland come to the front, as when somebody starts the app once more. A desktop only does that for
++// a token (xdg_activation_v1), which whoever starts a program hands to it. Not all of them do. Then the window asks for a token
++// of its own, as Chromium does. The desktop takes that one if the last key or click was for this window, and lets people know
++// otherwise that the window would like to be seen: GNOME says that GT Page is ready.
++
++static const struct wl_interface gt_token;
++static const struct wl_interface *gt_for_token[] = { &gt_token };
++static const struct wl_interface *gt_for_front[] = { NULL, &wl_surface_interface };
++static const struct wl_interface *gt_for_input[] = { NULL, &wl_seat_interface };
++static const struct wl_interface *gt_for_asking[] = { &wl_surface_interface };
++static const struct wl_message gt_starter_asks[] = {
++    { "destroy", "", gt_no_kinds }, { "get_activation_token", "n", gt_for_token }, { "activate", "so", gt_for_front },
++};
++static const struct wl_message gt_token_asks[] = {
++    { "set_serial", "uo", gt_for_input }, { "set_app_id", "s", gt_no_kinds }, { "set_surface", "o", gt_for_asking },
++    { "commit", "", gt_no_kinds }, { "destroy", "", gt_no_kinds },
++};
++static const struct wl_message gt_token_tells[] = { { "done", "s", gt_no_kinds } };
++static const struct wl_interface gt_starter = { "xdg_activation_v1", 1, 3, gt_starter_asks, 0, NULL };
++static const struct wl_interface gt_token = { "xdg_activation_token_v1", 1, 5, gt_token_asks, 1, gt_token_tells };
++enum { GT_ASK_TOKEN = 1, GT_ACTIVATE = 2, GT_TOKEN_SERIAL = 0, GT_TOKEN_SURFACE = 2, GT_TOKEN_COMMIT = 3, GT_TOKEN_DESTROY = 4 };
++
++// Asks for a token, which comes to `then`. The desktop hears for which key or click it is, and that it was in this window.
++static struct wl_proxy *gt_ask_token(LinuxShell *s, struct wl_proxy *starter, const void *then, void *d) {
++    struct wl_proxy *own = wl_proxy_marshal_flags(starter, GT_ASK_TOKEN, &gt_token, 1, 0, NULL);
++    if (!own) return NULL;
++    wl_proxy_add_listener(own, (void (**)(void))then, d);
++    const WlClipState *cs = wl_clip_find(s);
++    if (cs && cs->has_serial && s->wl_seat) wl_proxy_marshal_flags(own, GT_TOKEN_SERIAL, NULL, 1, 0, cs->last_serial, s->wl_seat);
++    if (s->focused) wl_proxy_marshal_flags(own, GT_TOKEN_SURFACE, NULL, 1, 0, s->wl_surf);
++    wl_proxy_marshal_flags(own, GT_TOKEN_COMMIT, NULL, 1, 0);
++    wl_display_flush(s->wl_dpy);
++    return own;
++}
++static void gt_token_drop(struct wl_proxy **own) {
++    if (*own) wl_proxy_marshal_flags(*own, GT_TOKEN_DESTROY, NULL, 1, WL_MARSHAL_FLAG_DESTROY);
++    *own = NULL;
++}
++static void gt_use_token(LinuxShell *s, const char *token) {
++    wl_proxy_marshal_flags(s->starter, GT_ACTIVATE, NULL, 1, 0, token, s->wl_surf);
++    wl_display_flush(s->wl_dpy);
++}
++static void gt_token_came(void *d, struct wl_proxy *from, const char *token) {
++    (void)from;
++    LinuxShell *s = d;
++    gt_token_drop(&s->own_token);
++    if (s->xdg_top && !s->focused) gt_use_token(s, token);
++}
++static const struct { void (*done)(void *, struct wl_proxy *, const char *); } gt_token_l = { gt_token_came };
++
++UI_LINUX_INTERNAL void wayland_front(LinuxShell *s, const char *token, bool is_new) {
++    if (!s->starter || !s->xdg_top) return;
++    if (token[0]) gt_use_token(s, token);
++    // A desktop may pass over a token that it doesn't know any more without a word. By the time that our own one comes, the window
++    // knows whether the first has done it.
++    if (!is_new && !s->focused && !s->own_token) s->own_token = gt_ask_token(s, s->starter, &gt_token_l, s);
++}
++
++// A token for a program that somebody starts from our window, such as the browser for a link, which would stay behind the window
++// otherwise when it runs already. Any thread may ask for it, so the answer comes by a way of its own. Says whether there is one.
++typedef struct { char *out; size_t size; } GtRoom;
++static void gt_token_given(void *d, struct wl_proxy *from, const char *token) {
++    (void)from;
++    GtRoom *room = d;
++    snprintf(room->out, room->size, "%s", token);
++}
++static const struct { void (*done)(void *, struct wl_proxy *, const char *); } gt_given_l = { gt_token_given };
++static bool gt_has_starter(void *one, void *d) { return (void)d, ((LinuxShell *)one)->starter != NULL; }
++bool blood_linux_token(char *out, size_t size);
++bool blood_linux_token(char *out, size_t size) {
++    uint64_t handle = 0uLL;
++    LinuxShell *s = ui_host_table_borrow_matching(&g_shells, gt_has_starter, NULL, &handle);
++    out[0] = 0;
++    struct wl_event_queue *queue = s ? wl_display_create_queue(s->wl_dpy) : NULL;
++    struct wl_proxy *starter = queue ? wl_proxy_create_wrapper(s->starter) : NULL;
++    if (starter) {
++        GtRoom room = { out, size };
++        wl_proxy_set_queue(starter, queue);
++        struct wl_proxy *own = gt_ask_token(s, starter, &gt_given_l, &room);
++        wl_proxy_wrapper_destroy(starter);
++        wl_display_roundtrip_queue(s->wl_dpy, queue);
++        gt_token_drop(&own);
++    }
++    if (queue) wl_event_queue_destroy(queue);
++    ui_linux_end_borrow_shell(handle);
++    return out[0] != 0;
++}
+diff --git a/ui/linux/shell_linux.c b/ui/linux/shell_linux.c
+index 6be0260..4894d20 100644
+--- a/ui/linux/shell_linux.c
++++ b/ui/linux/shell_linux.c
+@@ -2098,6 +2098,15 @@ void blood_linux_maximize(uint64_t host) {
+     if (s && s->kind == UI_SURFACE_WAYLAND) wayland_maximize(s);
+     if (s && s->kind == UI_SURFACE_XCB) x11_maximize(s);
+ }
++// Shows the window, or brings it to the front if it is there already. `token` is what the desktop has given for that to whoever
++// was started, or empty: see gt_page_front.h. A new window comes to the front by itself.
++void blood_linux_front(uint64_t host, const char *token) {
++    BORROW_SHELL(s, host);
++    bool is_new = s && !ui_shell_core_is_visible(&s->core);
++    if (!blood_linux_set_visible(host, 1)) return;
++    if (s->kind == UI_SURFACE_WAYLAND) wayland_front(s, token, is_new);
++    if (s->kind == UI_SURFACE_XCB && !is_new) x11_front(s);
++}
+ bool blood_linux_is_full(uint64_t host) {
+     BORROW_SHELL(s, host);
+     return s && (s->kind == UI_SURFACE_WAYLAND ? s->acked_full : s->x11_acked_full);
+@@ -2890,6 +2899,8 @@ uint64_t blood_linux_toggle_fullscreen(uint64_t host) {
+ }
+ bool blood_linux_wayland_window(char *out, size_t size) { (void)out; (void)size; return false; } // GT Page
+ void blood_linux_pointer_theme(const char *name, uint32_t size) { (void)name; (void)size; } // GT Page
++void blood_linux_front(uint64_t host, const char *token) { (void)host; (void)token; } // GT Page
++bool blood_linux_token(char *out, size_t size) { (void)out; (void)size; return false; } // GT Page
+ void blood_linux_minimize(uint64_t host) { (void)host; } // GT Page
+ void blood_linux_maximize(uint64_t host) { (void)host; }
+ bool blood_linux_is_full(uint64_t host) { (void)host; return false; }
+diff --git a/ui/linux/shell_linux.h b/ui/linux/shell_linux.h
+index 26f97c3..530d9e9 100644
+--- a/ui/linux/shell_linux.h
++++ b/ui/linux/shell_linux.h
+@@ -146,6 +146,7 @@ typedef struct LinuxShell {
+     struct libdecor       *decor;
+     struct libdecor_frame *frame;
+     struct wl_proxy       *namer, *named; // GT Page: see gt_page_parent.h
++    struct wl_proxy       *starter, *own_token; // GT Page: see gt_page_front.h
+     char                   own_name[128];
+     struct xdg_wm_base   *xdg_base;
+     struct zxdg_decoration_manager_v1 *deco_mgr;
+@@ -270,6 +271,7 @@ typedef struct LinuxShell {
+     xcb_cursor_t      x11_cursors[UI_CURSOR_GRABBING + 1u]; // GT Page
+     xcb_atom_t        wm_state;
+     xcb_atom_t        net_sticky;
++    xcb_atom_t        x11_front_asked;    // GT Page: what changes when the window wants to come to the front, or none
+     uint64_t          x11_withdraw_deadline_ns;
+     uint32_t          x11_withdraw_seq;
+     uint32_t          x11_map_seq;
+@@ -372,6 +374,7 @@ UI_LINUX_INTERNAL void     wayland_request_frame(LinuxShell *s);
+ UI_LINUX_INTERNAL void     wayland_drop_frame(LinuxShell *s);
+ UI_LINUX_INTERNAL bool     wayland_frame_ready(LinuxShell *s);
+ UI_LINUX_INTERNAL uint64_t wayland_set_visible(LinuxShell *s);
++UI_LINUX_INTERNAL void     wayland_front(LinuxShell *s, const char *token, bool is_new); // GT Page
+ UI_LINUX_INTERNAL void     wayland_clear_remap_backoff(LinuxShell *s);
+ UI_LINUX_INTERNAL uint64_t wayland_toggle_fullscreen(LinuxShell *s);
+ UI_LINUX_INTERNAL void     wayland_minimize(LinuxShell *s); // GT Page
+@@ -393,6 +396,7 @@ UI_LINUX_INTERNAL void     teardown_x11(LinuxShell *s);
+ UI_LINUX_INTERNAL void     pump_x11(LinuxShell *s);
+ UI_LINUX_INTERNAL void     x11_wait(LinuxShell *s, uint64_t host, int timeout);
+ UI_LINUX_INTERNAL void     x11_set_visible(LinuxShell *s);
++UI_LINUX_INTERNAL void     x11_front(LinuxShell *s); // GT Page
+ UI_LINUX_INTERNAL uint64_t x11_set_window_level(LinuxShell *s, uint64_t level);
+ UI_LINUX_INTERNAL uint64_t x11_toggle_fullscreen(LinuxShell *s);
+ UI_LINUX_INTERNAL void     x11_minimize(LinuxShell *s); // GT Page
+diff --git a/ui/linux/wayland_linux.c b/ui/linux/wayland_linux.c
+index 60c5998..438e835 100644
+--- a/ui/linux/wayland_linux.c
++++ b/ui/linux/wayland_linux.c
+@@ -1167,6 +1167,7 @@ static uint32_t wayland_points(const LinuxShell *s, uint32_t size) {
+ }
+ #include "gt_page_scale.h" // GT Page
+ #include "gt_page_parent.h"
++#include "gt_page_front.h"
+ 
+ // GT Page: a function of its own, because a window with its own title hears of it another way.
+ static void wayland_take_configure(LinuxShell *s) {
+@@ -1422,6 +1423,7 @@ static void reg_global(void *d, struct wl_registry *reg, uint32_t name, const ch
+     if (gt_scale_bind(s, reg, name, iface)) return; // GT Page
+     if (strcmp(iface, wl_shm_interface.name) == 0) s->shm_name = name; // GT Page: only bound if somebody needs it
+     if (!s->namer && strcmp(iface, gt_namer.name) == 0) s->namer = wl_registry_bind(reg, name, &gt_namer, 1);
++    if (!s->starter && strcmp(iface, gt_starter.name) == 0) s->starter = wl_registry_bind(reg, name, &gt_starter, 1);
+     // Freeze role before s->wl_surf exists; Wayland forbids changing a surface's role.
+     if (s->is_panel && !s->wl_surf && !state->manager && strcmp(iface, zwlr_layer_shell_v1_interface.name) == 0) {
+         state->manager = wl_registry_bind(reg, name, &zwlr_layer_shell_v1_interface, ver < 4u ? ver : 4u);
+@@ -1573,6 +1575,8 @@ UI_LINUX_INTERNAL void teardown_wayland(LinuxShell *s) {
+     gt_title_end(s); // GT Page
+     gt_scale_end(s);
+     gt_scale_drop(&s->namer);
++    gt_token_drop(&s->own_token);
++    gt_scale_drop(&s->starter);
+     if (s->wl_surf) { wl_surface_destroy(s->wl_surf); s->wl_surf = NULL; }
+     release_wl_keyboard(s);
+     release_wl_pointer(s);
+diff --git a/ui/linux/x11_linux.c b/ui/linux/x11_linux.c
+index dea4cdd..e8c3b15 100644
+--- a/ui/linux/x11_linux.c
++++ b/ui/linux/x11_linux.c
+@@ -1540,6 +1540,7 @@ static inline bool x11_button_code(uint8_t detail, uint32_t *out) {
+     }
+ }
+ 
++static void x11_ask_front(LinuxShell *s, xcb_timestamp_t now); // GT Page
+ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
+     X11ClipState *cs = x11_clip_find(s);
+     xcb_generic_event_t *ev;
+@@ -1675,6 +1676,7 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
+             }
+         } else if (type == XCB_PROPERTY_NOTIFY) {
+             const xcb_property_notify_event_t *pn = (const xcb_property_notify_event_t *)ev;
++            if (s->x11_front_asked != XCB_ATOM_NONE && pn->atom == s->x11_front_asked) x11_ask_front(s, pn->time); // GT Page
+             if (cs && cs->reading && cs->read_incr && pn->window == s->xwin && pn->atom == cs->atom_prop && pn->state == XCB_PROPERTY_NEW_VALUE) {
+                 x11_clip_read_prop(s, cs, cs->atom_prop);
+             } else if (!s->no_key && s->xkb_ctx && s->xkb_rules_names != XCB_ATOM_NONE
+@@ -2000,6 +2002,7 @@ UI_LINUX_INTERNAL void teardown_x11(LinuxShell *s) {
+     s->x11_cursor_font_failed = false;
+     s->wm_state = XCB_ATOM_NONE;
+     s->net_sticky = XCB_ATOM_NONE;
++    s->x11_front_asked = XCB_ATOM_NONE; // GT Page
+     s->x11_withdraw_deadline_ns = 0uLL;
+     s->x11_withdraw_seq = 0u;
+     s->x11_map_seq = 0u;
+@@ -2128,6 +2131,39 @@ UI_LINUX_INTERNAL void x11_maximize(LinuxShell *s) {
+     x11_ask_desktop(s, s->net_state, TOGGLE, intern(s->xcb, "_NET_WM_STATE_MAXIMIZED_VERT"), intern(s->xcb, "_NET_WM_STATE_MAXIMIZED_HORZ"));
+ }
+ 
++// GT Page: lets the window come to the front, also when it was put away, as when somebody starts the app once more. A desktop
++// only does that for a message that is newer than the last key or click, by the server's clock. Something that we change comes
++// back with that time.
++UI_LINUX_INTERNAL void x11_front(LinuxShell *s) {
++    if (!s->xcb || s->dead) return;
++    s->x11_front_asked = intern(s->xcb, "GT_PAGE_FRONT");
++    xcb_change_property(s->xcb, XCB_PROP_MODE_REPLACE, s->xwin, s->x11_front_asked, XCB_ATOM_STRING, 8, 0u, NULL);
++    xcb_flush(s->xcb);
++}
++static bool x11_desktop_knows(LinuxShell *s, xcb_atom_t message) {
++    xcb_get_property_cookie_t asked = xcb_get_property(s->xcb, 0, s->xroot, intern(s->xcb, "_NET_SUPPORTED"), XCB_ATOM_ATOM, 0, 1024);
++    xcb_get_property_reply_t *known = xcb_get_property_reply(s->xcb, asked, NULL);
++    const xcb_atom_t *one = known ? xcb_get_property_value(known) : NULL;
++    bool is_known = false;
++    for (uint32_t i = 0; known && known->format == 32 && i < known->value_len; i++) is_known |= one[i] == message;
++    free(known);
++    return is_known;
++}
++static void x11_ask_front(LinuxShell *s, xcb_timestamp_t now) {
++    enum { FROM_APP = 1 };
++    s->x11_front_asked = XCB_ATOM_NONE;
++    xcb_atom_t active = intern(s->xcb, "_NET_ACTIVE_WINDOW");
++    if (x11_desktop_knows(s, active)) {
++        x11_ask_desktop(s, active, FROM_APP, now, XCB_WINDOW_NONE);
++        return;
++    }
++    // Nobody is there who would do it, so the window does it by itself, as in Chromium.
++    xcb_map_window(s->xcb, s->xwin);
++    xcb_configure_window(s->xcb, s->xwin, XCB_CONFIG_WINDOW_STACK_MODE, (uint32_t[]){ XCB_STACK_MODE_ABOVE });
++    xcb_set_input_focus(s->xcb, XCB_INPUT_FOCUS_PARENT, s->xwin, now);
++    xcb_flush(s->xcb);
++}
++
+ // Core X11 "cursor" font glyph indices (<X11/cursorfont.h> XC_*; mask is glyph + 1),
+ // kept inline so builds only require libxcb without Xlib headers.
+ static uint16_t x11_cursor_glyph(uint32_t kind) {

@@ -19,6 +19,8 @@ void blood_ui_wait(uint64_t ms);
 uint64_t blood_ui_set_visible(uint64_t window, uint64_t visible);
 uint64_t blood_ui_set_min_size(uint64_t window, float width, float height);
 float blood_ui_ui_scale(uint64_t window);
+void blood_linux_attend(uint64_t window);
+void blood_linux_front(uint64_t window, const char *token);
 void blood_linux_minimize(uint64_t window);
 void blood_linux_maximize(uint64_t window);
 bool blood_linux_is_full(uint64_t window);
@@ -42,6 +44,9 @@ void gt_app_follow(void) {
   setsid();
 }
 void gt_app_let_front(void) {}
+// A window of Wayland comes to the front with what the desktop has given to whoever was started, and that only once.
+static char token[1024];
+void gt_app_take_token(const uint8_t *text, size_t size) { snprintf(token, sizeof token, "%.*s", (int)size, (const char *)text); }
 
 void gt_app_menus(uint64_t window, const uint8_t *rows, size_t size, int64_t show, int64_t quit) {
   (void)window, (void)rows, (void)size, (void)show, (void)quit;
@@ -79,16 +84,22 @@ void gt_app_hint(uint64_t window, const uint8_t *text, size_t size) { (void)wind
 void gt_app_wake(void) { blood_linux_wake_ui(); }
 void gt_app_wait(uint32_t ms) { blood_ui_wait(ms); }
 
+static uint64_t own_window;
+
 // The desktop decides where a window goes, and `ui` has opened it in its size. A frame isn't part of that here.
 double gt_app_width_inside(double width) { return width; }
 double gt_app_height_inside(double height) { return height; }
 void gt_app_frame(uint64_t window, double width, double height, double least_width, double least_height) {
   (void)width, (void)height;
+  own_window = window;
   // It counts in points of what the window shows, which can be zoomed.
   float zoom = blood_ui_ui_scale(window);
   blood_ui_set_min_size(window, (float)least_width / zoom, (float)least_height / zoom);
 }
-void gt_app_front(uint64_t window) { blood_ui_set_visible(window, 1); }
+void gt_app_front(uint64_t window) {
+  blood_linux_front(window, token);
+  token[0] = 0;
+}
 void gt_app_icon(uint64_t window, const uint8_t *icon, size_t size) { blood_linux_set_icon(window, icon, (uint32_t)(size / 4)); }
 // `ui` doesn't know when the desktop has put it away.
 bool gt_app_is_seen(uint64_t window) { return (void)window, true; }
@@ -123,7 +134,8 @@ enum { MODAL = 1, WARNING = 1, ERROR = 3, NO_BUTTONS = 0, CLOSE_BUTTON = 2 };
   f(gtk_init_check, int, (int *, char ***)) f(gtk_message_dialog_new, void *, (void *, int, int, int, const char *, ...)) \
   f(gtk_message_dialog_format_secondary_text, void, (void *, const char *, ...)) f(gtk_window_set_title, void, (void *, const char *)) \
   f(gtk_dialog_add_button, void *, (void *, const char *, int)) f(gtk_dialog_set_default_response, void, (void *, int)) \
-  f(gtk_dialog_run, int, (void *)) f(gtk_widget_destroy, void, (void *)) f(gtk_events_pending, int, (void)) f(gtk_main_iteration, int, (void))
+  f(gtk_dialog_run, int, (void *)) f(gtk_widget_destroy, void, (void *)) f(gtk_events_pending, int, (void)) f(gtk_main_iteration, int, (void)) \
+  f(g_timeout_add, unsigned, (unsigned, int (*)(void *), void *)) f(g_source_remove, int, (unsigned))
 #define DECLARE(name, result, arguments) static result (*name) arguments;
 EACH_FUNCTION(DECLARE)
 
@@ -137,6 +149,7 @@ static bool is_loaded(void) {
   EACH_FUNCTION(LOAD)
   return is_there = gtk_init_check(NULL, NULL);
 }
+static int attend(void *none) { return (void)none, blood_linux_attend(own_window), true; }
 // Shows a dialog with a message and waits for the answer. It has the button `stay` and then `go`, or one to close it.
 static int show_dialog(int kind, const char *message, const char *detail, const char *stay, const char *go) {
   void *dialog = gtk_message_dialog_new(NULL, MODAL, kind, go ? NO_BUTTONS : CLOSE_BUTTON, "%s", message);
@@ -147,7 +160,11 @@ static int show_dialog(int kind, const char *message, const char *detail, const 
     gtk_dialog_add_button(dialog, go, 1);
     gtk_dialog_set_default_response(dialog, 0);
   }
+  // It keeps the thread until then, but a desktop of Wayland asks our window whether it is still alive. It also says each move of the
+  // mouse, 1,000 times a second for some, and ends the connection if a few hundred of these wait.
+  unsigned timer = g_timeout_add(16, attend, NULL);
   int answer = gtk_dialog_run(dialog);
+  g_source_remove(timer);
   gtk_widget_destroy(dialog);
   while (gtk_events_pending()) gtk_main_iteration();
   return answer;
@@ -160,7 +177,8 @@ static char *copy(const uint8_t *bytes, size_t size) {
 bool gt_app_ask(uint64_t window, const uint8_t *message, size_t message_size, const uint8_t *detail, size_t detail_size,
                 const uint8_t *stay, size_t stay_size, const uint8_t *go, size_t go_size) {
   if (!is_loaded()) return false;
-  gt_app_front(window);
+  // The question has to stay in front of it.
+  blood_ui_set_visible(window, 1);
   char *texts[] = {copy(message, message_size), copy(detail, detail_size), copy(stay, stay_size), copy(go, go_size)};
   int answer = show_dialog(WARNING, texts[0], texts[1], texts[2], texts[3]);
   for (size_t i = 0; i < 4; i++) free(texts[i]);

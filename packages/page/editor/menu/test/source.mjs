@@ -51,7 +51,7 @@ fn take(mut s: page.State, a: Step) -> Seen {
         "point" => point(mut s, a)
         "key" => {
             let k = doc.KeyPress { key: a.text.clone(), shift: a.holds("shift"), ctrl: a.holds("ctrl"), meta: a.holds("meta") }
-            if !page.editor.menu.opens(k, a.code, s.platform) { return Seen { is_done: false } }
+            if !page.editor.menu.opens(k, a.code, s.system) { return Seen { is_done: false } }
             ask(mut s, .{ x: LEFT, y: HEIGHT, keyboard: true }, .None, a.note)
         }
         "press" => press(mut s, a)
@@ -66,7 +66,7 @@ fn take(mut s: page.State, a: Step) -> Seen {
 /// Presses a button of the mouse, which asks for the menu, unless the browser shows its own.
 fn point(mut s: page.State, a: Step) -> Seen {
     let held = view.Held { shift: a.holds("shift"), ctrl: a.holds("ctrl") }
-    let is_done = page.editor.menu.asks(a.button, held, s.platform)
+    let is_done = page.editor.menu.asks(a.button, held, s.system)
     if held.shift { return Seen { is_done } }
     let .Some(o) = s.editor.open else { return Seen {} }
     let inside: Option<u64> = if a.inside < 0.0 { .None } else { .Some(o.pool.from_units(o.now.doc, a.inside.to_u64())) }

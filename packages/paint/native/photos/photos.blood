@@ -13,18 +13,29 @@ pub fn head_of(file: [u8]) -> Option<Head> {
     if listed_in(file) is .Some(list) { return .Some(turn_of(file).of(list.size)) }
     // Chrome doesn't show a WebP that moves when anything in it is broken.
     if is_moving_webp(file) { return .None }
-    let h = image.probe(file, MOST)?
+    let h = header_of(file)?
     if !(h.format is .Png | .Jpeg | .Gif | .Webp | .Bmp) { return .None }
     .Some(turn_of(file).of(Head { width: h.w, height: h.h }))
+}
+
+/// What a picture says before its pixels begin. `image` only reads that of a PNG that is whole. Chrome shows what is there of
+/// one that isn't.
+priv fn header_of(file: [u8]) -> Option<image.Header> {
+    if image.probe(file, MOST) is .Some(h) { return .Some(h) }
+    if !std.bytes.starts_with(file, b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR") || data_in_png(file) is .None { return .None }
+    let (w, h) = (std.bytes.load_u32_be(file, 16), std.bytes.load_u32_be(file, 20))
+    let pixels = w.to_u64() * h.to_u64()
+    if pixels == 0 || pixels > MOST.max_pixels { return .None }
+    .Some(image.Header { format: .Png, w, h, channels: if file[25] & 2 == 0 { 1 } else { 3 }, has_alpha: true })
 }
 
 /// The pixels of a picture in the size in which it is shown, each as red, green, blue and alpha. There are none when the
 /// file is broken.
 pub fn pixels_of(file: [u8], width: u32, height: u32) -> Option<image.Image> {
-    let kind = image.probe(file, MOST)?
+    let kind = header_of(file)?
     let is_gray = kind.channels < 3
     // Photos could be read in half the size right away, but that looks different in Chrome.
-    let all = (try image.decode(file, MOST)).ok()?
+    let all = (try image.decode(file, MOST)).ok() ?? cut_off_in(file, kind)?
     let profile = profile_of(file, is_gray)
     // It is less work to turn a picture once it is small.
     let turn = turn_of(file)
@@ -35,6 +46,14 @@ pub fn pixels_of(file: [u8], width: u32, height: u32) -> Option<image.Image> {
         return .Some(turn.turned(photo_in(move all, shared, place, has_halves, profile)))
     }
     .Some(turn.turned(shown_in(move all, place, profile)))
+}
+/// The upper rows of a PNG that isn't whole, for example because somebody didn't wait for the rest of it. Nothing is below them.
+priv fn cut_off_in(file: [u8], h: image.Header) -> Option<image.Image> {
+    if !(h.format is .Png) { return .None }
+    let out = upper_rows(file, data_in_png(file)?, image.Rect { x: 0, y: 0, w: h.w, h: h.h })?
+    out.pixels.resize_u8(h.w.to_u64() * h.h.to_u64() * 4, 0)
+    out.h = h.h
+    .Some(move out)
 }
 /// The pixels of a picture that was read, in the size in which it is shown.
 fn shown_in(move all: image.Image, place: Head, profile: Option<Profile>) -> image.Image {
