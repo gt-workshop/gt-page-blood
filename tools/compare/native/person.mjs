@@ -82,12 +82,14 @@ export class NotPlayed extends Error {}
 
 /**
  * `open` opens the window again, with what is stored by then, and at an address if it gets one. `keep` gets what a capture
- * shows. `world` is around it, and `media` is what its system prefers.
+ * shows. `world` is around it, `size` is that of the window, and `media` is what its system prefers.
  */
-export function person({ open, keep, world, media }) {
+export function person({ open, keep, world, size, media }) {
   let window = open();
   let mouse = { x: -1, y: -1 };
   let held = 0;
+  /** Whether somebody is in another program now. */
+  let isAway = false;
   /** Other keys that are held down. */
   const down = new Set();
 
@@ -139,8 +141,17 @@ export function person({ open, keep, world, media }) {
     return { x: x + w / 2, y: y + h / 2 };
   }
 
+  /** The middle of the part that is in the window. Playwright clicks there. */
+  const middle = (from, length, room) => {
+    const [start, end] = [from, from + length].map((n) =>
+      Math.min(Math.max(n, 0), room)
+    );
+    return start < end ? (start + end) / 2 : from + length / 2;
+  };
   const center = ([x, y, w, h], at) =>
-    at ? { x: x + at.x, y: y + at.y } : { x: x + w / 2, y: y + h / 2 };
+    at
+      ? { x: x + at.x, y: y + at.y }
+      : { x: middle(x, w, size[0]), y: middle(y, h, size[1]) };
   const place = async (target) => {
     if (Array.isArray(target))
       return center(await reach(...target), target[2]?.at);
@@ -355,12 +366,15 @@ export function person({ open, keep, world, media }) {
     },
     async compose(...texts) {
       const last = texts.pop();
+      await steps.beginToCompose(...texts);
+      await window.ask({ compose: [last, true] });
+      await after();
+    },
+    async beginToCompose(...texts) {
       for (const text of texts) {
         await window.ask({ compose: [text, false] });
         await pass(KEY);
       }
-      await window.ask({ compose: [last, true] });
-      await after();
     },
     async walk(times, { back = false, ...options } = {}) {
       for (let i = 0; i < times; i++) {
@@ -390,6 +404,7 @@ export function person({ open, keep, world, media }) {
       await after(options);
     },
     async resize(width, height, options) {
+      size = [width, height];
       await window.ask({ size: [width, height] });
       await after(options);
     },
@@ -397,6 +412,10 @@ export function person({ open, keep, world, media }) {
     async prefer(settings, options) {
       await window.ask(preferred(Object.assign(media, settings)));
       await after(options);
+    },
+    /** Scrolls elements so far, see ./random.mjs. */
+    async scrollTo(elements) {
+      await window.ask({ scroll: elements });
     },
     wait: (ms) => pass(ms),
     async sleep(ms, options) {
@@ -433,9 +452,15 @@ export function person({ open, keep, world, media }) {
         return { x, y, width, height };
       },
     }),
-    async comeBack(options) {
+    async goAway(options) {
       await window.post(LEAVE);
+      isAway = true;
+      await after(options);
+    },
+    async comeBack(options) {
+      if (!isAway) await window.post(LEAVE);
       await window.post(RETURN);
+      isAway = false;
       await after(options);
     },
     async restart(options) {

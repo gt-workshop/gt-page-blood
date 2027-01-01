@@ -10,6 +10,7 @@ import { sessions as controls } from './controls.mjs';
 import { sessions as fields } from './fields.mjs';
 import { sessions as forms } from './forms.mjs';
 import { sessions as scrolls } from './scrolls.mjs';
+import { randomSession, sessions as selecting } from './selecting.mjs';
 import { sessions as selects } from './selects.mjs';
 import { sessions as sizes } from './sizes.mjs';
 import { sessions as sliders } from './sliders.mjs';
@@ -21,6 +22,7 @@ const only = process.env.WINDOW_ONLY ?? '';
 function play(what, those, options) {
   test(what, { timeout: 600_000 }, async (t) => {
     const sessions = those().filter(({ name }) => name.includes(only));
+    if (!sessions.length) return t.skip('No session has such a name');
     const found = await compare(sessions, options);
     t.diagnostic(`${found.steps} steps of ${found.sessions} sessions`);
     const different = found.differences.map(report);
@@ -36,6 +38,18 @@ play('forms that are not right yet', forms);
 play('what scrolls in a field and around it', scrolls);
 play('sliders', sliders);
 play('sizes that change', sizes);
+play('the text of a page', selecting);
+/**
+ * A press right behind a label or a button in a line takes away what is selected up to there. In Chrome that happens at once,
+ * and here when the button is released, as it does behind every other text.
+ */
+const isSooner = (what, { what: pressed }, { selected }) =>
+  what.startsWith('selected:') && pressed === 'down' && selected === '';
+play(
+  'what people select on pages by chance',
+  () => seedsOr(1, 40).map(randomSession),
+  { isKnown: isSooner }
+);
 
 const walks = () => seedsOr(1, 60).map((seed) => walk(seed));
 /**

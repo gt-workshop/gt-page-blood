@@ -85,10 +85,15 @@ export async function say(folder: string, line: string) {
   return answer.endsWith('\n') ? answer.slice(0, -1) : undefined;
 }
 
-/** Starts an app that nobody sees. `ended` has its code. */
-export function start(t: TestContext, folder: string, path = PROGRAM) {
+/** Starts an app that nobody sees, with these settings in its environment. `ended` has its code. */
+export function start(
+  t: TestContext,
+  folder: string,
+  path = PROGRAM,
+  settings: NodeJS.ProcessEnv = {}
+) {
   const program = spawn(path, [`--user-data-dir=${folder}`], {
-    env: { ...process.env, GT_PAGE_AUTOMATION: '1' },
+    env: { ...process.env, ...settings, GT_PAGE_AUTOMATION: '1' },
     stdio: 'inherit',
   });
   t.after(() => program.kill('SIGKILL'));
