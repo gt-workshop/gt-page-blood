@@ -23,6 +23,7 @@ Read the Blood section of [the root instructions](../AGENTS.md) first. This page
 | `script`                                       | A JavaScript parser and a small interpreter for saved rules                                |
 | `library`, `library.web`, `library.native`     | The documents on this machine: saving, versions, folders, links                            |
 | `library.files`                                | Documents from the files that people have, and as files                                    |
+| `library.native.electron`                      | Reads what GT Page kept on a computer when it was an Electron app                          |
 | `github`, `google`, `chatgpt`, `pangram`       | What each connection does, without its screens                                             |
 | `grading`                                      | Grades the document in the editor with `grader`, and keeps the marks in place              |
 | `grader.*`                                     | gt-grader                                                                                  |
