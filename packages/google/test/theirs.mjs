@@ -65,7 +65,7 @@ export class Original {
    * on for nobody, and could still hear from it that the access has ended. So here it finds nobody any more either.
    *
    * When something else has found out that the access has ended, the original says so with the first of the two answers, and
-   * ours with the second.
+   * ours with the second, unless Google refuses the first one.
    */
   #joinLooks() {
     let last;
@@ -91,7 +91,8 @@ export class Original {
    * What comes of comments after their document was closed. The original would take the next ones for changed and load the
    * document once more, or show one of them. Ours doesn't hear them any more.
    *
-   * It also goes on to say that a comment isn't posted, after it was, if it began to say so while that was on its way.
+   * It also goes on to say that a comment isn't posted, after it was, if it began to say so while that was on its way. If it
+   * said so before, it takes away whatever it says by then, which nobody may have seen.
    */
   #dropLateComments() {
     for (const name of COMMENTS) {
@@ -101,11 +102,19 @@ export class Original {
         const answer = await ask(...all);
         if (this.google.discussion !== discussion)
           throw new TypeError('Failed to fetch');
-        if (name !== 'comments' && this.google.error === driveErrors.unsent)
-          this.google.setError('');
+        const { error } = this.google;
+        if (name === 'comments' || !error) return answer;
+        if (error === driveErrors.unsent) this.google.setError('');
+        else void this.#keepSaying(error);
         return answer;
       };
     }
+  }
+  /** Says it again if it is taken away in this moment. React needs some steps for that. */
+  async #keepSaying(error) {
+    for (let i = 0; i < 6 && this.google.error; i++)
+      await new Promise(setImmediate);
+    if (!this.google.error) this.google.setError(error);
   }
 
   /**
@@ -142,11 +151,10 @@ export class Original {
       );
       const own = look.getStore();
       if (!reply || own?.hasFailed) throw new TypeError('Failed to fetch');
-      if (reply.startsWith('401')) {
-        if (own) own.isRefused = true;
-        this.#noticeEnd(Date.now());
-      }
-      return answer(Number(reply.slice(0, 3)), JSON.parse(reply.slice(3)));
+      const status = Number(reply.slice(0, 3));
+      if (own && status >= 300) own.isRefused = true;
+      if (status === 401) this.#noticeEnd(Date.now());
+      return answer(status, JSON.parse(reply.slice(3)));
     }
     const data = JSON.parse(body);
     if (url.endsWith('cancel'))
