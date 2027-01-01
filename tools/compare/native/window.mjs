@@ -1,0 +1,64 @@
+// A native window that nobody sees, in a program that does what it is told: see packages/page/native/trial.
+import { spawn } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { createInterface } from 'node:readline';
+
+const PATIENCE = 60_000;
+/** What Settings says about the app and its grader. */
+const VERSIONS = ['apps/page', 'npm/grader'].map(
+  (path) =>
+    JSON.parse(
+      readFileSync(
+        new URL(`../../../${path}/package.json`, import.meta.url),
+        'utf8'
+      )
+    ).version
+);
+
+export class NativeWindow {
+  #waiting = [];
+
+  /** `home` is the folder with what belongs to the person, see ./home.mjs. */
+  constructor({ program, resources, home, size, isSafe }) {
+    this.child = spawn(
+      program,
+      [
+        ...[resources, home, ...size.map(String), ...VERSIONS],
+        ...(isSafe ? ['--safe'] : []),
+      ],
+      { env: { ...process.env, TZ: 'America/New_York' } }
+    );
+    this.problems = '';
+    this.child.stderr.on('data', (text) => (this.problems += text));
+    this.child.stdin.on('error', () => {});
+    createInterface({ input: this.child.stdout }).on('line', (line) =>
+      this.#waiting.shift()?.resolve(JSON.parse(line))
+    );
+    this.child.on('close', (code, signal) => {
+      this.isGone = `The window is gone (${signal ?? code}). ${this.problems}`;
+      for (const { reject } of this.#waiting.splice(0))
+        reject(new Error(this.isGone));
+    });
+  }
+
+  /** Gives an order, and waits until the window has obeyed. */
+  async ask(order) {
+    if (this.isGone) throw new Error(this.isGone);
+    const { promise, resolve, reject } = Promise.withResolvers();
+    this.#waiting.push({ resolve, reject });
+    this.child.stdin.write(`${JSON.stringify(order)}\n`);
+    const late = setTimeout(() => {
+      reject(new Error(`No answer to ${JSON.stringify(order)}`));
+      this.child.kill();
+    }, PATIENCE);
+    return promise.finally(() => clearTimeout(late));
+  }
+
+  /** Tells the window what the system would tell it. */
+  post = (kind, mods = 0, a = 0, b = 0) =>
+    this.ask({ post: [kind, mods, Math.round(a), Math.round(b)] });
+
+  close() {
+    this.child.stdin.end();
+  }
+}

@@ -38,6 +38,13 @@ const classes = {
   isNumber: /^\p{N}$/u,
   isSpace: /^\s$/u,
   isLineBreak: /^[\r\n\v\f\u0085\u2028\u2029]$/u,
+  // What `.` leaves out.
+  isJsLineEnd: /^(?!.)[^]$/u,
+  isAsciiDigit: /^[0-9]$/,
+  isAsciiLetter: /^[A-Za-z]$/,
+  isAsciiAlnum: /^[A-Za-z0-9]$/,
+  isAsciiWord: /^\w$/,
+  isHexDigit: /^[0-9A-Fa-f]$/,
 };
 const characters = Array.from({ length: 0x110000 }, (_, c) => c).filter(
   (c) => c < 0xd800 || c > 0xdfff
@@ -110,6 +117,12 @@ for (const [kind, chars] of Object.entries(builds)) {
     ]);
   });
 
+  test(`${kind}: white space around a text`, () => {
+    const around = [...texts, ...texts.map((text) => `${text}a b${text}`)];
+    compare('trimmed', (text) => text.trim(), around);
+    compare('isAllSpace', (text) => text.trim() === '', ['', ' \n', ...around]);
+  });
+
   test(`${kind}: lower case`, () => {
     // Blood's tables come from a newer Unicode, with a few letters V8 doesn't know yet.
     const known = texts.filter((text) => !/\p{Cn}/u.test(text));
@@ -127,7 +140,7 @@ for (const [kind, chars] of Object.entries(builds)) {
 }
 
 test('fast: parts and edges of a text', () => {
-  const { hasAt, hasUnits, isEdge } = builds.fast;
+  const { find, findOrEnd, hasAt, hasUnits, isEdge } = builds.fast;
   const text = 'n\u00e9 \u{1f600}!';
   const edges = Array.from({ length: text.length + 3 }, (_, i) => i).filter(
     (i) => isEdge(text, i)
@@ -136,4 +149,6 @@ test('fast: parts and edges of a text', () => {
   assert(hasAt(text, 0, 'n') && hasAt(text, 1, '\u00e9 '));
   assert(hasAt(text, 6, '') && !hasAt(text, 5, '!!') && !hasAt('', 0, 'n'));
   assert(hasUnits(text, 3, 5, 2) && !hasUnits(text, 3, 5, 3));
+  assert.deepEqual([find(text, '!', 0), find(text, 'n', 1)], [5, undefined]);
+  assert.deepEqual([findOrEnd(text, ' ', 1), findOrEnd(text, 'n', 1)], [2, 6]);
 });
