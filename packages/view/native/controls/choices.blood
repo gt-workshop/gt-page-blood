@@ -1,0 +1,127 @@
+/// Checkboxes and radio buttons, and the labels of controls.
+namespace view.native
+
+/// What a click has changed before anybody heard of it.
+@derive(Copy)
+priv struct Turned {
+    was_on: bool
+    /// The radio button of the same group that was on.
+    other: u32 = view.NOWHERE
+}
+
+fn is_switch(kind: str) -> bool { kind == "checkbox" || kind == "radio" }
+priv fn Screen.switch_kind(s: Screen, element: u32) -> Option<str> {
+    let n = s.node(element)?
+    let kind = s.attr(element, .Type)?
+    if n.tag is .Input && is_switch(kind) { .Some(kind) } else { .None }
+}
+
+/// Whether a checkbox or a radio button is on.
+fn Screen.is_on(s: Screen, element: u32) -> bool { (s.attr(element, .Checked) ?? "false") != "false" }
+/// Turns it until the program draws the next time, which says whether it stays like that.
+priv fn Screen.turn(mut s: Screen, element: u32, on: bool) { s.show_as(element, .Checked, if on { "true" } else { "false" }) }
+
+/// A click turns a switch before anybody hears of it.
+fn Screen.turn_switch(mut s: Screen, mut h: Happened) {
+    if !(h.kind is .Click) { return }
+    let kind = s.switch_kind(h.at) ?? return
+    let turned = Turned { was_on: s.is_on(h.at) }
+    if kind == "radio" {
+        for one in s.group_of(h.at) {
+            if one != h.at && s.is_on(one) {
+                turned.other = one
+                s.turn(one, false)
+            }
+        }
+    }
+    s.turn(h.at, kind == "radio" || !turned.was_on)
+    h.turned = .Some(turned)
+}
+/// Tells of that, or turns it back when somebody had something against the click.
+fn Screen.settle_switch(mut s: Screen, h: Happened) {
+    let .Some(turned) = h.turned else { return }
+    let kind = s.switch_kind(h.at) ?? return
+    if h.is_prevented {
+        if turned.other != view.NOWHERE { s.turn(turned.other, true) }
+        return s.turn(h.at, turned.was_on)
+    }
+    // The program can have drawn it again by now.
+    let is_on = s.is_on(h.at)
+    if kind == "radio" && is_on == turned.was_on { return }
+    s.say(h.at, .Input, .Value(s.attr(h.at, .Value) ?? "on"))
+    s.say(h.at, .Change, .On(is_on))
+}
+
+// Radio buttons. Those with the same name in the same form belong together, and only one of them is on.
+
+/// All radio buttons of a group, in the order of the tree.
+fn Screen.group_of(s: Screen, element: u32) -> Vec<u32> {
+    let name = s.attr(element, .Name) ?? ""
+    if name.is_empty() { return [element] }
+    let form = s.form_of(element)
+    let out: Vec<u32> = []
+    for i in 0..s.tree.nodes.len().to_u32() {
+        if !(s.tree.nodes[i.to_u64()].tag is .Input) || s.tree.attr(i, .Type) != .Some("radio") { continue }
+        let one = s.elements.of(i)
+        if s.tree.attr(i, .Name) == .Some(name.clone()) && s.form_of(one) == form { out.push(one) }
+    }
+    out
+}
+/// Whether Tab stops at a radio button: the one that is on stands for its group. Without one that is any of them, but never
+/// another one than the one with the focus.
+fn Screen.is_entrance(s: Screen, node: u32) -> bool {
+    let element = s.elements.of(node)
+    if s.is_on(element) { return true }
+    !s.group_of(element).any { one => one != element && (one == s.focus.at || s.is_on(one) && s.can_focus(one)) }
+}
+/// An arrow chooses the next radio button of a group that can be used, and begins again after the last one.
+fn Screen.step_radio(mut s: Screen, element: u32, k: view.Key) -> bool needs { lines.Measure } {
+    if k.held.command() || k.held.alt { return false }
+    s.settle()
+    let group = [one for one in s.group_of(element) if one == element || s.can_focus(one)]
+    let at = group.find_index({ one => one == element }) ?? return false
+    if group.len() < 2 { return false }
+    let is_back = k.key == "ArrowUp" || k.key == "ArrowLeft"
+    let next = group[(if is_back { at + group.len() - 1 } else { at + 1 }) % group.len()]
+    s.send_focus(Way { element: next, from: element, giver: .Program })
+    s.press(next, .Keys)
+    true
+}
+
+// Labels.
+
+/// The control that a label is for: the one that it names, or the first one in it.
+fn Screen.control_of(s: Screen, label: u32) -> u32 {
+    let node = s.elements.node(label)
+    if node == view.NOWHERE { return node }
+    if s.tree.attr(node, .For) is .Some(id) {
+        for i in 0..s.tree.nodes.len().to_u32() { if is_control(s.tree, i) && s.tree.attr(i, .Id) == .Some(id.clone()) { return s.elements.of(i) } }
+        return view.NOWHERE
+    }
+    for i in node + 1..s.tree.nodes[node.to_u64()].end { if is_control(s.tree, i) { return s.elements.of(i) } }
+    view.NOWHERE
+}
+/// Whether a label can be for a node.
+priv fn is_control(t: view.Tree, node: u32) -> bool {
+    match t.nodes[node.to_u64()].tag {
+        .Input => t.attr(node, .Type) != .Some("hidden")
+        .Button | .Output | .Progress | .Select | .Textarea => true
+        _ => false
+    }
+}
+/// A click on a label is one on its control, unless it was on something in the label that has a use for it.
+fn Screen.click_label(mut s: Screen, label: u32, h: Happened) -> bool needs { lines.Measure } {
+    let control = s.control_of(label)
+    if control == view.NOWHERE { return false }
+    let at = h.at
+    while at != label && at != view.NOWHERE {
+        let node = s.elements.node(at)
+        if is_control(s.tree, node) || s.tree.attr(node, .Tabindex) is .Some(_) { return false }
+        if s.tree.nodes[node.to_u64()].tag is .A | .Details { return false }
+        at = s.around(at)
+    }
+    // Two clicks in a row select its text, and go to the control without giving it the focus.
+    if s.mouse.clicks < 2 || h.is_by_key() { s.send_focus(Way { element: control, from: s.focus.at, giver: .Mouse }) }
+    if !s.is_disabled(s.elements.node(control)) { s.tell(Happened { at: control, kind: .Click, event: h.event.clone() }) }
+    true
+}

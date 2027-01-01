@@ -100,6 +100,10 @@ export class Outside {
   #taken = Promise.resolve();
   /** Lets this class answer for the program too. Otherwise that comes from its server without a detour. */
   #watch;
+  /** Without a connection, the program doesn't come from here either. */
+  isOffline = false;
+  /** The page as its server sends it. If this is there, only scripts that it names arrive, and no later ones. */
+  first;
 
   /**
    * `configure` may change a script of the page on its way, and gives nothing for those that stay as they are. A page
@@ -138,12 +142,21 @@ export class Outside {
         (url) => isOurs(url) && /\.m?js$/.test(url.pathname),
         (route) => this.#program(route)
       ));
-    if (this.#held('scripts') || this.configure) await this.#watch();
+    if (this.#held('scripts') || this.configure || this.first)
+      await this.#watch();
   }
 
   /** The program itself. It can be kept back, and the page that comes from the server works without it for a moment. */
   async #program(route) {
     const request = route.request();
+    const isLater =
+      this.first &&
+      request.resourceType() === 'script' &&
+      !this.first.includes(new URL(request.url()).pathname);
+    if (this.isOffline || isLater) {
+      await route.abort('internetdisconnected').catch(() => {});
+      return;
+    }
     const held = this.#held('scripts');
     if (held && request.resourceType() === 'script') {
       const released = this.traffic.hold(request);
