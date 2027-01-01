@@ -1,0 +1,67 @@
+/// Finding out what each change of the page is about.
+namespace doc.web
+
+/// Notes which parts aren't as they were drawn any more, and the nodes that somebody has put in. Gives the positions that
+/// all the changes together are about.
+pub fn View.note_changes(v: View, changes: Vec<js.Change>, mut added: Vec<js.Node>) -> Option<Touched> {
+    let all: Option<Touched> = .None
+    for c in changes {
+        if v.note_change(c, mut added) is .Some(next) { all = .Some(if all is .Some(t) { t.with(next) } else { next }) }
+    }
+    all
+}
+priv fn View.note_change(v: View, c: js.Change, mut added: Vec<js.Node>) -> Option<Touched> {
+    let target = c.target()
+    // What was put in counts as a whole.
+    if has_node_in(added, target) { return .None }
+    let tree = v.tree()?
+    let t = tree.around(target)?
+    if c.is_attribute() && (t.is(tree) || is_idle_attribute(c)) || t.keeps(.Changed(c)) { return .None }
+    if c.is_list() {
+        for n in c.added() {
+            added.push(n)
+            if n.is_text() { v.note_text(n) }
+        }
+        return .Some(t.note_list(c))
+    }
+    if c.is_attribute() {
+        t.add_damage(DAMAGED_ELEMENT)
+        return .Some(Touched { from: t.start() - t.border(), to: t.end() + t.border() })
+    }
+    v.note_text(target)
+    t.add_damage(if t.sort() is .Text && target.same(t.own()) { DAMAGED_TEXT } else { DAMAGED_ELEMENT })
+    .Some(Touched { from: t.start(), to: t.end(), is_same_text: c.old() is .Some(old) && old == target.data() })
+}
+priv fn has_node_in(nodes: Vec<js.Node>, n: js.Node) -> bool { js.expr("#0.includes(#1)") }
+priv fn View.note_text(v: View, text: js.Node) { v.use { mut e => e.watch.text = .Some(text) } }
+/// Attributes that don't matter. Firefox also tells of a `style` that was empty and still is.
+priv fn is_idle_attribute(c: js.Change) -> bool {
+    let name = c.attribute()
+    name == "contenteditable" || name == "style" && (c.old() ?? "") == "" && (c.target().attribute("style") ?? "") == ""
+}
+/// Nodes came or went in a part.
+priv fn Part.note_list(t: Part, c: js.Change) -> Touched {
+    let target = c.target()
+    let is_inside = t.inside() is .Some(inside) && inside.contains(target)
+    if t.inside() is .Some(inside) && !inside.same(t.dom()) && !is_inside {
+        t.add_damage(DAMAGED_ELEMENT)
+        return Touched { from: t.before(), to: t.before() + t.size() }
+    }
+    let first: u64 = if c.before() is .Some(n) && is_child_of(n, target) { n.index() + 1 } else { 0 }
+    let last = if c.after() is .Some(n) && is_child_of(n, target) { n.index() } else { target.node_count() }
+    let from = t.pos_inside(Spot { node: target, offset: first }, -1)
+    let to = t.pos_inside(Spot { node: target, offset: last }, 1)
+    t.add_damage(if is_inside { DAMAGED_CHILDREN } else { DAMAGED_ELEMENT })
+    Touched { from, to }
+}
+/// Whether the view has nothing to do with something that happened in a part.
+pub fn Part.keeps(t: Part, what: Happening) -> bool {
+    if t.drawing() is .Some(drawing) && drawing.keeps_change is .Some(keeps) { return keeps.call1(what) }
+    let .Changed(c) = what else { return false }
+    match t.sort() {
+        .Caret | .Filler => true
+        .Composed => c.is_text() && c.old() is .Some(old) && old == c.target().data()
+        .Node => t.inside() is .None
+        .Text | .Mark => false
+    }
+}
