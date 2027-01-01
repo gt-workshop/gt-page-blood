@@ -1,0 +1,122 @@
+/// What the list of documents shows. It is worked out once for each change, so that nobody has to go through all
+/// documents while someone types.
+namespace page.files
+
+/// All that the list depends on beside the documents, whose shelf counts its changes.
+@derive(Eq)
+priv struct Facts {
+    version: u32 = 0
+    active: str = ""
+    closed: Vec<str> = []
+    moved: Vec<Moved> = []
+    held: Option<Held> = .None
+    /// The menu of a row that is open or was open last, without [[MENUS]].
+    menu: str = ""
+    stage: page.ui.Stage = .Closed
+}
+priv fn facts_of(s: page.State) -> Facts {
+    let f = s.files
+    let is_ours = s.ui.menu.starts_with(MENUS)
+    Facts {
+        version: f.shelf.version, active: f.active.clone(), closed: f.closed.clone(), moved: f.moved.clone(), held: f.held.clone()
+        menu: if is_ours { s.ui.menu[MENUS.len()..].clone() } else { "" }, stage: if is_ours { s.ui.stage(s.ui.menu) } else { .Closed }
+    }
+}
+
+/// The list, and the facts that it was made from. The same facts make the same list, so nobody has to compare its rows.
+pub struct List {
+    priv facts: Facts = .{}
+    priv top: Branch = .{}
+    /// Whether the document that someone drags goes behind everything else.
+    priv is_end: bool = false
+}
+pub impl Eq for List { fn eq(a: List, b: List) -> bool { a.facts == b.facts } }
+
+/// A folder in the list, with what it shows. The one without a path is at the top and holds everything.
+@derive(Eq)
+pub struct Branch {
+    pub path: str = ""
+    /// How many folders it is in.
+    pub depth: u32 = 0
+    /// Its number among all folders, in the order in which they are saved.
+    pub number: u64 = 0
+    pub is_open: bool = true
+    pub is_empty: bool = false
+    /// Whether there are others that it could go into, and whether its documents can go somewhere else.
+    pub can_move: bool = false
+    pub can_drag: bool = false
+    /// Whether the document that someone drags goes into it.
+    pub is_target: bool = false
+    /// What a screen reader says about the last document that was moved in it.
+    pub said: str = ""
+    pub menu: page.ui.Stage = .Closed
+    /// What is in it, unless it is closed.
+    pub folders: Vec<Branch> = []
+    pub rows: Vec<Row> = []
+}
+
+/// A document in the list.
+@derive(Eq)
+pub struct Row {
+    priv id: str
+    priv look: page.files.shelf.Look
+    priv is_active: bool
+    /// Whether there are others beside it, and whether there are folders.
+    priv can_move: bool
+    priv has_folders: bool
+    priv can_drag: bool
+    /// Whether the pointer has it, and what it does while someone drags a document.
+    priv is_held: bool
+    priv shift: Option<str>
+    priv gap: Option<str>
+    priv below: Option<f64>
+    priv menu: page.ui.Stage
+}
+
+/// Comes after everything that happens.
+priv fn follow_facts(mut s: page.State) {
+    if !s.frame.library.is_open { return }
+    let facts = facts_of(s)
+    if s.files.list.facts != facts { s.files.list = List.new(s.files.shelf, move facts) }
+}
+
+fn List.new(shelf: page.files.shelf.Shelf, move facts: Facts) -> List {
+    let closed: Set<str> = Set.new()
+    for path in facts.closed { closed.insert(path.clone()) }
+    let top = Source { shelf, facts, closed }.branch("", 0, 0)
+    let is_end = is_target(facts.held, .End)
+    List { facts, top, is_end }
+}
+
+/// What a list is made from. Nothing else can get into it.
+priv struct Source { shelf: view page.files.shelf.Shelf, facts: view Facts, closed: Set<str> }
+
+priv fn Source.branch(s: Source, path: str, number: u64, depth: u32) -> Branch {
+    let (folders, places) = (s.shelf.folders_in(path), s.shelf.places_in(path))
+    let b = Branch {
+        path: path.clone(), depth, number, is_open: !s.closed.contains(path), is_empty: folders.is_empty() && places.is_empty()
+        can_move: s.shelf.folders.len() > 1, can_drag: can_drag(s.shelf, places.len()), is_target: is_target(s.facts.held, .Folder(path.clone()))
+        menu: s.menu_of("folder-", "$number")
+    }
+    if !b.is_open { return b }
+    for own in s.facts.moved { if own.path == path { b.said = own.said.clone() } }
+    for i in folders { b.folders.push(s.branch(s.shelf.folders[i].path, i, depth + 1)) }
+    for at in 0..places.len() { b.rows.push(s.row(path, at, places)) }
+    b
+}
+/// The document at `at` in a folder with those at `places`.
+priv fn Source.row(s: Source, path: str, at: u64, places: [u64]) -> Row {
+    let e = s.shelf.entries[places[at]]
+    let id = e.document.id
+    let held = s.facts.held
+    let count = places.len()
+    Row {
+        id: id.clone(), look: page.files.shelf.Look.of(e), is_active: id == s.facts.active
+        can_move: count > 1, has_folders: !s.shelf.folders.is_empty(), can_drag: can_drag(s.shelf, count)
+        is_held: held is .Some(h) && h.id == id, shift: shift_of(held, path, at), gap: gap_at(held, path, at, count), below: drag_of(held, path, at)
+        menu: s.menu_of("file-", id)
+    }
+}
+priv fn Source.menu_of(s: Source, kind: str, own: str) -> page.ui.Stage {
+    if !s.facts.menu.is_empty() && s.facts.menu == "$kind$own" { s.facts.stage } else { .Closed }
+}

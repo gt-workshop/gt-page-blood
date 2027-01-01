@@ -37,9 +37,11 @@ const line = (depth, tag, more = {}) => ({
 
 const TAGS = ['div', 'span', 'button', 'section', 'input', 'svg'];
 const KINDS = ['Click', 'KeyDown', 'Input'];
+const NAMES = Array.from({ length: 9 }, (_, i) => `name ${i}`);
 function randomLines(roll) {
   const lines = [];
   const keys = new Set();
+  const names = NAMES.filter(() => roll(4));
   const fill = (depth, count) => {
     for (let i = 0; i < count; i++) {
       const tag = TAGS[roll(TAGS.length)];
@@ -52,6 +54,7 @@ function randomLines(roll) {
       lines.push(
         line(depth, tag, {
           key: isNew ? key : '',
+          name: (!roll(3) && names.splice(roll(names.length), 1)[0]) || '',
           class: roll(2) ? `c${roll(3)}` : '',
           text: tag !== 'input' && roll(2) ? `t${roll(4)} <&"> ${own}` : '',
           raw: tag === 'svg',
@@ -74,6 +77,16 @@ function randomLines(roll) {
   return lines;
 }
 
+/** The path to the node with each name, as numbers of children from the top. */
+const places = (program, page) =>
+  NAMES.map((name) => {
+    const path = [];
+    let node = trial.node(program, name);
+    for (; node && node !== page; node = node.parent)
+      path.unshift(node.parent ? node.parent.children.indexOf(node) : 'gone');
+    return path.join(' ');
+  });
+
 test('a page that changes is the same as a new one', () => {
   const roll = dice(7);
   const page = openPage();
@@ -82,8 +95,10 @@ test('a page that changes is the same as a new one', () => {
     const lines = randomLines(roll);
     trial.send(program, { $: 'Show', _0: structuredClone(lines) });
     const fresh = new Node('div');
-    trial.send(trial.start(fresh), { $: 'Show', _0: structuredClone(lines) });
+    const other = trial.start(fresh);
+    trial.send(other, { $: 'Show', _0: structuredClone(lines) });
     assert.equal(page.inside(true), fresh.inside(true), `round ${round}`);
+    assert.deepEqual(places(program, page), places(other, fresh));
     assert.equal(trial.html({ lines, log: [] }), fresh.inside());
   }
 });
@@ -100,12 +115,16 @@ function changed(lines, roll) {
   if (!next.length) return randomLines(roll);
   const at = roll(next.length);
   const line = next[at];
-  const what = roll(6);
+  const what = roll(7);
   if (what === 0) line.text = line.tag === 'input' ? '' : `t${roll(100)}`;
   else if (what === 1) line.class = `c${roll(3)}`;
   else if (what === 2) line.hears = KINDS.filter(() => !roll(3));
   else if (what === 3) line.given = [['title', `v${roll(9)}`]];
   else if (what === 4) next.splice(at, endOf(next, at) - at);
+  else if (what === 5) {
+    const other = next[roll(next.length)];
+    [line.name, other.name] = [other.name, line.name];
+  }
   else {
     // It goes before another one beside it.
     const moved = next.splice(at, endOf(next, at) - at);
@@ -131,8 +150,10 @@ test('a page with elements that are kept is the same as a new one', () => {
     trial.send(program, { $: 'Show', _0: structuredClone(lines) });
     const plain = lines.map((line) => ({ ...line, kept: false }));
     const fresh = new Node('div');
-    trial.send(trial.start(fresh), { $: 'Show', _0: plain });
+    const other = trial.start(fresh);
+    trial.send(other, { $: 'Show', _0: plain });
     assert.equal(page.inside(true), fresh.inside(true), `round ${round}`);
+    assert.deepEqual(places(program, page), places(other, fresh));
     assert.equal(trial.html({ lines, log: [] }), fresh.inside());
   }
 });
