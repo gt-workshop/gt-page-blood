@@ -12,7 +12,7 @@ priv fn Writer.nodes(w: Writer, p: doc.Pool, f: doc.Fragment, from: u64, to: u64
         let n = p.at(f, i)
         let marks = p.marks(n)
         if marks.count() <= depth {
-            w.push_part(mut out, p, n)
+            out.push(w.part(p, n))
             i += 1
             continue
         }
@@ -20,27 +20,24 @@ priv fn Writer.nodes(w: Writer, p: doc.Pool, f: doc.Fragment, from: u64, to: u64
         let mark = p.mark_at(marks, depth)
         let end = i + 1
         while end < to && p.marks(p.at(f, end)).count() > depth && p.mark_at(p.marks(p.at(f, end)), depth) == mark { end += 1 }
-        match mark {
-            .Code => out.push(code_span(text_of(p, f, i, end)))
-            .MdxInline { html } => {
-                let source = text_of(p, f, i, end)
-                out.push(if html && w.is_mdx { html_to_jsx(source) } else { source })
-            }
-            _ => w.push_marked(mut out, mark, w.nodes(p, f, i, end, depth + 1))
-        }
+        out.push(match mark {
+            .Code => code_span(text_of(p, f, i, end))
+            .MdxInline { html } => if html && w.is_mdx { html_to_jsx(text_of(p, f, i, end)) } else { text_of(p, f, i, end) }
+            _ => w.marked(mark, w.nodes(p, f, i, end, depth + 1))
+        })
         i = end
     }
     out
 }
 
-/// Adds a node whose marks are written.
-priv fn Writer.push_part(w: Writer, mut out: str, p: doc.Pool, n: doc.Node) {
+/// A node whose marks are written.
+priv fn Writer.part(w: Writer, p: doc.Pool, n: doc.Node) -> str {
     match p.kind(n) {
-        .Text => push_escaped(mut out, p.text(n), w.is_mdx)
-        .MdxSpan(element) => out.push(around(element, w.line(p, n)))
-        .HardBreak => out.push("  \n")
+        .Text => escaped(p.text(n), w.is_mdx)
+        .MdxSpan(element) => around(element, w.line(p, n))
+        .HardBreak => "  \n"
         // Pictures and other things of Google Docs have no text.
-        _ => {}
+        _ => ""
     }
 }
 /// The text of the nodes from one up to another.
@@ -50,36 +47,29 @@ priv fn text_of(p: doc.Pool, f: doc.Fragment, from: u64, to: u64) -> str {
     out
 }
 
-/// Adds a text that has a mark.
-priv fn Writer.push_marked(w: Writer, mut out: str, mark: doc.Mark, text: str) {
+/// A text with its mark.
+priv fn Writer.marked(w: Writer, mark: doc.Mark, text: str) -> str {
     match mark {
-        .Link { href, title } => if is_link(href) {
-            out.push("[$text](${destination(href)}")
-            if title is .Some(name) && !name.is_empty() {
-                out.push(" \"${name.replace("\\", "\\\\").replace("\"", "\\\"")}\"")
-            }
-            out.push(")")
-        } else {
-            out.push(text)
+        .Link { href, title } => {
+            if !is_link(href) { return text.clone() }
+            let name = title ?? ""
+            let after = if name.is_empty() { "" } else { " \"${name.replace("\\", "\\\\").replace("\"", "\\\"")}\"" }
+            "[$text](${destination(href)}$after)"
         }
-        .Underline => out.push("<u>$text</u>")
+        .Underline => "<u>$text</u>"
         .FontSize { pt } => {
             let size = json.number(pt).write()
-            out.push(if w.is_mdx { "<span style={{fontSize: \"${size}pt\"}}>" } else { "<span style=\"font-size: ${size}pt\">" })
-            out.push("$text</span>")
+            let style = if w.is_mdx { "{{fontSize: \"${size}pt\"}}" } else { "\"font-size: ${size}pt\"" }
+            "<span style=$style>$text</span>"
         }
-        .Strong => push_between(mut out, text, "**")
-        .Strike => push_between(mut out, text, "~~")
-        _ => push_between(mut out, text, "*")
+        .Strong => between(text, "**")
+        .Strike => between(text, "~~")
+        _ => between(text, "*")
     }
 }
-/// Adds a text with delimiters on both sides. They have to touch the words, so white space stays outside.
-priv fn push_between(mut out: str, text: str, delimiter: str) {
+/// A text with delimiters on both sides. They have to touch the words, so white space stays outside.
+priv fn between(text: str, delimiter: str) -> str {
     let (from, to) = (text_start(text), text_end(text))
-    if from == text.len() { out.push(text); return }
-    out.push(text[0..from])
-    out.push(delimiter)
-    out.push(text[from..to])
-    out.push(delimiter)
-    out.push(text[to..])
+    if from == text.len() { return text.clone() }
+    "${text[0..from]}$delimiter${text[from..to]}$delimiter${text[to..]}"
 }
