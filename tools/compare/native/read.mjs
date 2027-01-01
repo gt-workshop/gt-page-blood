@@ -34,7 +34,21 @@ export function read() {
   };
   /** What a closed `details` holds has a place in Chrome too, though nobody can see it. */
   const hides = (node) => node.localName === 'details' && !node.open;
-  /** And so have the lines after the last one that a passage may have. */
+  /**
+   * What is shown of the lines of a text. Chrome says twice where one is that ends with dots: first with all of its
+   * letters, and then with those that are left.
+   */
+  const shownOf = (rects) =>
+    rects.filter((rect, i) => {
+      const next = rects[i + 1];
+      const isWhole =
+        next?.top === rect.top &&
+        next.width > 0 &&
+        next.left >= rect.left &&
+        next.right <= rect.right;
+      return !isWhole;
+    });
+  /** What comes after the last line that a passage may have has a place too. */
   const endOf = (node) =>
     getComputedStyle(node).webkitLineClamp === 'none'
       ? undefined
@@ -45,7 +59,7 @@ export function read() {
       const range = document.createRange();
       range.selectNodeContents(node);
       const lines = [...range.getClientRects()].filter(({ top }) => top < end);
-      const rect = isHidden ? undefined : around(lines);
+      const rect = isHidden ? undefined : around(shownOf(lines));
       out.push([depth, '', node.data, rect]);
       return;
     }
