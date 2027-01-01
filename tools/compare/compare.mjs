@@ -15,6 +15,7 @@ import { serveApp } from './app/server.mjs';
 import { openBrowser } from './browser.mjs';
 import { compare } from './difference.mjs';
 import { openKept } from './kept.mjs';
+import { original } from './original.mjs';
 import { play } from './play.mjs';
 import { explore, randomScene, randomScenes, recipe } from './random.mjs';
 import { loadScenes } from './scenes.mjs';
@@ -24,7 +25,7 @@ const root = fileURLToPath(new URL('../..', import.meta.url));
 const { values: options, positionals: words } = parseArgs({
   allowPositionals: true,
   options: {
-    original: { type: 'string', default: 'http://localhost:9464' },
+    original: { type: 'string', default: original.url },
     new: { type: 'string', default: 'http://localhost:9463' },
     same: { type: 'boolean' },
     pages: { type: 'string' },
@@ -38,6 +39,7 @@ const { values: options, positionals: words } = parseArgs({
     random: { type: 'string' },
   },
 });
+original.url = options.original;
 const { unchecked } = options;
 /** Parts of the page that don't count in this run, as one selector. */
 const without = options.without?.join(', ');

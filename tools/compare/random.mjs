@@ -421,6 +421,13 @@ const build = (number, look, blocks, steps) => ({
   isRandom: true,
   blocks,
   steps,
+  look: [
+    look.isMdx ? 'an MDX document' : 'a document',
+    `a window of ${look.scene.size.join(' × ')}`,
+    look.scene.theme,
+  ]
+    .filter(Boolean)
+    .join(', '),
   ...look.scene,
   stored: {
     documents: library(
@@ -438,6 +445,8 @@ const build = (number, look, blocks, steps) => ({
     await person.capture('at first');
     for (const { name, act } of steps) {
       const what = await act(person);
+      // The new version shows a letter first, and what is around the document one frame later.
+      await person.wait(100);
       await person.capture(what ? `${name}: ${what}` : name);
     }
   },
@@ -504,7 +513,8 @@ export async function explore(scene, playBoth) {
 }
 
 /** What a scene begins with and what happens in it, in lines. */
-export const recipe = ({ blocks, steps }) => [
+export const recipe = ({ look, blocks, steps }) => [
+  look,
   ...blocks.map((one) => `a block     ${JSON.stringify(one)}`),
   ...steps.map(({ name }) => `a step      ${name}`),
 ];
