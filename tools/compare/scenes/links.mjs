@@ -242,6 +242,20 @@ export const scenes = [
     },
   },
   {
+    name: 'the button for links while its pop-up is open',
+    stored: { documents: text() },
+    async play({ select, clickText, click, capture }) {
+      await select('lived there');
+      await click('button', 'Link');
+      await click('button', 'Link');
+      await capture('over a selection');
+      await clickText('years.', { side: 'end' });
+      await click('button', 'Link');
+      await click('button', 'Link');
+      await capture('at the caret');
+    },
+  },
+  {
     name: 'a link over two paragraphs',
     stored: { documents: text() },
     async play({ select, click, type, press, capture }) {
