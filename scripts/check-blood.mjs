@@ -36,6 +36,7 @@ const ON_A_MAC = [
   'packages/doc/native/paper/',
   'packages/fields/',
   'packages/lines/',
+  'packages/page/native/',
   'packages/paint/native/photos/',
   'packages/spelling/',
   'packages/view/native/',
