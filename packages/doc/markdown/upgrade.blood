@@ -1,0 +1,57 @@
+/// Elements in documents that kept them as source, as the first versions did.
+namespace doc.markdown
+
+/// Reads a single element in a line of text, such as `<Key>A</Key>`. There is nothing for other text, for more than one
+/// element and for one that isn't complete.
+pub fn read_span(mut p: doc.Pool, text: str) -> Option<doc.Node> {
+    // Something before it keeps it in the line.
+    let root = read_mdx(mut p, "x ${trimmed(text)}") catch { markdown.Mistake { .. } => return .None }
+    if p.count(root) != 1 { return .None }
+    let line = p.child(root, 0)
+    if p.count(line) != 2 || p.text(p.child(line, 0)) != "x " { return .None }
+    let span = p.child(line, 1)
+    if p.type_of(span) is .MdxSpan { .Some(span) } else { .None }
+}
+
+/// Whether [[upgrade]] may change something in a document. It is quick.
+pub fn has_old_source(p: doc.Pool, n: doc.Node) -> bool {
+    if is_old_source(p, n) { return true }
+    if is_element(p, n) { return false }
+    for i in 0..p.count(n) { if has_old_source(p, p.child(n, i)) { break true } } else { false }
+}
+priv fn is_element(p: doc.Pool, n: doc.Node) -> bool { p.type_of(n) is .MdxComponent | .MdxSpan }
+/// Whether a node is source in MDX that starts with a tag.
+priv fn is_old_source(p: doc.Pool, n: doc.Node) -> bool {
+    match p.kind(n) {
+        .MdxBlock { html } => !html && std.text.trim_start_view(p.text_content(n)).starts_with("<")
+        .Text => p.find_mark(p.marks(n), .MdxInline) is .Some(.MdxInline { html: false }) && p.text(n).starts_with("<")
+        _ => false
+    }
+}
+
+/// Makes elements of whole ones that a document keeps as source. Everything else in it stays one and the same.
+pub fn upgrade(mut p: doc.Pool, root: doc.Node) -> doc.Node { if p.kind(root) is .Doc(.Mdx) { upgraded(mut p, root) } else { root } }
+
+priv fn upgraded(mut p: doc.Pool, n: doc.Node) -> doc.Node {
+    if is_element(p, n) { return n }
+    if is_old_source(p, n) { return (if p.type_of(n).is_text() { span_of(mut p, n) } else { component_of(mut p, n) }) ?? n }
+    let content = p.content(n)
+    for i in 0..p.count(n) {
+        let child = p.child(n, i)
+        content = p.replace_child(content, i, upgraded(mut p, child))
+    }
+    p.with_content(n, content)
+}
+/// The element in a block of source. Someone may still be writing it.
+priv fn component_of(mut p: doc.Pool, n: doc.Node) -> Option<doc.Node> {
+    let root = read_mdx(mut p, p.text_content(n)) catch { markdown.Mistake { .. } => return .None }
+    let first = p.child(root, 0)
+    if p.count(root) == 1 && p.type_of(first) is .MdxComponent { .Some(first) } else { .None }
+}
+/// The element in a piece of source in a line, with the other marks of that.
+priv fn span_of(mut p: doc.Pool, n: doc.Node) -> Option<doc.Node> {
+    let text = p.text(n).to_owned()
+    let span = read_span(mut p, text)?
+    let marks = p.remove_mark_type(p.marks(n), .MdxInline)
+    .Some(p.with_marks(span, marks))
+}

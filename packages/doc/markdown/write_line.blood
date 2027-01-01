@@ -1,0 +1,85 @@
+/// Writing the text in a line, with its marks.
+namespace doc.markdown
+
+/// What is in a paragraph or in another node of text.
+fn Writer.line(w: Writer, p: doc.Pool, n: doc.Node) -> str { w.nodes(p, p.content(n), 0, p.count(n), 0) }
+
+/// The nodes from one up to another. The first `depth` marks that they have are written already.
+priv fn Writer.nodes(w: Writer, p: doc.Pool, f: doc.Fragment, from: u64, to: u64, depth: u64) -> str {
+    let out = ""
+    let i = from
+    while i < to {
+        let n = p.at(f, i)
+        let marks = p.marks(n)
+        if marks.count() <= depth {
+            w.push_part(mut out, p, n)
+            i += 1
+            continue
+        }
+        // A link or a mark can go on over text with different marks inside of it.
+        let mark = p.mark_at(marks, depth)
+        let end = i + 1
+        while end < to && p.marks(p.at(f, end)).count() > depth && p.mark_at(p.marks(p.at(f, end)), depth) == mark { end += 1 }
+        match mark {
+            .Code => out.push(code_span(text_of(p, f, i, end)))
+            .MdxInline { html } => {
+                let source = text_of(p, f, i, end)
+                out.push(if html && w.is_mdx { html_to_jsx(source) } else { source })
+            }
+            _ => w.push_marked(mut out, mark, w.nodes(p, f, i, end, depth + 1))
+        }
+        i = end
+    }
+    out
+}
+
+/// Adds a node whose marks are written.
+priv fn Writer.push_part(w: Writer, mut out: str, p: doc.Pool, n: doc.Node) {
+    match p.kind(n) {
+        .Text => push_escaped(mut out, p.text(n), w.is_mdx)
+        .MdxSpan(element) => out.push(around(element, w.line(p, n)))
+        .HardBreak => out.push("  \n")
+        // Pictures and other things of Google Docs have no text.
+        _ => {}
+    }
+}
+/// The text of the nodes from one up to another.
+priv fn text_of(p: doc.Pool, f: doc.Fragment, from: u64, to: u64) -> str {
+    let out = ""
+    for i in from..to { out.push(p.text_content(p.at(f, i))) }
+    out
+}
+
+/// Adds a text that has a mark.
+priv fn Writer.push_marked(w: Writer, mut out: str, mark: doc.Mark, text: str) {
+    match mark {
+        .Link { href, title } => if is_link(href) {
+            out.push("[$text](${destination(href)}")
+            if title is .Some(name) && !name.is_empty() {
+                out.push(" \"${name.replace("\\", "\\\\").replace("\"", "\\\"")}\"")
+            }
+            out.push(")")
+        } else {
+            out.push(text)
+        }
+        .Underline => out.push("<u>$text</u>")
+        .FontSize { pt } => {
+            let size = json.number(pt).write()
+            out.push(if w.is_mdx { "<span style={{fontSize: \"${size}pt\"}}>" } else { "<span style=\"font-size: ${size}pt\">" })
+            out.push("$text</span>")
+        }
+        .Strong => push_between(mut out, text, "**")
+        .Strike => push_between(mut out, text, "~~")
+        _ => push_between(mut out, text, "*")
+    }
+}
+/// Adds a text with delimiters on both sides. They have to touch the words, so white space stays outside.
+priv fn push_between(mut out: str, text: str, delimiter: str) {
+    let (from, to) = (text_start(text), text_end(text))
+    if from == text.len() { out.push(text); return }
+    out.push(text[0..from])
+    out.push(delimiter)
+    out.push(text[from..to])
+    out.push(delimiter)
+    out.push(text[to..])
+}
