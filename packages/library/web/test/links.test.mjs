@@ -175,7 +175,8 @@ function step(missing) {
     ...[
       ['paste', url],
       ['paste', url],
-      ['follow', url + pick(['', '#top'])],
+      ['follow', url + pick(['', '#top', '#top'])],
+      ['follow', `${url}#top`],
     ],
     ...[
       ['known', id],
