@@ -1,4 +1,5 @@
 // Ours as somebody has it on their computer, with what a shell of the app does: it runs the jobs and the timers.
+import assert from 'node:assert/strict';
 import { build } from '../../../../../tools/bloodjs/test/build.mjs';
 import { marks } from '../../../../grading/test/marks.mjs';
 import { steps } from '../../../../grading/test/steps.mjs';
@@ -13,10 +14,10 @@ const NEEDS = `host.Secrets, host.Settings, host.Files, host.Browser, host.Visit
 
 const { fast, folder } = await build(
   `
-/// GT Page once its documents are there.
-pub fn open(build: str) -> page.State needs { host.Settings } {
+/// GT Page once its documents are there. A window that is loaded again still has its connection from before.
+pub fn open(build: str, move before: Option<pangram.State>) -> page.State needs { host.Settings } {
     let s = page.start(1440.0, false)
-    page.connections.add(mut s, build)
+    page.connections.add(mut s, build, move before)
     s.files.is_ready = true
     s
 }
@@ -97,10 +98,19 @@ export class OurComputer extends Ours {
     return ours;
   }
   start(build) {
-    this.state = call(fast.open, [`active:${build}`], this.services);
+    this.#load(build);
+  }
+  reload() {
+    for (const stopper of this.#running.values()) stopper.abort();
+    for (const timer of this.timers.values()) clearTimeout(timer);
+    this.#load('', this.state.pangram);
+  }
+  #load(build, before) {
+    this.state = call(fast.open, [`active:${build}`, before], this.services);
     this.#running.clear();
     this.#library.clear();
     this.timers = new Map();
+    this.tell({ $: 'Pangram', _0: 'Start' });
   }
 
   tell(msg) {
@@ -153,7 +163,7 @@ export class OurComputer extends Ours {
       headers,
       body: '',
     };
-    this.#running.delete('pangram visit');
+    assert.ok(this.#running.delete('pangram visit'), 'somebody waits for it');
     const _0 = { $: 'Done', _0: { $: 'Visited', _0: visit } };
     this.tell({ $: 'Pangram', _0 });
   }
