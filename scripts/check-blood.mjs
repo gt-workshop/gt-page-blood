@@ -82,11 +82,20 @@ const isMac = process.platform === 'darwin';
  */
 const { SANITIZER } = process.env;
 const WATCH = SANITIZER ? [`--${SANITIZER}`] : [];
-// Libraries of the system that do some of that themselves. GLib and what draws on a Mac are only built without `tsan`, which then
-// can't see how their threads wait for each other.
-const NOT_OURS = {
-  asan: ['leak:libsecret-1.so'],
-  tsan: ['race:libglib-2.0.so', 'race:libgio-2.0.so', 'race:Metal.framework'],
+// What does some of that on purpose: libraries of others, and tests that end without closing their window, so that what it has for
+// screen readers stays. GLib and what draws are only built without `tsan`, which then can't see how their threads wait for each other.
+const LEFT_OUT = {
+  asan: [
+    'leak:libsecret-1.so',
+    'leak:libfontconfig.so',
+    'leak:access.native.link',
+  ],
+  tsan: [
+    'race:libglib-2.0.so',
+    'race:libgio-2.0.so',
+    'race:Metal.framework',
+    'race:wgpu_core',
+  ],
 };
 
 // So many tests may open no window on a machine of GitHub. A few need one that people see.
@@ -108,8 +117,8 @@ const env = {
 
 /** What a sanitizer reads from the environment. */
 function options(sanitizer) {
-  const list = `${cwd}not-ours-${sanitizer}`;
-  writeFileSync(list, (NOT_OURS[sanitizer] ?? []).join('\n'));
+  const list = `${cwd}left-out-${sanitizer}`;
+  writeFileSync(list, (LEFT_OUT[sanitizer] ?? []).join('\n'));
   // To name functions it would start the system's `atos` on a Mac, for which macOS asks whoever sits there for a password.
   const symbolize = `symbolize=${isMac ? 0 : 1}`;
   // What reads PDF files on a Mac looks for numbers in texts that have no end.
@@ -132,20 +141,27 @@ function blood(...args) {
   return run;
 }
 
+class Failed extends Error {}
+/** Ends everything, but only once all is said: `process.exit` cuts off what a pipe had no room for. */
+function fail() {
+  process.exitCode = 1;
+  throw new Failed();
+}
+
 function pass(name, run) {
   if (run.status !== 0) {
     const said = run.stdout + run.stderr;
     console.error(said);
     console.error(`blood ${name} failed`);
     console.log(tell(failedIn(said)));
-    process.exit(1);
+    fail();
   }
   const last = run.stdout.trim().split('\n').at(-1);
   console.log(`blood ${name}: ${last || 'ok'}`);
   const unseen = run.stdout.split('There are no windows here').length - 1;
   if (process.env.CI && unseen > UNSEEN_AT_MOST) {
     console.error(`${unseen} tests could open no window and were left out`);
-    process.exit(1);
+    fail();
   }
 }
 
@@ -249,13 +265,13 @@ const steps = {
     if (kept.length || run.status > 1 || (run.status && !found.length)) {
       console.error(kept.join('\n') || run.stdout + run.stderr);
       console.error(`blood lint: ${kept.length} to fix`);
-      process.exit(1);
+      fail();
     }
     console.log('blood lint: ok');
     // Without names, `pnpm lint:js` has looked at these files.
     if (folders.length && !lintScripts(folders)) {
       console.error(`pnpm lint:fix ${folders.join(' ')} puts much of it right`);
-      process.exit(1);
+      fail();
     }
   },
   test() {
@@ -302,5 +318,9 @@ const steps = {
   },
 };
 
-for (const [name, run] of Object.entries(steps))
-  if (!only || only === name) run();
+try {
+  for (const [name, run] of Object.entries(steps))
+    if (!only || only === name) run();
+} catch (error) {
+  if (!(error instanceof Failed)) throw error;
+}
