@@ -1,6 +1,8 @@
 // What somebody does with a page in Chrome has the same effects in our own window: what has the focus and what is open, where
 // everything is, what fields hold, and what the program hears in which order.
-// To play only some sessions: WINDOW_ONLY=<a part of their names> node --test packages/view/native/test/window.test.mjs
+// To play it, or only some sessions of it:
+//   WINDOW_ONLY=<a part of their names> pnpm alone view.native node --test packages/view/native/test/window.test.mjs
+// Without `pnpm alone` the window is made with Blood's own `ui` instead of ours, and a few pictures differ.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { isGiven, seedsOr } from '../../../../tools/bloodjs/test/seeds.mts';
