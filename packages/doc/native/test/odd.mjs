@@ -252,16 +252,16 @@ const ODD = [
   // Where nothing of a document can be seen, which the app never lets happen, Chrome writes into a new paragraph before it.
   (key, { $from }, doc, texts) =>
     key.length === 1 && !texts.length && blockOf($from).isTextblock,
-  // Chrome loses what somebody types in front of a component that starts a line, even over a picture there, and a space over all
-  // of a component's text. What is typed over several things right behind a component gets a component of its own, and a space
-  // always does.
+  // Chrome loses what somebody types in front of a component that starts a line, even over a picture there. Over all of a
+  // component's text it loses a space, and a letter if that was several texts. What is typed over several things right behind a
+  // component gets a component of its own, and a space always does.
   (key, selected, doc, texts, decorated) => {
     const { $from, $to, empty } = selected;
     if (key.length > 1) return false;
     if (empty) return startsLine($from) && Boolean($from.nodeBefore);
     if (isComponent($to.nodeAfter) && endsLine($from)) return true;
-    if (!isComponent($from.nodeBefore)) return key === ' ' && isWhole(selected);
-    return key === ' ' || !isOnePiece(selected, decorated);
+    const isAgain = key === ' ' || !isOnePiece(selected, decorated);
+    return isAgain && (isWhole(selected) || isComponent($from.nodeBefore));
   },
   // Chrome takes a component apart when its last letter goes, or its last word with Option and Delete. ProseMirror puts that
   // back then, in most cases with the text in it.
