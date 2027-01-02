@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { openBrowser } from '../browser.mjs';
-import { NOTHING } from '../clipboard.mjs';
+import { NOTHING, pack, unpack } from '../clipboard.mjs';
 import { compareCopied } from '../native/copied.mjs';
 import { noise } from '../noise.mjs';
 import { readCopied } from '../page/copied.mjs';
@@ -29,6 +29,12 @@ const OURS =
 test('the same in other words is the same', async () => {
   assert.deepEqual(await compare(clip(THEIRS), clip(OURS)), []);
   assert.deepEqual(await compare(undefined, undefined), []);
+});
+
+test('what Windows wants around a piece of HTML doesn’t count', async () => {
+  assert.deepEqual(await compare(clip(pack(THEIRS)), clip(OURS)), []);
+  assert.deepEqual(await compare(clip(pack(THEIRS)), clip(pack(OURS))), []);
+  assert.deepEqual([unpack(pack(OURS)), unpack(OURS)], [OURS, OURS]);
 });
 
 test('the plain text has to be the same, letter for letter', async () => {

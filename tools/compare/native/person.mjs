@@ -1,5 +1,5 @@
 // What a person does in a scene, in a native window. These are the steps of ../person.mjs as far as they make sense there.
-import { NOTHING } from '../clipboard.mjs';
+import { NOTHING, pack } from '../clipboard.mjs';
 import { HERE } from '../systems.mjs';
 import { preferred } from './window.mjs';
 
@@ -82,6 +82,13 @@ const formatsOf = (content) =>
       typeof content === 'string' ? { text: content } : content
     ).map(([type, text]) => [SHORT[type] ?? type, text])
   );
+/** The same as somebody gets it from the clipboard. The one of the window doesn't pack anything by itself. */
+function pasted(content) {
+  const formats = formatsOf(content);
+  const html = formats['text/html'];
+  if (html && process.platform === 'win32') formats['text/html'] = pack(html);
+  return formats;
+}
 
 /**
  * A place for the mouse, in the 16ths of a point that the system counts. The middle of something belongs to its lower half,
@@ -117,7 +124,7 @@ export function pressed(combination, held = 0) {
  */
 export function person({ open, keep, world, size, media }) {
   /** What somebody could paste. Before anybody has copied anything that is what ../play.mjs lets Chrome have. */
-  let board = formatsOf(NOTHING);
+  let board = pasted(NOTHING);
   /** Each window has a clipboard of its own, while that of a browser stays when the page is loaded again. */
   const begin = (address) => {
     const opened = open(address);
@@ -128,7 +135,7 @@ export function person({ open, keep, world, size, media }) {
   /** Ends the window, and notes what was copied there. */
   const end = async () => {
     const { copied } = await window.ask({ copied: true });
-    if (copied) board = formatsOf({ text: copied.text, html: copied.html });
+    if (copied) board = pasted({ text: copied.text, html: copied.html });
     await window.close();
   };
   let window = begin();
@@ -415,7 +422,7 @@ export function person({ open, keep, world, size, media }) {
     },
     async paste(content, options = {}) {
       if (content) {
-        board = formatsOf(content);
+        board = pasted(content);
         await window.ask({ copy: board });
       }
       await strike(options.plain ? 'Mod+Shift+v' : 'Mod+v');

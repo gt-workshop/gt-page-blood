@@ -2,7 +2,7 @@
 //
 // Chrome copies a part of a page with the styles of everything around it, which it writes in its own words. So HTML that
 // isn't the same text goes into an empty page, and what counts is what comes of it there.
-import { NOTHING } from '../clipboard.mjs';
+import { NOTHING, unpack } from '../clipboard.mjs';
 import { noise } from '../noise.mjs';
 
 /** What follows from other styles, and what a scene sets itself so that everything stands still. */
@@ -93,7 +93,7 @@ function compareThere({ theirs, ours, silent, generated, follows, most }) {
 
 const noAttributes = new RegExp(noise.noAttributes, 'g');
 const htmlOf = (copied) =>
-  (copied['text/html'] ?? '').replaceAll(noAttributes, 'null');
+  unpack(copied['text/html'] ?? '').replaceAll(noAttributes, 'null');
 /** As much of a text as is needed to see where it isn't the same as another one. */
 function quote(text, other) {
   let at = 0;
@@ -113,7 +113,7 @@ export async function compareCopied(given, ours, open) {
   if (!ours) return ['Nothing was copied'];
   if (!theirs) return ['Something was copied that the original doesn’t copy'];
   const said = [];
-  // Windows has other ends of lines. The app's own clipboard writes them, which isn't the one that plays here.
+  // Windows has other ends of lines, and more around HTML. The app's own clipboard writes them, which isn't the one that plays here.
   const [text, own] = [theirs, ours].map((one) =>
     (one['text/plain'] ?? '').replaceAll('\r\n', '\n')
   );
