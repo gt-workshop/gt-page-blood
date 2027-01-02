@@ -31,6 +31,13 @@ const lastOf = (before, names) =>
 const addsLines = (seen, at) =>
   seen[at + 1].hasChanged && lines(seen[at + 1].text) > lines(seen[at].text);
 const UP_OR_DOWN = /^(Shift\+)?Arrow(Up|Down)$/;
+/** The keys that delete more than one letter at once. */
+const DELETES_MORE =
+  /^(Alt\+(Backspace|Delete)|Meta\+(Backspace|x)|Control\+k)$/;
+/** Burmese and Khmer, where several letters are drawn as one. */
+const STACKED = /^[\p{Script=Khmer}\p{Script=Myanmar}]{1,4}$/u;
+/** The signs that put the next letter of Burmese or Khmer below the last one. */
+const PUTS_BELOW = /[\u1039\u17d2]/;
 const characters = new Intl.Segmenter('en', { granularity: 'grapheme' });
 /** Whether a place is in the middle of a character, such as an emoji. */
 const isInside = (text, at) =>
@@ -80,6 +87,30 @@ const KNOWN = [
   {
     name: 'Chrome moves an end that a program has put into the middle of a character',
     is: ({ was }) => isInside(was.text, was.from) || isInside(was.text, was.to),
+  },
+  {
+    name: 'Chrome needs two steps for a syllable of Burmese or Khmer in which a letter stands below another',
+    is: ({ differs, was, theirs }) => {
+      // Where the cursor is, or the end of what a key has deleted, in the text before the step.
+      const gone = was.text.length - theirs.text.length;
+      const places = gone > 0 ? [theirs.to + gone] : [theirs.from, theirs.to];
+      return (
+        differs.some((k) => ['text', 'from', 'to'].includes(k)) &&
+        places.some((at) => PUTS_BELOW.test(was.text[at - 1]))
+      );
+    },
+  },
+  {
+    name: 'Chrome puts the cursor too early into a syllable of Burmese or Khmer, because it counts letters that have several signs',
+    is: ({ step, was, theirs, ours }) => {
+      if (!['press', 'drag', 'release'].includes(step.kind)) return false;
+      const between = (a, b) => was.text.slice(Math.min(a, b), Math.max(a, b));
+      const apart = [
+        between(theirs.from, ours.from),
+        between(theirs.to, ours.to),
+      ].filter(Boolean);
+      return apart.length > 0 && apart.every((text) => STACKED.test(text));
+    },
   },
   {
     name: 'Chrome has other widths for some pictures, such as emoji, where the letters are small',
@@ -138,11 +169,13 @@ const KNOWN = [
     },
   },
   {
-    name: 'Chrome keeps a line in sight when a program sets a text, if it has set a shorter one before',
-    is: ({ step, differs, before }) =>
+    name: 'Chrome keeps a line in sight when a program sets a text, if it has set a shorter one before or the last line feed went away',
+    is: ({ step, differs, before, seen, was }) =>
       step.kind === 'set' &&
       differs.join() === 'top' &&
-      before.some(({ kind }) => kind === 'set'),
+      (before.some(({ kind }) => kind === 'set') ||
+        (seen.some(({ text }) => text.endsWith('\n')) &&
+          !was.text.endsWith('\n'))),
   },
   {
     name: 'Chrome tells of a change by Backspace that has changed nothing',
@@ -202,7 +235,10 @@ const KNOWN = [
     is: ({ name, session, differs, theirs, ours }) =>
       theirs.hasChanged &&
       differs.every((k) => k === 'left' || k === 'top') &&
-      (name.endsWith('z') || isShown(session, theirs, ours.cursor)),
+      // After these, it does so even if the cursor gets out of sight.
+      (name.endsWith('z') ||
+        (session.isLong && DELETES_MORE.test(name)) ||
+        isShown(session, theirs, ours.cursor)),
   },
 ];
 

@@ -69,15 +69,29 @@ priv struct Scribe {
 @derive(Copy)
 priv struct Bracket { closer: u32, script: u8 }
 
-/// Whether a text may have more than one script, or one of which something here depends.
+/// Whether a text may have more than one script, or one of which something here depends. Some signs are only used in certain
+/// scripts too, such as the narrow space of Mongolian, and then belong to one of those where no letter says another one, and
+/// a bracket as wide as a Chinese letter opens a part in one of the eastern scripts. But Blink takes a text for Latin when
+/// all of its characters are among the first 256, also with a dot like that of Coptic.
 fn has_scripts(text: str) -> bool {
-    let i: u64 = 0
-    while i < text.len() {
-        let b = text.byte(i)
-        // Dashes, quotes, arrows and the like belong to every script.
-        if b < 0xcd { i += 1 } else if b == 0xe2 && text.byte(i + 1) < 0xb0 { i += 3 } else { return true }
+    let s = Scribe {}
+    let (is_used, is_long, i) = (false, false, 0u64)
+    while i < text.len() && !(is_used && is_long) {
+        if text.byte(i) < 0x80 {
+            i += 1
+            continue
+        }
+        let c = chars.at(text, i)
+        if c >= 0x100 { is_long = true }
+        if s.has_any(c, { script => script > LATIN }) || is_wide(c) && is_opener(c) { is_used = true }
+        i += chars.width(c)
     }
-    false
+    is_used && is_long
+}
+
+priv fn is_opener(c: u32) -> bool {
+    let (_, is_opener) = bracket(c)
+    is_opener
 }
 
 /// Whether a character says which script it is in. Spaces, digits and most signs don't.
@@ -90,8 +104,7 @@ pub fn has_script(c: u32) -> bool {
 /// Whether a letter is in a script whose letters are joined.
 fn is_of_joined_script(c: u32) -> bool {
     let s = Scribe {}
-    s.look_up(c)
-    SCRIPT_SETS[SCRIPT_STARTS[s.set].to_u64()..SCRIPT_STARTS[s.set + 1].to_u64()].any({ script => is_one_of(JOINED, script) })
+    s.has_any(c, { script => is_one_of(JOINED, script) })
 }
 
 /// The parts of a text by their scripts.
@@ -127,11 +140,16 @@ fn writings_of(text: str) -> Vec<Writing> {
 /// The scripts that the character at a place is used in.
 priv fn Scribe.scripts_at(mut s: Scribe, text: str, at: u64) -> Vec<u8> {
     if at >= text.len() { return [ALL] }
-    let c = chars.at(text, at)
-    if c < s.low || c >= s.high { s.look_up(c) }
+    s.look_up(chars.at(text, at))
     SCRIPT_SETS[SCRIPT_STARTS[s.set].to_u64()..SCRIPT_STARTS[s.set + 1].to_u64()].to_vec()
 }
+/// Whether a character is used in a script of a certain kind.
+priv fn Scribe.has_any(mut s: Scribe, c: u32, is_such: |u8| -> bool) -> bool {
+    s.look_up(c)
+    SCRIPT_SETS[SCRIPT_STARTS[s.set].to_u64()..SCRIPT_STARTS[s.set + 1].to_u64()].any(is_such)
+}
 priv fn Scribe.look_up(mut s: Scribe, c: u32) {
+    if c >= s.low && c < s.high { return }
     let (first, end) = (0u64, SCRIPT_RUNS.len())
     while end - first > 1 {
         let middle = (first + end) / 2

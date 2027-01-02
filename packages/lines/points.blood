@@ -8,7 +8,8 @@ pub fn Layout.spot_at(l: Layout, x: f64, y: f64) -> Spot {
 /// The same when only the lines from `first` to `end` count, or nothing when nobody can be in any of them. Between two lines
 /// it is the start of the lower one.
 pub fn Layout.spot_among(l: Layout, first: u64, end: u64, x: f64, y: f64) -> Option<Spot> {
-    if l.piece_at_point(x, y) is .Some((n, k)) { return .Some(l.spot_in_hit(l.lines[n], k, x, y)) }
+    let scale = l.content.rules.scale
+    if l.piece_at_point(cut_off(x, scale), cut_off(y, scale)) is .Some((n, k)) { return .Some(l.spot_in_hit(l.lines[n], k, x, y)) }
     if first >= end { return .None }
     let (low, high) = (first, end)
     while low + 1 < high {
@@ -54,14 +55,14 @@ pub fn Layout.into_lines(l: Layout, y: f64) -> f64 {
 /// The place in a line that is closest to `x`.
 pub fn Layout.spot_in_line(l: Layout, n: u64, x: f64) -> Spot {
     let pieces = l.pieces_of(l.lines[n])
-    let .Some(k) = l.piece_near(pieces, whole(x, l.content.rules.scale)) else { return Spot { at: l.lines[n].from } }
+    let .Some(k) = l.piece_near(pieces, cut_off(x, l.content.rules.scale)) else { return Spot { at: l.lines[n].from } }
     l.spot_in_piece(pieces, k, x)
 }
 fn Layout.spot_in_piece(l: Layout, pieces: [Piece], k: u64, x: f64) -> Spot {
     let c = l.content
     let scale = c.rules.scale
     let p = pieces[k]
-    let left = whole(x, scale) - whole(p.left, scale)
+    let left = cut_off(x, scale) - whole(p.left, scale)
     if p.kind is .Box {
         let is_before = (left * 2 <= whole(p.width, scale)) != p.is_right_to_left()
         return if is_before { Spot { at: p.from } } else { Spot { at: p.to, side: .Before } }
@@ -104,63 +105,97 @@ fn Layout.ends_from(l: Layout, p: Piece, x: i64) -> (i64, i64) {
     if l.content.rules.is_right_to_left { (x + 64 - right, x + 64 - left) } else { (left - x, right - x) }
 }
 
-/// The line and the piece that are at a point: letters, which can be higher than their lines, or a box that has a part of
-/// the pixel there. Chrome begins with what is painted last, and looks no further once it finds a line that is there. It
-/// takes the text that it finds first, and then the first piece of the same text that is at the point too.
-priv fn Layout.piece_at_point(l: Layout, x: f64, y: f64) -> Option<(u64, u64)> {
+/// The line and the piece that are at a point: letters, which can be higher than their lines, or a box. Chrome takes a point
+/// for a square that starts there and is as large as a pixel of the screen, also where it starts between two of them. It
+/// begins with what is painted last, passes a line when nothing in it has a part of that square, and looks no further once the
+/// line itself has one. It takes the text that it finds first, and then the first piece of the same text that is at the point.
+priv fn Layout.piece_at_point(l: Layout, x: i64, y: i64) -> Option<(u64, u64)> {
     let scale = l.content.rules.scale
-    let (at_x, at_y) = (x * scale, y * scale)
     for i in 0..l.lines.len() {
         let n = l.lines.len() - 1 - i
         let line = l.lines[n]
+        if !l.area_with_all(n).has_square(x, y) { continue }
         for j in 0..line.piece_count.to_u64() {
             let k = line.piece_count.to_u64() - 1 - j
             let p = l.pieces[line.first_piece.to_u64() + k]
             if p.kind is .Dots || l.is_alone(p) { continue }
-            if p.kind is .Box {
-                let is_here = l.whole_rect(line, p).has_pixel(std.f64.floor(at_x) / scale, std.f64.floor(at_y) / scale, 1.0 / scale)
-                if is_here { return .Some((n, k)) }
-                continue
+            let a = l.whole_rect(line, p).area(scale)
+            if p.kind is .Box { if a.has_square(x, y) { return .Some((n, k)) } } else if a.painted().has_square(x, y) {
+                return l.first_at(p.part, x, y)
             }
-            let r = l.letters_at(line, p.span, p.drop)
-            let (top, bottom) = (std.f64.round(r.top * scale), std.f64.round((r.top + r.height) * scale))
-            let (left, right) = (std.f64.round(p.left * scale), std.f64.round((p.left + p.width) * scale))
-            if at_x >= left && at_x < right && at_y >= top && at_y < bottom { return l.first_at(p.part, at_x, at_y) }
         }
-        if l.is_at(n, std.f64.floor(at_x) / scale, std.f64.floor(at_y) / scale) { return .None }
+        if l.is_at(n, x, y) { return .None }
     }
     .None
 }
-/// Whether the pixel of the screen that starts at a point is in a line, or in the box of one of its spans. A span without a
-/// box is where its letters are. Chrome looks for a line from the right twice as far out as it is when it is wider than the
-/// paragraph.
-priv fn Layout.is_at(l: Layout, n: u64, x: f64, y: f64) -> bool {
-    let line = l.lines[n]
-    let one = 1.0 / l.content.rules.scale
-    let out = if l.content.rules.is_right_to_left { std.num.min(line.left, 0.0) } else { 0.0 }
-    let whole = Rect { left: line.left + out, top: line.top, width: line.width, height: line.height }
-    if whole.has_pixel(x, y, one) || l.frames_of(n).any({ f => f.rect.has_pixel(x, y, one) }) { return true }
-    l.pieces_of(line).any({ p =>
-        p.span != 0 && p.kind is .Text && Rect { left: p.left, width: p.width, ..l.letters_at(line, p.span, p.drop) }.has_pixel(x, y, one)
-    })
-}
-priv fn Rect.has_pixel(r: Rect, x: f64, y: f64, size: f64) -> bool {
-    r.left < x + size && r.left + r.width > x && r.top < y + size && r.top + r.height > y
-}
-/// The first piece of a part of the paragraph that touches the pixel of the screen with this point.
-priv fn Layout.first_at(l: Layout, part: u32, x: f64, y: f64) -> Option<(u64, u64)> {
+/// Whether a line has a part of the square at a point, or the box of one of its spans, which is painted on whole pixels. A
+/// span without a box is where its letters are.
+priv fn Layout.is_at(l: Layout, n: u64, x: i64, y: i64) -> bool {
     let scale = l.content.rules.scale
-    let (at_x, at_y) = (std.f64.floor(x), std.f64.floor(y))
+    if l.has_point(n, x, y) || l.frames_of(n).any({ f => f.rect.area(scale).painted().has_square(x, y) }) { return true }
+    l.pieces_of(l.lines[n]).any({ p => p.span != 0 && p.kind is .Text && l.whole_rect(l.lines[n], p).area(scale).has_square(x, y) })
+}
+/// Whether the line itself has a part of it. Chrome looks for the corners of the paragraph as if that started where the line
+/// does. So a line that is wider than the paragraph ends where that would end.
+priv fn Layout.has_point(l: Layout, n: u64, x: i64, y: i64) -> bool {
+    let whole = Rect { left: l.lines[n].left, top: l.lines[n].top, width: l.width, height: l.height }
+    l.area_of(n).has_square(x, y) && whole.area(l.content.rules.scale).painted().touches_square(x, y)
+}
+priv fn Layout.area_of(l: Layout, n: u64) -> Area {
+    let line = l.lines[n]
+    Rect { left: line.left, top: line.top, width: line.width, height: line.height }.area(l.content.rules.scale)
+}
+/// The same with all that is in it, which can be higher.
+priv fn Layout.area_with_all(l: Layout, n: u64) -> Area {
+    let scale = l.content.rules.scale
+    let all = l.area_of(n)
+    for f in l.frames_of(n) { all = all.with(f.rect.area(scale)) }
+    for p in l.pieces_of(l.lines[n]) { if !l.is_alone(p) { all = all.with(l.whole_rect(l.lines[n], p).area(scale)) } }
+    all
+}
+/// The first piece of a part of the paragraph that has a part of the whole pixel with this point.
+priv fn Layout.first_at(l: Layout, part: u32, x: i64, y: i64) -> Option<(u64, u64)> {
     for n in 0..l.lines.len() {
         let pieces = l.pieces_of(l.lines[n])
         for k in 0..pieces.len() {
             let p = pieces[k]
             if p.part != part || p.kind is .Hyphen { continue }
-            let r = l.letters_at(l.lines[n], p.span, p.drop)
-            let is_beside = at_x < std.f64.floor(p.left * scale) || at_x >= std.f64.ceil((p.left + p.width) * scale)
-            if is_beside || at_y < std.f64.floor(r.top * scale) || at_y >= std.f64.ceil((r.top + r.height) * scale) { continue }
-            return .Some((n, k))
+            if l.whole_rect(l.lines[n], p).area(l.content.rules.scale).is_on_pixel(x, y) { return .Some((n, k)) }
         }
     }
     .None
+}
+
+/// What something takes of the screen, from edge to edge, in 64ths of a pixel.
+@derive(Copy)
+priv struct Area { left: i64, top: i64, right: i64, bottom: i64 }
+
+priv fn Rect.area(r: Rect, scale: f64) -> Area {
+    let (left, top) = (whole(r.left, scale), whole(r.top, scale))
+    Area { left, top, right: left + whole(r.width, scale), bottom: top + whole(r.height, scale) }
+}
+/// The smallest one that has both. What has no size isn't anywhere.
+priv fn Area.with(a: Area, b: Area) -> Area {
+    if b.is_empty() { return a }
+    if a.is_empty() { return b }
+    Area {
+        left: std.num.min(a.left, b.left), top: std.num.min(a.top, b.top)
+        right: std.num.max(a.right, b.right), bottom: std.num.max(a.bottom, b.bottom)
+    }
+}
+priv fn Area.is_empty(a: Area) -> bool { a.left >= a.right || a.top >= a.bottom }
+/// Where letters and the boxes of spans are painted: with each edge at the closest whole pixel.
+priv fn Area.painted(a: Area) -> Area {
+    Area { left: closest(a.left), top: closest(a.top), right: closest(a.right), bottom: closest(a.bottom) }
+}
+priv fn closest(x: i64) -> i64 { (x + 32) >> 6 << 6 }
+/// Whether a part of it is in the square that starts at a point and is as large as a pixel.
+priv fn Area.has_square(a: Area, x: i64, y: i64) -> bool {
+    !a.is_empty() && a.left < x + 64 && a.right > x && a.top < y + 64 && a.bottom > y
+}
+/// The same if an edge at the square is enough.
+priv fn Area.touches_square(a: Area, x: i64, y: i64) -> bool { a.left <= x + 64 && a.right >= x && a.top <= y + 64 && a.bottom >= y }
+/// Whether it touches the whole pixel of the screen with a point.
+priv fn Area.is_on_pixel(a: Area, x: i64, y: i64) -> bool {
+    a.left >> 6 <= x >> 6 && a.right > x >> 6 << 6 && a.top >> 6 <= y >> 6 && a.bottom > y >> 6 << 6
 }

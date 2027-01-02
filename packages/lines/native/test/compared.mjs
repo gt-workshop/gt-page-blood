@@ -5,10 +5,15 @@ import { layOut, textOf } from './ours.mjs';
 /**
  * Compares numbers on a screen that has `scale` pixels to a CSS pixel. Both programs cut places to 64ths of a pixel of the
  * screen. Some sums of widths are a tiny bit larger or smaller than Chrome's, so a few letters stand one 64th beside it.
+ * Chrome's numbers have 32 bits, so where a letter is and how high is less exact the further down it stands.
  */
 function rulerFor(scale) {
-  const near = (a, b, room = 0) => Math.abs(a - b) < 0.001 + room / 64 / scale;
-  const sameRect = (a, b) => a.every((n, k) => near(n, b[k], k % 2 ? 0 : 1));
+  const near = (a, b, room = 0, most = Math.abs(a)) =>
+    Math.abs(a - b) < 0.001 + room / 64 / scale + most / 2 ** 23;
+  const sameRect = (a, b) => {
+    const most = Math.max(...a.map(Math.abs));
+    return a.every((n, k) => near(n, b[k], k % 2 ? 0 : 1, most));
+  };
   const sameRects = (a, b) =>
     a.length === b.length && a.every((rect, i) => sameRect(rect, b[i]));
   return { near, sameRect, sameRects };
@@ -55,7 +60,8 @@ export function differenceOf(p, ours, chrome, scale = 2) {
 
 function differentLetter(p, ours, chrome, { sameRect, sameRects }, isMoved) {
   const own = new Map(ours.chars);
-  // What was cut off still has rectangles in Chrome, and a text that ends with three dots has two for the same letter.
+  // What was cut off still has rectangles in Chrome, and a text that ends with three dots has two for the same letter. The
+  // last letter before the dots also has the one of a hyphen that was cut off, behind its two.
   const isSeen = ([left, top, width, height]) =>
     width > 0 &&
     left < p.width &&
@@ -70,10 +76,10 @@ function differentLetter(p, ours, chrome, { sameRect, sameRects }, isMoved) {
     }
     const shown = mine.filter(isSeen);
     if (!shown.length) continue;
-    const seen = all.filter(
-      (rect, i) =>
-        isSeen(rect) && !all.slice(0, i).some((other) => sameRect(other, rect))
+    const second = all.findIndex((rect, i) =>
+      all.slice(0, i).some((other) => sameRect(other, rect))
     );
+    const seen = all.slice(0, second < 0 ? undefined : second).filter(isSeen);
     if (!sameRects(shown, seen)) return { what: 'letter', at, mine, all: seen };
   }
 }

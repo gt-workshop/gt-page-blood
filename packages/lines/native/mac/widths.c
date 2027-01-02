@@ -5,12 +5,19 @@
 
 bool lines_widths(uint64_t handle, bool is_leftward, const uint8_t *text, size_t size, int32_t *steps, size_t room);
 
-// Chrome counts in 65,536ths. It cuts off what is left of a letter's own width, unless HarfBuzz has worked it out. In a damaged
-// font a width can be too much for that or no number at all, and C doesn't say whether a program goes on after converting those.
+// In a damaged font a width can be too much or no number at all, and C doesn't say whether a program goes on after converting
+// those.
+static int32_t to_step(double step) { return isnan(step) ? 0 : (int32_t)fmax(INT32_MIN, fmin(step, INT32_MAX)); }
+// What HarfBuzz makes of a distance. It cuts the size of the font to 65,536ths of a pixel before it multiplies, and rounds in
+// the end. What is lost in calculating here doesn't count.
+static int32_t rounded_step(const Face *face, double distance) {
+  int64_t units = units_of(face->font), size = (int64_t)(face->size * 65536.0) * 65536 / units;
+  double own = distance * face->zoom / face->size * (double)units;
+  return to_step(floor(own * (double)size / 65536.0 + 0.500001));
+}
+// Chrome counts in 65,536ths. It cuts off what is left of a letter's own width, unless HarfBuzz has worked it out.
 static int32_t own_step(const Face *face, double own) {
-  bool is_rounded = face->is_tracked || face->zoom != 1;
-  double step = is_rounded ? round(own * face->zoom * 65536.0) : (double)((float)own * 65536.0f);
-  return isnan(step) ? 0 : (int32_t)fmax(INT32_MIN, fmin(step, INT32_MAX));
+  return face->is_tracked || face->zoom != 1 ? rounded_step(face, own) : to_step((double)((float)own * 65536.0f));
 }
 // A space, which in some fonts is another one in numbers of equal width.
 static int32_t narrow_space(const Face *face) {
@@ -18,11 +25,6 @@ static int32_t narrow_space(const Face *face) {
   lines_widths((uint64_t)(uintptr_t)face, false, (const uint8_t *)" ", 1, &step, 1);
   return step;
 }
-// What comes or goes between two letters is rounded.
-static int32_t change_of(const Face *face, double own, double whole) {
-  return (int32_t)lround((whole - own) * face->zoom * 65536.0);
-}
-
 // The same for our fonts. CoreText adds up all that a font says about two letters before it rounds, and HarfBuzz rounds every
 // number of it. That is less than a thousandth of a pixel, but there are many pairs in a line.
 static int32_t exact_change(const Face *face, int32_t change, const CGGlyph *glyphs, const CGSize *own, CFIndex i, CFIndex n) {
@@ -120,7 +122,8 @@ static void add_run(const Face *face, CTRunRef run, const Units *units, int32_t 
   for (CFIndex k = 0; k < n; k++) {
     CFIndex i = is_leftward ? k : n - 1 - k;
     if (at[i] < first) first = at[i];
-    int32_t rounded = change_of(face, own[i].width, whole[i].width);
+    // What comes or goes between two letters is rounded in every font.
+    int32_t rounded = rounded_step(face, whole[i].width - own[i].width);
     int64_t change = rounded && face->pairs ? exact_change(face, rounded, glyphs, own, i, n) : rounded;
     if (face->has_halves && !is_leftward && k) {
       if (is_joined(units, at[i])) change = 0;
