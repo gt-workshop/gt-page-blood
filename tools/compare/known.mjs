@@ -10,6 +10,9 @@ const signed = (said) => [
 const BAR =
   /^\s+[-+] section\.linkbar … style="left: (?<left>[\d.]+)px; top: (?<top>[\d.]+)px/;
 const NOTE = /^\s+- .*\barticle\.(?:[\w-]+\.)*note\b/;
+/** Only how much room there is above a note. */
+const ROOM =
+  /^\s+[-+] article\.(?:[\w-]+\.)*note style="--note-space: [\d.]+px"$/;
 const LINK = /^\s+- (?:a href="https?:|link ")/;
 const SIZE = [
   /^\s+[-+] (?:button|input|combobox) .*"(?:(?:Increase|Decrease) f|F)ont size"/,
@@ -80,6 +83,13 @@ const KNOWN = [
       !did.length &&
       parts.join() === 'picture' &&
       count < CURSORS,
+  },
+  {
+    why: 'The original draws the name of a component in a line a moment after the notes have got their places. When the name moves a word to the next line, the note for that word stays one line too high.',
+    fits: ({ scene, lines }) =>
+      JSON.stringify(scene.blocks ?? []).includes('"mdx_span"') &&
+      lines.length > 0 &&
+      lines.every((line) => ROOM.test(line)),
   },
   {
     why: 'The bar of a link may stand up to a pixel beside its place, so it stays where it first was on its way there. The original measures once more on that way.',

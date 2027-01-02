@@ -88,6 +88,8 @@ export const noise = {
     'data-slot',
     // Only a picture in a file of its own needs it.
     'xmlns',
+    // The original only needs it for custom editors, which the new version doesn't have any more.
+    'data-safe',
     // It can be at a picture or at the shapes in it. A wrong one shows in the picture of the page.
     'fill-rule',
     // Numbers what the writing checks have found. The original counts again for every grade, and the new version keeps
