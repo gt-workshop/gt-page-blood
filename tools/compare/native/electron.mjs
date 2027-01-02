@@ -68,7 +68,9 @@ function start(folder, scale, hasBars) {
  * where the mouse is.
  */
 function followPointer() {
-  const placeOf = ({ clientX, clientY }) => `${clientX} ${clientY}`;
+  // Only the events of a pointer have parts of a pixel.
+  const placeOf = ({ clientX, clientY }) =>
+    `${Math.floor(clientX)} ${Math.floor(clientY)}`;
   let places = new Set();
   const lose = () => {
     window.__isPointed = false;
@@ -83,7 +85,15 @@ function followPointer() {
     places.add(placeOf(event));
     lose();
   };
+  // A page can also drag something by itself.
+  let isPulling = false;
+  const pull = ({ buttons }) => {
+    isPulling = buttons !== 0;
+  };
+  const release = (event) => isPulling && drag(event);
   addEventListener('mousemove', move, true);
+  addEventListener('pointermove', pull, true);
+  addEventListener('pointerup', release, true);
   for (const type of ['dragstart', 'dragenter', 'dragover', 'drop', 'dragend'])
     addEventListener(type, drag, true);
   addEventListener('resize', lose);
