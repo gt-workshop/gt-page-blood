@@ -8,6 +8,11 @@ import { player } from './ours.mjs';
 const NEAR = 0.51;
 /** Round edges are smoothed in another way in Chrome, by so much of 255 at most. */
 const SMOOTHED = 24;
+/**
+ * Both programs are built before the first test begins, the one for Chrome in chrome.mjs. A Mac with little memory builds one
+ * at a time, and a test that waits for its turn would look like one that hangs.
+ */
+const playOurs = player();
 
 /**
  * What is different between two looks at the same step, as a list of sentences. `near` says how far places can be apart, where
@@ -122,8 +127,9 @@ export function nameOf(step) {
  */
 export async function compare(
   sessions,
-  { atOnce = 4, isKnown = () => false, ours = player()(sessions) } = {}
+  { atOnce = 4, isKnown = () => false } = {}
 ) {
+  const ours = playOurs(sessions);
   const found = { sessions: 0, steps: 0, differences: [] };
   const waiting = [...sessions.entries()];
   const chrome = await openChrome({

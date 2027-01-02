@@ -23,19 +23,14 @@ const PAGE = `<!doctype html><meta charset=utf-8><style>
   window.log = () => trial.log(program);
 </script>`;
 
-let built;
-/** The folder with the program for a page, which is built once. */
-function buildPage() {
-  if (built) return built;
-  built = mkdtempSync(join(tmpdir(), 'view-page-'));
-  process.on('exit', () => rmSync(built, { recursive: true, force: true }));
-  execFileSync(
-    join(root, 'tools/bloodjs/bloodjs'),
-    ['build', 'view.dom.trial', '--emit', 'js', '--fast', '-o', built],
-    { cwd: root, stdio: ['ignore', 'ignore', 'inherit'] }
-  );
-  return built;
-}
+/** The folder with the program for a page. */
+const built = mkdtempSync(join(tmpdir(), 'view-page-'));
+process.on('exit', () => rmSync(built, { recursive: true, force: true }));
+execFileSync(
+  join(root, 'tools/bloodjs/bloodjs'),
+  ['build', 'view.dom.trial', '--emit', 'js', '--fast', '-o', built],
+  { cwd: root, stdio: ['ignore', 'ignore', 'inherit'] }
+);
 
 /**
  * Opens Chrome as it is on a screen with so many pixels to a CSS pixel, where scrolling isn't animated. It has no bars unless
@@ -46,7 +41,6 @@ export async function openChrome({
   fingers = false,
   pixels = 2,
 } = {}) {
-  const dir = buildPage();
   const browser = await playwright.chromium.launch({
     // Playwright hides the bars by itself, and would take out the same argument of ours too.
     ...(bars && { ignoreDefaultArgs: ['--hide-scrollbars'] }),
@@ -69,7 +63,7 @@ export async function openChrome({
       return route.fulfill({ contentType: 'text/html', body: PAGE });
     const [folder, contentType] = pathname.startsWith('/fonts/')
       ? [join(root, 'apps/page/public'), 'font/woff2']
-      : [dir, 'text/javascript'];
+      : [built, 'text/javascript'];
     const body = await readFile(join(folder, pathname)).catch(() => undefined);
     return body
       ? route.fulfill({ contentType, body })

@@ -15,7 +15,7 @@
 import { spawnSync } from 'node:child_process';
 import { globSync, readFileSync, writeFileSync } from 'node:fs';
 import { availableParallelism, homedir } from 'node:os';
-import { delimiter } from 'node:path';
+import { delimiter, dirname } from 'node:path';
 import { run as playFiles } from 'node:test';
 import { spec } from 'node:test/reporters';
 import { fileURLToPath } from 'node:url';
@@ -50,31 +50,27 @@ const ON_A_MAC = [
 // These ask Chrome what keys and the mouse do on the system that they run on. Every check plays them on a Mac and on Ubuntu, and
 // Windows plays them at night.
 const ON_EACH = ['packages/doc/native/test/', 'packages/typing/'];
-// What takes longest at GitHub, in minutes: folders with tests in Blood on a Mac, and files with tests in JavaScript. Anything
-// else counts as half a minute. `--shard` divides the tests by these, and the longest begin first, so that none is left alone at
-// the end.
+// How many minutes the tests in some folders take at GitHub: first those in Blood, on a Mac, and then files in JavaScript, one
+// after the other. In any other folder, each file counts as half a minute. So only what takes long needs a line here.
 const MINUTES = {
   'packages/access': 2,
   'packages/doc': 3,
   'packages/page': 4,
   'packages/view': 3,
-  'packages/chars/test/chars.test.mjs': 4,
-  'packages/doc/decorations/test/decorations.test.mjs': 2.5,
-  'packages/doc/markdown/test/markdown.test.mjs': 2.5,
-  'packages/doc/native/test/composing.test.mjs': 1.5,
-  'packages/doc/native/test/keys.test.mjs': 1.5,
-  'packages/doc/native/test/mouse.test.mjs': 1.5,
-  'packages/doc/test/doc.test.mjs': 2,
-  'packages/doc/web/test/editing-firefox.test.mjs': 3.5,
-  'packages/doc/web/test/editing-iphone.test.mjs': 2,
-  'packages/doc/web/test/editing-webkit.test.mjs': 1.5,
-  'packages/doc/web/test/random.test.mjs': 1.5,
-  'packages/page/native/test/window.test.mjs': 5,
-  'packages/paint/native/photos/test/moving.test.mjs': 2,
-  'packages/view/native/test/selection.test.mjs': 8,
-  'packages/view/native/test/window.test.mjs': 7,
+  'packages/chars/test': 4,
+  'packages/doc/decorations/test': 2.5,
+  'packages/doc/markdown/test': 2.5,
+  'packages/doc/native/paper/test': 4,
+  'packages/doc/native/test': 5,
+  'packages/doc/test': 2.5,
+  'packages/doc/web/test': 12,
+  'packages/page/native/test': 5,
+  'packages/paint/native/photos/test': 3,
+  'packages/script/test': 4,
+  'packages/view/native/test': 12,
+  'tools/bloodjs/test': 7,
+  'tools/ui': 1,
 };
-const minutes = (path) => MINUTES[path] ?? 0.5;
 const isIn = (folders) => (path) => folders.some((f) => path.startsWith(f));
 const needsMac = isIn(ON_A_MAC);
 const isMac = process.platform === 'darwin';
@@ -197,19 +193,31 @@ const hasTests = (folder) =>
   find(`${folder}/**/*.blood`).some((path) =>
     /^test "/m.test(readFileSync(`${cwd}${path}`, 'utf8'))
   );
-/** What `--shard` leaves of a list, such as a third of the work for 1/3, or all. What takes longest comes first. */
+/**
+ * What `--shard` leaves of folders or files, such as a third of the work for 1/3, or all. What takes longest comes first, and
+ * the files of a folder stay together, because they use the same programs.
+ */
 function share(all) {
-  const sorted = all.toSorted((a, b) => minutes(b) - minutes(a));
-  if (!values.shard) return sorted;
-  const [part, parts] = values.shard.split('/').map(Number);
+  const [part, parts] = (values.shard ?? '1/1').split('/').map(Number);
   if (!(part >= 1 && part <= parts))
     throw new Error(`--shard takes a part such as 1/3, not ${values.shard}`);
-  const dealt = Array.from({ length: parts }, () => []);
-  const sum = (paths) => paths.reduce((n, path) => n + minutes(path), 0);
-  // Each goes to the part that has the least so far.
-  for (const path of sorted)
-    dealt.reduce((a, b) => (sum(b) < sum(a) ? b : a)).push(path);
-  return dealt[part - 1];
+  const folderOf = (path) => (path.endsWith('.mjs') ? dirname(path) : path);
+  const groups = Object.entries(Object.groupBy(all, folderOf))
+    .map(([folder, paths]) => ({
+      paths,
+      minutes: MINUTES[folder] ?? paths.length / 2,
+    }))
+    .toSorted((a, b) => b.minutes - a.minutes);
+  const dealt = Array.from({ length: parts }, () => ({
+    paths: [],
+    minutes: 0,
+  }));
+  for (const { paths, minutes } of groups) {
+    const least = dealt.reduce((a, b) => (b.minutes < a.minutes ? b : a));
+    least.paths.push(...paths);
+    least.minutes += minutes;
+  }
+  return dealt[part - 1].paths;
 }
 
 const steps = {
