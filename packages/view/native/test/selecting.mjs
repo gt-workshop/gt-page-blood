@@ -51,7 +51,7 @@ const CSS = `
   .some { user-select: text }
   .message { position: fixed; left: 50%; bottom: 20px; padding: 10px 16px; transform: translateX(-50%) }
   img { width: 10px; height: 10px }
-  select { appearance: base-select }
+  select, select::picker(select) { appearance: base-select }
   select::picker-icon { display: none }
   dialog { position: fixed; inset: 0; width: 320px; height: fit-content; max-width: none; max-height: 400px; box-sizing: border-box;
     margin: auto; margin-top: var(--dialog-top, auto); padding: 0; border: 1px solid #888; background: #fff; overflow: hidden }

@@ -59,11 +59,17 @@ const isKnown = (what, { what: pressed }, { open }, before) =>
     (before?.open.includes('dialog') && !open.includes('dialog')));
 play('somebody who goes through a page at random', walks(60), { isKnown });
 /**
- * A bar that is held goes on by itself. Here that takes a step that waits, and in Chrome the steps of a slow computer can take
- * as long.
+ * Two things differ with bars:
+ * - A bar that is held goes on by itself. Here that takes a step that waits, and in Chrome the steps of a slow computer can take
+ *   as long.
+ * - While somebody selects in a text area and the mouse is on its bar, Chrome adds twice how far the text is scrolled. So it
+ *   selects more than what the mouse is at, and that scrolls further. Ours selects up to the mouse.
  */
 const isFurther = (what, step, seen, before) =>
   (seen.isHeld && what.startsWith('places')) ||
+  (step.what === 'move' &&
+    step.at.startsWith('textarea') &&
+    /^(fields:|scrolled of textarea)/.test(what)) ||
   isKnown(what, step, seen, before);
 play('the same with bars that stay', walks(20, { bars: true }), {
   isKnown: isFurther,
