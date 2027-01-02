@@ -108,38 +108,61 @@ pub fn bounds_of(node: js.Node) -> view.Bounds {
 /// What a node that is dragged tells. The program hears of what is below the pointer instead of the area.
 priv struct Dragged { step: view.DragStep, x: f64, y: f64, from: view.Bounds, grab: f64, area: Option<js.Node> }
 
-/// What a node that can be dragged keeps.
+/// What somebody does with the elements of a group, of which they drag one at a time.
 priv struct Hold {
-    /// Ends the press that isn't over yet.
-    stop: Option<js.Fn<fn() -> ()>> = .None
-    /// Whether it was dragged since someone pressed on it last.
+    group: js.Node
+    /// The one that they hold now, and what lets go of it.
+    held: Option<(js.Node, js.Fn<fn() -> ()>)> = .None
+    /// Whether one was dragged since somebody pressed on one last.
     dragged: bool = false
 }
+/// All groups in which somebody has pressed on one.
+@derive(Copy)
+priv struct Holds { all: js.Ref<Vec<js.Ref<Hold>>> }
 
-priv fn start_draggable(o: Own, move d: view.Draggable) {
-    let hold = js.Ref.of(Hold {})
-    watch(o, o.node, "pointerdown", false) { event => pick_up(o, d, hold, event) }
+/// The one around a node.
+priv fn Holds.around(holds: Holds, node: js.Node, d: view.Draggable) -> js.Ref<Hold> {
+    let group = if d.group.is_empty() { node } else { node.closest(d.group) ?? node }
+    holds.all.use { mut all =>
+        for hold in all { if hold.use({ mut h => h.group.same(group) }) { return hold } }
+        all.retain({ hold => hold.use({ mut h => h.group.is_connected() }) })
+        let hold = js.Ref.of(Hold { group })
+        all.push(hold)
+        hold
+    }
+}
+/// Lets go of a node that goes away.
+priv fn Holds.let_go(holds: Holds, node: js.Node) {
+    for hold in holds.all.use({ mut all => all.clone() }) {
+        if hold.use({ mut h => h.held }) is .Some((held, stop)) && held.same(node) { stop.call() }
+    }
+}
+
+priv fn start_draggable(o: Own, holds: Holds, move d: view.Draggable) {
+    watch(o, o.node, "pointerdown", false) { event => pick_up(o, d, holds.around(o.node, d), event) }
     // This comes before whatever the click does. One that a key makes isn't the end of a drag.
-    watch(o, o.node, "click", true) { event => if event.clicks() > 0 && hold.use({ mut h => h.dragged }) { event.stop() } }
-    keep(o, js.on_done { => if hold.use({ mut h => h.stop }) is .Some(stop) { stop.call() } })
+    watch(o, o.node, "click", true) { event =>
+        if event.clicks() > 0 && holds.around(o.node, d).use({ mut h => h.dragged }) { event.stop() }
+    }
+    keep(o, js.on_done { => holds.let_go(o.node) })
 }
 
 priv fn pick_up(o: Own, d: view.Draggable, hold: js.Ref<Hold>, event: js.Event) {
-    if event.button() != 0 || !event.is_primary() || hold.use({ mut h => h.stop is .Some(_) }) { return }
+    if event.button() != 0 || !event.is_primary() || hold.use({ mut h => h.held is .Some(_) }) { return }
     hold.use { mut h => h.dragged = false }
     let .Some(area) = o.node.closest(".${d.area}") else { return }
     let .Some(window) = area.closest(".${d.within}") else { return }
     let from = bounds_of(o.node)
     let press = Dragged { step: .Press, x: event.x(), y: event.y(), from, grab: event.y() - from.top, area: .None }
     let stop = track(o.node, event, area, window, js.on { what => tell_drag(o, hold, press, area, what) })
-    hold.use { mut h => h.stop = .Some(stop) }
+    hold.use { mut h => h.held = .Some((o.node, stop)) }
     tell_dragged(o, move press)
 }
 
 priv fn tell_drag(o: Own, hold: js.Ref<Hold>, press: Dragged, area: js.Node, what: view.Tracked) {
     if what is .Over { x, y, inside } { return tell_dragged(o, Dragged { step: .Move, x, y, area: if inside { .Some(area) } else { .None }, ..press }) }
     hold.use { mut h =>
-        h.stop = .None
+        h.held = .None
         h.dragged = !(what is .End { dragged: false })
     }
     tell_dragged(o, Dragged { step: if what is .Drop { .Drop } else { .Stop }, ..press })

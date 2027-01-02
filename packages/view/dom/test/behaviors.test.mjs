@@ -754,7 +754,10 @@ const rows = (names) => [
       ],
       text: name,
       hears: ['Click', 'Drag'],
-      behavior: { $: 'Draggable', _0: { area: 'rows', within: 'window' } },
+      behavior: {
+        $: 'Draggable',
+        _0: { area: 'rows', within: 'window', group: '#rows' },
+      },
     })
   ),
   LOG,
@@ -837,6 +840,28 @@ test('a press without a drag is a click, and so is a key after a drag', async ()
     () => document.body.textContent.match(/late/g).length === 2
   );
   assert.match(await log(), /a drop,a click,late a$/);
+  await end();
+});
+
+test('while somebody drags a row, nobody can drag another one of the same group', async () => {
+  const { page, show, log, end } = await open();
+  await show(rows(LETTERS));
+  await page.mouse.move(10, 60);
+  await page.mouse.down();
+  await page.mouse.move(10, 90);
+  // A finger is a pointer of its own.
+  await page.evaluate(() =>
+    window.c.dispatchEvent(
+      new PointerEvent('pointerdown', { pointerId: 7, isPrimary: true })
+    )
+  );
+  await page.mouse.up();
+  // The click on that one is taken for the end of the drag.
+  await page.evaluate(() =>
+    window.c.dispatchEvent(new PointerEvent('click', { detail: 1 }))
+  );
+  const place = 'a move 90: b 80 0 own; rows 50 80';
+  assert.equal(await log(), ['a press 10', place, place, 'a drop'].join(','));
   await end();
 });
 
