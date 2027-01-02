@@ -53,12 +53,19 @@ typedef struct { _Alignas(void *) char room[128]; } Place;
   f(dbus_message_iter_get_basic, void, (Place *, void *)) f(dbus_free, void, (void *))
 #define DECLARE(name, result, arguments) static result (*name) arguments;
 EACH_FUNCTION(DECLARE)
-static bool is_loaded(void) {
+static bool has_functions;
+static void load(void) {
   void *library = dlopen("libdbus-1.so.3", RTLD_NOW);
-  if (!library) return false;
-#define LOAD(name, result, arguments) if (!(*(void **)&name = dlsym(library, #name))) return false;
+  if (!library) return;
+#define LOAD(name, result, arguments) if (!(*(void **)&name = dlsym(library, #name))) return;
   EACH_FUNCTION(LOAD)
-  return true;
+  has_functions = true;
+}
+// Each window has a thread that asks for this.
+static bool is_loaded(void) {
+  static pthread_once_t once = PTHREAD_ONCE_INIT;
+  pthread_once(&once, load);
+  return has_functions;
 }
 
 typedef struct {
