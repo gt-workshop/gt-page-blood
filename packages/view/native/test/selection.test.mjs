@@ -6,7 +6,7 @@
 import { isGiven, seedsOr } from '../../../../tools/bloodjs/test/seeds.mts';
 import { randomCopy } from './copying.mjs';
 import { randomKeys, sessions as extending } from './extending.mjs';
-import { play } from './played.mjs';
+import { play, playSeeds } from './played.mjs';
 import { randomSession, sessions as selecting } from './selecting.mjs';
 import { walk } from './walks.mjs';
 
@@ -32,24 +32,22 @@ const WAITING = new Map([
 ]);
 const pages = () =>
   seedsOr(1, 40).filter((seed) => isGiven || !WAITING.has(seed));
-play(
-  'what people select on pages by chance',
-  () => pages().map(randomSession),
-  { isKnown: isOfChrome }
-);
-play(
+playSeeds('what people select on pages by chance', pages, randomSession, {
+  isKnown: isOfChrome,
+});
+playSeeds(
   'keys that go on with what is selected by chance',
-  () => seedsOr(1, 40).map(randomKeys),
+  () => seedsOr(1, 40),
+  randomKeys,
   { isKnown: isOfChrome }
 );
-play(
+playSeeds(
   'what people copy from pages by chance, as HTML',
-  () => seedsOr(1, 60).map(randomCopy),
+  () => seedsOr(1, 60),
+  randomCopy,
   { isKnown: takesMore }
 );
 
-const walks = (count, options) => () =>
-  seedsOr(1, count).map((seed) => walk(seed, options));
 /**
  * What is selected in fields differs in two moments:
  * - While the button is down, a field in Chrome still tells what was selected in it before it had the focus, and only tells
@@ -61,7 +59,12 @@ const isKnown = (what, { what: pressed }, { open }, before) =>
   what.startsWith('fields:') &&
   (pressed === 'down' ||
     (before?.open.includes('dialog') && !open.includes('dialog')));
-play('somebody who goes through a page at random', walks(60), { isKnown });
+playSeeds(
+  'somebody who goes through a page at random',
+  () => seedsOr(1, 60),
+  walk,
+  { isKnown }
+);
 /**
  * Two things differ with bars:
  * - A bar that is held goes on by itself. Here that takes a step that waits, and in Chrome the steps of a slow computer can take
@@ -75,6 +78,9 @@ const isFurther = (what, step, seen, before) =>
     step.at.startsWith('textarea') &&
     /^(fields:|scrolled of textarea)/.test(what)) ||
   isKnown(what, step, seen, before);
-play('the same with bars that stay', walks(20, { bars: true }), {
-  isKnown: isFurther,
-});
+playSeeds(
+  'the same with bars that stay',
+  () => seedsOr(1, 20),
+  (seed) => walk(seed, { bars: true }),
+  { isKnown: isFurther }
+);

@@ -12,7 +12,7 @@ import { sessions as fields } from './fields.mjs';
 import { sessions as fingers } from './fingers.mjs';
 import { sessions as forms } from './forms.mjs';
 import { page } from './places.mjs';
-import { play } from './played.mjs';
+import { play, playSeeds } from './played.mjs';
 import { sessions as pulls } from './pulls.mjs';
 import { sessions as scrolls } from './scrolls.mjs';
 import { sessions as selects } from './selects.mjs';
@@ -26,18 +26,24 @@ play('the cross of a search field and the corner of a long one', controls);
 play('what is undone in a field', fields);
 play('forms that are not right yet', forms);
 play('what scrolls in a field and around it', scrolls);
-play('what stays in sight in a list that changes', () =>
-  seedsOr(1, 40).map((seed) => stay(seed))
+playSeeds(
+  'what stays in sight in a list that changes',
+  () => seedsOr(1, 40),
+  stay
 );
 play('sliders', sliders);
 play('fingers on a touch screen', fingers);
 play('what fingers pull', pulls);
-play('fingers on small things and just beside them', () =>
-  seedsOr(1, 20).map((seed) => aim(seed))
+playSeeds(
+  'fingers on small things and just beside them',
+  () => seedsOr(1, 20),
+  aim
 );
 play('sizes that change', sizes);
 for (const pixels of [1.25, 1.5, 2])
-  play(`places by chance with ${pixels} pixels to a point`, () =>
-    seedsOr(1, 40).map((seed) => page(seed, pixels))
+  playSeeds(
+    `places by chance with ${pixels} pixels to a point`,
+    () => seedsOr(1, 40),
+    (seed) => page(seed, pixels)
   );
 play('bars that stay beside what is scrolled', bars);
