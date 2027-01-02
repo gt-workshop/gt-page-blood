@@ -17,8 +17,7 @@ pub struct Window {
     priv opening: Opening
     /// The view of the document.
     priv paper: Paper = .{}
-    /// What the numbers of its work start after, because nobody may take the work of a closed window for this one's.
-    priv before: u32
+    early: HeadStart
     /// How many fields wait for somebody to choose files.
     priv waiting: u64 = 0
     /// What the menu of a text has offered for a wrong word, if the window shows it by itself.
@@ -49,6 +48,25 @@ pub struct Opening {
     /// With a blank document, because the app ended by a mistake as soon as it had opened the last one.
     pub is_blank: bool = false
     pub versions: page.frame.Versions = .{}
+    /// The work that has begun before, if an app did that.
+    pub early: Option<HeadStart> = .None
+}
+/// The work that GT Page begins with. It is done while the window gets ready, so the first picture can show a document.
+@derive(Copy)
+pub struct HeadStart {
+    /// What the numbers of the window's work start after, because nobody may take the work of a closed window for this one's.
+    before: u32 = 0
+    /// How many pieces of its work have begun.
+    count: u32 = 0
+}
+/// Begins with what the computer has to look for, before there is a window.
+pub fn start_early(is_blank: bool) -> HeadStart needs { Errands } {
+    let early = HeadStart { before: Errands.last() }
+    for job in move page.first_work(is_blank) {
+        early.count += 1
+        Errands.begin(early.before + early.count, move job)
+    }
+    early
 }
 @derive(Eq, Show)
 pub enum NotOpened {
@@ -63,6 +81,7 @@ priv const NAME: str = "GT Page"
 
 /// Opens the window, which is empty until the first step.
 pub fn open(move o: Opening) -> Window needs { Host, host.Settings, page.Shell, std.sys.Fs } fails { NotOpened } {
+    let early = o.early ?? start_early(o.is_blank)
     let sheet = read_styles(o.resources)?
     let window = paint.native.open(paint.native.Opening {
         title: NAME, width: o.width, height: o.height, zoom: o.zoom, fonts: sheet.fonts.clone(), folder: o.resources.clone()
@@ -72,12 +91,11 @@ pub fn open(move o: Opening) -> Window needs { Host, host.Settings, page.Shell, 
     let state = first_state(o, window.width)
     let program = view.native.Program.new(app, move state, move window, move sheet, [name.clone() for name in FAMILIES])
     program.screen.system = o.system
-    let w = Window { program: move program, opening: move o, before: Errands.last() }
+    let w = Window { program: move program, opening: move o, early }
     w.begin()
     w
 }
-/// Lets GT Page open what the person has. The computer looks for that while the app gets the rest of its window ready, so the
-/// first picture can show it.
+/// Lets GT Page open what the person has.
 priv fn Window.begin(mut w: Window) needs { Host } {
     w.note_touch()
     w.program.send(.Start)
@@ -192,7 +210,7 @@ pub fn Window.take_in(mut w: Window) needs { Host } {
     w.go_ahead()
 }
 priv fn Window.take_done(mut w: Window) needs { Errands } {
-    for done in move Errands.take() { if done.number > w.before { w.program.done(done.number - w.before, move done.msg) } }
+    for done in move Errands.take() { if done.number > w.early.before { w.program.done(done.number - w.early.before, move done.msg) } }
 }
 /// The first part of a step: shows what has changed. It gives the milliseconds that the window can wait then.
 pub fn Window.show(mut w: Window, most: f64) -> u64 needs { Host } {
@@ -316,11 +334,12 @@ pub fn Window.resize(w: Window, width: f64, height: f64) needs { ui.WindowHost }
 /// Writes a picture of the window into a file, as a PNG. Says whether that worked.
 pub fn Window.keep_picture(w: Window, path: str) -> bool needs { ui.WindowHost } { w.program.screen.window.ui.screenshot(path) }
 /// Lets the tasks do what GT Page has asked for.
-priv fn Window.hand_over(mut w: Window) needs { Errands } {
+fn Window.hand_over(mut w: Window) needs { Errands } {
     for errand in move w.program.errands() {
         match move errand {
-            .Begin { number, job } => Errands.begin(w.before + number, move job)
-            .Stop(number) => Errands.stop(w.before + number)
+            // Somebody has begun with the first of it already.
+            .Begin { number, job } => if number > w.early.count { Errands.begin(w.early.before + number, move job) }
+            .Stop(number) => Errands.stop(w.early.before + number)
         }
     }
 }
