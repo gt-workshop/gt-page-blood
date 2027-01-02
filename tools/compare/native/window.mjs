@@ -4,6 +4,7 @@ import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
+import { onlyDriver } from '../../../apps/native/build/driver.ts';
 import { HERE } from '../systems.mjs';
 
 const PATIENCE = 60_000;
@@ -32,14 +33,7 @@ function surroundings(resources) {
   if (HERE === 'windows') return { BLOOD_UI_CLEARTYPE: '1' };
   if (HERE !== 'linux') return {};
   // A computer without a graphics card has no driver for one, and the app brings one along that draws with the processor.
-  // Here every window takes that, so that pictures are the same on all computers.
-  const folder = join(resources, 'vulkan');
-  const driver = join(folder, 'vk_swiftshader_icd.json');
-  return {
-    VK_DRIVER_FILES: driver,
-    VK_ICD_FILENAMES: driver,
-    LD_LIBRARY_PATH: folder,
-  };
+  return onlyDriver(join(resources, 'vulkan'));
 }
 
 export class NativeWindow {

@@ -39,11 +39,11 @@ const PROJECTS = [
   'Vulkan Loader Components',
 ];
 
-/** Puts both into the `vulkan` folder of the app, and what their authors want to be said beside the other licenses. */
-export function writeDriver(resources: string, computer: Linux) {
+/** The folder with both, and with their licenses. The first time, it downloads 124 MB. */
+export function driverFor(computer: Linux): string {
   const url = `${ELECTRON}-${computer}.zip`;
   const sha256 = SUMS[computer];
-  const kept = keptFolder([url, sha256, FILES, PROJECTS], (folder) => {
+  return keptFolder([url, sha256, FILES, PROJECTS], (folder) => {
     fetchAll(folder, [{ url, sha256 }]);
     const zip = join(folder, fileOf(url));
     const all = 'LICENSES.chromium.html';
@@ -52,6 +52,22 @@ export function writeDriver(resources: string, computer: Linux) {
     writeFileSync(join(folder, 'licenses.txt'), licenses);
     for (const file of [zip, join(folder, all)]) rmSync(file);
   });
+}
+
+/** Makes a program draw with the driver in a folder, whatever else the computer has. So its pictures are the same everywhere. */
+export function onlyDriver(folder: string) {
+  const driver = join(folder, 'vk_swiftshader_icd.json');
+  return {
+    VK_DRIVER_FILES: driver,
+    // The library of an older system only knows this name.
+    VK_ICD_FILENAMES: driver,
+    LD_LIBRARY_PATH: folder,
+  };
+}
+
+/** Puts both into the `vulkan` folder of the app, and what their authors want to be said beside the other licenses. */
+export function writeDriver(resources: string, computer: Linux) {
+  const kept = driverFor(computer);
   const to = join(resources, 'vulkan');
   mkdirSync(to, { recursive: true });
   for (const file of FILES) cpSync(join(kept, file), join(to, file));

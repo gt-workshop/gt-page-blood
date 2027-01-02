@@ -24,6 +24,8 @@ import {
 import { homedir } from 'node:os';
 import { basename, delimiter, dirname, join, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { driverFor, onlyDriver } from '../apps/native/build/driver.ts';
+import { linuxCompiler } from '../apps/native/build/linux.ts';
 import { layOut, lockWithout, useOurs } from '../tools/ui/ui.mjs';
 import { needsTurn, takeTurn } from './turns.mjs';
 
@@ -196,6 +198,23 @@ function ownerOf(path) {
 }
 const contentOf = (path) => wanted.get(ownerOf(path)).get(path);
 
+/**
+ * On Linux, no system has what a window needs: the library that draws it, which becomes a part of the program, and a driver for
+ * computers without a graphics card. So tests open their windows with those that the app brings along.
+ */
+function windowsOnLinux() {
+  const computer = `linux-${process.arch}`;
+  return {
+    BLOOD_CC: linuxCompiler(computer),
+    ...onlyDriver(driverFor(computer)),
+  };
+}
+/** Whether the command plays tests in Blood, as `check-blood.mjs` also does without the name of a step. */
+const playsTests =
+  args.includes('test') ||
+  (args[0] === 'scripts/check-blood.mjs' &&
+    !args.some((arg) => STEPS.includes(arg)));
+
 // `js` is there for the tests that build a small program.
 for (const name of [...named, ...own, 'js']) add(name);
 // Blood looks at all packages that are there, and no test in Blood borrows anything.
@@ -253,7 +272,15 @@ const PATH = [
 ].join(delimiter);
 const run = spawnSync(program, args, {
   cwd: stage,
-  env: { ...process.env, PATH, ...(waits && { GT_PAGE_HAS_TURN: '1' }) },
+  env: {
+    ...(process.platform === 'linux' &&
+      hasUi &&
+      playsTests &&
+      windowsOnLinux()),
+    ...process.env,
+    PATH,
+    ...(waits && { GT_PAGE_HAS_TURN: '1' }),
+  },
   stdio: 'inherit',
 });
 if (run.error) console.error(run.error.message);

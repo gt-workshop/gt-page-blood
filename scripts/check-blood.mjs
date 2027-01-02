@@ -144,9 +144,7 @@ function pass(name, run) {
   console.log(`blood ${name}: ${last || 'ok'}`);
   const unseen = run.stdout.split('There are no windows here').length - 1;
   if (process.env.CI && unseen > UNSEEN_AT_MOST) {
-    console.error(
-      `${unseen} tests could open no window and were left out. On Linux, put xvfb-run -a in front of this.`
-    );
+    console.error(`${unseen} tests could open no window and were left out`);
     process.exit(1);
   }
 }
