@@ -10,6 +10,15 @@ enum Start {
     Before(u32)
     Behind(u32)
     Inside(u32)
+    /// The program has scrolled to this element since another one was used, around which keys still scroll.
+    Shown { element: u32, used: u32 }
+}
+/// The element that it is at or beside.
+fn Start.element(s: Start) -> u32 {
+    match s {
+        .Top => view.NOWHERE
+        .At(element) | .Before(element) | .Behind(element) | .Inside(element) | .Shown { element, .. } => element
+    }
 }
 
 /// A node at which Tab stops, with its `tabindex`. One that only says from where Tab goes on can have -1.
@@ -53,16 +62,18 @@ fn Screen.guest_for_tab(s: Screen, is_back: bool) -> Option<(u32, bool)> {
     let guest = s.named(s.only_read)
     let node = s.elements.node(guest)
     if !s.is_only_read(node) || !s.is_reachable(node) { return .None }
-    if s.focus.at == view.NOWHERE && s.focus.start == .At(guest) { return .Some((guest, true)) }
+    let goes_on = s.focus.inside == guest || s.focus.start == .At(guest)
+    if s.focus.at == view.NOWHERE && goes_on { return .Some((guest, true)) }
     if next_stop(s.stops_and(node), s.tab_from(is_back), is_back) == .Some(node) { .Some((guest, false)) } else { .None }
 }
 
 priv fn Screen.tab_from(s: Screen, is_back: bool) -> Option<Stop> {
-    let start = if s.focus.at != view.NOWHERE { Start.At(s.focus.at) } else { s.focus.start }
+    let has_it = if s.focus.at == view.NOWHERE { s.focus.inside } else { s.focus.at }
+    let start = if has_it == view.NOWHERE { s.focus.start } else { Start.At(has_it) }
     // The first node after the gap in which something was.
     let gap = match start {
         .Top => return .None
-        .At(element) => {
+        .At(element) | .Shown { element, .. } => {
             // Somebody has pressed beside all that is there. That is around it, so only the tree counts.
             if element == view.NOWHERE { return .Some(Stop { node: 0, index: -1 }) }
             let node = s.elements.node(element)
@@ -84,20 +95,21 @@ priv fn Screen.tab_from(s: Screen, is_back: bool) -> Option<Stop> {
 
 /// The element around which keys scroll: the one with the focus, or the one that had it or was pressed last.
 fn Screen.place_for_keys(s: Screen) -> u32 {
-    if s.focus.at != view.NOWHERE { return s.focus.at }
-    match s.focus.start {
-        .Top => view.NOWHERE
-        .At(element) | .Before(element) | .Behind(element) | .Inside(element) => element
-    }
+    if s.focus.at == view.NOWHERE && s.focus.start is .Shown { used, .. } { used } else { s.place_for_tab() }
+}
+/// The one from which Tab goes on.
+fn Screen.place_for_tab(s: Screen) -> u32 { if s.focus.at == view.NOWHERE { s.focus.start.element() } else { s.focus.at } }
+
+/// The program has scrolled to an element. In a browser Tab goes on from there, unless nobody has used anything yet.
+fn Screen.start_at_shown(mut s: Screen, element: u32) {
+    if element == view.NOWHERE || s.focus.at == view.NOWHERE && s.focus.start is .Top { return }
+    s.focus.start = .Shown { element, used: s.place_for_keys() }
 }
 
 /// Remembers where the element was from which Tab goes on, if the program has just taken it away. `was` has the numbers of
 /// the elements that the nodes of the tree before stood for.
 fn Screen.follow_start(mut s: Screen, old: view.Tree, was: [u32]) {
-    let gone = match s.focus.start {
-        .Top => return
-        .At(element) | .Before(element) | .Behind(element) | .Inside(element) => element
-    }
+    let gone = s.focus.start.element()
     if gone == view.NOWHERE || s.elements.node(gone) != view.NOWHERE { return }
     let at = (was.find_index({ one => one == gone }) ?? 0).to_u32()
     s.focus.start = .Top
