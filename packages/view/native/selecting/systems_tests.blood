@@ -1,0 +1,102 @@
+/// What the mouse and keys with Shift select in text that can only be read, where Chrome does that on one system and not on
+/// another. `typing.scenes` has what was seen there.
+namespace view.native
+
+/// Letters are 8 wide, and there is room around the text.
+priv const LINES: str = "body { margin: 0; padding: 40px; font-size: 16px; line-height: 20px } div { white-space: pre-wrap }"
+priv const BEFORE_TEXT: f64 = 40.0
+
+priv fn draw_said(c: Count, mut v: view.View<Msg>) {
+    if c.said.is_empty() { return }
+    for line in c.said[0].split("\n") { v.div("") { mut v => v.text(line) } }
+}
+/// What there is in a window after a scene, with a paragraph for each line.
+priv fn Trial.played(mut t: Trial, s: typing.scenes.Scene, system: systems.System) -> str needs { Host, std.sys.Clock.TestControl } {
+    let start = typing.scenes.Shown.read(s.text)
+    t.program.screen.system = system
+    t.program.desk.state.said = [start.text.clone()]
+    t.program.desk.draw_again()
+    t.step()
+    let ends = (t.spot_of(start.anchor), t.spot_of(start.head))
+    t.program.screen.select_anew(layout.Passage.at(ends.0), .Character)
+    t.program.screen.selecting.now = .Some(t.program.screen.stretch_of(layout.Passage.at(ends.1)))
+    if start.is_directed { t.program.screen.selecting.moved = .Some(Moved { is_back: start.head < start.anchor, x: .None }) }
+    for step in s.list_steps(system) {
+        // Otherwise the next click would be one more of the same.
+        t.pass(2000)
+        match step {
+            .Key { key, held } => { let _ = t.program.screen.extend_by_key(.{ key: key.clone(), held }) }
+            .Press(at) => t.clicks(at, 0)
+            .Menu(at) => t.clicks(at, FOR_MENUS)
+            .Drag { from, to } => {
+                t.clicks(.{ clicks: from.clicks - 1, ..from }, 0)
+                t.point(ui.engine.EV_DOWN, from, 0)
+                t.point(ui.engine.EV_MOVE, .{ letter: (from.letter + to.letter) / 2.0, line: (from.line + to.line) / 2.0, ..to }, 0)
+                t.point(ui.engine.EV_MOVE, to, 0)
+                t.point(ui.engine.EV_UP, to, 0)
+            }
+        }
+    }
+    let (anchor, head) = t.program.screen.chosen_ends() ?? return "nothing"
+    let moved = t.program.screen.selecting.moved
+    let is_back = if moved is .Some(m) { m.is_back } else { t.program.screen.goes_back() }
+    let is_directed = typing.Selected { is_back, is_directed: moved is .Some(_) }.has_direction(system)
+    typing.scenes.Shown { text: start.text.clone(), anchor: t.offset_of(anchor), head: t.offset_of(head), is_directed }.write()
+}
+/// Several clicks at one place.
+priv fn Trial.clicks(mut t: Trial, at: typing.scenes.Press, button: u32) needs { Host } {
+    for _ in 0..at.clicks { for kind in [ui.engine.EV_DOWN, ui.engine.EV_UP] { t.point(kind, at, button) } }
+}
+priv fn Trial.point(mut t: Trial, kind: u32, at: typing.scenes.Press, button: u32) needs { Host } {
+    let (x, y) = (BEFORE_TEXT + at.letter * 8.0, BEFORE_TEXT + at.line * 20.0)
+    t.tell(kind, (x * 16.0).to_i32(), (y * 16.0).to_i32(), button | (if at.has_shift { SHIFT } else { 0 }))
+}
+/// The place of an offset in the text, and the other way round. Between two paragraphs there is a line break.
+priv fn Trial.spot_of(t: Trial, offset: u64) -> layout.Spot {
+    let left = offset
+    for i in 0..t.program.screen.tree.nodes.len() {
+        let n = t.program.screen.tree.nodes[i]
+        if !(n.tag is .Text) { continue }
+        if left <= n.text.len() { return layout.Spot { node: i.to_u32(), at: left } }
+        left -= n.text.len() + 1
+    }
+    layout.Spot { node: 0 }
+}
+priv fn Trial.offset_of(t: Trial, spot: layout.Spot) -> u64 {
+    let before: u64 = 0
+    for n in t.program.screen.tree.nodes[0..spot.node.to_u64()] { if n.tag is .Text { before += n.text.len() + 1 } }
+    before + spot.at
+}
+/// Plays those that say something about such text: it has no cursor, so keys without Shift do nothing there.
+priv fn check(
+    scenes: Vec<typing.scenes.Scene>
+) needs { Host, std.sys.Clock.TestControl, std.test.Asserts } fails { styles.Refused } {
+    let all = [s.clone() for s in scenes if s.steps.split(" ").all({ one => one.starts_with("Shift+") || one.contains(":") })]
+    assert all.len() > 0
+    play_on(LINES, draw_said) { mut t => typing.scenes.check(all) { s, system => t.played(s, system) } }?
+}
+
+test "what the mouse has selected has a direction on Windows and Linux, and so has a click with Shift" {
+    provide { Unseen } {
+        check(typing.scenes.directions())?
+        check(typing.scenes.presses_inside())?
+    }
+}
+test "only on a Mac, a key with Shift stops where the selection began before it goes on to the other side" {
+    provide { Unseen } {
+        check(typing.scenes.crossings())?
+        check(typing.scenes.growing())?
+    }
+}
+test "only on Windows, two clicks on a word select the spaces behind it" {
+    provide { Unseen } { check(typing.scenes.double_clicks())? }
+}
+test "only on a Mac, the button for a menu selects the word that it is on" {
+    provide { Unseen } {
+        check(typing.scenes.menus())?
+        check(typing.scenes.menus_in_pages())?
+    }
+}
+test "on Windows, a click above or below all lines is in the first or the last one" {
+    provide { Unseen } { check(typing.scenes.past())? }
+}

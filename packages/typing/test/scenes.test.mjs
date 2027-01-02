@@ -27,9 +27,19 @@ const GROUPS = Object.fromEntries(
 /** In a document these are up to ProseMirror or to our program, or the same scenes say something about fields alone. */
 const ONLY_FIELDS = [
   ...['directions', 'words_in_fields', 'double_clicks', 'deleted_words'],
-  ...['undone', 'menus', 'past'],
+  ...['undone', 'menus', 'menus_in_fields', 'past'],
 ];
 const ONLY_DOCUMENTS = ['words_in_documents'];
+const ONLY_PAGES = ['menus_in_pages'];
+/**
+ * These are also for text of a page that can only be read. It has no cursor, so keys without Shift do nothing there, and
+ * everything is more than this text.
+ */
+const ALSO_PAGES = [
+  ...['directions', 'presses_inside', 'crossings', 'growing'],
+  ...['double_clicks', 'menus', 'past'],
+];
+const isForPages = (step) => /^(?:Shift\+|press:|drag:|menu:)/.test(step);
 /** These say how many lines are above those that can be seen, before and after the steps. */
 const SCROLLED = 'reveals';
 const [LINES, IN_SIGHT] = [60, 20];
@@ -72,20 +82,21 @@ const PAGE = `<!doctype html><meta charset=utf-8><style>
 
 /** Runs in the page: shows a text with something selected in it, and gives the width of a letter. */
 function show({ text, anchor, head, way, top, kind }) {
-  const it = document.createElement(kind);
+  const isPage = kind === 'page';
+  const it = document.createElement(isPage ? 'div' : kind);
   it.id = 'it';
   it.spellcheck = false;
   if (top !== undefined) it.className = 'scrolled';
   document.getElementById('room').replaceChildren(it);
   const width = document.getElementById('x').getBoundingClientRect().width;
-  if (kind !== 'div') {
+  if (kind !== 'div' && !isPage) {
     it.value = text;
     it.focus();
     it.setSelectionRange(Math.min(anchor, head), Math.max(anchor, head), way);
     it.scrollTop = top ?? 0;
     return width / 100;
   }
-  it.contentEditable = 'true';
+  if (!isPage) it.contentEditable = 'true';
   for (const line of text.split('\n')) {
     const p = it.appendChild(document.createElement('p'));
     p.append(line || document.createElement('br'));
@@ -114,7 +125,10 @@ function look() {
     all
       .slice(0, all.indexOf(p))
       .reduce((n, one) => n + one.textContent.length + 1, 0);
+  const text = all.map((p) => p.textContent).join('\n');
   const place = (node, offset) => {
+    // Three clicks select up to what comes after the text.
+    if (!it.contains(node)) return text.length;
     const before = document.createRange();
     const p = all.find((one) => one.contains(node)) ?? all[offset];
     before.setStart(p, 0);
@@ -124,7 +138,6 @@ function look() {
   const { anchorNode, anchorOffset, focusNode, focusOffset, direction } =
     getSelection();
   const ends = [place(anchorNode, anchorOffset), place(focusNode, focusOffset)];
-  const text = all.map((p) => p.textContent).join('\n');
   const [from, to] = [Math.min(...ends), Math.max(...ends)];
   return { text, from, to, way: direction, top };
 }
@@ -220,7 +233,7 @@ async function play(page, devtools, { text, steps }, kind, isScrolled) {
 
 // A page with a menu of the browser never goes away, and somebody at this computer could see it.
 const wanted = Object.entries(GROUPS).filter(
-  ([name]) => name !== 'menus' || process.env.CI
+  ([name]) => !name.includes('menus') || process.env.CI
 );
 /** Each scene with each kind of element that it says something about. */
 const TASKS = wanted.flatMap(([name, scenes]) => {
@@ -229,10 +242,15 @@ const TASKS = wanted.flatMap(([name, scenes]) => {
     const isScrolled = name === SCROLLED;
     const isLine = !isScrolled && !scene.text.includes('\n');
     const fields = ['textarea', ...(isLine ? ['input'] : [])];
-    const kinds = [
-      ...(ONLY_DOCUMENTS.includes(name) ? [] : fields),
-      ...(ONLY_FIELDS.includes(name) ? [] : ['div']),
-    ];
+    const isAlsoPages =
+      ALSO_PAGES.includes(name) && scene.steps.every(isForPages);
+    const kinds = ONLY_PAGES.includes(name)
+      ? ['page']
+      : [
+          ...(ONLY_DOCUMENTS.includes(name) ? [] : fields),
+          ...(ONLY_FIELDS.includes(name) ? [] : ['div']),
+          ...(isAlsoPages ? ['page'] : []),
+        ];
     return kinds.map((kind) => ({ name, scene, kind, isScrolled }));
   });
 });

@@ -31,31 +31,41 @@ pub fn Passage.joined(a: Passage, b: Passage) -> Passage {
     Passage { from: if b.from.is_before(a.from) { b.from } else { a.from }, to: if a.to.is_before(b.to) { b.to } else { a.to } }
 }
 
+/// A point for which somebody wants the closest place.
+@derive(Copy)
+pub struct Aim {
+    pub x: f64
+    pub y: f64
+    /// Whether it is the start of a text above all its lines, and the end of it below them. Otherwise it is in the closest line,
+    /// see `typing.Habits`.
+    pub goes_to_ends: bool = true
+}
+
 /// The place that is closest to a point of the window while the mouse is on an element, or on none. As in Chrome, a block
 /// looks for it in the first one inside of it that doesn't end above the point, and a row or a grid in the nearest one. Where
 /// something inside of the element is displaced, its own place counts. It is never in text that nobody can select or see.
 /// Nothing when there is no text at all.
-pub fn Plan.spot_at(p: Plan, looks: styles.Page, s: styles.Scene, t: view.Tree, node: u32, x: f64, y: f64) -> Option<Spot> {
+pub fn Plan.spot_at(p: Plan, looks: styles.Page, s: styles.Scene, t: view.Tree, node: u32, aim: Aim) -> Option<Spot> {
     if p.boxes.is_empty() { return .None }
     let at = node
     while at != view.NOWHERE && p.box_of(at) == view.NOWHERE { at = t.nodes[at.to_u64()].parent }
     let i = if at == view.NOWHERE { 0u32 } else { p.box_of(at) }
-    let (left, top) = p.point_in(i, x, y)
-    .Some(p.settled(looks, s, t, p.spot_in(t, i, left, top)?))
+    let (x, y) = p.point_in(i, aim.x, aim.y)
+    .Some(p.settled(looks, s, t, p.spot_in(t, i, .{ x, y, ..aim })?))
 }
-priv fn Plan.spot_in(p: Plan, t: view.Tree, i: u32, x: f64, y: f64) -> Option<Spot> {
+priv fn Plan.spot_in(p: Plan, t: view.Tree, i: u32, aim: Aim) -> Option<Spot> {
     let b = p.boxes[i.to_u64()]
     if p.is_letter(t, i) {
         let at = p.seen(i)
-        return .Some(Spot { node: b.node, at: if x <= at.x + at.w / 2.0 { 0 } else { 1 } })
+        return .Some(Spot { node: b.node, at: if aim.x <= at.x + at.w / 2.0 { 0 } else { 1 } })
     }
     let inner: Option<u32> = match b.holds {
-        .Text(n) => return p.spot_in_text(t, i, p.texts[n.to_u64()], x, y)
+        .Text(n) => return p.spot_in_text(t, i, p.texts[n.to_u64()], aim)
         .Thing(_) | .Guest(_) => .None
-        .Blocks => p.block_at(i, y)
-        .Row | .Column | .Grid => p.nearest_in(i, x, y)
+        .Blocks => p.block_at(i, aim.y)
+        .Row | .Column | .Grid => p.nearest_in(i, aim.x, aim.y)
     }
-    if inner is .Some(one) { p.spot_in(t, one, x, y) } else { p.spot_beside(t, i) }
+    if inner is .Some(one) { p.spot_in(t, one, aim) } else { p.spot_beside(t, i) }
 }
 /// Whether a box counts as one letter for somebody who selects: a picture, a control, what somebody else shows, or a block
 /// with nothing in it. Nobody gets beside an icon.
@@ -98,12 +108,13 @@ priv fn off(at: f64, start: f64, end: f64) -> f64 { if start > at { start - at }
 
 /// The closest place in the lines of a text. What stands in one like a letter, such as a label with a border, has places of
 /// its own.
-priv fn Plan.spot_in_text(p: Plan, t: view.Tree, i: u32, text: Text, x: f64, y: f64) -> Option<Spot> {
+priv fn Plan.spot_in_text(p: Plan, t: view.Tree, i: u32, text: Text, aim: Aim) -> Option<Spot> {
     let at = p.seen(i)
-    let spot = text.lines.spot_at(x - at.x, y - at.y)
+    let down = aim.y - at.y
+    let spot = text.lines.spot_at(aim.x - at.x, if aim.goes_to_ends { down } else { text.lines.into_lines(down) })
     // At the end of everything it is behind the last thing, also when nothing but the end of the line comes after that.
     let side: lines.Side = if spot.at >= text.lines.last_place() { .Before } else { spot.side }
-    if text.inset_at(lines.Spot { side, ..spot }) is .Some(inner) { return p.spot_in_inset(t, inner, side is .Before, x, y) }
+    if text.inset_at(lines.Spot { side, ..spot }) is .Some(inner) { return p.spot_in_inset(t, inner, side is .Before, aim) }
     if text.spot_of(t, spot) is .Some(found) { .Some(found) } else { p.spot_beside(t, i) }
 }
 /// The box that a place in a paragraph is at the edge of, and not at the edge of a text beside it.
@@ -126,12 +137,12 @@ pub fn Plan.place_in_label(p: Plan, looks: styles.Page, s: styles.Scene, t: view
 }
 /// The closest place in what stands in a line like a letter. For a point that isn't on it, this is the first or the last one
 /// in there: the last one for what is behind it in the line, and for what is below it.
-priv fn Plan.spot_in_inset(p: Plan, t: view.Tree, i: u32, is_behind: bool, x: f64, y: f64) -> Option<Spot> {
+priv fn Plan.spot_in_inset(p: Plan, t: view.Tree, i: u32, is_behind: bool, aim: Aim) -> Option<Spot> {
     let (at, node) = (p.seen(i), p.boxes[i.to_u64()].node)
     if p.is_letter(t, i) { return .Some(Spot { node, at: if is_behind { 1 } else { 0 } }) }
-    if at.holds(x, y) { return p.spot_in(t, i, x, y) }
-    let all = p.passage_of(t, node, { _n => true }) ?? return p.spot_in(t, i, x, y)
-    let is_last = if x >= at.x && x < at.right() { y >= at.y } else { is_behind }
+    if at.holds(aim.x, aim.y) { return p.spot_in(t, i, aim) }
+    let all = p.passage_of(t, node, { _n => true }) ?? return p.spot_in(t, i, aim)
+    let is_last = if aim.x >= at.x && aim.x < at.right() { aim.y >= at.y } else { is_behind }
     .Some(if is_last { all.to } else { all.from })
 }
 
