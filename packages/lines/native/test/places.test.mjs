@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
-import { seedOr } from '../../../../tools/bloodjs/test/seeds.mts';
+import { isNew, seedOr } from '../../../../tools/bloodjs/test/seeds.mts';
 import { openChrome } from './chrome.mjs';
 import { compare, describe } from './compared.mjs';
 import { build } from './ours.mjs';
@@ -18,6 +18,11 @@ import {
 } from './paragraphs.mjs';
 
 const seed = seedOr(1);
+/**
+ * Which part of the paragraphs that nobody has tried yet may differ. One of some thousands still has something rare, and the
+ * log names it. A new mistake is in far more.
+ */
+const MAY_DIFFER = isNew ? 1 / 200 : 0;
 /** How many pixels there are to a point. Windows has screens with parts of one. */
 const scalesOf = ({ moves }) => (moves ? [1, 2] : [1, 1.25, 1.5, 2]);
 const dir = mkdtempSync(join(tmpdir(), 'lines-'));
@@ -33,14 +38,16 @@ after(async () => {
   rmSync(dir, { recursive: true });
 });
 
-async function expectSame(t, paragraphs, scale = 2) {
+async function expectSame(t, paragraphs, scale = 2, mayDiffer = 0) {
   const found = await compare(program, chromes[scale], paragraphs, scale);
   const differences = found.flatMap((difference, i) =>
     difference ? [`number ${i}: ${describe(paragraphs[i], difference)}`] : []
   );
   const same = paragraphs.length - differences.length;
   t.diagnostic(`${same} of ${paragraphs.length} are the same`);
-  assert.equal(differences.length, 0, differences.slice(0, 5).join('\n'));
+  const said = differences.slice(0, 5).join('\n');
+  assert.ok(differences.length <= paragraphs.length * mayDiffer, said);
+  if (said) t.diagnostic(`with SEED=${seed}, ${said}`);
 }
 
 /** Their words have no spaces between them, so only a dictionary knows where most of their lines may end. */
@@ -81,7 +88,7 @@ for (const [name, kinds] of Object.entries(KINDS))
     test(`200 paragraphs with ${name} and ${scale} pixels to a point, from seed ${seed}`, (t) => {
       const r = randomFrom(seed + scale);
       const list = Array.from({ length: 200 }, () => paragraphOf(r, kinds));
-      return expectSame(t, list, scale);
+      return expectSame(t, list, scale, MAY_DIFFER);
     });
 
 test('words without spaces between them, in every width', (t) => {

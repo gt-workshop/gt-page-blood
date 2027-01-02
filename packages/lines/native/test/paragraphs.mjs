@@ -270,9 +270,11 @@ function textOf(r, kinds) {
 }
 
 function lookOf(r, kinds, base) {
+  // Chrome can take the letters of a font for those of another size that is only a hundredth of a pixel away, if it has
+  // drawn that before. So sizes are a tenth apart.
   const size = r.mostly([
     [4, r.of([11, 12, 12.5, 13, 14, 15, 16, 17, 18, 20, 24, 30, 36])],
-    [1, Math.round(r.between(8, 48) * 100) / 100],
+    [1, Math.round(r.between(8, 48) * 10) / 10],
   ]);
   const family = +r.chance(0.2);
   const spacing =
