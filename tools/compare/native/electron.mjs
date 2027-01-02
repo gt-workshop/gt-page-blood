@@ -64,16 +64,30 @@ function start(folder, scale, hasBars) {
 /**
  * Runs in the page before anything else, and notes whether the pointer is the one for what is below the mouse. Playwright
  * drags without the system, so there the pointer stays as it was until the mouse moves freely again. Chromium doesn't look
- * again below a mouse at rest while the window is behind others, and a new page doesn't know yet where the mouse is.
+ * again below a mouse at rest while the window is behind others or has got another size, and a new page doesn't know yet
+ * where the mouse is.
  */
 function followPointer() {
-  const note = (isPointed) => () => {
-    window.__isPointed = isPointed;
+  const placeOf = ({ clientX, clientY }) => `${clientX} ${clientY}`;
+  let places = new Set();
+  const lose = () => {
+    window.__isPointed = false;
   };
-  const isBehind = note(false);
-  addEventListener('mousemove', note(true), true);
-  addEventListener('dragstart', note(false), true);
-  addEventListener('blur', ({ target }) => target === window && isBehind());
+  const move = (event) => {
+    // Chromium makes such an event up when something else comes below the mouse.
+    if (!window.__isPointed && places.has(placeOf(event))) return;
+    places = new Set([placeOf(event)]);
+    window.__isPointed = true;
+  };
+  const drag = (event) => {
+    places.add(placeOf(event));
+    lose();
+  };
+  addEventListener('mousemove', move, true);
+  for (const type of ['dragstart', 'dragenter', 'dragover', 'drop', 'dragend'])
+    addEventListener(type, drag, true);
+  addEventListener('resize', lose);
+  addEventListener('blur', ({ target }) => target === window && lose());
 }
 
 /**
