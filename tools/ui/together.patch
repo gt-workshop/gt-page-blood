@@ -1,0 +1,396 @@
+diff --git a/ui/gt_page_together.h b/ui/gt_page_together.h
+new file mode 100644
+index 0000000..071749d
+--- /dev/null
++++ b/ui/gt_page_together.h
+@@ -0,0 +1,51 @@
++// GT Page: does things at the same time that take long and don't need each other. When a window opens these are its
++// shaders: each of them takes some milliseconds, and the first picture waits for all.
++#ifndef GT_PAGE_TOGETHER_H
++#define GT_PAGE_TOGETHER_H
++
++#include <stdatomic.h>
++#include <stddef.h>
++#ifdef _WIN32
++#include <windows.h>
++#else
++#include <pthread.h>
++#endif
++
++typedef struct {
++    void (*make)(void *of, size_t i);
++    void *of;
++    size_t to;
++    atomic_size_t next;
++} GtTogether;
++
++enum { GT_MOST_HELPERS = 7 };
++
++static void gt_make_next(GtTogether *all) {
++    for (size_t i; (i = atomic_fetch_add(&all->next, 1u)) < all->to;) all->make(all->of, i);
++}
++
++// Calls `make` once with every number from `from` up to the one before `to`, in several threads, and comes back when all of
++// it is done. This thread does its part, so all of it gets done even if the system has no other one to give.
++#ifdef _WIN32
++static DWORD WINAPI gt_help(void *all) { gt_make_next(all); return 0; }
++static void gt_make_together(void (*make)(void *of, size_t i), void *of, size_t from, size_t to) {
++    GtTogether all = { .make = make, .of = of, .to = to, .next = from };
++    HANDLE helpers[GT_MOST_HELPERS];
++    DWORD n = 0;
++    while (n < GT_MOST_HELPERS && from + n + 1u < to && (helpers[n] = CreateThread(NULL, 0, gt_help, &all, 0, NULL))) n++;
++    gt_make_next(&all);
++    if (n) WaitForMultipleObjects(n, helpers, TRUE, INFINITE);
++    while (n) CloseHandle(helpers[--n]);
++}
++#else
++static void *gt_help(void *all) { gt_make_next(all); return NULL; }
++static void gt_make_together(void (*make)(void *of, size_t i), void *of, size_t from, size_t to) {
++    GtTogether all = { .make = make, .of = of, .to = to, .next = from };
++    pthread_t helpers[GT_MOST_HELPERS];
++    size_t n = 0;
++    while (n < GT_MOST_HELPERS && from + n + 1u < to && !pthread_create(&helpers[n], NULL, gt_help, &all)) n++;
++    gt_make_next(&all);
++    while (n) pthread_join(helpers[--n], NULL);
++}
++#endif
++#endif
+diff --git a/ui/linux/wgpu_linux.c b/ui/linux/wgpu_linux.c
+index 460d29e..7835a71 100644
+--- a/ui/linux/wgpu_linux.c
++++ b/ui/linux/wgpu_linux.c
+@@ -42,6 +42,7 @@ UI_LINUX_DEP_LIB("wgpu_native");
+ #include "shaders_wgsl.h"
+ #include "../ui_clips.h"
+ #include "../gt_page_changes.h"
++#include "../gt_page_together.h"
+ #include "gt_page_ways.h"
+ 
+ // GT Page: targets and pictures hold sRGB numbers, which the graphics processor mixes as they are.
+@@ -154,6 +155,7 @@ struct UiGpu {
+     bool                surface_ok;
+     bool                surface_configured;
+     bool                can_copy; // GT Page: whether the driver copies into the picture of a window
++    bool                is_ours; // GT Page: whether it is the driver that comes with the app
+     GtNow               now;
+     bool                headless;
+     bool                theme_light;
+@@ -315,13 +317,41 @@ static WGPURenderPipeline make_pso_with_blend(UiGpu *g, WGPUPipelineLayout pl, c
+     return wgpuDeviceCreateRenderPipeline(g->device, &desc);
+ }
+ 
+-// Standard pipelines blend premultiplied source-over, as metal_mac.m's do.
+-static WGPURenderPipeline make_pso(UiGpu *g, WGPUPipelineLayout pl, const char *vs, const char *fs) {
+-    WGPUBlendState blend = {
+-        .color = { .operation = WGPUBlendOperation_Add, .srcFactor = WGPUBlendFactor_One, .dstFactor = WGPUBlendFactor_OneMinusSrcAlpha },
+-        .alpha = { .operation = WGPUBlendOperation_Add, .srcFactor = WGPUBlendFactor_One, .dstFactor = WGPUBlendFactor_OneMinusSrcAlpha },
++// GT Page: what each pipeline is made of, and where it goes.
++typedef struct { WGPURenderPipeline *to; WGPUPipelineLayout layout; const char *vs, *fs; WGPUBlendFactor above, below; } GtPipeline;
++enum { GT_FOR_ALL = 5, GT_NOT_AT_FIRST = 6, GT_PIPELINES = 12 };
++static GtPipeline pipeline_at(UiGpu *g, size_t i) {
++    // Premultiplied source-over, as metal_mac.m's do, where nothing else is said.
++    enum { ONE = WGPUBlendFactor_One, ZERO = WGPUBlendFactor_Zero, REST = WGPUBlendFactor_OneMinusSrcAlpha };
++    const GtPipeline all[GT_PIPELINES] = {
++        // Only a processor draws with these, and with the first one only into a window.
++        { &g->kept_pso, g->image_pl, "kept_vs", "kept_fs", ONE, ZERO },
++        { &g->edge_pso, g->frame_pl, "edge_vs", "edge_fs", ONE, REST },
++        { &g->shadow_pso, g->frame_pl, "edge_vs", "shadow_fs", ONE, REST },
++        { &g->still_pso, g->frame_pl, "still_vs", "still_fs", ONE, REST },
++        { &g->plain_image_pso, g->image_pl, "plain_image_vs", "plain_image_fs", ONE, REST },
++        // From here on they are for a graphics card too.
++        { &g->plain_pso, g->frame_pl, "plain_vs", "plain_fs", ONE, REST },
++        // The first picture that a processor draws for the app has none of these.
++        { &g->quad_pso, g->frame_pl, "quad_vs", "quad_fs", ONE, REST },
++        { &g->vibrancy_pso, g->frame_pl, "quad_vs", "vibrancy_fs", ZERO, REST },
++        { &g->glyph_pso, g->frame_pl, "glyph_vs", "glyph_fs", ONE, REST },
++        { &g->tri_pso, g->frame_pl, "tri_vs", "tri_fs", ONE, REST },
++        { &g->stroke_pso, g->frame_pl, "stroke_vs", "stroke_fs", ONE, REST },
++        { &g->image_pso, g->image_pl, "image_vs", "image_fs", ONE, REST },
+     };
+-    return make_pso_with_blend(g, pl, vs, fs, blend);
++    return all[i];
++}
++// wgpu-native lets several threads do this for one device.
++static void make_pipeline(void *of, size_t i) {
++    GtPipeline it = pipeline_at(of, i);
++    WGPUBlendComponent blend = { .operation = WGPUBlendOperation_Add, .srcFactor = it.above, .dstFactor = it.below };
++    *it.to = make_pso_with_blend(of, it.layout, it.vs, it.fs, (WGPUBlendState){ .color = blend, .alpha = blend });
++}
++// Draws with this one from now on. It is made here if nothing has needed it before, see `make_pipelines`.
++static void use(UiGpu *g, WGPURenderPassEncoder rp, WGPURenderPipeline *which) {
++    for (size_t i = 0; !*which && i < GT_PIPELINES; i++) if (pipeline_at(g, i).to == which) make_pipeline(g, i);
++    wgpuRenderPassEncoderSetPipeline(rp, *which);
+ }
+ 
+ static WGPUBuffer make_buffer(UiGpu *g, WGPUBufferUsage usage, uint64_t size) {
+@@ -553,28 +583,13 @@ static bool make_pipelines(UiGpu *g) {
+     g->image_pl = wgpuDeviceCreatePipelineLayout(g->device, &pld);
+     if (!g->frame_pl || !g->image_pl) return false;
+ 
+-    WGPUBlendState vib_blend = {
+-        .color = { .operation = WGPUBlendOperation_Add, .srcFactor = WGPUBlendFactor_Zero, .dstFactor = WGPUBlendFactor_OneMinusSrcAlpha },
+-        .alpha = { .operation = WGPUBlendOperation_Add, .srcFactor = WGPUBlendFactor_Zero, .dstFactor = WGPUBlendFactor_OneMinusSrcAlpha },
+-    };
+-    g->quad_pso = make_pso(g, g->frame_pl, "quad_vs", "quad_fs");
+-    g->vibrancy_pso = make_pso_with_blend(g, g->frame_pl, "quad_vs", "vibrancy_fs", vib_blend);
+-    g->glyph_pso = make_pso(g, g->frame_pl, "glyph_vs", "glyph_fs");
+-    g->tri_pso = make_pso(g, g->frame_pl, "tri_vs", "tri_fs");
+-    g->stroke_pso = make_pso(g, g->frame_pl, "stroke_vs", "stroke_fs");
+-    g->image_pso = make_pso(g, g->image_pl, "image_vs", "image_fs");
+-    g->plain_pso = make_pso(g, g->frame_pl, "plain_vs", "plain_fs"); // GT Page
+-    bool is_made = g->tri_pso && g->quad_pso && g->vibrancy_pso && g->glyph_pso && g->stroke_pso && g->image_pso && g->plain_pso;
+-    if (!is_made || !g->by_processor) return is_made;
+-    g->plain_image_pso = make_pso(g, g->image_pl, "plain_image_vs", "plain_image_fs");
+-    g->edge_pso = make_pso(g, g->frame_pl, "edge_vs", "edge_fs");
+-    g->shadow_pso = make_pso(g, g->frame_pl, "edge_vs", "shadow_fs");
+-    g->still_pso = make_pso(g, g->frame_pl, "still_vs", "still_fs");
+-    is_made = g->plain_image_pso && g->edge_pso && g->shadow_pso && g->still_pso;
+-    if (g->headless || g->can_copy) return is_made;
+-    WGPUBlendComponent as_it_is = { .operation = WGPUBlendOperation_Add, .srcFactor = WGPUBlendFactor_One, .dstFactor = WGPUBlendFactor_Zero };
+-    g->kept_pso = make_pso_with_blend(g, g->image_pl, "kept_vs", "kept_fs", (WGPUBlendState){ .color = as_it_is, .alpha = as_it_is });
+-    return is_made && g->kept_pso;
++    // GT Page: what a driver refuses has to be known now, because the app takes another one then. The one that comes with the app
++    // takes all of them, but needs up to 30 ms for each. So it makes those later that the first picture has no use for.
++    size_t from = !g->by_processor ? GT_FOR_ALL : g->headless || g->can_copy ? 1u : 0u;
++    size_t to = g->is_ours ? GT_NOT_AT_FIRST : GT_PIPELINES;
++    gt_make_together(make_pipeline, g, from, to);
++    for (size_t i = from; i < to; i++) if (!*pipeline_at(g, i).to) return false;
++    return true;
+ }
+ 
+ static WGPUBindGroup make_frame_group(UiGpu *g) {
+@@ -803,6 +818,12 @@ static WGPUInstance acquire_instance(void) {
+     pthread_mutex_lock(&g_instance_mu);
+     if (!g_instance) {
+         WGPUInstanceDescriptor idesc = WGPU_INSTANCE_DESCRIPTOR_INIT;
++        // GT Page: without this, wgpu makes shaders that check the numbers of each indirect draw, which takes a processor 15 ms.
++        // There is no such draw here.
++        WGPUInstanceExtras extras = {
++            .chain = { .sType = (WGPUSType)WGPUSType_InstanceExtras }, .backends = WGPUInstanceBackend_Vulkan, .flags = WGPUInstanceFlag_Empty,
++        };
++        idesc.nextInChain = &extras.chain;
+         g_instance = wgpuCreateInstance(&idesc);
+     }
+     WGPUInstance instance = g_instance;
+@@ -901,6 +922,7 @@ UiGpu *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_p
+     WGPUAdapterInfo about = WGPU_ADAPTER_INFO_INIT;
+     if (wgpuAdapterGetInfo(g->adapter, &about) == WGPUStatus_Success) {
+         g->by_processor = about.adapterType == WGPUAdapterType_CPU;
++        g->is_ours = about.vendorID == GT_GOOGLE;
+         if (g->headless) gt_return_blocks(about.vendorID);
+         wgpuAdapterInfoFreeMembers(about);
+     }
+@@ -1125,11 +1147,11 @@ static void draw_part(WGPURenderPassEncoder rp, GtPart p, uint32_t i) {
+     wgpuRenderPassEncoderSetScissorRect(rp, p.x0, p.y0, p.x1 - p.x0, p.y1 - p.y0);
+     wgpuRenderPassEncoderDraw(rp, 6, 1, 0, i);
+ }
+-static void draw_in_parts(const UiGpu *g, WGPURenderPassEncoder rp, uint32_t i, GtPart between, WGPURenderPipeline plain, WGPURenderPipeline whole) {
++static void draw_in_parts(UiGpu *g, WGPURenderPassEncoder rp, uint32_t i, GtPart between, WGPURenderPipeline *plain, WGPURenderPipeline *whole) {
+     GtPart all = g->now.part, around[4];
+     gt_around(all, between, around);
+-    if (plain) { wgpuRenderPassEncoderSetPipeline(rp, plain); draw_part(rp, between, i); }
+-    wgpuRenderPassEncoderSetPipeline(rp, whole);
++    if (plain) { use(g, rp, plain); draw_part(rp, between, i); }
++    use(g, rp, whole);
+     for (int k = 0; k < 4; k++) draw_part(rp, around[k], i);
+     wgpuRenderPassEncoderSetScissorRect(rp, all.x0, all.y0, all.x1 - all.x0, all.y1 - all.y0);
+ }
+@@ -1152,9 +1174,9 @@ static void draw_images(UiGpu *g, WGPURenderPassEncoder rp, uint32_t first, uint
+         uint32_t slot = image_index(img);
+         if (slot != UINT32_MAX && g->images[slot].group) {
+             wgpuRenderPassEncoderSetBindGroup(rp, 1, g->images[slot].group, 0, NULL);
+-            if (way == GT_IN_PARTS) draw_in_parts(g, rp, i, between, g->plain_image_pso, g->image_pso);
++            if (way == GT_IN_PARTS) draw_in_parts(g, rp, i, between, &g->plain_image_pso, &g->image_pso);
+             else {
+-                wgpuRenderPassEncoderSetPipeline(rp, way == GT_PLAIN && g->by_processor ? g->plain_image_pso : g->image_pso);
++                use(g, rp, way == GT_PLAIN && g->by_processor ? &g->plain_image_pso : &g->image_pso);
+                 wgpuRenderPassEncoderDraw(rp, 6, j - i, 0, i);
+             }
+         }
+@@ -1162,37 +1184,37 @@ static void draw_images(UiGpu *g, WGPURenderPassEncoder rp, uint32_t first, uint
+     }
+ }
+ 
+-static void draw(WGPURenderPassEncoder rp, WGPURenderPipeline pso, uint32_t first, uint32_t count) {
++static void draw(UiGpu *g, WGPURenderPassEncoder rp, WGPURenderPipeline *pso, uint32_t first, uint32_t count) {
+     if (count == 0) return;
+-    wgpuRenderPassEncoderSetPipeline(rp, pso);
++    use(g, rp, pso); // GT Page
+     wgpuRenderPassEncoderDraw(rp, 6, count, 0, first);
+ }
+ 
+ // GT Page: the letters in the part that is drawn right now. A page has more than a thousand, and all of them would cost the
+ // processor some milliseconds for each part, even where none of them is seen.
+-static void draw_letters(const UiGpu *g, WGPURenderPassEncoder rp, uint32_t first, uint32_t count) {
++static void draw_letters(UiGpu *g, WGPURenderPassEncoder rp, uint32_t first, uint32_t count) {
+     enum { FEW = 16 }; // Letters in between that are faster than another call.
+-    if (!g->by_processor) { draw(rp, g->glyph_pso, first, count); return; }
++    if (!g->by_processor) { draw(g, rp, &g->glyph_pso, first, count); return; }
+     uint32_t from = first, to = first; // Those that are drawn next.
+     bool are_still = false;
+     for (uint32_t i = first; i < first + count; i++) {
+         if (!gt_is_near_letter(&g->now, &g->glyphs[i], g->scale)) continue;
+         bool is_still = gt_is_still(&g->now, &g->glyphs[i], UI_ATLAS_DIM);
+         if (i - to > FEW || is_still != are_still) {
+-            draw(rp, are_still ? g->still_pso : g->glyph_pso, from, to - from);
++            draw(g, rp, are_still ? &g->still_pso : &g->glyph_pso, from, to - from);
+             from = i;
+             are_still = is_still;
+         }
+         to = i + 1u;
+     }
+-    draw(rp, are_still ? g->still_pso : g->glyph_pso, from, to - from);
++    draw(g, rp, are_still ? &g->still_pso : &g->glyph_pso, from, to - from);
+ }
+ 
+-static WGPURenderPipeline pipeline_of(const UiGpu *g, const QuadInst *q, GtWay way) { // GT Page
+-    if (q->kind == 1u) return g->vibrancy_pso;
+-    if (way == GT_PLAIN) return g->plain_pso;
++static WGPURenderPipeline *pipeline_of(UiGpu *g, const QuadInst *q, GtWay way) { // GT Page
++    if (q->kind == 1u) return &g->vibrancy_pso;
++    if (way == GT_PLAIN) return &g->plain_pso;
+     GtShader shader = g->by_processor ? gt_shader_of(q) : GT_ANYTHING;
+-    return shader == GT_EDGES ? g->edge_pso : shader == GT_SHADOW ? g->shadow_pso : g->quad_pso;
++    return shader == GT_EDGES ? &g->edge_pso : shader == GT_SHADOW ? &g->shadow_pso : &g->quad_pso;
+ }
+ 
+ // GT Page: the window shows the picture that stays. Not every driver copies into the picture of a window: the one that comes
+@@ -1217,7 +1239,7 @@ static void show_kept(UiGpu *g, WGPUCommandEncoder enc, WGPUTexture window_tex,
+     desc.colorAttachmentCount = 1; desc.colorAttachments = &onto;
+     WGPURenderPassEncoder rp = group ? wgpuCommandEncoderBeginRenderPass(enc, &desc) : NULL;
+     if (rp) {
+-        wgpuRenderPassEncoderSetPipeline(rp, g->kept_pso);
++        use(g, rp, &g->kept_pso);
+         wgpuRenderPassEncoderSetBindGroup(rp, 0, g->frame_bg, 0, NULL);
+         wgpuRenderPassEncoderSetBindGroup(rp, 1, group, 0, NULL);
+         wgpuRenderPassEncoderDraw(rp, 3, 1, 0, 0);
+@@ -1239,17 +1261,17 @@ static void draw_quads(UiGpu *g, WGPURenderPassEncoder rp, uint32_t first, uint3
+         GtPart between;
+         GtWay way = gt_way_of_quad(&g->now, &g->quads[i], &between);
+         if (way == GT_IN_PARTS) {
+-            draw_in_parts(g, rp, i, between, gt_lane(&g->quads[i].fill, 3) > 0.0f ? g->plain_pso : NULL, pipeline_of(g, &g->quads[i], way));
++            draw_in_parts(g, rp, i, between, gt_lane(&g->quads[i].fill, 3) > 0.0f ? &g->plain_pso : NULL, pipeline_of(g, &g->quads[i], way));
+             i++;
+             continue;
+         }
+-        WGPURenderPipeline pipeline = pipeline_of(g, &g->quads[i], way);
++        WGPURenderPipeline *pipeline = pipeline_of(g, &g->quads[i], way);
+         uint32_t j = i + 1;
+         for (; j < end && gt_is_near_quad(&g->now, &g->quads[j]); j++) {
+             way = gt_way_of_quad(&g->now, &g->quads[j], &between);
+             if (way == GT_IN_PARTS || pipeline_of(g, &g->quads[j], way) != pipeline) break;
+         }
+-        wgpuRenderPassEncoderSetPipeline(rp, pipeline);
++        use(g, rp, pipeline);
+         wgpuRenderPassEncoderDraw(rp, 6, j - i, 0, i);
+         i = j;
+     }
+@@ -1342,11 +1364,11 @@ static void draw_layer(
+     if (max_band == 0u) {
+         draw_quads(g, rp, q_start, q_count);
+         if (t_count) {
+-            wgpuRenderPassEncoderSetPipeline(rp, g->tri_pso);
++            use(g, rp, &g->tri_pso); // GT Page
+             wgpuRenderPassEncoderDraw(rp, 3, t_count, 0, t_start);
+         }
+         draw_images(g, rp, i_start, i_count);
+-        draw(rp, g->stroke_pso, s_start, s_count);
++        draw(g, rp, &g->stroke_pso, s_start, s_count);
+         draw_letters(g, rp, ig_start, ig_count); // GT Page
+         draw_letters(g, rp, g_start, g_count);
+         return;
+@@ -1364,7 +1386,7 @@ static void draw_layer(
+         if (ti < te) {
+             uint32_t t_end = ui_tri_band_end(g->tris, ti, te, b);
+             if (t_end > ti) {
+-                wgpuRenderPassEncoderSetPipeline(rp, g->tri_pso);
++                use(g, rp, &g->tri_pso); // GT Page
+                 wgpuRenderPassEncoderDraw(rp, 3, t_end - ti, 0, ti);
+             }
+             ti = t_end;
+@@ -1376,7 +1398,7 @@ static void draw_layer(
+         }
+         if (si < se) {
+             uint32_t s_end = ui_stroke_band_end(s_src, si, se, b);
+-            draw(rp, g->stroke_pso, si, s_end - si);
++            draw(g, rp, &g->stroke_pso, si, s_end - si);
+             si = s_end;
+         }
+         if (ig_first && ui_band_mask_has(ig_mask, b)) {
+diff --git a/ui/win/d3d12_win.c b/ui/win/d3d12_win.c
+index daf5c06..989bfc6 100644
+--- a/ui/win/d3d12_win.c
++++ b/ui/win/d3d12_win.c
+@@ -30,6 +30,7 @@
+ #include "ui_win.h"
+ #include "../ui_clips.h"
+ #include "../gt_page_changes.h"
++#include "../gt_page_together.h"
+ #include "shaders_dxil.inc"
+ 
+ #include <windows.h>
+@@ -405,15 +406,16 @@ static ID3D12PipelineState *make_pso_ex(
+     return pso;
+ }
+ 
+-static ID3D12PipelineState *make_pso(
+-    ID3D12Device *dev, ID3D12RootSignature *rs,
+-    const uint8_t *vs, size_t vs_len,
+-    const uint8_t *ps, size_t ps_len,
+-    UiBlendMode blend
+-) {
+-    return make_pso_ex(
+-        dev, rs, vs, vs_len, ps, ps_len,
+-        DXGI_FORMAT_B8G8R8A8_UNORM_SRGB, blend, true, NULL
++// GT Page: the shaders of a pipeline, and where it goes. Direct3D lets several threads make them for one device.
++typedef struct { const uint8_t *code; size_t size; } GtCode;
++typedef struct { ID3D12PipelineState **to; GtCode vs, ps; UiBlendMode blend; } GtPipeline;
++typedef struct { const UiWinShared *s; const GtPipeline *all; } GtPipelines;
++static void make_pipeline(void *of, size_t i) {
++    const GtPipelines *them = of;
++    const GtPipeline *it = &them->all[i];
++    DXGI_FORMAT format = it->blend == UI_BLEND_NONE ? DXGI_FORMAT_B8G8R8A8_UNORM : DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
++    *it->to = make_pso_ex(
++        them->s->device, them->s->root_sig, it->vs.code, it->vs.size, it->ps.code, it->ps.size, format, it->blend, true, NULL
+     );
+ }
+ 
+@@ -523,21 +525,23 @@ static bool shared_create_pipelines(UiWinShared *s) {
+     COM_RELEASE(blob);
+     if (FAILED(hr) || !s->root_sig) return false;
+ 
+-    s->quad_pso     = make_pso(s->device, s->root_sig, ui_dxil_quad_vs, sizeof(ui_dxil_quad_vs), ui_dxil_quad_fs, sizeof(ui_dxil_quad_fs), UI_BLEND_PREMUL);
+-    s->vibrancy_pso = make_pso(s->device, s->root_sig, ui_dxil_quad_vs, sizeof(ui_dxil_quad_vs), ui_dxil_vibrancy_fs, sizeof(ui_dxil_vibrancy_fs), UI_BLEND_VIBRANCY);
+-    s->tri_pso      = make_pso(s->device, s->root_sig, ui_dxil_tri_vs, sizeof(ui_dxil_tri_vs), ui_dxil_tri_fs, sizeof(ui_dxil_tri_fs), UI_BLEND_PREMUL);
+-    s->glyph_pso    = make_pso(s->device, s->root_sig, ui_dxil_glyph_vs, sizeof(ui_dxil_glyph_vs), ui_dxil_glyph_fs, sizeof(ui_dxil_glyph_fs), UI_BLEND_PREMUL);
+-    s->glyph_ct_pso = make_pso(s->device, s->root_sig, ui_dxil_glyph_ct_vs, sizeof(ui_dxil_glyph_ct_vs), ui_dxil_glyph_ct_fs, sizeof(ui_dxil_glyph_ct_fs), UI_BLEND_CLEARTYPE);
+-    s->stroke_pso   = make_pso(s->device, s->root_sig, ui_dxil_stroke_vs, sizeof(ui_dxil_stroke_vs), ui_dxil_stroke_fs, sizeof(ui_dxil_stroke_fs), UI_BLEND_PREMUL);
+-    s->image_pso    = make_pso(s->device, s->root_sig, ui_dxil_image_vs, sizeof(ui_dxil_image_vs), ui_dxil_image_fs, sizeof(ui_dxil_image_fs), UI_BLEND_PREMUL);
+-    s->dcomp_pso    = make_pso_ex(
+-        s->device, s->root_sig,
+-        ui_dxil_dcomp_vs, sizeof(ui_dxil_dcomp_vs),
+-        ui_dxil_dcomp_fs, sizeof(ui_dxil_dcomp_fs),
+-        DXGI_FORMAT_B8G8R8A8_UNORM, UI_BLEND_NONE, true, NULL
+-    );
+-    return s->quad_pso && s->vibrancy_pso && s->tri_pso && s->glyph_pso && s->glyph_ct_pso &&
+-           s->stroke_pso && s->image_pso && s->dcomp_pso;
++    // GT Page
++#define SHADER(name) { ui_dxil_##name, sizeof(ui_dxil_##name) }
++    const GtPipeline all[] = {
++        { &s->quad_pso, SHADER(quad_vs), SHADER(quad_fs), UI_BLEND_PREMUL },
++        { &s->vibrancy_pso, SHADER(quad_vs), SHADER(vibrancy_fs), UI_BLEND_VIBRANCY },
++        { &s->tri_pso, SHADER(tri_vs), SHADER(tri_fs), UI_BLEND_PREMUL },
++        { &s->glyph_pso, SHADER(glyph_vs), SHADER(glyph_fs), UI_BLEND_PREMUL },
++        { &s->glyph_ct_pso, SHADER(glyph_ct_vs), SHADER(glyph_ct_fs), UI_BLEND_CLEARTYPE },
++        { &s->stroke_pso, SHADER(stroke_vs), SHADER(stroke_fs), UI_BLEND_PREMUL },
++        { &s->image_pso, SHADER(image_vs), SHADER(image_fs), UI_BLEND_PREMUL },
++        { &s->dcomp_pso, SHADER(dcomp_vs), SHADER(dcomp_fs), UI_BLEND_NONE },
++    };
++#undef SHADER
++    size_t count = sizeof all / sizeof *all;
++    gt_make_together(make_pipeline, &(GtPipelines){ s, all }, 0u, count);
++    for (size_t i = 0; i < count; i++) if (!*all[i].to) return false;
++    return true;
+ }
+ 
+ static bool env_is_one(const char *name) {
