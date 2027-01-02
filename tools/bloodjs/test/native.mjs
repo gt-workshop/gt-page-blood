@@ -32,13 +32,15 @@ pub fn main() -> () needs { std.sys.Stdio, std.sys.Clock } fails { std.sys.IoErr
 /**
  * Takes Blood with a function `answer(question: str) -> str`, and the names of our packages that it uses. Gives a
  * function from a list of questions to the answers. `answer` may need `std.sys.Clock`, and an `extern service` of the source
- * with functions of the system. `flags` are for the compiler, such as `--release` for a program that is measured.
+ * with functions of the system. `flags` are for the compiler, such as `--release` for a program that is measured. `layers` are
+ * those of our packages that do what else it needs.
  */
-export function native(source, uses = [], flags = []) {
+export function native(source, uses = [], flags = [], layers = []) {
   const cwd = mkdtempSync(join(tmpdir(), 'native-'));
   after(() => rmSync(cwd, { recursive: true }));
   const { members, deps } = copyPackages(uses, cwd, '[.Scheduler]');
   const [, system] = /^extern service (\w+)/m.exec(source) ?? [];
+  const given = system ? [system, ...layers] : layers;
   const named = [...source.matchAll(/^ *fn .* = ("\w+")$/gm)].map((m) => m[1]);
   const ffi = system ? `, ffi: Ffi { symbols: [${named}] }` : '';
   const ask = 'answer(question)';
@@ -48,7 +50,7 @@ export function native(source, uses = [], flags = []) {
     'demo/package.blood': `Package { name: "demo", caps: [.Fs, .Stdio, .Env, .Clock, .Scheduler], deps: [${deps}]${ffi} }\n`,
     'demo/demo.blood': `namespace demo\n${source}`,
     'demo/main.blood': mainOf(
-      system ? `provide { ${system} } { ${ask} }` : ask
+      given.length ? `provide { ${given.join(', ')} } { ${ask} }` : ask
     ),
   }))
     writeFileSync(join(cwd, name), text);

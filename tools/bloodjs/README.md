@@ -121,6 +121,22 @@ A `match` or a row of `if` that compares one value with four or more whole numbe
 
 `s.lower()` and `s.upper()` print as `toLowerCase()` and `toUpperCase()`, which turn a few characters such as `ß` and `İ` into two where Blood's own don't. `chars.lower` is the same in every build.
 
+## After an update of Blood
+
+`blood`, its `ui` and this compiler belong to one version, so they are raised together:
+
+1. **Blood.** Its repository says in `releases` what each version needs. Take one after the other, and not two at once. `node --test scripts/versions.test.mjs` names the places that still have the old number. [The action that installs Blood](../../.github/actions/blood/action.yml) also has the commit of a version and, for Windows, a checksum.
+2. **`ui`.** [The guide to our changes](../ui/README.md#after-an-update-of-blood) says how to renew a patch that doesn't fit any more.
+3. **This compiler.** Write the commit of the release into `bloodjs`. In a checkout of that commit, run `git apply --reject` with `upstream.patch`, mend what doesn't fit, and write the patch anew with `git diff`. The names in `stages` in `bloodjs` have to be those of `compiler/emit/stage_cone.blood`. Then copy `js` to `compiler/js` and `driver` to `compiler/drive/js` in the checkout, and let Blood check them until it has nothing to say. That takes half a minute each time:
+
+   ```sh
+   blood check blood.js.build_as blood.js.write_files blood.js.find_unfit blood.drive.dispatch_js_v2 --all-errors
+   ```
+
+4. **The tests.** First those of this folder, as above. Then `pnpm check`, `pnpm compare:grader`, and [the scenes](../compare/README.md) on the website and in the window.
+
+A trial with 0.0.30 needed a few lines in `upstream.patch` and nothing in `js`. It passed Blood's check, but nobody has built it or run a test with it.
+
 ## Origin
 
 The backend started as the `js-backend` branch of [jfrolich/blood](https://github.com/jfrolich/blood/tree/js-backend) at `78560bc`, a fork of [anomalyco/blood](https://github.com/anomalyco/blood). Both are under the MIT license in [LICENSE](LICENSE). We added the fast build and its runtime, the shorter output and the lines above.

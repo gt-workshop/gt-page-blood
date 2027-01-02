@@ -50,6 +50,9 @@ const NEEDS = [
   'xdg-utils',
 ];
 
+/** What reads pictures in AVIF. Newer versions have their decoders in packages of their own. */
+const SUGGESTED = ['libheif1', 'libheif-plugin-dav1d | libheif-plugin-aomdec'];
+
 /**
  * Makes the same installers as the original, out of a folder with our app. The
  * original says what they look like, and ours where its own files are and what
@@ -95,6 +98,8 @@ function ours(config: Configuration): Configuration {
       ...config.deb,
       depends: NEEDS,
       recommends: ['xdg-desktop-portal', 'libgtk-3-0t64 | libgtk-3-0'],
+      // electron-builder has no word for what somebody only may want.
+      fpm: SUGGESTED.flatMap((name) => ['--deb-suggests', name]),
       afterInstall: join(native, 'linux/after-install.sh'),
       afterRemove: join(native, 'linux/after-remove.sh'),
     },

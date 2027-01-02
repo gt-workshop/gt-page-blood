@@ -8,6 +8,7 @@ Use the Node.js and pnpm versions pinned in the root and run `pnpm install --fro
 - **The original** in TypeScript is in `apps/page`, `apps/docs` and `apps/desktop`. Our tests and [tools/compare](tools/compare/README.md) read it to find out what is right, so don't change, move or delete anything there yourself. A feature or a fix belongs in the product. The commands of the original start with `original:`, such as `pnpm original:preview`.
 - **When the original changes** in its own repository, that comes here with a merge, and the product has to follow: see [how](packages/ORIGINAL.md#when-the-original-changes).
 - `apps/web` still takes the guides, stylesheets, fonts and pictures from the original.
+- **What is open** stands on [one page](packages/OPEN.md): what the product lacks, what it does otherwise than the original by mistake, and what only a person can try. Change it in the same commit as the code.
 
 For the grader, core engine or English packages, read [the grading instructions](npm/grader/AGENTS.md). Grader-relative paths start at `npm/grader`. All four npm packages must run without the editor, workspace links or external runtime dependencies.
 

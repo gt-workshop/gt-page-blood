@@ -1,6 +1,6 @@
 # The Blood code
 
-Read the Blood section of [the root instructions](../AGENTS.md) first. This page says what the packages are, how the app fits together and how to work here. [Blood in short](BLOOD.md) is about the language, which is newer than most models and search results, and about how it becomes JavaScript.
+Read the Blood section of [the root instructions](../AGENTS.md) first. This page says what the packages are, how the app fits together and how to work here. [Blood in short](BLOOD.md) is about the language, which is newer than most models and search results, and about how it becomes JavaScript. [What is open](OPEN.md) says what is missing or wrong today, and what is in the way of what comes next. When you mend something of it or leave something open yourself, change that page in the same commit.
 
 ## Packages
 
@@ -46,7 +46,7 @@ Read the Blood section of [the root instructions](../AGENTS.md) first. This page
 | `lines`, `lines.native`, `lines.drawing`       | Puts text into lines as Chrome does, measures it with the fonts of a window, and paints it |
 | `layout`                                       | Where every element and every line of text goes in the window, as Chrome puts it           |
 | `paint`, `paint.native`                        | What a window shows, as plain data, and the window that shows it                           |
-| `paint.native.photos`                          | Reads the files of pictures, also of those that move, in the size in which they are shown  |
+| `paint.native.photos`                          | Reads the files of pictures in the size in which they are shown, AVIF with the system      |
 | `access`, `access.*`                           | What a screen reader finds in a window: what things are, their names and their states      |
 | `drops.native`                                 | Lets the system move what people drag, from one program into another                       |
 | `icons`                                        | Icons                                                                                      |
