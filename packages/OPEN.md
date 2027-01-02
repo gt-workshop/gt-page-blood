@@ -70,7 +70,6 @@ Only `doc.web` and `page.web` are about the website, all others about the app's 
 - [compared.mjs](view/native/test/compared.mjs) passes over what has no height, and that is how both sides write down how far something is scrolled. So only the places of what is in it would show a mistake. Next: do that only for `places`.
 - No test drags or pastes between the built app and other programs, and none reads what VoiceOver, NVDA or Orca say of it. [readers.test.ts](../apps/native/test/smoke/readers.test.ts) is a beginning: it asks the app on Linux as Orca does.
 - What [every night's random tests](../.github/workflows/random.yml) find stands only on the page of the run. They also write an issue, once somebody switches issues on for the repository.
-- GitHub's check takes 35 minutes, because the job `mac` in [app.yml](../.github/workflows/app.yml) compares the window with Chrome after it has built the app. Next: a job of its own.
 - In `script`, `code` and `machine` need each other, and so do `syntax` and `pattern`. About 40 files would change.
 - 28 files of the original's checks are still in `npm/en/src` and `npm/en_us/src`, and nothing uses them. They show what a merge of the original changes, and can go whenever somebody wants.
 
