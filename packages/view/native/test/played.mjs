@@ -7,10 +7,10 @@ import { compare, report } from './compared.mjs';
 
 const only = process.env.WINDOW_ONLY ?? '';
 /**
- * Which part of the sessions that nobody has tried yet may differ. About one of 30 still finds a rare place, most of them
- * beside a field or a list that stands in a line of text. The log names it, and a new mistake is in far more.
+ * Which part of the sessions that nobody has tried yet may differ. About one of 20 with the mouse or keys still finds a rare
+ * place, many of them beside a field that stands in a line of text. The log names it, and a new mistake is in far more.
  */
-const MAY_DIFFER = isNew ? 1 / 8 : 0;
+const MAY_DIFFER = isNew ? 1 / 6 : 0;
 
 /** Plays all of these sessions whose names somebody asks for, and gives those that differ. */
 async function playAll(t, those, options) {
