@@ -88,12 +88,14 @@ export default async function* again(events) {
   /** The seed that a file has printed, for its tests that don't name one. */
   const printed = new Map();
   const failures = [];
+  const named = (file) => relative(root, file).replaceAll(sep, '/');
   for await (const { type, data } of events) {
     if (type !== 'test:stdout' && type !== 'test:fail') continue;
-    const path = relative(root, data.file).replaceAll(sep, '/');
+    // A test can be written in a module that several files share. Only such a file plays it.
+    const played = named(data.entryFile ?? data.file);
     if (type === 'test:stdout') {
       const seed = /^SEED=(\d+)$/m.exec(data.message)?.[1];
-      if (seed && !printed.has(path)) printed.set(path, seed);
+      if (seed && !printed.has(played)) printed.set(played, seed);
       continue;
     }
     const { name, line } = data;
@@ -101,12 +103,13 @@ export default async function* again(events) {
     // Then something inside of it has failed, which is said already.
     if (error.failureType === 'subtestsFailed') continue;
     const said = `${error.cause?.message ?? error.message}\n${name}`;
-    failures.push({ name, path, line, seed: seedsIn(said) });
+    const path = named(data.file);
+    failures.push({ name, path, line, played, seed: seedsIn(said) });
   }
   yield tell(
-    failures.map((one) => ({
-      ...one,
-      command: commandFor(one.path, one.seed || printed.get(one.path)),
+    failures.map(({ played, seed, ...where }) => ({
+      ...where,
+      command: commandFor(played, seed || printed.get(played)),
     }))
   );
 }

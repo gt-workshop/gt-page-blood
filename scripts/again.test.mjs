@@ -80,6 +80,17 @@ What failed, and how to play it again:
     play({ ...here, CHROME: '/Some Chrome', TIMES: '10' }),
     / CHROME='\/Some Chrome' TIMES=10 SEED=7 /
   );
+  // Tests that are written in a module beside the file, as where several files play the same ones in other browsers.
+  writeFileSync(join(folder, 'shared.mjs'), TESTS);
+  writeFileSync(file, `import './shared.mjs';`);
+  assert.match(
+    play(here),
+    / names none\n {4}SEED=42 node --test \S+some\.test\.mjs\n/
+  );
+  assert.match(
+    play({ ...here, GITHUB_ACTIONS: 'true' }),
+    /^\n::error file=\S+shared\.mjs,line=6,/
+  );
   writeFileSync(file, `import 'node:test';`);
   assert.equal(play(here), '');
 });

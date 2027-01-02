@@ -6,6 +6,7 @@
 //   pnpm check:blood test json view    only these packages and the ones inside them
 //   pnpm check:blood js --shard 1/3    the first third of the tests in JavaScript
 //   pnpm check:blood js --mac          only those that say something about a Mac
+//   pnpm check:blood test --shard 1/2  half of the tests in Blood
 //
 // SANITIZER=asan pnpm check:blood test watches the C code of our packages while their tests run, and so does
 // SANITIZER=asan pnpm alone host.native test. GitHub does that every night, as .github/workflows/random.yml says.
@@ -47,6 +48,19 @@ const ON_A_MAC = [
 // These ask Chrome what keys and the mouse do on the system that they run on. Every check plays them on a Mac and on Ubuntu, and
 // Windows plays them at night.
 const ON_EACH = ['packages/doc/native/test/', 'packages/typing/'];
+// These take longest, two to seven minutes each at GitHub: folders with tests in Blood, and files with tests in JavaScript.
+// `--shard` deals them out first, so that they don't meet in one part.
+const LONGEST = [
+  'packages/page',
+  'packages/doc',
+  'packages/chars/test/chars.test.mjs',
+  'packages/doc/decorations/test/decorations.test.mjs',
+  'packages/doc/markdown/test/markdown.test.mjs',
+  'packages/doc/test/doc.test.mjs',
+  'packages/doc/web/test/editing-firefox.test.mjs',
+  'packages/view/native/test/selection.test.mjs',
+  'packages/view/native/test/window.test.mjs',
+];
 const isIn = (folders) => (path) => folders.some((f) => path.startsWith(f));
 const needsMac = isIn(ON_A_MAC);
 const isMac = process.platform === 'darwin';
@@ -159,6 +173,27 @@ if (SANITIZER && !names.length)
     names.push(`${path.split(/[\\/]/)[1]}.native`);
 const folders = names.map((name) => `packages/${name.replaceAll('.', '/')}/`);
 
+/** The files and folders that fit, in order. Windows divides paths in its own way. */
+const find = (patterns) =>
+  globSync(patterns, { cwd })
+    .map((path) => path.replaceAll('\\', '/'))
+    .toSorted();
+/** Whether there is a test in Blood in a folder. */
+const hasTests = (folder) =>
+  find(`${folder}/**/*.blood`).some((path) =>
+    /^test "/m.test(readFileSync(`${cwd}${path}`, 'utf8'))
+  );
+/** What `--shard` leaves of a list, such as every third of it for 1/3, or all. */
+function share(all) {
+  if (!values.shard) return all;
+  const [part, parts] = values.shard.split('/').map(Number);
+  if (!(part >= 1 && part <= parts))
+    throw new Error(`--shard takes a part such as 1/3, not ${values.shard}`);
+  const long = LONGEST.filter((path) => all.includes(path));
+  const dealt = [...long, ...all.filter((path) => !long.includes(path))];
+  return dealt.filter((_, i) => i % parts === part - 1);
+}
+
 const steps = {
   check: () => pass('check', blood('check')),
   lint() {
@@ -190,38 +225,39 @@ const steps = {
   },
   test() {
     if (env.SEED || env.SEEDS) return tryOtherSeeds();
-    const tested = names.filter((_, i) =>
-      globSync(`${folders[i]}**/*.blood`, { cwd }).some((path) =>
-        /^test "/m.test(readFileSync(`${cwd}${path}`, 'utf8'))
-      )
-    );
-    if (names.length && !tested.length) return;
-    const which = tested.map((name) => `${name}.*`);
+    let which = names
+      .filter((_, i) => hasTests(folders[i]))
+      .map((name) => `${name}.*`);
+    // A folder only stands for the tests in it, and a name also for those of other packages that use this one.
+    if (values.shard)
+      which = share(
+        (names.length ? folders : find('packages/*')).filter(hasTests)
+      );
+    if (!which.length && (names.length || values.shard)) return;
     // Without this, Blood refuses to run more than 500 tests at once.
     pass('test', blood('test', ...WATCH, '--all-reaching', ...which));
   },
   // What our compiler makes of the packages, against JavaScript's own answers.
   js() {
-    const found = globSync(
+    const found = find(
       folders.length
         ? folders.map((path) => `${path}**/test/*.test.mjs`)
         : [
             // Whether the patches of `ui` fit is a test of the checkout itself, with those of the other tools.
             'tools/{bloodjs/test/*,ui/!(ui)}.test.mjs',
             'packages/**/test/*.test.mjs',
-          ],
-      { cwd }
-      // Windows divides paths in its own way.
-    ).map((path) => path.replaceAll('\\', '/'));
+          ]
+    );
     const onMac = found.filter(needsMac);
     const elsewhere = found.filter((path) => !needsMac(path));
     if (!values.mac && !isMac && onMac.length)
       console.log(`Only a Mac can run ${onMac.join(', ')}`);
-    const aboutMac = [...onMac, ...found.filter(isIn(ON_EACH))];
-    const tests = values.mac ? aboutMac : isMac ? found : elsewhere;
+    const aboutMac = found.filter(
+      (path) => needsMac(path) || isIn(ON_EACH)(path)
+    );
+    const tests = share(values.mac ? aboutMac : isMac ? found : elsewhere);
     if (!tests.length) return;
     const options = ['--test', AT_ONCE];
-    if (values.shard) options.push(`--test-shard=${values.shard}`);
     for (const reporter of ['spec', './scripts/again.mjs'])
       options.push(
         `--test-reporter=${reporter}`,

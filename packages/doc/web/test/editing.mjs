@@ -1,9 +1,10 @@
 // Lets a person type, press keys and use the mouse in our view and in the original's, at random, and compares them after
-// each step: the document, what is selected, and the page.
-import { after, describe, test } from 'node:test';
+// each step: the document, what is selected, and the page. That takes minutes in some browsers, so each has a file of its
+// own beside this, and GitHub plays them on several machines.
+import { describe, test } from 'node:test';
 import { isGiven, seedsOr } from '../../../../tools/bloodjs/test/seeds.mts';
 import { Chance } from '../../test/random.mjs';
-import { launch, open } from './browsers.mjs';
+import { open, start } from './browsers.mjs';
 import { bundle } from './build.mjs';
 import {
   Both,
@@ -37,7 +38,6 @@ const [DOCUMENTS, AT_ONCE, STEPS] = [80, 4, 20];
 /** How long one may take, in milliseconds. Most take less than two seconds, and long ones up to half a minute. */
 const LONGEST = 120_000;
 
-const script = await bundle('person.mjs');
 /** Edits one document at random. Some of them are longer than many windows, and ours leaves out what is far away. */
 async function edit(browser, both, own) {
   const long = own % 5 === 0;
@@ -249,7 +249,7 @@ async function holdAfterScrolling(_, both) {
   if (before === after) throw new Error(`Nobody has left out any of ${after}`);
 }
 /** Edits documents until none is left, and notes those that didn't come out the same. */
-async function editAll(browser, seeds, found, edit) {
+async function editAll(browser, script, seeds, found, edit) {
   let both = await Both.open(browser, open, script);
   /** Edits a document, and gives what was wrong with it. Pages in which something was wrong aren't used again. */
   const attempt = async (own) => {
@@ -276,24 +276,14 @@ async function editAll(browser, seeds, found, edit) {
   }
   await both.close();
 }
-/** Each browser once for all tests, because Chrome takes a quarter of a minute to close. */
-const browsers = new Map();
-async function browserOf(name) {
-  if (!browsers.has(name)) browsers.set(name, launch(name));
-  return browsers.get(name);
-}
-after(async () => {
-  for (const browser of browsers.values()) await (await browser).close();
-});
 /** Edits this many random documents in both, and tells what came out differently. */
-async function compare(name, documents, edit) {
-  const browser = await browserOf(name);
+async function compare(browser, script, documents, edit) {
   const seeds = seedsOr(2, documents);
   const count = seeds.length;
   const found = { broken: [], once: [], wrong: [] };
   await Promise.all(
     Array.from({ length: Math.min(AT_ONCE, count) }, () =>
-      editAll(browser, seeds, found, edit)
+      editAll(browser, script, seeds, found, edit)
     )
   );
   const { broken, once, wrong } = found;
@@ -310,25 +300,31 @@ async function compare(name, documents, edit) {
       `${wrong.length} of ${count} documents:\n${wrong.join('\n\n')}`
     );
 }
-describe('a person at random', () => {
-  for (const name of names) {
-    test(name, () => compare(name, DOCUMENTS, edit));
-    test(`${name}, typing before a paste is there`, () =>
-      compare(name, Math.ceil(DOCUMENTS / 4), typeEarly));
-    test(`${name}, typing between line breaks before a paste is there`, () =>
-      compare(name, Math.ceil(DOCUMENTS / 8), typeInLines));
-    test(`${name}, going on before a drop is there`, () =>
-      compare(name, Math.ceil(DOCUMENTS / 4), dropEarly));
-    test(`${name}, typing while marks come`, () =>
-      compare(name, 1, typeAmongMarks));
-    test(`${name}, writing where it's far away`, () =>
-      compare(name, 1, writeFarAway));
-    test(`${name}, taking back the only letter of a table`, () =>
-      compare(name, 1, emptyTable));
-    test(`${name}, making everything bold where it's far away`, () =>
-      compare(name, 1, makeBold));
-    if (name === 'chrome')
-      test(`${name}, holding a letter`, () =>
-        compare(name, 1, holdAfterScrolling));
+/** All of that in one browser. */
+export async function editIn(name) {
+  if (!names.includes(name)) {
+    test(name, { skip: `BROWSERS=${name} plays it` });
+    return;
   }
-});
+  // Once for all tests, because Chrome takes a quarter of a minute to close.
+  const browser = await start(name);
+  const script = await bundle('person.mjs');
+  const play = (what, documents, edit) =>
+    test(`${name}, ${what}`, () => compare(browser, script, documents, edit));
+  describe('a person at random', () => {
+    const few = DOCUMENTS / 4;
+    play('anything', DOCUMENTS, edit);
+    play('typing before a paste is there', few, typeEarly);
+    play(
+      'typing between line breaks before a paste is there',
+      few / 2,
+      typeInLines
+    );
+    play('going on before a drop is there', few, dropEarly);
+    play('typing while marks come', 1, typeAmongMarks);
+    play("writing where it's far away", 1, writeFarAway);
+    play('taking back the only letter of a table', 1, emptyTable);
+    play("making everything bold where it's far away", 1, makeBold);
+    if (name === 'chrome') play('holding a letter', 1, holdAfterScrolling);
+  });
+}
