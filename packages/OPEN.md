@@ -50,7 +50,6 @@ Only `doc.web` and `page.web` are about the website, all others about the app's 
 - **`access`:** on Linux an answer waits for the next frame, so Orca says some letters twice on a computer without a graphics card. Next: a copy of what `access.live.Register` knows, for a thread of its own beside [linux.blood](access/native/linux.blood). Orca also doesn't hear that the window is put away or comes back: [news.blood](access/linux/news.blood).
 - **`access`:** somebody who listens finds 100 notes on each side of what is seen, and the others once the window scrolls. All of them would make typing ten times as slow: `HEARD` in [notes.blood](page/native/notes.blood).
 - **`page.web`:** if the connection breaks between two files of the code for Google Docs, what somebody asked of it never gets an answer. Next: `js.try_later` in the place of `js.later` in [google.blood](page/web/google.blood).
-- **`page.native`:** ⌘A and ⌘C in an empty document take away what was on the clipboard. Chrome copies nothing there. Next: the same in `selected` of [clipboard.blood](page/native/clipboard.blood).
 - **`page.native`:** while somebody pulls at the window's edge on a Mac, answers from the network and timers wait: [resizing.blood](page/native/resizing.blood).
 - **`app.native`:** on Linux the question before the app ends isn't tied to our window, so a click puts it behind, and a screen reader gets no answer as long as it is open. Next: do without `gtk_dialog_run` in [app.c](app/native/linux/app.c), and tell the desktop whose question it is.
 
