@@ -1,10 +1,15 @@
 // Opens fonts and tells their measures.
 #include "faces.h"
 #include <math.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include <stdio.h>
+#include <stdlib.h>
+static double try_ms(void) { LARGE_INTEGER n, f; QueryPerformanceCounter(&n); QueryPerformanceFrequency(&f); return n.QuadPart * 1e3 / f.QuadPart; }
+static void try_say(const char *what, double since) { if (getenv("GT_TIMES")) { fprintf(stderr, "GT_TIMES %.2f %s %.2f\n", try_ms(), what, try_ms() - since); fflush(stderr); } }
 static const uint32_t WEIGHT = NAME('w', 'g', 'h', 't');
 
 void *as(IUnknown *object, const GUID *kind) {
@@ -17,7 +22,10 @@ void *as(IUnknown *object, const GUID *kind) {
 Factory *factory(void) {
   static Factory *one;
   IUnknown *made = NULL;
+  double at = try_ms();
+  bool is_new = !one;
   if (!one && SUCCEEDED(DWriteCreateFactory(0, &FACTORY_2, &made))) one = (Factory *)made;
+  if (is_new) try_say("fonts:factory", at);
   return one;
 }
 Analyzer *analyzer(void) {
@@ -63,12 +71,14 @@ Letters *open_letters(const char *path, size_t size, uint32_t index, uint32_t ma
   BOOL is_font = FALSE;
   int kind, letters_kind;
   UINT32 count;
+  double at = try_ms();
   const int length = size && size < 1000 ? MultiByteToWideChar(CP_UTF8, 0, path, (int)size, wide, 1023) : 0;
   wide[length] = 0;
   if (!all || !length || FAILED(all->table->CreateFontFileReference(all, wide, NULL, &file))) return NULL;
   if (SUCCEEDED(file->table->Analyze(file, &is_font, &kind, &letters_kind, &count)) && is_font)
     all->table->CreateFontFace(all, letters_kind, 1, &file, index, made_up, &made);
   RELEASE(file);
+  try_say("fonts:file", at);
   return as(made, &FONT_FACE_5);
 }
 Letters *on_axes(Letters *letters, uint32_t made_up, const Axis *axes, uint32_t count) {

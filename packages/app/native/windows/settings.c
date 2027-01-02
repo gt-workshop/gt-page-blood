@@ -11,6 +11,10 @@
 void gt_app_wake(void);
 
 #define COUNT(array) (sizeof(array) / sizeof *(array))
+#include <stdio.h>
+#include <stdlib.h>
+static double try_ms(void) { LARGE_INTEGER n, f; QueryPerformanceCounter(&n); QueryPerformanceFrequency(&f); return n.QuadPart * 1e3 / f.QuadPart; }
+static void try_say(const char *what, double since) { if (getenv("GT_TIMES")) { fprintf(stderr, "GT_TIMES %.2f %s %.2f\n", try_ms(), what, try_ms() - since); fflush(stderr); } }
 
 // The colors of the theme as 0xRRGGBBAA, in the order of `Contrast` in packages/styles, or nothing but 0 without one. All of
 // it is only looked up again when Windows says that it may have changed.
@@ -58,6 +62,7 @@ static bool find_dark(void) {
 static void look(void) {
     if (is_known) return;
     is_known = true;
+    double at = try_ms();
     bool is_on = has_contrast();
     for (size_t i = 0; i < COUNT(names); i++) {
         DWORD color = GetSysColor(names[i]);
@@ -67,6 +72,7 @@ static void look(void) {
     pointers = find_pointers();
     text_size = find_text_size();
     is_dark = find_dark();
+    try_say("around:looked", at);
 }
 
 // The window has heard that something may be different now.

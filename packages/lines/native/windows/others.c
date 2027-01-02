@@ -97,10 +97,17 @@ static uint32_t script_of(uint32_t c) {
   return name == HAN ? script_for_han() : name;
 }
 
+#include <stdio.h>
+#include <stdlib.h>
+static double try_ms(void) { LARGE_INTEGER n, f; QueryPerformanceCounter(&n); QueryPerformanceFrequency(&f); return n.QuadPart * 1e3 / f.QuadPart; }
+static void try_say(const char *what, double since) { if (getenv("GT_TIMES")) { fprintf(stderr, "GT_TIMES %.2f %s %.2f\n", try_ms(), what, try_ms() - since); fflush(stderr); } }
 static Families *families(void) {
   static Families *all;
   Factory *f = factory();
+  double at = try_ms();
+  bool is_new = !all;
   if (!all && f) f->table->GetSystemFontCollection(f, &all, FALSE);
+  if (is_new) try_say("fonts:system", at);
   return all;
 }
 static Family *family_called(const WCHAR *name) {

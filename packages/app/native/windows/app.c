@@ -25,6 +25,10 @@ void gt_app_settle(void);
 LRESULT gt_app_convert(uint64_t window, WPARAM what, LPARAM with);
 
 #define COUNT(array) (sizeof(array) / sizeof *(array))
+#include <stdio.h>
+#include <stdlib.h>
+static double try_ms(void) { LARGE_INTEGER n, f; QueryPerformanceCounter(&n); QueryPerformanceFrequency(&f); return n.QuadPart * 1e3 / f.QuadPart; }
+static void try_say(const char *what, double since) { if (getenv("GT_TIMES")) { fprintf(stderr, "GT_TIMES %.2f %s %.2f\n", try_ms(), what, try_ms() - since); fflush(stderr); } }
 
 // A text for the system, which whoever asks for it has to free.
 static wchar_t *wide(const void *bytes, size_t size) {
@@ -170,7 +174,9 @@ void gt_app_front(uint64_t number) {
     if (!window) return;
     if (!IsWindowVisible(window)) blood_ui_set_visible(number, 1);
     if (IsIconic(window)) ShowWindow(window, SW_RESTORE);
+    double at = try_ms();
     SetForegroundWindow(window);
+    try_say("window:foreground", at);
 }
 // Nobody does while it is in the taskbar.
 bool gt_app_is_seen(uint64_t number) { return !IsIconic(blood_win_hwnd_for_host(number)); }
@@ -179,7 +185,11 @@ bool gt_app_fills_screen(uint64_t number) { return fills_screen(blood_win_hwnd_f
 // Whether the computer has a connection.
 bool gt_app_is_online(void) {
     DWORD kind;
-    return InternetGetConnectedState(&kind, 0);
+    static int asked;
+    double at = try_ms();
+    bool is_online = InternetGetConnectedState(&kind, 0);
+    if (asked++ < 2) try_say("around:online", at);
+    return is_online;
 }
 // Whether somebody has asked for less motion. The window hears when that changes.
 bool gt_app_keeps_still(void) {
