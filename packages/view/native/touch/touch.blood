@@ -16,11 +16,13 @@ pub struct Touch {
     first: view.Pointer = .{}
     /// How wide it is, in points of the system. A pen has only a tip.
     wide: Option<f64> = .None
-    priv is_refused: bool = false
+    is_refused: bool = false
     /// The innermost element that looks pressed because of a finger, or [[view.NOWHERE]].
     priv pressed: u32 = view.NOWHERE
     /// What they scroll, or [[view.NOWHERE]] when nothing more can be seen in that direction.
     priv scrolled: u32 = view.NOWHERE
+    /// What one of them holds, see `pulling.blood`.
+    pull: Option<Pull> = .None
     keyboard: Keyboard = .{}
     handles: Handles = .{}
 }
@@ -76,10 +78,11 @@ fn Screen.take_finger(mut s: Screen, e: ui.engine.HostEvent, held: view.Held) {
     s.mouse.held = held
     s.touch.hand.glass = fingers.Glass { width: s.window.width, height: s.window.height }
     if change is .Down && !s.touch.hand.is_there() { s.touch.wide = if f.is_pen { .None } else { .Some(f.size) } }
-    let ways = if change is .Down { s.ways_on(s.below(f.x, f.y)) } else { fingers.Ways {} }
-    for g in s.touch.hand.take(change, f, ways) {
-        if !(g is .Itself { change: .Move, .. } && e.mods & IS_PASSING != 0) { s.follow_finger(g) }
-    }
+    if change is .Down { s.take_hold(f) }
+    let ways = if change is .Down { s.ways_of(f) } else { fingers.Ways {} }
+    let is_passing = e.mods & IS_PASSING != 0
+    for g in s.touch.hand.take(change, f, ways) { if !(g is .Itself { change: .Move, .. } && is_passing) { s.follow_finger(g) } }
+    if !is_passing { s.pull_on(change, f) }
     // While the display still has the last picture, what they scroll waits for the next one.
     if s.given_at is .None { s.scroll_with_fingers() }
 }
@@ -95,6 +98,7 @@ fn Screen.fingers_scroll(s: Screen) -> bool { s.touch.hand.is_moving() }
 fn Screen.stop_sliding(mut s: Screen) { for g in s.touch.hand.stop() { s.follow_finger(g) } }
 
 fn Screen.follow_finger(mut s: Screen, g: fingers.Gesture) {
+    if s.belongs_to_pull(g) { return }
     match g {
         .Itself { change, finger } => s.tell_finger(change, finger)
         .Press { x, y } => s.look_pressed(x, y)
@@ -115,13 +119,11 @@ fn Screen.follow_finger(mut s: Screen, g: fingers.Gesture) {
 /// The page hears of a finger itself. One that leaves lets go of its element too, as the mouse does of one that has caught it.
 priv fn Screen.tell_finger(mut s: Screen, change: fingers.Change, f: fingers.Finger) {
     if change is .Down {
-        let is_first = s.touch.there.is_empty()
-        let (x, y) = if is_first { s.aimed(f.x, f.y) } else { (f.x, f.y) }
-        s.touch.there.push(Touched { id: f.id, element: s.below(x, y), is_first })
+        s.touch.there.push(Touched { id: f.id, element: s.meant(f), is_first: s.touch.there.is_empty() })
     }
     let i = s.touch.there.find_index({ one => one.id == f.id }) ?? return
     let t = s.touch.there[i]
-    let p = view.Pointer { x: f.x, y: f.y, held: s.mouse.held, id: FIRST_FINGER + f.id.to_i32(), touch: !f.is_pen, first: t.is_first }
+    let p = s.pointer_of(f, t.is_first)
     // A page knows no place of a finger that is gone.
     if change is .Gone { p = view.Pointer { x: 0.0, y: 0.0, ..p } }
     let event: view.Event = .Pointer(p)
@@ -138,6 +140,15 @@ priv fn Screen.tell_finger(mut s: Screen, change: fingers.Change, f: fingers.Fin
             s.say(t.element, .LostCapture, move event)
         }
     }
+}
+/// What a finger that comes down is on. The first one can also mean something just beside it.
+fn Screen.meant(s: Screen, f: fingers.Finger) -> u32 {
+    let (x, y) = if s.touch.there.is_empty() { s.aimed(f.x, f.y) } else { (f.x, f.y) }
+    s.below(x, y)
+}
+/// A finger as the page knows it.
+fn Screen.pointer_of(s: Screen, f: fingers.Finger, is_first: bool) -> view.Pointer {
+    view.Pointer { x: f.x, y: f.y, held: s.mouse.held, id: FIRST_FINGER + f.id.to_i32(), touch: !f.is_pen, first: is_first }
 }
 /// An element and all around it, the outermost first.
 fn Screen.from_outside(s: Screen, element: u32) -> Vec<u32> {

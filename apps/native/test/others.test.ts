@@ -110,6 +110,7 @@ test('Debian installs what the program opens, and nothing for a browser', async 
   for (const name of ['libvulkan1', 'libcurl4', 'libsecret-1-0', 'libssl3'])
     assert.match(needs, new RegExp(`(^|\\| )${name}( |$)`, 'm'), name);
   assert.doesNotMatch(needs, /libnss3|libatspi|libnotify/);
+  assert.deepEqual(deb!.fpm!.slice(0, 2), ['--deb-suggests', 'libheif1']);
   for (const script of [deb!.afterInstall!, deb!.afterRemove!]) {
     const text = readFileSync(script, 'utf8');
     assert.match(text, /^#!\/bin\/sh\n/);

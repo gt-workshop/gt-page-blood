@@ -1,0 +1,76 @@
+/// The pixels of pictures that only the system can read, through the C code beside this: those in AVIF. A Mac reads them itself.
+/// Windows and Linux do with something that not everybody has. It is opened when the first such picture comes, and without it
+/// nobody can show these pictures.
+namespace paint.native.photos
+
+/// Whoever reads the pictures that we can't.
+pub shareable service Foreign {
+    /// The pixels of such a picture in the size in which it is shown, as [[pixels_of]] gives those of the others.
+    fn read(file: [u8], width: u32, height: u32) -> Answer
+}
+/// What became of a picture.
+pub enum Answer {
+    Pixels(image.Image)
+    Broken
+    /// There is nothing that reads such files.
+    Unable
+}
+
+/// It can be asked beside the window.
+pub shareable extern service System {
+    /// Reads the picture in a file, which has to be so many pixels wide and high, as red, green, blue and alpha. When the file has
+    /// a profile for its colors, they stay as they are there. Gives 1, or 0 when the file is broken, and 2 when the system has
+    /// nothing that reads such files.
+    fn pixels(file: [u8], width: u32, height: u32, keeps_colors: u32, mut out: [u8]) -> u32 = "gt_photos_pixels"
+}
+pub layer BySystem: Foreign needs { System } {
+    fn read(file: [u8], width: u32, height: u32) -> Answer {
+        let .Some(a) = avif_in(file) else { return .Broken }
+        let (w, h) = (a.size.width, a.size.height)
+        let pixels = Vec.zeroed_u8(w.to_u64() * h.to_u64() * 4)
+        let copy = untold(file)
+        let is_windows = std.os.target() is .Windows
+        if is_windows { tell_windows(mut copy, a) }
+        match System.pixels(copy, w, h, if a.profile is .Some(_) { 1 } else { 0 }, mut pixels) {
+            1 => ()
+            // Windows also says that of some broken files.
+            2 => return if reads_plain() { .Broken } else { .Unable }
+            _ => return .Broken
+        }
+        // Windows shows all of every pixel. How much is seen it only says when that is the picture, as so much gray.
+        if is_windows && a.veil is .Some(veil) {
+            let gray = Vec.zeroed_u8(pixels.len())
+            name_main(mut copy, veil)
+            if System.pixels(copy, w, h, 0, mut gray) != 1 { return .Broken }
+            for i in 0..pixels.len() / 4 { pixels[i * 4 + 3] = gray[i * 4] }
+        }
+        if a.is_multiplied { divide(mut pixels) }
+        let all = upper_left(image.Image { w, h, pixels: move pixels }, a.shown)
+        .Pixels(a.turn.turned(shown_in(move all, a.turn.of(Head { width, height }), profile_of(file, false))))
+    }
+}
+/// Whether the system reads such files at all.
+priv fn reads_plain() -> bool needs { System } {
+    let pixels = Vec.zeroed_u8(12 * 8 * 4)
+    System.pixels(file_in("data:image/png;base64,$PLAIN") ?? [], 12, 8, 0, mut pixels) == 1
+}
+/// A small one that is as most are, 12 pixels wide and 8 high. It was made with the encoder of a Mac.
+const PLAIN: str = "AAAAIGZ0eXBhdmlmAAAAAE1pUHJhdmlmbWlhZm1pZjEAAAEhbWV0YQAAAAAAAAAhaGRscgAAAAAAAAAAcGljdAAAAAAAAAAAAAAAAAAAAAAkZGluZgAAABxkcmVmAAAAAAAAAAEAAAAMdXJsIAAAAAEAAAAOcGl0bQAAAAAAAQAAACNpaW5mAAAAAAABAAAAFWluZmUCAAAAAAEAAGF2MDEAAAAAgWlwcnAAAABgaXBjbwAAABNjb2xybmNseAACAAIABoAAAAAMY2xsaQDLAEAAAAAUaXNwZQAAAAAAAAAMAAAACAAAAAlpcm90AAAAABBwaXhpAAAAAAMICAgAAAAMYXYxQ4EADAAAAAAZaXBtYQAAAAAAAAABAAEGgQIDBYaEAAAAHmlsb2MAAAAARAAAAQABAAAAAQAAAVEAAABbAAAAAW1kYXQAAAAAAAAAaxIACgwAAAABlfP/4ECAgaEySRABhgAAAoDIaXIORhaoNLpPBfY1UpahbX6EtZu+HiJ6QNZYt1h2MTapamkzXNNewRsL/66/ZH9B17iWLTOOqEWZj6FMELyeSAk="
+/// Undoes that the colors are multiplied with how much of them is seen.
+priv fn divide(mut pixels: Vec<u8>) {
+    for i in 0..pixels.len() / 4 {
+        let seen = pixels[i * 4 + 3].to_u32()
+        if seen == 0 || seen == 255 { continue }
+        for c in i * 4..i * 4 + 3 { pixels[c] = std.num.min((pixels[c].to_u32() * 255 + seen / 2) / seen, 255).to_u8() }
+    }
+}
+/// The part of a picture that is shown.
+priv fn upper_left(move all: image.Image, shown: Head) -> image.Image {
+    if shown.width == all.w && shown.height == all.h { return all }
+    let pixels: Vec<u8> = Vec.with_capacity_u8(shown.width.to_u64() * shown.height.to_u64() * 4)
+    for y in 0..shown.height.to_u64() {
+        let from = y * all.w.to_u64() * 4
+        pixels.push_bytes(all.pixels[from..from + shown.width.to_u64() * 4])
+    }
+    image.Image { w: shown.width, h: shown.height, pixels }
+}
