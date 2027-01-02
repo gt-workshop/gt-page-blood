@@ -3,6 +3,9 @@ import { openChrome } from './chrome.mjs';
 import { player } from './ours.mjs';
 import { randomSession } from './sessions.mjs';
 
+/** Built before the first test begins: on a small Mac, this can wait for the builds of others. */
+const playOurs = player();
+
 const LINE_FEEDS = /\n/g;
 const lines = (text) => text.match(LINE_FEEDS)?.length ?? 0;
 const EMOJI = /\p{Emoji_Presentation}/u;
@@ -269,7 +272,7 @@ export async function compare(
   { length = 40, atOnce = 2, scripts } = {}
 ) {
   const sessions = seeds.map((seed) => randomSession(seed, length, scripts));
-  const ours = player()(sessions);
+  const ours = playOurs(sessions);
   const found = { sessions: 0, steps: 0, differences: [] };
   const waiting = [...sessions.entries()];
   const work = async () => {

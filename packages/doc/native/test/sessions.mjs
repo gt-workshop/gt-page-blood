@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after } from 'node:test';
 import { setTimeout as later } from 'node:timers/promises';
+import { build } from '../../../../tools/bloodjs/kept.mjs';
 import {
   isGiven,
   isNew,
@@ -81,23 +82,20 @@ export async function sessionsOf(record) {
   return sessions;
 }
 
-/** The folder with the program that plays them, which all tests of a file share. */
-let built;
-after(() => built && rmSync(built, { recursive: true }));
-function build() {
-  if (built) return built;
-  const dir = mkdtempSync(join(tmpdir(), 'sessions-'));
-  const args = ['build', 'doc.native.trial.main', '-o', join(dir, 'trial.out')];
-  const stdio = ['ignore', 'ignore', 'inherit'];
-  execFileSync(process.env.BLOOD ?? 'blood', args, { cwd: root, stdio });
-  return (built = dir);
-}
+const dir = mkdtempSync(join(tmpdir(), 'sessions-'));
+after(() => rmSync(dir, { recursive: true }));
+/** The program that plays them. It is built before the first test begins: on a small Mac, this can wait for the builds of others. */
+const program = join(dir, 'trial.out');
+build(
+  process.env.BLOOD ?? 'blood',
+  ['build', 'doc.native.trial.main', '-o', program],
+  { cwd: root }
+);
 /** What `doc.native.trial` says to sessions in JSON, each of which is one line. */
 function play(sessions) {
-  const dir = build();
   const file = join(dir, 'sessions.txt');
   writeFileSync(file, sessions.join('\n'));
-  const said = execFileSync(join(dir, 'trial.out'), [file], {
+  const said = execFileSync(program, [file], {
     encoding: 'utf8',
     maxBuffer: 1 << 30,
   });
