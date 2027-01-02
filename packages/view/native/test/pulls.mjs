@@ -21,6 +21,12 @@ const play = (name, lines, ...steps) =>
     ...{ css: CSS, name, fingers: true, bars: true },
   });
 
+/**
+ * For so many milliseconds a finger rests before it leaves what it scrolled. In Chrome a page slides on after a finger that
+ * rested for less than 40, so with exactly 40 that is up to chance.
+ */
+const RESTS = 200;
+
 /** A slider on a page that a finger can scroll up and down. */
 const slider = (value, given = []) => [
   named(0, 'div', 'page', { class: 'page' }),
@@ -86,17 +92,17 @@ const sliders = () => [
     touch('down', 'slider', at(3), 18, { ms: 600 }),
     show(slider('3')),
     touch('move', 'slider', at(3), -20, { ms: 40 }),
-    touch('up', 'slider', at(3), -20, { ms: 40 })
+    touch('up', 'slider', at(3), -20, { ms: RESTS })
   ),
 ];
 
 const area = (value) =>
   named(0, 'textarea', 'notes', { hears: HEARD, given: [['value', value]] });
-/** One finger that goes from point to point. */
+/** One finger that goes from point to point, and rests before it leaves. */
 const trail = (on, from, ...to) => [
   touch('down', on, ...from, { ms: 600 }),
   ...to.map((place) => touch('move', on, ...place, { ms: 40 })),
-  touch('up', on, ...to.at(-1), { ms: 40 }),
+  touch('up', on, ...to.at(-1), { ms: RESTS }),
 ];
 const corners = () => [
   play(
