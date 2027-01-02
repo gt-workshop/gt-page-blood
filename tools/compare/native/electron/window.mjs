@@ -39,6 +39,10 @@ const orders = {
     window.webContents.on('cursor-changed', (_, type) => {
       pointer = POINTERS[type] ?? type;
     });
+    // The app asks whoever leaves before all is saved. In a scene, they want to.
+    window.webContents.on('will-prevent-unload', (event) =>
+      event.preventDefault()
+    );
     // Nobody looks at what is saved, and the question where to would stay open.
     window.webContents.session.on('will-download', (event) =>
       event.preventDefault()
