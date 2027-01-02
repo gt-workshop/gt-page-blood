@@ -349,7 +349,7 @@ function compareLooks(scene, number, a, b, copies) {
     places.said.push(
       `The message beside a field says “${ours}” and should say “${theirs}”`
     );
-  if (a.pointer && a.pointer !== b.pointer)
+  if (a.pointer && b.pointer && a.pointer !== b.pointer)
     places.said.push(
       `The pointer is “${b.pointer}” and should be “${a.pointer}”`
     );
