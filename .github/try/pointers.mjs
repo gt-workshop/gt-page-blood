@@ -28,6 +28,7 @@ async function windows() {
     at: (x, y) => tell(`[Hand]::SetCursorPos(${Math.round(x)}, ${Math.round(y)}) | Out-Null`),
     down: () => tell('[Hand]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero)'),
     up: () => tell('[Hand]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)'),
+    async middle() { await tell('[Hand]::mouse_event(32, 0, 0, 0, [UIntPtr]::Zero)'); await pause(50); await tell('[Hand]::mouse_event(64, 0, 0, 0, [UIntPtr]::Zero)'); },
     escape: () => tell(`keys '{ESC}'`),
     async paste(text) { await tell(`Set-Clipboard -Value ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${Buffer.from(text).toString('base64')}')))`); await tell(`keys '^v'`); },
     look: (name) => tell(`picture '${resolve(out, name)}.png'`),
@@ -57,7 +58,7 @@ function linux() {
 }
 const hands = isWindows ? await windows() : linux();
 const FILM = 'https://media.w3.org/2010/05/sintel/trailer.mp4';
-const TEXT = `A line of plain words with [a link to somewhere](https://example.com/there) in it.\n\n<Callout title="Mind">\n  Some words in a box.\n</Callout>\n\n<Video src="${FILM}" />\n\n<Custom name="one">\n  Words in something else.\n</Custom>\n`;
+const TEXT = `A line of plain words with [a link to somewhere](https://example.com/there) in it.\n\n<Callout title="Mind">\n  Some words in a box.\n</Callout>\n\n<Video src="${FILM}" />\n\n<Custom name="one">\n  Words in something else.\n</Custom>\n\n${Array.from({ length: 30 }, (_, i) => `Line ${i} of what comes at the end.`).join('\n\n')}\n`;
 const places = {}, seen = { original: {}, ours: {} };
 
 async function play(whose) {
@@ -99,6 +100,12 @@ async function play(whose) {
   await hands.up(); await look('and dropped', 700); await hands.look(`${whose}-screen-4-dropped`);
   await go(await at('box', letters, 'Some words')); await look('words in a component');
   await go(await at('handle', middle, '.jsx-grip')); await look('the grip of a component'); await hands.down(); await look('the grip is held'); await hands.up(); await hands.look(`${whose}-screen-5-grip`);
+  await go(places.box); await pause(300);
+  await click(await at('source', () => { const b = document.querySelector('button[aria-label*="JSX source"], button[title*="JSX source"]')?.getBoundingClientRect(); return b && [b.x + b.width / 2, b.y + b.height / 2]; })); await pause(900);
+  const field = (part) => { const b = [...document.querySelectorAll('textarea')].find((one) => one.offsetParent)?.getBoundingClientRect(); return b && (part === 'corner' ? [b.right - 6, b.bottom - 6] : [b.x + b.width / 2, b.y + b.height / 2]); };
+  await go(await at('field', field, 'middle')); await look('a field with several lines');
+  await go(await at('corner', field, 'corner')); await look('the corner of this field'); await hands.look(`${whose}-screen-5-source`);
+  await hands.down(); await look('the corner is held'); await hands.up(); await hands.escape(); await pause(600);
   await click(await at('readability', () => { const b = [...document.querySelectorAll('button')].find((one) => /^(Readability|Grade )/.test(one.textContent.trim()))?.getBoundingClientRect(); return b && [b.x + b.width / 2, b.y + b.height / 2]; })); await pause(500);
   const named = (words) => { const b = [...document.querySelectorAll('button')].find((one) => one.textContent.trim() === words)?.getBoundingClientRect(); return b && [b.x + b.width / 2, b.y + b.height / 2]; };
   await click(await at('rules', named, 'Manage rules')); await pause(900);
@@ -113,6 +120,13 @@ async function play(whose) {
   await look('a film, after a rest', 4000); await hands.look(`${whose}-screen-8-rest`);
   await go([film[0] + 15, film[1] + 10]); await look('a film, after another move'); await look('a film, after another rest', 4000);
   await go(places.words); await look('words, after the film');
+  if (isWindows) {
+    const [mx, my] = places.words, from = [mx, my + 120];
+    await go(from); await hands.middle(); await look('the button in the middle scrolls');
+    for (const [name, dx, dy] of [['down', 0, 40], ['down and to the right', 60, 60], ['to the right', 60, 0], ['up and to the left', -60, -60], ['up', 0, -40]]) { await go([from[0] + dx, from[1] + dy]); await look(`it scrolls ${name}`); }
+    await hands.look(`${whose}-screen-9-scrolls`);
+    await hands.down(); await hands.up(); await pause(300); await go(from); await look('it has stopped');
+  }
   await hands.look(`${whose}-screen-9-end`);
   if (page) await app.close().catch(() => {}); else app.kill();
   await pause(2500);
