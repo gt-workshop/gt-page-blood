@@ -23,6 +23,9 @@ struct Later {
     /// Whether the last frame had a place for that, and whether it is painted now.
     priv is_awaited: bool = false
     is_ready: bool = false
+    /// Whether the system has turned out to have nothing that reads foreign pictures, and whether nobody has heard that yet.
+    is_lost: bool = false
+    priv is_news: bool = false
 }
 fn Later.begin_frame(mut l: Later) {
     l.lacking.clear()
@@ -46,11 +49,13 @@ fn Window.foresee(mut w: Window, pictures: paint.Pictures, p: paint.Picture) nee
 /// Pictures with more pixels are large. Chrome draws the line at the same number, which are 1 MB (`min_image_bytes_to_checker`
 /// in `cc/trees/layer_tree_settings.h`).
 priv const MOST_AT_ONCE: u64 = 1 << 18
-/// Whether a picture takes longer to paint than a frame may. A photo has to be read as a whole, in whatever size it is shown.
+/// Whether a picture takes longer to paint than a frame may. A photo has to be read as a whole, in whatever size it is shown. The
+/// system is only asked beside the window.
 fn Read.is_large(r: Read, key: Shown) -> bool {
     match r {
         .Photo(h) => h.width.to_u64() * h.height.to_u64() > MOST_AT_ONCE
         .Shapes(_) | .Layered(_) => key.pixels() > MOST_AT_ONCE
+        .Foreign(_) => true
         .Pixels { .. } | .Film(_) | .Nothing => false
     }
 }
@@ -62,10 +67,19 @@ pub struct Painting {
     priv read: Read
     priv file: Vec<u8>
     priv painted: Option<Painted> = .None
+    priv is_lost: bool = false
 }
 /// Paints it.
-pub fn Painting.done(move p: Painting) -> Painting {
-    p.painted = p.read.painted(p.file, p.key, .None)
+pub fn Painting.done(move p: Painting) -> Painting needs { paint.native.photos.Foreign } {
+    let own: Option<Vec<u8>> = .None
+    if p.read is .Foreign(_) {
+        match move paint.native.photos.Foreign.read(p.file, p.key.width, p.key.height) {
+            .Pixels(i) => { own = .Some(i.pixels) }
+            .Broken => ()
+            .Unable => { p.is_lost = true }
+        }
+    }
+    p.painted = p.read.painted(p.file, p.key, move own)
     p.file = []
     p
 }
@@ -91,9 +105,19 @@ pub fn Window.take_painting(mut w: Window, move p: Painting) needs { ui.WindowHo
     if p.window != w.images.later.window { return }
     w.images.later.painting = .None
     w.images.later.is_ready = std.mem.replace(mut w.images.later.is_awaited, false)
+    if p.is_lost && !w.images.later.is_lost { w.lose_foreign() }
     // Somebody would paint one again and again that is broken or that the processor doesn't take.
     if w.keep(p.key, move p.painted) is .None { let _ = w.images.read.put(p.key.picture, .Nothing) }
 }
+/// Nobody can show the pictures that only the system could read, now that it can't.
+priv fn Window.lose_foreign(mut w: Window) {
+    w.images.later.is_lost = true
+    w.images.later.is_news = true
+    for n in w.images.read.keys() { if w.images.read.get_view(n) is .Some(.Foreign(_)) { let _ = w.images.read.put(n, .Nothing) } }
+}
+/// Whether some pictures that had a size have none any more, since somebody has asked this last. Something else has to stand for
+/// them then.
+pub fn Window.has_lost_pictures(mut w: Window) -> bool { std.mem.replace(mut w.images.later.is_news, false) }
 /// Whether something has an empty place in the last frame or another size, until somebody has painted it.
 pub fn Window.awaits_paintings(w: Window) -> bool { w.images.later.is_awaited || !w.images.later.lacking.is_empty() }
 

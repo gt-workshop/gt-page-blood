@@ -1,0 +1,184 @@
+/// Pictures in AVIF. This is what the file says by itself: how large the picture is, how it is turned and which colors it means.
+/// Only the system can read its pixels, see `system.blood`.
+///
+/// Such a file consists of boxes with boxes inside (ISO/IEC 14496-12 and 23008-12). One of them says which of the items in the
+/// file is the picture, one has the properties of all items, and one says which of those each item has.
+namespace paint.native.photos
+
+/// What a file says of its picture.
+@derive(Copy)
+struct Avif {
+    /// How large it is in the file, and how much of that is shown, from its upper left corner.
+    size: Head
+    shown: Head
+    turn: Turn
+    /// Where the file has the profile for its colors. Without one, numbers say which colors it means, and the system follows those.
+    profile: Option<Part>
+}
+
+/// Chrome looks at so many of the names that a file gives itself.
+priv const MOST_BRANDS: u64 = 32
+/// What an item has is written with so many bits, so nothing has one of the properties after that.
+priv const MOST_PROPERTIES: u64 = 0x7fff
+
+/// Whether a file is an AVIF, whatever anybody says of it. As in Chrome, one of the names that it gives itself has to be that of a
+/// picture, or of pictures that move.
+pub fn is_avif(file: [u8]) -> bool {
+    let .Some(first) = box_at(file, 0, file.len()) else { return false }
+    if first.kind != letters("ftyp") { return false }
+    for i in 0..MOST_BRANDS + 1 {
+        // The second number is a version.
+        let at = if i == 0 { first.from } else { first.from + 4 + i * 4 }
+        if at + 4 > first.to { break false }
+        let brand = std.bytes.load_u32_be(file, at)
+        if brand == letters("avif") || brand == letters("avis") { break true }
+    } else { false }
+}
+
+/// What a file says, if it is an AVIF that can be read. One that moves has its first picture beside the others.
+fn avif_in(file: [u8]) -> Option<Avif> {
+    if !is_avif(file) { return .None }
+    let all = after(box_in(file, Part { kind: 0, from: 0, to: file.len() }, "meta")?, 4)?
+    let item = main_item(box_in(file, all, "pitm")?.of(file))?
+    let lists = box_in(file, all, "iprp")?
+    let own: Vec<u64> = []
+    each_link(file, lists) { l => if l.item == item { own.push(l.property) } }
+    let size: Option<Head> = .None
+    let (cut, profile): (Option<Part>, Option<Part>) = (.None, .None)
+    let (angle, axis): (u64, Option<u64>) = (0, .None)
+    each_property(file, lists) { number, p =>
+        if !own.contains(number) { return }
+        let r = std.bytes.Reader.new(p.of(file))
+        if p.kind == letters("ispe") && size.is_none() { size = size_in_box(mut r) }
+        if p.kind == letters("irot") { angle = (r.u8() ?? 0).to_u64() & 3 }
+        if p.kind == letters("imir") { axis = .Some((r.u8() ?? 0).to_u64() & 1) }
+        if p.kind == letters("clap") { cut = .Some(p) }
+        if p.kind == letters("colr") && is_profile(r.u32_be() ?? 0) { profile = after(p, 4) }
+    }
+    let whole = size?
+    let pixels = whole.width.to_u64() * whole.height.to_u64()
+    if pixels == 0 || pixels > MOST.max_pixels { return .None }
+    let shown = if cut is .Some(c) { shown_part(c.of(file), whole) ?? whole } else { whole }
+    let turn = Turn.numbered(NUMBERS[if axis is .Some(a) { a + 1 } else { 0 }][angle])
+    .Some(Avif { size: whole, shown, turn, profile })
+}
+/// Which of the turns in the Exif standard these are, as in Chromium's `avif_image_decoder.cc`: first by so many quarters to the
+/// left, and then maybe the rows or the columns change places.
+priv const NUMBERS: [[u16; 4]; 3] = [[1, 8, 3, 6], [4, 5, 2, 7], [2, 7, 4, 5]]
+
+/// A version comes before the width and the height.
+priv fn size_in_box(mut r: std.bytes.Reader) -> Option<Head> {
+    r.skip(4)?
+    .Some(Head { width: r.u32_be()?, height: r.u32_be()? })
+}
+priv fn is_profile(kind: u32) -> bool { kind == letters("prof") || kind == letters("rICC") }
+/// The part of a picture that is shown, when the file has such a part. Chrome only cuts off what is at the right and below, because
+/// people could think that the rest isn't in the file. The width, the height, and how far its middle is from that of the whole
+/// picture are fractions.
+priv fn shown_part(clap: [u8], whole: Head) -> Option<Head> {
+    let r = std.bytes.Reader.new(clap)
+    let width = edge_in(mut r, whole.width)?
+    let height = edge_in(mut r, whole.height)?
+    let is_left = starts_at_0(mut r, whole.width, width)?
+    let is_top = starts_at_0(mut r, whole.height, height)?
+    if is_left && is_top { .Some(Head { width, height }) } else { .None }
+}
+priv fn edge_in(mut r: std.bytes.Reader, whole: u32) -> Option<u32> {
+    let (above, below) = (r.u32_be()?, r.u32_be()?)
+    if below == 0 || above % below != 0 { return .None }
+    let edge = above / below
+    if edge == 0 || edge > whole { .None } else { .Some(edge) }
+}
+priv fn starts_at_0(mut r: std.bytes.Reader, whole: u32, edge: u32) -> Option<bool> {
+    let (above, below) = (signed(r.u32_be()?), signed(r.u32_be()?))
+    .Some(below > 0 && above * 2 == (edge.to_i64() - whole.to_i64()) * below)
+}
+priv fn signed(n: u32) -> i64 { if n < 1 << 31 { n.to_i64() } else { n.to_i64() - (1 << 32) } }
+
+/// The file as a system gets it, which hears nothing of turning or cutting. Some of them would do that and others leave it to
+/// whoever asks, and this way all give the same pixels.
+fn untold(file: [u8]) -> Vec<u8> {
+    let out = file.to_vec()
+    let .Some(lists) = lists_in(file) else { return out }
+    let kinds: Vec<u32> = []
+    each_property(file, lists) { _, p => kinds.push(p.kind) }
+    each_link(file, lists) { l =>
+        let kind = if l.property == 0 || l.property > kinds.len() { 0u32 } else { kinds[l.property - 1] }
+        if kind != letters("irot") && kind != letters("imir") && kind != letters("clap") { return }
+        // In the standard, 0 is no property.
+        for i in l.at..l.to { out[i] = 0 }
+    }
+    out
+}
+priv fn lists_in(file: [u8]) -> Option<Part> {
+    box_in(file, after(box_in(file, Part { kind: 0, from: 0, to: file.len() }, "meta")?, 4)?, "iprp")
+}
+
+/// The number of the item that is the picture. The first version has shorter ones.
+priv fn main_item(pitm: [u8]) -> Option<u32> {
+    let r = std.bytes.Reader.new(pitm)
+    let version = r.u8()?
+    r.skip(3)?
+    if version == 0 { .Some(r.u16_be()?.to_u32()) } else { r.u32_be() }
+}
+
+/// One of the properties that an item has, by its place among all of them, which starts with 1, and where the file says so.
+@derive(Copy)
+priv struct Link { item: u32, property: u64, at: u64, to: u64 }
+/// Goes through what each item has, until the end or a mistake.
+priv fn each_link(file: [u8], lists: Part, visit: |Link| -> ()) {
+    each_box(file, lists) { b => if b.kind == letters("ipma") { let _ = links_in(file, b, visit) } }
+}
+priv fn links_in(file: [u8], b: Part, visit: |Link| -> ()) -> Option<()> {
+    let r = std.bytes.Reader.new(b.of(file))
+    let about = r.u32_be()?
+    // Longer numbers for the items, and for the properties.
+    let (has_long_items, is_wide) = (about >> 24 != 0, about & 1 != 0)
+    for _ in 0..r.u32_be()? {
+        let item = if has_long_items { r.u32_be()? } else { r.u16_be()?.to_u32() }
+        for _ in 0..r.u8()? {
+            let at = b.from + r.pos()
+            let property = if is_wide { (r.u16_be()? & 0x7fff).to_u64() } else { (r.u8()? & 0x7f).to_u64() }
+            visit(Link { item, property, at, to: b.from + r.pos() })
+        }
+    }
+    .Some(())
+}
+/// Goes through the properties of all items, with the numbers that [[Link]] has for them.
+priv fn each_property(file: [u8], lists: Part, visit: |u64, Part| -> ()) {
+    let .Some(all) = box_in(file, lists, "ipco") else { return }
+    let number: u64 = 0
+    each_box(file, all) { p =>
+        number += 1
+        if number <= MOST_PROPERTIES { visit(number, p) }
+    }
+}
+
+/// The first box of this kind inside of another one.
+priv fn box_in(file: [u8], around: Part, kind: str) -> Option<Part> {
+    let found: Option<Part> = .None
+    each_box(file, around) { b => if found.is_none() && b.kind == letters(kind) { found = .Some(b) } }
+    found
+}
+/// Goes through the boxes inside of another one, until the first that isn't whole.
+priv fn each_box(file: [u8], around: Part, visit: |Part| -> ()) {
+    let at = around.from
+    while box_at(file, at, around.to) is .Some(b) {
+        visit(b)
+        at = b.to
+    }
+}
+/// The box that starts here, if it ends before this, and what is in it. It can have a longer number for its size, or go on until
+/// the end.
+priv fn box_at(file: [u8], at: u64, end: u64) -> Option<Part> {
+    let r = std.bytes.Reader.new(file[at..end])
+    let size = r.u32_be()?.to_u64()
+    let kind = r.u32_be()?
+    if size == 1 { size = r.u64_be()? }
+    let whole = if size == 0 { end - at } else { size }
+    if whole < r.pos() || whole > end - at { return .None }
+    .Some(Part { kind, from: at + r.pos(), to: at + whole })
+}
+/// What is left of a part after so many bytes.
+priv fn after(p: Part, bytes: u64) -> Option<Part> { if p.to - p.from < bytes { .None } else { .Some(Part { from: p.from + bytes, ..p }) } }
+priv fn Part.of(p: Part, file: [u8]) -> [u8] { file[p.from..p.to] }
