@@ -9,7 +9,7 @@ static void say(const char *when) {
     printf("%6.1f ms  %-40s %s\n", at(), when, keeps ? "stay" : "pass");
 }
 int main(void) {
-    began = 0; began = at();
+    setbuf(stdout, NULL); began = 0; began = at();
     @autoreleasepool {
         say("at the start");
         [NSNotificationCenter.defaultCenter addObserverForName:NSPreferredScrollerStyleDidChangeNotification object:nil queue:nil usingBlock:^(NSNotification *n) { (void)n; say("THE SYSTEM SAYS IT HAS CHANGED"); }];
@@ -20,6 +20,7 @@ int main(void) {
         say("after finishLaunching");
         NSWindow *w = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 200, 200) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
         say("after a window");
+        w.releasedWhenClosed = NO;
         NSLog(@"AppleShowScrollBars: %@", [NSUserDefaults.standardUserDefaults objectForKey:@"AppleShowScrollBars"]);
         CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0, true);
         say("after one turn without waiting");
