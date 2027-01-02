@@ -1,0 +1,92 @@
+diff --git a/ui/linux/shell_linux.c b/ui/linux/shell_linux.c
+index 4894d20..f1f71cf 100644
+--- a/ui/linux/shell_linux.c
++++ b/ui/linux/shell_linux.c
+@@ -2473,7 +2473,7 @@ uint64_t blood_ui_set_min_size(uint64_t host, float min_w_pt, float min_h_pt) {
+ }
+ 
+ uint64_t blood_ui_set_cursor(uint64_t host, uint32_t kind) {
+-    if (kind > UI_CURSOR_GRABBING) return 0u; // GT Page
++    if (kind > UI_CURSOR_NONE) return 0u; // GT Page
+     BORROW_SHELL(s, host);
+     if (!s || s->dead) return 0u;
+     if (s->kind == UI_SURFACE_WAYLAND) return wayland_set_cursor(s, kind);
+diff --git a/ui/linux/shell_linux.h b/ui/linux/shell_linux.h
+index 5287466..55f1393 100644
+--- a/ui/linux/shell_linux.h
++++ b/ui/linux/shell_linux.h
+@@ -270,7 +270,7 @@ typedef struct LinuxShell {
+     uint16_t          x11_xkb_names_len;
+     xcb_font_t        x11_cursor_font;
+     bool              x11_cursor_font_failed;
+-    xcb_cursor_t      x11_cursors[UI_CURSOR_GRABBING + 1u]; // GT Page
++    xcb_cursor_t      x11_cursors[UI_CURSOR_NONE + 1u]; // GT Page
+     xcb_atom_t        wm_state;
+     xcb_atom_t        net_sticky;
+     xcb_atom_t        x11_front_asked;    // GT Page: what changes when the window wants to come to the front, or none
+diff --git a/ui/linux/wayland_linux.c b/ui/linux/wayland_linux.c
+index 7e8e55a..82af53f 100644
+--- a/ui/linux/wayland_linux.c
++++ b/ui/linux/wayland_linux.c
+@@ -843,12 +843,14 @@ static bool apply_cursor(LinuxShell *s, uint32_t kind) {
+         [UI_CURSOR_GRABBING]  = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_GRABBING, // GT Page
+     };
+     if (!s->wl_ptr || !s->ptr_inside) return true;
+-    if (!s->cur_mgr && !gt_pointer_show(s, kind)) return false; // GT Page
++    bool is_seen = kind != UI_CURSOR_NONE; // GT Page
++    if (!is_seen) wl_pointer_set_cursor(s->wl_ptr, s->ptr_serial, NULL, 0, 0);
++    if (is_seen && !s->cur_mgr && !gt_pointer_show(s, kind)) return false; // GT Page
+     if (s->cur_mgr && !s->cur_dev) {
+         s->cur_dev = wp_cursor_shape_manager_v1_get_pointer(s->cur_mgr, s->wl_ptr);
+         if (!s->cur_dev) return false;
+     }
+-    if (s->cur_dev) wp_cursor_shape_device_v1_set_shape(s->cur_dev, s->ptr_serial, shapes[kind]);
++    if (is_seen && s->cur_dev) wp_cursor_shape_device_v1_set_shape(s->cur_dev, s->ptr_serial, shapes[kind]);
+     if (wl_display_flush(s->wl_dpy) < 0 && errno != EAGAIN) { shell_die(s); return false; }
+     return true;
+ }
+diff --git a/ui/linux/x11_linux.c b/ui/linux/x11_linux.c
+index e8c3b15..d56e772 100644
+--- a/ui/linux/x11_linux.c
++++ b/ui/linux/x11_linux.c
+@@ -1988,7 +1988,7 @@ UI_LINUX_INTERNAL void teardown_x11(LinuxShell *s) {
+     if (s->xkb_st) { xkb_state_unref(s->xkb_st); s->xkb_st = NULL; }
+     if (s->xkb_map) { xkb_keymap_unref(s->xkb_map); s->xkb_map = NULL; }
+     if (s->xcb) {
+-        for (uint32_t i = 0u; i <= UI_CURSOR_GRABBING; i++) { // GT Page
++        for (uint32_t i = 0u; i <= UI_CURSOR_NONE; i++) { // GT Page
+             if (s->x11_cursors[i] != XCB_CURSOR_NONE) xcb_free_cursor(s->xcb, s->x11_cursors[i]);
+         }
+         if (s->x11_cursor_font != (xcb_font_t)XCB_NONE) xcb_close_font(s->xcb, s->x11_cursor_font);
+@@ -2197,15 +2197,29 @@ static bool x11_cursor_valid_xid(LinuxShell *s, uint32_t xid) {
+ 
+ #include "gt_page_cursors_x11.h"
+ 
++// GT Page: one without a pixel.
++static xcb_cursor_t x11_unseen_cursor(LinuxShell *s) {
++    xcb_pixmap_t dot = xcb_generate_id(s->xcb);
++    xcb_gcontext_t empty = xcb_generate_id(s->xcb);
++    xcb_cursor_t cursor = xcb_generate_id(s->xcb);
++    xcb_create_pixmap(s->xcb, 1, dot, s->xwin, 1, 1);
++    xcb_create_gc(s->xcb, empty, dot, XCB_GC_FOREGROUND, (uint32_t[]){ 0 });
++    xcb_poly_fill_rectangle(s->xcb, dot, empty, 1, &(xcb_rectangle_t){ .width = 1, .height = 1 });
++    xcb_create_cursor(s->xcb, cursor, dot, dot, 0, 0, 0, 0, 0, 0, 0, 0);
++    xcb_free_gc(s->xcb, empty);
++    xcb_free_pixmap(s->xcb, dot);
++    return cursor;
++}
++
+ UI_LINUX_INTERNAL uint64_t x11_set_cursor(LinuxShell *s, uint32_t kind) {
+-    if (!s || s->dead || !s->xcb || !s->xwin || kind > UI_CURSOR_GRABBING) return 0uLL; // GT Page
++    if (!s || s->dead || !s->xcb || !s->xwin || kind > UI_CURSOR_NONE) return 0uLL; // GT Page
+     if (xcb_connection_has_error(s->xcb)) { shell_die(s); return 0uLL; }
+     if (s->cur_kind == kind) return 1uLL;
+     xcb_cursor_t cid = XCB_CURSOR_NONE;
+     if (kind != UI_CURSOR_DEFAULT) {
+         cid = s->x11_cursors[kind];
+         if (cid == XCB_CURSOR_NONE) {
+-            cid = s->x11_cursors[kind] = gt_cursor_of_theme(s, kind); // GT Page
++            cid = s->x11_cursors[kind] = kind == UI_CURSOR_NONE ? x11_unseen_cursor(s) : gt_cursor_of_theme(s, kind); // GT Page
+             if (s->dead) return 0uLL;
+         }
+         if (cid == XCB_CURSOR_NONE) {
