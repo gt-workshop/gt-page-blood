@@ -128,6 +128,14 @@ export function playAgain(sessions, mayDiffer = sessions.length * MAY_DIFFER) {
         said && `SEED=${sessions[i].own}\n${tell(sessions[i].steps, said)}`
     )
     .filter(Boolean);
+  if (process.env.KEEP)
+    answers.forEach((said, i) => {
+      if (said)
+        writeFileSync(
+          join(process.env.KEEP, `${sessions[i].own}-${Date.now()}.json`),
+          JSON.stringify({ own: sessions[i].own, said, steps: sessions[i].steps })
+        );
+    });
   if (!wrong.length) return;
   const said = `${wrong.length} of ${sessions.length} sessions:\n${wrong.join('\n\n')}`;
   if (isGiven || wrong.length > mayDiffer) throw new Error(said);
