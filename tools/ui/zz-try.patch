@@ -53,10 +53,18 @@ index 0000000..678c16d
 +#endif
 +#endif
 diff --git a/ui/linux/wgpu_linux.c b/ui/linux/wgpu_linux.c
-index d65fb57..2a94767 100644
+index d65fb57..1c37154 100644
 --- a/ui/linux/wgpu_linux.c
 +++ b/ui/linux/wgpu_linux.c
-@@ -42,6 +42,7 @@ UI_LINUX_DEP_LIB("wgpu_native");
+@@ -35,6 +35,7 @@ UI_LINUX_DEP_LIB("wgpu_native");
+ #include <stdlib.h>
+ #include <string.h>
+ #include <time.h>
++#include <unistd.h>
+ #include <webgpu/webgpu.h>
+ #include <webgpu/wgpu.h>
+ 
+@@ -42,6 +43,7 @@ UI_LINUX_DEP_LIB("wgpu_native");
  #include "shaders_wgsl.h"
  #include "../ui_clips.h"
  #include "../gt_page_changes.h"
@@ -64,7 +72,7 @@ index d65fb57..2a94767 100644
  #include "gt_page_ways.h"
  
  // GT Page: targets and pictures hold sRGB numbers, which the graphics processor mixes as they are.
-@@ -327,6 +328,38 @@ static WGPURenderPipeline make_pso(UiGpu *g, WGPUPipelineLayout pl, const char *
+@@ -327,6 +329,38 @@ static WGPURenderPipeline make_pso(UiGpu *g, WGPUPipelineLayout pl, const char *
      return make_pso_with_blend(g, pl, vs, fs, blend);
  }
  
@@ -103,10 +111,13 @@ index d65fb57..2a94767 100644
  static WGPUBuffer make_buffer(UiGpu *g, WGPUBufferUsage usage, uint64_t size) {
      WGPUBufferDescriptor bd = WGPU_BUFFER_DESCRIPTOR_INIT;
      bd.usage = usage | WGPUBufferUsage_CopyDst;
-@@ -521,12 +554,24 @@ static bool configure_targets(UiGpu *g) {
+@@ -521,12 +555,62 @@ static bool configure_targets(UiGpu *g) {
      return true;
  }
  
++static bool make_resources(UiGpu *g);
++static void warm_one(UiGpu *g, size_t i);
++static void make_first(void *of, size_t i);
 +static WGPURenderPipeline *at_start(UiGpu *g, size_t i) {
 +    WGPURenderPipeline *all[] = {
 +        &g->quad_pso, &g->vibrancy_pso, &g->glyph_pso, &g->tri_pso, &g->stroke_pso, &g->image_pso, &g->plain_pso,
@@ -115,7 +126,42 @@ index d65fb57..2a94767 100644
 +    return all[i];
 +}
 +static void make_one(void *g, size_t i) { made(g, at_start(g, i)); }
-+static void make_first(void *g, size_t i) { const size_t order[6] = { 9, 8, 10, 6, 7, 11 }; made(g, at_start(g, order[i])); }
++static WGPURenderPipeline *first_one(UiGpu *g, size_t i) { const size_t order[6] = { 9, 8, 10, 6, 7, 11 }; return at_start(g, order[i]); }
++static void make_first(void *of, size_t i) {
++    UiGpu *g = of;
++    if (i == 6) { double since = try_ms(); g->text = ui_text_create(g->scale); try_say("text", since); return; }
++    made(g, first_one(g, i));
++    if (getenv("GT_EARLY")) warm_one(g, i);
++}
++static void warm_one(UiGpu *g, size_t i) {
++    WGPUTextureDescriptor td = WGPU_TEXTURE_DESCRIPTOR_INIT;
++    td.usage = WGPUTextureUsage_RenderAttachment;
++    td.size = (WGPUExtent3D){ 1, 1, 1 };
++    td.format = g->view_fmt;
++    WGPUTexture tex = wgpuDeviceCreateTexture(g->device, &td);
++    WGPUTextureView onto = tex ? wgpuTextureCreateView(tex, NULL) : NULL;
++    WGPUBindGroupEntry ie[2] = { { .binding = 0, .textureView = g->atlas_view }, { .binding = 1, .sampler = g->linear } };
++    WGPUBindGroupDescriptor gd = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
++    gd.layout = g->image_bgl; gd.entryCount = 2; gd.entries = ie;
++    WGPUBindGroup image = wgpuDeviceCreateBindGroup(g->device, &gd);
++    WGPUCommandEncoder enc = wgpuDeviceCreateCommandEncoder(g->device, NULL);
++    WGPURenderPassColorAttachment ca = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
++    ca.view = onto; ca.loadOp = WGPULoadOp_Clear; ca.storeOp = WGPUStoreOp_Store;
++    WGPURenderPassDescriptor rpd = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
++    rpd.colorAttachmentCount = 1; rpd.colorAttachments = &ca;
++    WGPURenderPassEncoder rp = wgpuCommandEncoderBeginRenderPass(enc, &rpd);
++    wgpuRenderPassEncoderSetBindGroup(rp, 0, g->frame_bg, 0, NULL);
++    wgpuRenderPassEncoderSetBindGroup(rp, 1, image, 0, NULL);
++    wgpuRenderPassEncoderSetPipeline(rp, made(g, first_one(g, i)));
++    wgpuRenderPassEncoderDraw(rp, 3, 1, 0, 0);
++    wgpuRenderPassEncoderEnd(rp);
++    wgpuRenderPassEncoderRelease(rp);
++    WGPUCommandBuffer cb = wgpuCommandEncoderFinish(enc, NULL);
++    wgpuCommandEncoderRelease(enc);
++    wgpuQueueSubmit(g->queue, 1, &cb);
++    wgpuCommandBufferRelease(cb);
++    wgpuBindGroupRelease(image); wgpuTextureViewRelease(onto); wgpuTextureRelease(tex);
++}
 +
  static bool make_pipelines(UiGpu *g) {
      WGPUShaderSourceWGSL wgsl = WGPU_SHADER_SOURCE_WGSL_INIT;
@@ -128,7 +174,7 @@ index d65fb57..2a94767 100644
      if (!g->shader) return false;
  
      // Group 0, every pipeline: uniforms, the six instance/clip buffers, glyph atlas, target size.
-@@ -566,28 +611,12 @@ static bool make_pipelines(UiGpu *g) {
+@@ -566,28 +650,16 @@ static bool make_pipelines(UiGpu *g) {
      g->image_pl = wgpuDeviceCreatePipelineLayout(g->device, &pld);
      if (!g->frame_pl || !g->image_pl) return false;
  
@@ -155,7 +201,11 @@ index d65fb57..2a94767 100644
 -    g->kept_pso = make_pso_with_blend(g, g->image_pl, "kept_vs", "kept_fs", (WGPUBlendState){ .color = as_it_is, .alpha = as_it_is });
 -    return is_made && g->kept_pso;
 +    if (g->by_processor && !getenv("GT_EAGER") && !getenv("GT_FIRST")) return true;
-+    if (getenv("GT_FIRST")) { gt_make_together(make_first, g, 6u); return true; }
++    if (getenv("GT_FIRST")) {
++        if (getenv("GT_EARLY") && !make_resources(g)) return false;
++        gt_make_together(make_first, g, getenv("GT_TEXT") ? 7u : 6u);
++        return true;
++    }
 +    size_t count = g->by_processor ? 12u : 7u;
 +    gt_make_together(make_one, g, count);
 +    for (size_t i = 0; i < count; i++) if (!*at_start(g, i)) return false;
@@ -163,7 +213,7 @@ index d65fb57..2a94767 100644
  }
  
  static WGPUBindGroup make_frame_group(UiGpu *g) {
-@@ -816,6 +845,9 @@ static WGPUInstance acquire_instance(void) {
+@@ -816,6 +888,9 @@ static WGPUInstance acquire_instance(void) {
      pthread_mutex_lock(&g_instance_mu);
      if (!g_instance) {
          WGPUInstanceDescriptor idesc = WGPU_INSTANCE_DESCRIPTOR_INIT;
@@ -173,41 +223,18 @@ index d65fb57..2a94767 100644
          g_instance = wgpuCreateInstance(&idesc);
      }
      WGPUInstance instance = g_instance;
-@@ -834,7 +866,41 @@ static void release_instance(void) {
+@@ -834,7 +909,18 @@ static void release_instance(void) {
  }
  
  #include "gt_page_spare.h"
 +static void warm_up(UiGpu *g) {
 +    double since = try_ms();
-+    WGPUTextureDescriptor td = WGPU_TEXTURE_DESCRIPTOR_INIT;
-+    td.usage = WGPUTextureUsage_RenderAttachment;
-+    td.size = (WGPUExtent3D){ 1, 1, 1 };
-+    td.format = g->view_fmt;
-+    WGPUTexture tex = wgpuDeviceCreateTexture(g->device, &td);
-+    WGPUTextureView onto = tex ? wgpuTextureCreateView(tex, NULL) : NULL;
-+    WGPUBindGroupEntry ie[2] = { { .binding = 0, .textureView = g->atlas_view }, { .binding = 1, .sampler = g->linear } };
-+    WGPUBindGroupDescriptor gd = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
-+    gd.layout = g->image_bgl; gd.entryCount = 2; gd.entries = ie;
-+    WGPUBindGroup image = wgpuDeviceCreateBindGroup(g->device, &gd);
-+    WGPUCommandEncoder enc = wgpuDeviceCreateCommandEncoder(g->device, NULL);
-+    WGPURenderPassColorAttachment ca = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
-+    ca.view = onto; ca.loadOp = WGPULoadOp_Clear; ca.storeOp = WGPUStoreOp_Store;
-+    WGPURenderPassDescriptor rpd = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
-+    rpd.colorAttachmentCount = 1; rpd.colorAttachments = &ca;
-+    WGPURenderPassEncoder rp = wgpuCommandEncoderBeginRenderPass(enc, &rpd);
-+    wgpuRenderPassEncoderSetBindGroup(rp, 0, g->frame_bg, 0, NULL);
-+    wgpuRenderPassEncoderSetBindGroup(rp, 1, image, 0, NULL);
-+    WGPURenderPipeline *first[] = { &g->plain_pso, &g->still_pso, &g->edge_pso, &g->shadow_pso, &g->plain_image_pso, &g->kept_pso };
-+    for (int i = 0; i < 6; i++) { wgpuRenderPassEncoderSetPipeline(rp, made(g, first[i])); wgpuRenderPassEncoderDraw(rp, i == 5 ? 3 : 6, 1, 0, 0); }
-+    wgpuRenderPassEncoderEnd(rp);
-+    wgpuRenderPassEncoderRelease(rp);
-+    WGPUCommandBuffer cb = wgpuCommandEncoderFinish(enc, NULL);
-+    wgpuCommandEncoderRelease(enc);
-+    wgpuQueueSubmit(g->queue, 1, &cb);
-+    wgpuCommandBufferRelease(cb);
-+    wgpuBindGroupRelease(image); wgpuTextureViewRelease(onto); wgpuTextureRelease(tex);
-+    try_say("warm up", since);
-+    if (getenv("GT_WAIT")) { wgpuDevicePoll(g->device, true, NULL); try_say("warm up, done", since); }
++    for (size_t i = 0; i < 6; i++) {
++        double one = try_ms();
++        warm_one(g, i);
++        if (getenv("GT_WAIT")) { wgpuDevicePoll(g->device, true, NULL); try_say("warmed", one); }
++    }
++    try_say("warm_up", since);
 +}
  UiGpu *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_pt, float scale) {
 +    double begun = try_ms();
@@ -215,7 +242,7 @@ index d65fb57..2a94767 100644
      UiGpu *g = calloc(1, sizeof(UiGpu));
      if (!g) return NULL;
      g->width_pt = width_pt > 0 ? width_pt : 1u;
-@@ -845,6 +911,7 @@ UiGpu *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_p
+@@ -845,6 +931,7 @@ UiGpu *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_p
      g->view_fmt = WGPUTextureFormat_BGRA8UnormSrgb;
  
      g->instance = acquire_instance();
@@ -223,7 +250,7 @@ index d65fb57..2a94767 100644
      if (!g->instance) { free(g); return NULL; }
      if (!g->headless) {
          WGPUSurfaceDescriptor sd = WGPU_SURFACE_DESCRIPTOR_INIT;
-@@ -884,6 +951,7 @@ UiGpu *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_p
+@@ -884,6 +971,7 @@ UiGpu *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_p
          }
      }
  
@@ -231,7 +258,7 @@ index d65fb57..2a94767 100644
      WGPURequestAdapterOptions aopts = WGPU_REQUEST_ADAPTER_OPTIONS_INIT;
      aopts.backendType = WGPUBackendType_Vulkan;
      aopts.compatibleSurface = g->surface;
-@@ -911,8 +979,10 @@ UiGpu *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_p
+@@ -911,8 +999,10 @@ UiGpu *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_p
      if (!g->adapter) { ui_gpu_destroy(g); return NULL; }
  
      // GT Page
@@ -242,14 +269,15 @@ index d65fb57..2a94767 100644
          g->by_processor = about.adapterType == WGPUAdapterType_CPU;
          if (g->headless) gt_return_blocks(about.vendorID);
          wgpuAdapterInfoFreeMembers(about);
-@@ -961,16 +1031,22 @@ UiGpu *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_p
+@@ -961,16 +1051,22 @@ UiGpu *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_p
      device_wait_release(dw);
      if (!g->device) { ui_gpu_destroy(g); return NULL; }
      g->queue = wgpuDeviceGetQueue(g->device);
 +    try_say("create:device", begun);
  
      if (!g->headless) choose_surface_format(g, surf->kind);
-     g->text = ui_text_create(g->scale);
+-    g->text = ui_text_create(g->scale);
++    if (!getenv("GT_TEXT")) g->text = ui_text_create(g->scale);
 +    try_say("create:text", begun);
      // Windowed targets are configured on first render, after the shell has
      // selected the compositing mode. Headless readback needs its target now.
@@ -257,16 +285,16 @@ index d65fb57..2a94767 100644
      bool failed = false;
      push_scopes(g);
 -    bool built = g->queue && g->text && make_pipelines(g) && make_resources(g) && (!g->headless || configure_targets(g));
-+    bool built = g->queue && g->text && make_pipelines(g);
++    bool built = g->queue && (g->text || getenv("GT_TEXT")) && make_pipelines(g) && g->text;
 +    try_say("create:pipelines", begun);
-+    built = built && make_resources(g) && (!g->headless || configure_targets(g));
++    built = built && (getenv("GT_EARLY") || make_resources(g)) && (!g->headless || configure_targets(g));
      pop_scopes(g, &failed);
-+    if (built && !failed && g->by_processor && !g->headless && getenv("GT_WARM")) warm_up(g);
++    if (built && !failed && g->by_processor && getenv("GT_WARM")) warm_up(g);
 +    try_say("create:ends", begun);
      if (!built || failed) {
          fprintf(stderr, "ui wgpu: could not build the renderer\n");
          ui_gpu_destroy(g);
-@@ -1175,9 +1251,9 @@ static void draw_images(UiGpu *g, WGPURenderPassEncoder rp, uint32_t first, uint
+@@ -1175,9 +1271,9 @@ static void draw_images(UiGpu *g, WGPURenderPassEncoder rp, uint32_t first, uint
          uint32_t slot = image_index(img);
          if (slot != UINT32_MAX && g->images[slot].group) {
              wgpuRenderPassEncoderSetBindGroup(rp, 1, g->images[slot].group, 0, NULL);
@@ -278,7 +306,7 @@ index d65fb57..2a94767 100644
                  wgpuRenderPassEncoderDraw(rp, 6, j - i, 0, i);
              }
          }
-@@ -1193,29 +1269,30 @@ static void draw(WGPURenderPassEncoder rp, WGPURenderPipeline pso, uint32_t firs
+@@ -1193,29 +1289,30 @@ static void draw(WGPURenderPassEncoder rp, WGPURenderPipeline pso, uint32_t firs
  
  // GT Page: the letters in the part that is drawn right now. A page has more than a thousand, and all of them would cost the
  // processor some milliseconds for each part, even where none of them is seen.
@@ -316,7 +344,7 @@ index d65fb57..2a94767 100644
  }
  
  // GT Page: the window shows the picture that stays. Not every driver copies into the picture of a window: the one that comes
-@@ -1240,7 +1317,7 @@ static void show_kept(UiGpu *g, WGPUCommandEncoder enc, WGPUTexture window_tex,
+@@ -1240,7 +1337,7 @@ static void show_kept(UiGpu *g, WGPUCommandEncoder enc, WGPUTexture window_tex,
      desc.colorAttachmentCount = 1; desc.colorAttachments = &onto;
      WGPURenderPassEncoder rp = group ? wgpuCommandEncoderBeginRenderPass(enc, &desc) : NULL;
      if (rp) {
@@ -325,7 +353,7 @@ index d65fb57..2a94767 100644
          wgpuRenderPassEncoderSetBindGroup(rp, 0, g->frame_bg, 0, NULL);
          wgpuRenderPassEncoderSetBindGroup(rp, 1, group, 0, NULL);
          wgpuRenderPassEncoderDraw(rp, 3, 1, 0, 0);
-@@ -1262,7 +1339,7 @@ static void draw_quads(UiGpu *g, WGPURenderPassEncoder rp, uint32_t first, uint3
+@@ -1262,7 +1359,7 @@ static void draw_quads(UiGpu *g, WGPURenderPassEncoder rp, uint32_t first, uint3
          GtPart between;
          GtWay way = gt_way_of_quad(&g->now, &g->quads[i], &between);
          if (way == GT_IN_PARTS) {
@@ -334,7 +362,7 @@ index d65fb57..2a94767 100644
              i++;
              continue;
          }
-@@ -1365,11 +1442,11 @@ static void draw_layer(
+@@ -1365,11 +1462,11 @@ static void draw_layer(
      if (max_band == 0u) {
          draw_quads(g, rp, q_start, q_count);
          if (t_count) {
@@ -348,7 +376,7 @@ index d65fb57..2a94767 100644
          draw_letters(g, rp, ig_start, ig_count); // GT Page
          draw_letters(g, rp, g_start, g_count);
          return;
-@@ -1387,7 +1464,7 @@ static void draw_layer(
+@@ -1387,7 +1484,7 @@ static void draw_layer(
          if (ti < te) {
              uint32_t t_end = ui_tri_band_end(g->tris, ti, te, b);
              if (t_end > ti) {
@@ -357,7 +385,7 @@ index d65fb57..2a94767 100644
                  wgpuRenderPassEncoderDraw(rp, 3, t_end - ti, 0, ti);
              }
              ti = t_end;
-@@ -1399,7 +1476,7 @@ static void draw_layer(
+@@ -1399,7 +1496,7 @@ static void draw_layer(
          }
          if (si < se) {
              uint32_t s_end = ui_stroke_band_end(s_src, si, se, b);
@@ -366,7 +394,7 @@ index d65fb57..2a94767 100644
              si = s_end;
          }
          if (ig_first && ui_band_mask_has(ig_mask, b)) {
-@@ -1701,6 +1778,9 @@ uint64_t ui_gpu_render_scene(
+@@ -1701,6 +1798,9 @@ uint64_t ui_gpu_render_scene(
  
      if (is_device_lost(g) || (!g->headless && probe_device_lost(g))) return 0;
      uint64_t t0 = now_ns();
@@ -376,7 +404,7 @@ index d65fb57..2a94767 100644
  
      WGPUTexture frame_tex = NULL;
      WGPUTextureView view = acquire(g, &frame_tex);
-@@ -1826,7 +1906,9 @@ uint64_t ui_gpu_render_scene(
+@@ -1826,7 +1926,9 @@ uint64_t ui_gpu_render_scene(
          release_unpresented_frame(g, view, frame_tex);
          return 0;
      }
@@ -386,11 +414,16 @@ index d65fb57..2a94767 100644
      wgpuCommandBufferRelease(cb);
      if (is_known && !g->is_incomplete) gt_changes_drawn(&g->changes); // GT Page
      bool presented = true;
-@@ -1856,6 +1938,8 @@ uint64_t ui_gpu_render_scene(
+@@ -1856,6 +1958,13 @@ uint64_t ui_gpu_render_scene(
      }
      uint64_t t1 = now_ns();
      if (!is_device_lost(g)) wgpuDevicePoll(g->device, g->headless, NULL);
 +    if (pictures < 4) try_say("picture:presented", at);
++    if (getenv("GT_SAVE") && pictures < 4) {
++        char name[300];
++        snprintf(name, sizeof name, "%s/%d-%d.png", getenv("GT_SAVE"), (int)getpid(), pictures);
++        ui_gpu_save_png(g, name);
++    }
 +    pictures++;
      return present_elapsed_us(presented, t0, t1);
  }
