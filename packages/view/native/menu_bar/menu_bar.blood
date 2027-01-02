@@ -1,0 +1,158 @@
+/// The app's menus in a bar above the page, as Chromium has it on Linux and Windows. It does what that one does, looks like it, and
+/// is painted like everything else in the window. Whoever runs the program says what is in it, and asks for what somebody has
+/// chosen:
+///
+/// ```blood
+/// screen.show_menu_bar([view.native.BarMenu { name: "File", lines: [.{ label: "Quit", keys: "Ctrl+Q", number: 1 }] }], look)
+/// if screen.take_chosen() is .Some(number) { .. }
+/// ```
+///
+/// A menu of the same kind can also open for a text in the page, see [[Screen.open_menu_at]].
+///
+/// Places count from the top left corner of the page, so the bar is at negative heights. While the keys are for the bar or for a
+/// menu, the page keeps its focus, but hears nothing of them.
+///
+/// What somebody does there is in `choosing.blood`, what screen readers hear of it in `readers.blood`, and its letters and looks are in
+/// `painting.blood`.
+namespace view.native
+
+/// A menu by its name in the bar.
+@derive(Eq, Show)
+pub struct BarMenu { pub name: str, pub lines: Vec<BarLine> }
+/// What a line says, the keys that do the same, and the number by which whoever runs the program knows it. One that says nothing
+/// separates those around it.
+@derive(Eq, Show)
+pub struct BarLine { pub label: str = "", pub keys: str = "", pub number: u32 = 0 }
+
+/// What the bar looks like.
+@derive(Eq, Show)
+pub struct BarLook {
+    /// The size of its letters in points, which are those of the system's own windows, and how much larger the letters of a menu are.
+    pub size: f64
+    pub larger: f64 = 1.0
+    /// Whether it is as Chromium has it on Windows, and not as on Linux. Letters take the room that they need there and not a whole
+    /// number of points, the line between two groups is as thin as the screen can show it, and a press beside an open menu doesn't
+    /// only close that, but counts in the page too.
+    pub is_windows: bool = false
+    /// How many times as large as usual everything is, apart from the zoom of the page.
+    pub times: f64 = 1.0
+    pub colors: BarColors
+}
+/// Its colors, as `0xRRGGBB`.
+@derive(Copy, Eq, Show)
+pub struct BarColors {
+    /// What is behind the names in the bar, and the names.
+    pub bar: u32
+    pub names: u32
+    /// What is behind the lines of a menu, and their letters, and the line between two groups.
+    pub menu: u32
+    pub lines: u32
+    pub gap: u32
+    /// What is behind the line that somebody is about to choose, its letters, and its edge if it has one, which is a little round
+    /// then.
+    pub chosen: u32
+    pub chosen_lines: u32
+    pub chosen_edge: Option<u32> = .None
+    /// The keys beside a line, if they aren't a little fainter than that, and the ring around a name, if it isn't Chromium's blue.
+    pub keys: Option<u32> = .None
+    pub ring: Option<u32> = .None
+}
+
+struct MenuBar {
+    menus: Vec<BarMenu> = []
+    look: Option<BarLook> = .None
+    /// The name of its font, for painting.
+    family: str = ""
+    /// Whether nobody sees it for now, because the window fills the screen.
+    is_hidden: bool = false
+    /// The names, and how high the bar is, in points of its own.
+    names: Vec<Spelled> = []
+    height: f64 = 0.0
+    baseline: f64 = 0.0
+    /// The name that the keys are for, if they are for the bar.
+    at: Option<u64> = .None
+    open: Option<OpenMenu> = .None
+    /// Whether Alt is down, and nothing else has happened since.
+    is_alt_alone: bool = false
+    /// Whether the button went down here, so that the page has to hear nothing of its release. And the finger that is here.
+    is_pressed: bool = false
+    finger: Option<u32> = .None
+    /// Where the press was that has opened a menu of the page, until the mouse has gone away from there or the button comes up. Where the
+    /// window ends, the menu is below the mouse, and that release must choose nothing.
+    pressed: Option<(f64, f64)> = .None
+    /// The line that somebody has chosen in a menu of the bar, and the one in a menu of the page.
+    chosen: Option<u32> = .None
+    chosen_there: Option<u32> = .None
+}
+struct OpenMenu {
+    /// Which one of the bar it is, unless it is one of the page, and whether the keys have opened it from there.
+    n: Option<u64>
+    is_by_keys: bool
+    rows: Vec<Row>
+    /// The row that somebody is about to choose.
+    at: Option<u64> = .None
+    /// Where it is in points of the page.
+    place: paint.Rect
+}
+/// A line of a menu, in points of the bar from the top of the menu.
+struct Row { top: f64, height: f64, baseline: f64, label: Spelled, keys: Spelled, number: u32 }
+/// A text in pieces, which are its letters or all of it, and where each of them begins.
+struct Spelled { letters: Vec<(str, f64)> = [], x: f64 = 0.0, width: f64 = 0.0 }
+
+// Sizes here and in the files beside this one are in points for text of the usual size.
+
+/// How much is above and below the letters of a name, and beside them.
+priv const OVER_NAME: f64 = 5.0
+priv const BESIDE_NAME: f64 = 6.0
+
+/// Shows a bar with these menus above the page, or another one than before.
+pub fn Screen.show_menu_bar(mut s: Screen, move menus: Vec<BarMenu>, move look: BarLook) needs { lines.Measure, ui.WindowHost } {
+    if s.menu_bar.look is .Some(now) && now == look && s.menu_bar.menus == menus { return }
+    s.leave_menu_bar()
+    let letters = s.bar_letters(look.size)
+    let rise = rise_of(letters, look.is_windows)
+    s.menu_bar.family = s.own_letters(look.size).1.family
+    s.menu_bar.height = rise.up + rise.down + 2.0 * OVER_NAME
+    s.menu_bar.baseline = rise.baseline_in(s.menu_bar.height)
+    let x = 0.0
+    s.menu_bar.names = []
+    for menu in menus {
+        let name = Spelled { x: x + BESIDE_NAME, ..spell(menu.name, letters, look.is_windows) }
+        x += name.width + 2.0 * BESIDE_NAME
+        s.menu_bar.names.push(move name)
+    }
+    s.menu_bar.menus = move menus
+    s.menu_bar.look = .Some(move look)
+    s.make_room()
+}
+/// Takes the bar away while the window fills the screen.
+pub fn Screen.hide_menu_bar(mut s: Screen, is_hidden: bool) needs { ui.WindowHost } {
+    if s.menu_bar.is_hidden == is_hidden { return }
+    s.leave_menu_bar()
+    s.menu_bar.is_hidden = is_hidden
+    s.make_room()
+}
+/// The number of the line that somebody has chosen in the bar, once.
+pub fn Screen.take_chosen(mut s: Screen) -> Option<u32> { s.menu_bar.chosen.take() }
+
+/// Whether the window shows menus by itself, because it has a bar. The bar can be hidden for now.
+pub fn Screen.shows_menus(s: Screen) -> bool { s.menu_bar.look is .Some(_) }
+/// Opens a menu with these lines at a place of the page, where somebody has asked for it. What they choose comes from
+/// [[Screen.take_chosen_there]]. Only a window that [[Screen.shows_menus]] can do that.
+pub fn Screen.open_menu_at(mut s: Screen, lines: [BarLine], x: f64, y: f64) needs { lines.Measure } { s.unfold(lines, .None, false, x, y) }
+/// The number of the line that somebody has chosen there, once.
+pub fn Screen.take_chosen_there(mut s: Screen) -> Option<u32> { s.menu_bar.chosen_there.take() }
+
+/// How many points of the page one of the bar is.
+fn Screen.bar_point(s: Screen) -> f64 { (if s.menu_bar.look is .Some(look) { look.times } else { 1.0 }) / s.window.zoom }
+/// How much room the bar needs above the page now.
+fn Screen.menu_bar_room(s: Screen) -> f64 {
+    if s.menu_bar.look is .None || s.menu_bar.is_hidden { 0.0 } else { paint.snap(s.menu_bar.height * s.bar_point(), s.window.scale) }
+}
+/// Gives it that room.
+fn Screen.make_room(mut s: Screen) needs { ui.WindowHost } {
+    let (room, before) = (s.menu_bar_room(), s.window.top)
+    if room == before { return }
+    s.window.top = room
+    s.resize(s.window.width, s.whole_height() + before - room)
+}

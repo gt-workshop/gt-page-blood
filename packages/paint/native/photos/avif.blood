@@ -6,7 +6,6 @@
 namespace paint.native.photos
 
 /// What a file says of its picture.
-@derive(Copy)
 struct Avif {
     /// How large it is in the file, and how much of that is shown, from its upper left corner.
     size: Head
@@ -14,6 +13,12 @@ struct Avif {
     turn: Turn
     /// Where the file has the profile for its colors. Without one, numbers say which colors it means, and the system follows those.
     profile: Option<Part>
+    numbers: Option<Part>
+    /// Whether it has more than 8 bits for each color.
+    is_deep: bool
+    /// The item of the file that says how much of each pixel is seen, and whether the colors are multiplied with that already.
+    veil: Option<u32>
+    is_multiplied: bool
 }
 
 /// Chrome looks at so many of the names that a file gives itself.
@@ -38,13 +43,14 @@ pub fn is_avif(file: [u8]) -> bool {
 /// What a file says, if it is an AVIF that can be read. One that moves has its first picture beside the others.
 fn avif_in(file: [u8]) -> Option<Avif> {
     if !is_avif(file) { return .None }
-    let all = after(box_in(file, Part { kind: 0, from: 0, to: file.len() }, "meta")?, 4)?
+    let all = about(file)?
     let item = main_item(box_in(file, all, "pitm")?.of(file))?
     let lists = box_in(file, all, "iprp")?
     let own: Vec<u64> = []
     each_link(file, lists) { l => if l.item == item { own.push(l.property) } }
     let size: Option<Head> = .None
-    let (cut, profile): (Option<Part>, Option<Part>) = (.None, .None)
+    let (cut, profile, numbers): (Option<Part>, Option<Part>, Option<Part>) = (.None, .None, .None)
+    let is_deep = false
     let (angle, axis): (u64, Option<u64>) = (0, .None)
     each_property(file, lists) { number, p =>
         if !own.contains(number) { return }
@@ -53,15 +59,24 @@ fn avif_in(file: [u8]) -> Option<Avif> {
         if p.kind == letters("irot") { angle = (r.u8() ?? 0).to_u64() & 3 }
         if p.kind == letters("imir") { axis = .Some((r.u8() ?? 0).to_u64() & 1) }
         if p.kind == letters("clap") { cut = .Some(p) }
-        if p.kind == letters("colr") && is_profile(r.u32_be() ?? 0) { profile = after(p, 4) }
+        if p.kind == letters("av1C") { is_deep = (r.u32_be() ?? 0) & HAS_MORE_BITS != 0 }
+        if p.kind == letters("colr") {
+            let kind = r.u32_be() ?? 0
+            if kind == letters("prof") || kind == letters("rICC") { profile = after(p, 4) }
+            if kind == letters("nclx") && r.remaining() >= 6 { numbers = after(p, 4) }
+        }
     }
     let whole = size?
     let pixels = whole.width.to_u64() * whole.height.to_u64()
     if pixels == 0 || pixels > MOST.max_pixels { return .None }
     let shown = if cut is .Some(c) { shown_part(c.of(file), whole) ?? whole } else { whole }
     let turn = Turn.numbered(NUMBERS[if axis is .Some(a) { a + 1 } else { 0 }][angle])
-    .Some(Avif { size: whole, shown, turn, profile })
+    let is_multiplied = false
+    each_reference(file, all) { r => if r.place.kind == letters("prem") && r.from == item { is_multiplied = true } }
+    .Some(Avif { size: whole, shown, turn, profile, numbers, is_deep, veil: veil_of(file, all, item), is_multiplied })
 }
+/// One of the bits with which the codec describes itself.
+priv const HAS_MORE_BITS: u32 = 0x4000
 /// Which of the turns in the Exif standard these are, as in Chromium's `avif_image_decoder.cc`: first by so many quarters to the
 /// left, and then maybe the rows or the columns change places.
 priv const NUMBERS: [[u16; 4]; 3] = [[1, 8, 3, 6], [4, 5, 2, 7], [2, 7, 4, 5]]
@@ -71,7 +86,6 @@ priv fn size_in_box(mut r: std.bytes.Reader) -> Option<Head> {
     r.skip(4)?
     .Some(Head { width: r.u32_be()?, height: r.u32_be()? })
 }
-priv fn is_profile(kind: u32) -> bool { kind == letters("prof") || kind == letters("rICC") }
 /// The part of a picture that is shown, when the file has such a part. Chrome only cuts off what is at the right and below, because
 /// people could think that the rest isn't in the file. The width, the height, and how far its middle is from that of the whole
 /// picture are fractions.
@@ -95,38 +109,41 @@ priv fn starts_at_0(mut r: std.bytes.Reader, whole: u32, edge: u32) -> Option<bo
 }
 priv fn signed(n: u32) -> i64 { if n < 1 << 31 { n.to_i64() } else { n.to_i64() - (1 << 32) } }
 
-/// The file as a system gets it, which hears nothing of turning or cutting. Some of them would do that and others leave it to
-/// whoever asks, and this way all give the same pixels.
-fn untold(file: [u8]) -> Vec<u8> {
-    let out = file.to_vec()
-    let .Some(lists) = lists_in(file) else { return out }
-    let kinds: Vec<u32> = []
-    each_property(file, lists) { _, p => kinds.push(p.kind) }
-    each_link(file, lists) { l =>
-        let kind = if l.property == 0 || l.property > kinds.len() { 0u32 } else { kinds[l.property - 1] }
-        if kind != letters("irot") && kind != letters("imir") && kind != letters("clap") { return }
-        // In the standard, 0 is no property.
-        for i in l.at..l.to { out[i] = 0 }
+/// The item that says how much of each pixel of this one is seen.
+priv fn veil_of(file: [u8], all: Part, item: u32) -> Option<u32> {
+    let lists = box_in(file, all, "iprp")?
+    let (kinds, veils): (Vec<u64>, Vec<u32>) = ([], [])
+    each_property(file, lists) { number, p => if p.kind == letters("auxC") && is_veil(p.of(file)) { kinds.push(number) } }
+    each_link(file, lists) { l => if kinds.contains(l.property) { veils.push(l.item) } }
+    let found: Option<u32> = .None
+    each_reference(file, all) { r =>
+        if found.is_none() && r.place.kind == letters("auxl") && r.to == item && veils.contains(r.from) { found = .Some(r.from) }
     }
-    out
+    found
 }
-priv fn lists_in(file: [u8]) -> Option<Part> {
-    box_in(file, after(box_in(file, Part { kind: 0, from: 0, to: file.len() }, "meta")?, 4)?, "iprp")
+/// Files of AVIF call it one thing, and those with the codec before that another. Chrome takes both. A version comes first.
+priv fn is_veil(kind: [u8]) -> bool {
+    let names = ["urn:mpeg:mpegB:cicp:systems:auxiliary:alpha\0", "urn:mpeg:hevc:2015:auxid:1\0"]
+    kind.len() > 4 && names.any({ n => std.bytes.starts_with(kind[4..kind.len()], std.bytes.of_str(n)) })
 }
+
+/// The box with all that the file says of its items.
+fn about(file: [u8]) -> Option<Part> { after(box_in(file, Part { kind: 0, from: 0, to: file.len() }, "meta")?, 4) }
 
 /// The number of the item that is the picture. The first version has shorter ones.
 priv fn main_item(pitm: [u8]) -> Option<u32> {
     let r = std.bytes.Reader.new(pitm)
     let version = r.u8()?
     r.skip(3)?
-    if version == 0 { .Some(r.u16_be()?.to_u32()) } else { r.u32_be() }
+    item_in(mut r, version != 0)
 }
+priv fn item_in(mut r: std.bytes.Reader, is_long: bool) -> Option<u32> { if is_long { r.u32_be() } else { .Some(r.u16_be()?.to_u32()) } }
 
 /// One of the properties that an item has, by its place among all of them, which starts with 1, and where the file says so.
 @derive(Copy)
-priv struct Link { item: u32, property: u64, at: u64, to: u64 }
+struct Link { item: u32, property: u64, at: u64, to: u64 }
 /// Goes through what each item has, until the end or a mistake.
-priv fn each_link(file: [u8], lists: Part, visit: |Link| -> ()) {
+fn each_link(file: [u8], lists: Part, visit: |Link| -> ()) {
     each_box(file, lists) { b => if b.kind == letters("ipma") { let _ = links_in(file, b, visit) } }
 }
 priv fn links_in(file: [u8], b: Part, visit: |Link| -> ()) -> Option<()> {
@@ -135,7 +152,7 @@ priv fn links_in(file: [u8], b: Part, visit: |Link| -> ()) -> Option<()> {
     // Longer numbers for the items, and for the properties.
     let (has_long_items, is_wide) = (about >> 24 != 0, about & 1 != 0)
     for _ in 0..r.u32_be()? {
-        let item = if has_long_items { r.u32_be()? } else { r.u16_be()?.to_u32() }
+        let item = item_in(mut r, has_long_items)?
         for _ in 0..r.u8()? {
             let at = b.from + r.pos()
             let property = if is_wide { (r.u16_be()? & 0x7fff).to_u64() } else { (r.u8()? & 0x7f).to_u64() }
@@ -145,7 +162,7 @@ priv fn links_in(file: [u8], b: Part, visit: |Link| -> ()) -> Option<()> {
     .Some(())
 }
 /// Goes through the properties of all items, with the numbers that [[Link]] has for them.
-priv fn each_property(file: [u8], lists: Part, visit: |u64, Part| -> ()) {
+fn each_property(file: [u8], lists: Part, visit: |u64, Part| -> ()) {
     let .Some(all) = box_in(file, lists, "ipco") else { return }
     let number: u64 = 0
     each_box(file, all) { p =>
@@ -154,8 +171,25 @@ priv fn each_property(file: [u8], lists: Part, visit: |u64, Part| -> ()) {
     }
 }
 
+/// That one item leads to another one, for which there are four letters, and where the file has the number of the first one.
+@derive(Copy)
+struct Reference { place: Part, from: u32, to: u32 }
+fn each_reference(file: [u8], all: Part, visit: |Reference| -> ()) {
+    let .Some(b) = box_in(file, all, "iref") else { return }
+    let .Some(inner) = after(b, 4) else { return }
+    let is_long = file[b.from] != 0
+    each_box(file, inner) { b => let _ = references_in(file, b, is_long, visit) }
+}
+priv fn references_in(file: [u8], b: Part, is_long: bool, visit: |Reference| -> ()) -> Option<()> {
+    let r = std.bytes.Reader.new(b.of(file))
+    let from = item_in(mut r, is_long)?
+    let place = Part { to: b.from + r.pos(), ..b }
+    for _ in 0..r.u16_be()? { visit(Reference { place, from, to: item_in(mut r, is_long)? }) }
+    .Some(())
+}
+
 /// The first box of this kind inside of another one.
-priv fn box_in(file: [u8], around: Part, kind: str) -> Option<Part> {
+fn box_in(file: [u8], around: Part, kind: str) -> Option<Part> {
     let found: Option<Part> = .None
     each_box(file, around) { b => if found.is_none() && b.kind == letters(kind) { found = .Some(b) } }
     found

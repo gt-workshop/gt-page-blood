@@ -1,0 +1,239 @@
+diff --git a/ui/linux/gt_page_turns.h b/ui/linux/gt_page_turns.h
+new file mode 100644
+index 0000000..7ecdd14
+--- /dev/null
++++ b/ui/linux/gt_page_turns.h
+@@ -0,0 +1,140 @@
++// GT Page: how far two fingers on a touchpad scroll under X11, and a wheel that turns by less than a notch. An X server makes
++// presses of four buttons of them, one for each notch, which is all that a window hears by itself. XInput 2.1 also says the exact
++// way, as a number of each device that goes on and on. This is what Chromium 156 makes of it (`device_data_manager_x11.cc` and
++// `events_x_utils.cc` in `ui/events`): a notch is 120 points, the first number only says where a device is, also after the mouse
++// has been elsewhere or another device had its turn, and the buttons that come along don't count any more. What a touchpad
++// scrolls goes at once, and all else glides as the wheel does. The fingers let go where a number stays the same, and then
++// Chromium ends the movement without letting it slide on.
++//
++// A whole notch that comes first is still taken from its button, so that no wheel loses one, as it does in Chromium.
++enum { X11_XI_MOTION = 6, X11_XI_HIERARCHY_CHANGED = 11, X11_XI_ALL_DEVICES = 0, X11_XI_SCROLL_CLASS = 3, X11_XI_DOWN = 1, X11_XI_ASIDE = 2 };
++
++static uint16_t gt_u16(const uint8_t *at) { uint16_t v; memcpy(&v, at, sizeof(v)); return v; }
++static uint32_t gt_u32(const uint8_t *at) { uint32_t v; memcpy(&v, at, sizeof(v)); return v; }
++static double gt_fp32(const uint8_t *at) { return (double)(int32_t)gt_u32(at) + (double)gt_u32(at + 4) / 4294967296.0; }
++
++static void *gt_xi_reply(LinuxShell *s, unsigned sequence, uint32_t *size) {
++    xcb_generic_error_t *err = NULL;
++    xcb_generic_reply_t *rep = (xcb_generic_reply_t *)xcb_wait_for_reply(s->xcb, sequence, &err);
++    free(err);
++    *size = rep ? 32u + rep->length * 4u : 0u;
++    return rep;
++}
++// Asks for the devices that scroll, when the first of them does something and after one has come or gone.
++static void gt_ask_turners(LinuxShell *s) {
++    static xcb_extension_t xi_ext = { "XInputExtension", 0 };
++    s->x11_turners_known = true;
++    s->x11_turners_n = 0u;
++    struct { uint8_t major, minor; uint16_t len, device, pad; } all = { s->x11_xi_op, 48u, 2u, X11_XI_ALL_DEVICES, 0u };
++    struct { uint8_t major, minor; uint16_t len; } kinds = { s->x11_xi_op, 2u, 1u };
++    const xcb_protocol_request_t ameta = { .count = 1u, .ext = &xi_ext, .opcode = 48u, .isvoid = 0u };
++    const xcb_protocol_request_t kmeta = { .count = 1u, .ext = &xi_ext, .opcode = 2u, .isvoid = 0u };
++    struct iovec ap[3] = { { 0 }, { 0 }, { &all, sizeof(all) } }, kp[3] = { { 0 }, { 0 }, { &kinds, sizeof(kinds) } };
++    unsigned asked = xcb_send_request(s->xcb, XCB_REQUEST_CHECKED, &ap[2], &ameta);
++    unsigned kind = xcb_send_request(s->xcb, XCB_REQUEST_CHECKED, &kp[2], &kmeta);
++    xcb_intern_atom_reply_t *pad = xcb_intern_atom_reply(s->xcb, xcb_intern_atom(s->xcb, 1, 8, "TOUCHPAD"), NULL);
++    uint32_t size = 0u, kinds_size = 0u;
++    uint8_t *rep = gt_xi_reply(s, asked, &size), *types = gt_xi_reply(s, kind, &kinds_size);
++    size_t at = 32u;
++    for (uint32_t i = 0u, n = size > 32u ? gt_u16(rep + 8) : 0u; i < n && at + 12u <= size; i++) {
++        uint16_t id = gt_u16(rep + at), use = gt_u16(rep + at + 2), classes = gt_u16(rep + at + 6), name = gt_u16(rep + at + 8);
++        X11Turner t = { .id = id, .down.number = -1, .aside.number = -1 };
++        at += 12u + ((name + 3u) & ~3u);
++        for (; classes > 0u && at + 8u <= size; classes--) {
++            size_t len = gt_u16(rep + at + 2) * 4u;
++            if (len == 0u || at + len > size) { at = size; break; }
++            if (gt_u16(rep + at) == X11_XI_SCROLL_CLASS && len >= 24u && gt_fp32(rep + at + 16) != 0.0) {
++                X11Turn *way = gt_u16(rep + at + 8) == 1u ? &t.down : &t.aside;
++                way->number = (int32_t)gt_u16(rep + at + 6);
++                way->notch = gt_fp32(rep + at + 16);
++            }
++            at += len;
++        }
++        // Only a device itself, and not the mouse that all of them move together.
++        if ((use != 3u && use != 5u) || (t.down.number < 0 && t.aside.number < 0) || s->x11_turners_n == X11_TURNERS) continue;
++        for (uint32_t k = 0u; kinds_size > 32u && pad && pad->atom != XCB_ATOM_NONE && k < types[8] && 40u + k * 8u <= kinds_size; k++) {
++            if (types[36u + k * 8u] == id && gt_u32(types + 32u + k * 8u) == pad->atom) t.is_pad = true;
++        }
++        s->x11_turners[s->x11_turners_n++] = t;
++    }
++    free(pad);
++    free(rep);
++    free(types);
++}
++static X11Turner *gt_turner(LinuxShell *s, uint16_t id) {
++    if (!s->x11_turners_known) gt_ask_turners(s);
++    for (uint32_t i = 0u; i < s->x11_turners_n; i++) if (s->x11_turners[i].id == id) return &s->x11_turners[i];
++    return NULL;
++}
++// What the devices say next only says where they are.
++static void gt_forget_turns(LinuxShell *s) {
++    for (uint32_t i = 0u; i < s->x11_turners_n; i++) s->x11_turners[i].down.is_known = s->x11_turners[i].aside.is_known = false;
++}
++
++// How many notches it went since the last number, upwards and to the left.
++static double gt_turned(LinuxShell *s, X11Turn *t, double to, bool is_pad, uint8_t way) {
++    double by = t->is_known ? (t->at - to) / t->notch : 0.0;
++    double whole = to / t->notch;
++    if (t->is_known || is_pad || fabs(whole - round(whole)) > 1e-6) s->x11_turned |= way;
++    t->is_known = true;
++    t->at = to;
++    return by;
++}
++static void gt_take_turn(LinuxShell *s, const XiTouchWire *m, const uint8_t *mask, uint32_t bits, const uint8_t *value, const uint8_t *end) {
++    X11Turner *t = gt_turner(s, m->source);
++    if (!t) return;
++    double down = 0.0, aside = 0.0;
++    bool says = false;
++    if (s->x11_turned_at != m->time) s->x11_turned = 0u;
++    s->x11_turned_at = m->time;
++    for (uint32_t i = 0u; i < bits && value + 8 <= end; i++) {
++        if (!(mask[i >> 3] & (1u << (i & 7u)))) continue;
++        if ((int32_t)i == t->down.number) { down = gt_turned(s, &t->down, gt_fp32(value), t->is_pad, X11_XI_DOWN); says = true; }
++        else if ((int32_t)i == t->aside.number) { aside = gt_turned(s, &t->aside, gt_fp32(value), t->is_pad, X11_XI_ASIDE); says = true; }
++        value += 8;
++    }
++    if (!says) return;
++    bool moves = down != 0.0 || aside != 0.0;
++    if (!moves && !(t->is_pad && s->x11_pad_runs)) return;
++    uint32_t flags = UI_WHEEL_NOTCH;
++    double x = aside * 120.0, y = down * 120.0;
++    if (t->is_pad) {
++        uint32_t phase = !moves ? UI_WHEEL_PHASE_CANCELLED : s->x11_pad_runs ? UI_WHEEL_PHASE_CHANGED : UI_WHEEL_PHASE_BEGAN;
++        flags = UI_WHEEL_PRECISE | phase << UI_WHEEL_PHASE_SHIFT;
++        s->x11_pad_runs = moves;
++    } else {
++        x = (double)(int32_t)(float)x;
++        y = (double)(int32_t)(float)y;
++    }
++    uint32_t mods = x11_pointer_mods(s, (uint16_t)m->effective_mods);
++    float es = effective_scale(s);
++    uint64_t ts = mono_ns();
++    ui_linux_push(s, (HostEvent){ .kind = EV_MOVE, .mods = mods, .a = clamp_fp16((m->event_x >> 16) / es), .b = clamp_fp16((m->event_y >> 16) / es), .t_ns = ts });
++    ui_linux_push(s, (HostEvent){ .kind = EV_SCROLL, .mods = mods | flags, .a = clamp_fp16(x), .b = clamp_fp16(y), .t_ns = ts });
++}
++// A move of the mouse, or of a device that scrolls. The server doesn't say it in its old way any more once somebody asks for this.
++static void gt_take_motion(LinuxShell *s, const XiTouchWire *m) {
++    const uint8_t *buttons = (const uint8_t *)(m + 1) + 4, *end = (const uint8_t *)m + 36u + (size_t)m->length * 4u;
++    const uint8_t *mask = buttons + m->buttons_len * 4u, *value = mask + m->valuators_len * 4u;
++    if (value > end) return;
++    if (m->source != s->x11_source) {
++        s->x11_source = m->source;
++        for (uint32_t i = 0u; i < s->x11_turners_n; i++) {
++            if (s->x11_turners[i].id == m->source) s->x11_turners[i].down.is_known = s->x11_turners[i].aside.is_known = false;
++        }
++    }
++    uint32_t bits = m->valuators_len * 32u;
++    bool moves = bits > 0u && (mask[0] & 3u) != 0u, more = false;
++    for (uint32_t i = 0u; i < m->valuators_len * 4u; i++) more = more || (mask[i] & (i == 0u ? 0xFCu : 0xFFu)) != 0u;
++    if (moves || !more) {
++        push_point(s, EV_MOVE, x11_pointer_mods(s, (uint16_t)m->effective_mods),
++                   (m->event_x >> 16) / effective_scale(s), (m->event_y >> 16) / effective_scale(s));
++    }
++    if (more) gt_take_turn(s, m, mask, bits, value, end);
++}
++// Whether a button of the wheel only repeats what a device has said more exactly at the same moment.
++static bool gt_has_turned(LinuxShell *s, uint8_t button, uint32_t time) {
++    if (s->x11_turned_at == time && s->x11_turners_n > 0u) return (s->x11_turned & (button > 5u ? X11_XI_ASIDE : X11_XI_DOWN)) != 0u;
++    gt_forget_turns(s); // Nobody tells of their numbers while a button of the mouse is held.
++    return false;
++}
+diff --git a/ui/linux/shell_linux.h b/ui/linux/shell_linux.h
+index fdddd1f..9ec0747 100644
+--- a/ui/linux/shell_linux.h
++++ b/ui/linux/shell_linux.h
+@@ -96,6 +96,11 @@ typedef struct LinuxPosts {
+ // GT Page: a picture of the pointer for the desktop, how large the theme should have it, and how many pixels a point of it has.
+ typedef struct { struct wl_buffer *picture; uint32_t news, wanted; int32_t scale, x, y; } GtPointer;
+ 
++// GT Page: a device that scrolls under X11: which of its numbers say how far, how much a notch is, and where each was last.
++enum { X11_TURNERS = 12 };
++typedef struct { int32_t number; bool is_known; double notch, at; } X11Turn;
++typedef struct { uint16_t id; bool is_pad; X11Turn down, aside; } X11Turner;
++
+ typedef struct LinuxShell {
+     UiSurfaceKind kind;
+     UiGpu        *gpu;
+@@ -169,6 +174,14 @@ typedef struct LinuxShell {
+     struct wl_touch      *wl_fingers; // GT Page
+     UiTouches             touches;    // GT Page, on X11 too
+     uint8_t               x11_xi_op;  // GT Page: XInput's number on this server, or 0
++    // GT Page: what scrolls exactly under X11, see `gt_page_turns.h`.
++    X11Turner             x11_turners[X11_TURNERS];
++    uint32_t              x11_turners_n;
++    bool                  x11_turners_known;
++    bool                  x11_pad_runs;  // whether fingers scroll
++    uint16_t              x11_source;    // the device that has moved last
++    uint8_t               x11_turned;    // what has been said exactly at the next moment
++    uint32_t              x11_turned_at;
+     struct wl_output     *wl_out[MAX_OUTPUTS];
+     int32_t               out_x[MAX_OUTPUTS];
+     int32_t               out_y[MAX_OUTPUTS];
+diff --git a/ui/linux/x11_linux.c b/ui/linux/x11_linux.c
+index b9c98d3..7e7f274 100644
+--- a/ui/linux/x11_linux.c
++++ b/ui/linux/x11_linux.c
+@@ -1371,6 +1371,8 @@ typedef struct {
+     uint32_t flags, base_mods, latched_mods, locked_mods, effective_mods;
+ } XiTouchWire;
+ _Static_assert(offsetof(XiTouchWire, full_sequence) == 32u && sizeof(XiTouchWire) == 80u, "XIDeviceEvent size");
++static uint32_t x11_pointer_mods(const LinuxShell *s, uint16_t state);
++#include "gt_page_turns.h"
+ 
+ static void x11_listen_to_touch(LinuxShell *s) {
+     static xcb_extension_t xi_ext = { "XInputExtension", 0 };
+@@ -1389,11 +1391,13 @@ static void x11_listen_to_touch(LinuxShell *s) {
+     if (has[0] < 2u || (has[0] == 2u && has[1] < 2u)) return;
+     struct {
+         uint8_t major, minor; uint16_t len; uint32_t win; uint16_t count, pad, device, mask_len; uint32_t mask;
++        uint16_t every, every_len; uint32_t every_mask;
+     } sel_req = {
+-        qr->major_opcode, 46u, 5u, s->xwin, 1u, 0u, X11_XI_ALL_MASTERS, 1u,
+-        1u << X11_XI_TOUCH_BEGIN | 1u << X11_XI_TOUCH_UPDATE | 1u << X11_XI_TOUCH_END
++        qr->major_opcode, 46u, 7u, s->xwin, 2u, 0u, X11_XI_ALL_MASTERS, 1u,
++        1u << X11_XI_TOUCH_BEGIN | 1u << X11_XI_TOUCH_UPDATE | 1u << X11_XI_TOUCH_END | 1u << X11_XI_MOTION,
++        X11_XI_ALL_DEVICES, 1u, 1u << X11_XI_HIERARCHY_CHANGED
+     };
+-    _Static_assert(sizeof(sel_req) == 20u, "XISelectEvents size");
++    _Static_assert(sizeof(sel_req) == 28u, "XISelectEvents size");
+     const xcb_protocol_request_t smeta = { .count = 1u, .ext = &xi_ext, .opcode = 46u, .isvoid = 1u };
+     struct iovec sp[3] = { { 0 }, { 0 }, { &sel_req, sizeof(sel_req) } };
+     xcb_void_cookie_t sc = { xcb_send_request(s->xcb, XCB_REQUEST_CHECKED, &sp[2], &smeta) };
+@@ -1401,10 +1405,12 @@ static void x11_listen_to_touch(LinuxShell *s) {
+     if (!serr) s->x11_xi_op = qr->major_opcode;
+     free(serr);
+ }
+-static uint32_t x11_pointer_mods(const LinuxShell *s, uint16_t state);
+ static void x11_take_touch(LinuxShell *s, const xcb_generic_event_t *ev) {
+     const XiTouchWire *t = (const XiTouchWire *)ev;
+-    if (s->x11_xi_op == 0u || t->extension != s->x11_xi_op || t->event != s->xwin) return;
++    if (s->x11_xi_op == 0u || t->extension != s->x11_xi_op) return;
++    if (t->event_type == X11_XI_HIERARCHY_CHANGED) { s->x11_turners_known = false; return; }
++    if (t->event != s->xwin) return;
++    if (t->event_type == X11_XI_MOTION) { gt_take_motion(s, t); return; }
+     if (t->event_type < X11_XI_TOUCH_BEGIN || t->event_type > X11_XI_TOUCH_END) return;
+     uint32_t does = t->event_type == X11_XI_TOUCH_BEGIN ? UI_TOUCH_DOWN : t->event_type == X11_XI_TOUCH_END ? UI_TOUCH_UP : UI_TOUCH_MOVE;
+     double es = 65536.0 * (double)effective_scale(s);
+@@ -1635,6 +1641,7 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
+         } else if (type == XCB_LEAVE_NOTIFY) {
+             if (!s->ignores_mouse) {
+                 const xcb_leave_notify_event_t *ln = (const xcb_leave_notify_event_t *)ev;
++                if (ln->detail != XCB_NOTIFY_DETAIL_INFERIOR) gt_forget_turns(s); // GT Page
+                 // Keep drags on button 1 intact; X11 sends UNGRAB if release lands outside.
+                 // Skip GRAB (e.g. click-to-focus replay) and child-window (INFERIOR) crossings.
+                 if (ln->event == s->xwin
+@@ -1652,7 +1659,7 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
+                 if (x11_button_code(bp->detail, &btn)) {
+                     push_point(s, type == XCB_BUTTON_PRESS ? EV_DOWN : EV_UP, x11_pointer_mods(s, bp->state) | (btn << UI_BUTTON_SHIFT),
+                         bp->event_x / effective_scale(s), bp->event_y / effective_scale(s));
+-                } else if (type == XCB_BUTTON_PRESS && bp->detail >= 4 && bp->detail <= 7) { // GT Page: 6 and 7 go to the sides.
++                } else if (type == XCB_BUTTON_PRESS && bp->detail >= 4 && bp->detail <= 7 && !gt_has_turned(s, bp->detail, bp->time)) { // GT Page: 6 and 7 go to the sides.
+                     // EV_SCROLL carries no point; emit EV_MOVE first with the same timestamp so
+                     // the wheel hits the event's logical position with no tick in between.
+                     uint32_t mods = x11_pointer_mods(s, bp->state);

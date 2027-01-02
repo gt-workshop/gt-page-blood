@@ -1,0 +1,263 @@
+/// What somebody does with the bar and its menus: the mouse, a finger or keys open a menu, go through it, and choose a line.
+namespace view.native
+
+/// How much is above and below the letters of a line in a menu, and beside them.
+priv const OVER_LINE: f64 = 6.0
+priv const BESIDE_LINE: f64 = 20.0
+/// How far the keys are from the label at least.
+priv const BEFORE_KEYS: f64 = 8.0
+/// Chromium keeps a point for a cursor after what ends at the right.
+priv const BEFORE_EDGE: f64 = 1.0
+/// How high the room between two groups is.
+priv const GAP: f64 = 17.0
+/// A menu has round corners, and no lines there.
+priv const MENU_ROUND: f64 = 12.0
+/// It begins that much above the lower edge of the bar.
+priv const MENU_RISE: f64 = 1.0
+/// What is so near to an open menu belongs to it, as its shadow lies there. A mouse that goes from a name to the lines below the
+/// next one doesn't open that on its way.
+priv const ABOVE_MENU: f64 = 11.0
+priv const BESIDE_MENU: f64 = 23.0
+/// How far the mouse has to go before the release of the press that has opened a menu of the page can choose something.
+priv const MOVES_AWAY: f64 = 4.0
+
+/// Lets the bar hear of something before the page does. True if the page has to hear nothing of it.
+fn Screen.tell_menu_bar(mut s: Screen, e: ui.engine.HostEvent, held: view.Held) -> bool needs { lines.Measure } {
+    if s.window.top == 0.0 && s.menu_bar.open is .None { return false }
+    let (x, y) = (points(e.a), points(e.b))
+    match e.kind {
+        ui.engine.EV_MODS => {
+            s.watch_alt(held)
+            return false
+        }
+        ui.engine.EV_MOVE => return s.move_over_menu_bar(x, y)
+        ui.engine.EV_DOWN | ui.engine.EV_SCROLL | ui.engine.EV_KEY | ui.engine.EV_TEXT | TOUCH => s.menu_bar.is_alt_alone = false
+        ui.engine.EV_BLUR | ui.engine.EV_RESIZE => {
+            s.menu_bar.is_alt_alone = false
+            s.leave_menu_bar()
+            return false
+        }
+        _ => ()
+    }
+    let (is_open, has_keys) = (s.menu_bar.open is .Some(_), s.has_menu_keys())
+    match e.kind {
+        ui.engine.EV_DOWN => s.press_menu_bar(x, y, button_of(e.mods))
+        ui.engine.EV_UP => {
+            if s.menu_bar.pressed.take() is .None && is_open { s.choose_line_at(x, y) }
+            std.mem.replace(mut s.menu_bar.is_pressed, false) || is_open
+        }
+        TOUCH => s.touch_menu_bar(e, x, y)
+        // The page knows where the mouse is unless it is over the bar.
+        ui.engine.EV_SCROLL => is_open || !s.mouse.is_here
+        // The app's own keys do beside a name what they always do.
+        ui.engine.EV_KEY if is_open || has_keys && !held.command() => {
+            s.press_in_bar(name_of(e.a), held.shift)
+            true
+        }
+        ui.engine.EV_TEXT => {
+            let letter = written(e.b)
+            if letter == " " { s.press_in_bar(letter, held.shift) } else if is_open { s.seek_letter(letter) }
+            has_keys
+        }
+        _ => false
+    }
+}
+/// Whether the keys are for the bar, or for a menu.
+fn Screen.has_menu_keys(s: Screen) -> bool { s.menu_bar.open is .Some(_) || s.menu_bar.at is .Some(_) }
+
+/// Alt, pressed and released with nothing else, goes to the first name, and back to the page. Nothing comes of it while somebody has
+/// letters that aren't finished.
+priv fn Screen.watch_alt(mut s: Screen, held: view.Held) {
+    let was_free = s.mouse.held.none()
+    if held.none() && std.mem.replace(mut s.menu_bar.is_alt_alone, false) && s.menu_bar.open is .None && !s.is_composing {
+        s.menu_bar.at = if s.menu_bar.at is .None { .Some(0) } else { .None }
+        s.repaint()
+    }
+    s.menu_bar.is_alt_alone = was_free && held.alt && !held.shift && !held.ctrl && !held.meta
+}
+
+/// The name at a place, if there is one.
+priv fn Screen.name_at(s: Screen, x: f64, y: f64) -> Option<u64> {
+    if y >= 0.0 { return .None }
+    let at = x / s.bar_point()
+    s.menu_bar.names.find_index({ name => at >= name.x - BESIDE_NAME && at < name.x + name.width + BESIDE_NAME })
+}
+/// The row of the open menu at a place, if it can be chosen.
+priv fn Screen.row_at(s: Screen, x: f64, y: f64) -> Option<u64> {
+    let .Some(open) = s.menu_bar.open else { return .None }
+    if !open.place.holds(x, y) { return .None }
+    let at = (y - open.place.y) / s.bar_point()
+    open.rows.find_index({ row => at >= row.top && at < row.top + row.height && !row.label.letters.is_empty() })
+}
+
+/// A menu that is open goes along with the mouse from name to name, and takes the line below it.
+priv fn Screen.move_over_menu_bar(mut s: Screen, x: f64, y: f64) -> bool needs { lines.Measure } {
+    let .Some(open) = s.menu_bar.open else {
+        // The page goes on with what it has begun there.
+        if y >= 0.0 || s.mouse.button is .Some(_) { return false }
+        if s.mouse.is_here { s.take_mouse_away() }
+        return true
+    }
+    let (n, shade, point) = (open.n, open.place, s.bar_point())
+    shade.y -= ABOVE_MENU * point
+    shade.x -= BESIDE_MENU * point
+    shade.w += 2.0 * BESIDE_MENU * point
+    let is_beside = n is .Some(own) && s.name_at(x, y) != .Some(own) && !shade.holds(x, y)
+    if is_beside && s.name_at(x, y) is .Some(other) { s.open_menu(other, false) } else { s.go_to_row(s.row_at(x, y)) }
+    if s.menu_bar.pressed is .Some((from_x, from_y)) && std.num.max((x - from_x).abs(), (y - from_y).abs()) >= MOVES_AWAY { s.menu_bar.pressed = .None }
+    true
+}
+/// A press opens the menu of a name, or closes the one that is open. The edges above and below its lines count as outside, as in
+/// Chromium.
+priv fn Screen.press_menu_bar(mut s: Screen, x: f64, y: f64, button: u8) -> bool needs { lines.Measure } {
+    if s.menu_bar.open is .Some(open) {
+        let (lines_at, edge) = (open.place, MENU_ROUND * s.bar_point())
+        if !paint.rect(lines_at.x, lines_at.y + edge, lines_at.w, lines_at.h - 2.0 * edge).holds(x, y) {
+            s.leave_menu_bar()
+            if y >= 0.0 && s.menu_bar.look is .Some(look) && look.is_windows { return false }
+        }
+        s.menu_bar.is_pressed = true
+        return true
+    }
+    s.leave_menu_bar()
+    if y >= 0.0 || s.mouse.button is .Some(_) { return false }
+    if button == 0 && s.name_at(x, y) is .Some(n) { s.open_menu(n, false) }
+    s.menu_bar.is_pressed = true
+    true
+}
+/// A finger does what the button of the mouse does.
+priv fn Screen.touch_menu_bar(mut s: Screen, e: ui.engine.HostEvent, x: f64, y: f64) -> bool needs { lines.Measure } {
+    let (change, id) = (change_in(e), e.mods >> ID)
+    if change is .Down && (y < 0.0 || s.menu_bar.open is .Some(_)) && s.menu_bar.finger is .None {
+        s.menu_bar.finger = .Some(id)
+        let _ = s.press_menu_bar(x, y, 0)
+        s.menu_bar.is_pressed = false
+    } else if s.menu_bar.finger != .Some(id) { return false }
+    if change is .Up { s.choose_line_at(x, y) } else if s.menu_bar.open is .Some(_) { s.go_to_row(s.row_at(x, y)) }
+    if change is .Up | .Gone { s.menu_bar.finger = .None }
+    true
+}
+
+priv fn Screen.press_in_bar(mut s: Screen, key: str, is_back: bool) needs { lines.Measure } {
+    if s.menu_bar.open is .Some(_) { s.press_in_menu(key) } else { s.press_on_name(key, is_back) }
+}
+/// A key while a menu is open. The arrows to the sides do nothing there.
+priv fn Screen.press_in_menu(mut s: Screen, key: str) {
+    let .Some(open) = s.menu_bar.open else { return }
+    let (now, count) = (open.at, open.rows.len())
+    match key {
+        "ArrowDown" => s.go_to_row(s.row_after(if now is .Some(at) { at + 1 } else { 0 }, 1))
+        "ArrowUp" => s.go_to_row(s.row_after((if now is .Some(at) { at } else { 0 }) + count - 1, count - 1))
+        "Home" => s.go_to_row(s.row_after(0, 1))
+        "End" => s.go_to_row(s.row_after(count - 1, count - 1))
+        "Enter" | " " => if now is .Some(at) { s.choose_line(at) }
+        "Escape" => {
+            let name: Option<u64> = if open.is_by_keys { open.n } else { .None }
+            s.leave_menu_bar()
+            s.menu_bar.at = name
+        }
+        _ => ()
+    }
+}
+/// The first row from a place on that can be chosen, in steps of so many rows. After the last one comes the first.
+priv fn Screen.row_after(s: Screen, from: u64, step: u64) -> Option<u64> {
+    let .Some(open) = s.menu_bar.open else { return .None }
+    let at = from % open.rows.len()
+    for _ in 0..open.rows.len() {
+        if !open.rows[at].label.letters.is_empty() { return .Some(at) }
+        at = (at + step) % open.rows.len()
+    }
+    .None
+}
+/// A letter chooses the only line that begins with it, or goes from one of them to the next.
+priv fn Screen.seek_letter(mut s: Screen, letter: str) {
+    let .Some(open) = s.menu_bar.open else { return }
+    let wanted = chars.lower(letter)
+    let found = [i for i in 0..open.rows.len() if open.rows[i].label.letters.len() > 0 && chars.lower(open.rows[i].label.letters[0].0).starts_with(wanted)]
+    if found.is_empty() { return }
+    if found.len() == 1 { return s.choose_line(found[0]) }
+    let now = open.at
+    let next = found.find_index({ i => now is .Some(at) && i > at }) ?? 0
+    s.go_to_row(.Some(found[next]))
+}
+/// A key while a name has the keys. None of them goes to the page.
+priv fn Screen.press_on_name(mut s: Screen, key: str, is_back: bool) needs { lines.Measure } {
+    let .Some(at) = s.menu_bar.at else { return }
+    let count = s.menu_bar.names.len()
+    match key {
+        "Tab" if is_back => s.menu_bar.at = .Some((at + count - 1) % count)
+        "ArrowRight" | "Tab" => s.menu_bar.at = .Some((at + 1) % count)
+        "ArrowLeft" => s.menu_bar.at = .Some((at + count - 1) % count)
+        "Home" => s.menu_bar.at = .Some(0)
+        "End" => s.menu_bar.at = .Some(count - 1)
+        "ArrowDown" | "ArrowUp" | "Enter" | " " => {
+            s.open_menu(at, true)
+            s.go_to_row(s.row_after(0, 1))
+        }
+        "Escape" => s.menu_bar.at = .None
+        _ => ()
+    }
+    s.repaint()
+}
+
+/// Opens the menu of a name in the bar, below it.
+fn Screen.open_menu(mut s: Screen, n: u64, is_by_keys: bool) needs { lines.Measure } {
+    let point = s.bar_point()
+    // The bar ends within a pixel at some scales, and the page begins at the next one.
+    let (x, y) = ((s.menu_bar.names[n].x - BESIDE_NAME) * point, (s.menu_bar.height - MENU_RISE) * point - s.window.top)
+    s.unfold(s.menu_bar.menus[n].lines.clone(), .Some(n), is_by_keys, x, y)
+}
+/// Opens a menu whose top left corner is there, or further to the left where the window ends.
+fn Screen.unfold(mut s: Screen, lines: [BarLine], n: Option<u64>, is_by_keys: bool, x: f64, top: f64) needs { lines.Measure } {
+    let .Some(look) = s.menu_bar.look else { return }
+    let letters = s.bar_letters(look.size + look.larger)
+    let rise = rise_of(letters, look.is_windows)
+    let (rows, labels, keys, y): (Vec<Row>, f64, f64, f64) = ([], 0.0, 0.0, MENU_ROUND)
+    for line in lines {
+        let is_gap = line.label.is_empty()
+        let row = Row {
+            top: y, height: if is_gap { GAP } else { rise.up + rise.down + 2.0 * OVER_LINE }, baseline: OVER_LINE + rise.up
+            label: Spelled { x: BESIDE_LINE, ..spell(line.label, letters, look.is_windows) }
+            keys: spell(line.keys, letters, look.is_windows), number: line.number
+        }
+        y += row.height
+        labels = std.num.max(labels, row.label.width)
+        keys = std.num.max(keys, row.keys.width)
+        rows.push(move row)
+    }
+    let width = labels + 2.0 * BESIDE_LINE + if keys > 0.0 { BEFORE_KEYS + keys } else { 0.0 }
+    for row in mut rows { row.keys.x = width - BESIDE_LINE - BEFORE_EDGE - row.keys.width }
+    let point = s.bar_point()
+    let height = (y + MENU_ROUND) * point
+    let wide = width * point
+    // Where there is no room, the one of a page opens on the other side of the mouse, as Chromium's does at the edges of the screen.
+    let (fits_across, fits_below) = (x + wide <= s.window.width, n is .Some(_) || top + height <= s.window.height)
+    let left = if fits_across { x } else if n is .Some(_) { s.window.width - wide } else { x - wide }
+    let place = paint.rect(std.num.max(left, 0.0), if fits_below { top } else { std.num.max(top - height, -s.window.top) }, wide, height)
+    s.end_tip()
+    s.menu_bar.at = if is_by_keys { n } else { .None }
+    s.menu_bar.pressed = if n is .None && s.mouse.button is .Some(_) { .Some((s.mouse.x, s.mouse.y)) } else { .None }
+    s.menu_bar.open = .Some(OpenMenu { n, is_by_keys, rows: move rows, place: place.snapped(s.window.scale) })
+    s.repaint()
+}
+priv fn Screen.go_to_row(mut s: Screen, row: Option<u64>) {
+    if s.menu_bar.open.take() is .Some(open) {
+        if open.at != row { s.repaint() }
+        open.at = row
+        s.menu_bar.open = .Some(move open)
+    }
+}
+priv fn Screen.choose_line_at(mut s: Screen, x: f64, y: f64) { if s.row_at(x, y) is .Some(row) { s.choose_line(row) } }
+fn Screen.choose_line(mut s: Screen, row: u64) {
+    if s.menu_bar.open is .Some(open) {
+        let number = open.rows[row].number
+        if open.n is .None { s.menu_bar.chosen_there = .Some(number) } else { s.menu_bar.chosen = .Some(number) }
+    }
+    s.leave_menu_bar()
+}
+/// Closes the menu that is open, and gives the keys back to the page.
+fn Screen.leave_menu_bar(mut s: Screen) {
+    if s.has_menu_keys() { s.repaint() }
+    s.menu_bar.open = .None
+    s.menu_bar.at = .None
+}

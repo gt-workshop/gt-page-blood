@@ -35,6 +35,11 @@ const NEAR = {
 };
 /** Dark colors at the edge of what a screen can show change a lot with the last bit of the others, when a profile is followed. */
 const WITH_PROFILE = { most: 40, average: 0.8 };
+/**
+ * An AVIF goes to the graphics processor as it is in the file, which makes it smaller, follows its profile, and only rounds then.
+ * We round in between, and the strange profiles here make more of that. With real ones it is 2 at most.
+ */
+const AVIF_WITH_PROFILE = { most: 60, average: 4 };
 /** Of fewer pixels than these, chance says how far they are away on average. */
 const FEW = 300;
 
@@ -167,12 +172,14 @@ async function avifOf(_, seed) {
     ['irot', c.below(4)],
     ['imir', c.below(2)],
   ]);
-  const file = turnedAvif(avif(encode(own), c.pick([80, 95])), kind, way);
+  const icc = c.below(3) ? undefined : profile(c, false);
+  const png = saying('png', encode(own), { icc }, size);
+  const file = turnedAvif(avif(png, c.pick([80, 95])), kind, way);
   const [across, down] = kind === 'irot' && way % 2 ? size.toReversed() : size;
   const width = c.pick([624, 1 + c.below(700)]);
   const height = Math.round((width * down) / across);
   const shown = [width, Math.max(1, Math.min(480, height))];
-  const says = [`${kind} ${way}`];
+  const says = [`${kind} ${way}`, icc && 'profile'];
   return { seed, format: 'avif', says, address: inAddress('png', file), shown };
 }
 
@@ -244,7 +251,8 @@ function difference({ seed, format, says, size, shown, theirs }, answer) {
   const average = sum / ((ours.length * 3) / 4);
   const said = `${named}: by ${most} at most, ${average.toFixed(3)} on average`;
   if (process.env.SHOW) console.log(said);
-  const near = says.includes('profile') ? WITH_PROFILE : NEAR[format];
+  const followed = format === 'avif' ? AVIF_WITH_PROFILE : WITH_PROFILE;
+  const near = says.includes('profile') ? followed : NEAR[format];
   const isFar = average > near.average && ours.length / 4 >= FEW;
   return most > near.most || isFar ? said : undefined;
 }

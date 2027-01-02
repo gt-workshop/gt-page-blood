@@ -1,8 +1,8 @@
 diff --git a/ui/linux/shell_linux.c b/ui/linux/shell_linux.c
-index 1ca2594..52a51e4 100644
+index 1e0ce79..f9f4818 100644
 --- a/ui/linux/shell_linux.c
 +++ b/ui/linux/shell_linux.c
-@@ -58,6 +58,24 @@ UI_LINUX_INTERNAL void ui_linux_end_borrow_shell(uint64_t handle) {
+@@ -58,6 +58,32 @@ UI_LINUX_INTERNAL void ui_linux_end_borrow_shell(uint64_t handle) {
      if (handle != 0uLL) ui_host_table_end_borrow(&g_shells, handle);
  }
  
@@ -23,11 +23,37 @@ index 1ca2594..52a51e4 100644
 +    ui_linux_end_borrow_shell(handle);
 +    return scale;
 +}
++// Nothing that somebody does in the window counts while such a panel is open, as in one behind a question. The window goes on.
++static bool match_any(void *cand, void *ctx) { return (void)cand, (void)ctx, true; }
++void blood_linux_deafen(bool is_deaf) {
++    uint64_t handle = 0uLL;
++    LinuxShell *s = ui_host_table_borrow_matching(&g_shells, match_any, NULL, &handle);
++    if (s) s->is_deaf = is_deaf;
++    ui_linux_end_borrow_shell(handle);
++}
 +
  static _Thread_local bool tl_linux_in_live_cb = false;
  
  // Leaf lock guarding the per-slot generation handle, shell pointer and synthetic resize flag, so a
-@@ -2087,6 +2097,12 @@ bool blood_linux_is_full(uint64_t host) {
+@@ -2086,7 +2112,7 @@ uint64_t blood_linux_toggle_fullscreen(uint64_t host) {
+ void blood_linux_attend(uint64_t host) {
+     BORROW_SHELL(s, host);
+     if (!s || atomic_load_explicit(&s->dead, memory_order_acquire)) return;
+-    s->is_deaf = true;
++    bool was_deaf = atomic_exchange(&s->is_deaf, true);
+     if (s->kind == UI_SURFACE_WAYLAND) {
+         if (wayland_wait(s, 0u, 0)) wayland_dispatch_pending(s);
+         else shell_die(s);
+@@ -2094,7 +2120,7 @@ void blood_linux_attend(uint64_t host) {
+         pump_x11(s);
+         if (xcb_connection_has_error(s->xcb)) shell_die(s);
+     }
+-    s->is_deaf = false;
++    s->is_deaf = was_deaf;
+ }
+ // GT Page: what an app's menu for its window does besides that, and whether the window fills the screen now.
+ void blood_linux_minimize(uint64_t host) {
+@@ -2120,6 +2146,12 @@ bool blood_linux_is_full(uint64_t host) {
      BORROW_SHELL(s, host);
      return s && (s->kind == UI_SURFACE_WAYLAND ? s->acked_full : s->x11_acked_full);
  }
@@ -40,7 +66,7 @@ index 1ca2594..52a51e4 100644
  
  uint64_t blood_linux_font(uint64_t host, uint64_t face, const uint8_t *spec, uint64_t spec_len, uint64_t weight) {
      BORROW_SHELL(s, host);
-@@ -2858,6 +2874,7 @@ uint64_t blood_linux_toggle_fullscreen(uint64_t host) {
+@@ -2897,6 +2929,7 @@ bool blood_linux_token(char *out, size_t size) { (void)out; (void)size; return f
  void blood_linux_minimize(uint64_t host) { (void)host; } // GT Page
  void blood_linux_maximize(uint64_t host) { (void)host; }
  bool blood_linux_is_full(uint64_t host) { (void)host; return false; }
@@ -49,10 +75,19 @@ index 1ca2594..52a51e4 100644
  uint64_t blood_linux_font(uint64_t host, uint64_t face, const uint8_t *spec, uint64_t spec_len, uint64_t weight) {
      (void)host; (void)face; (void)spec; (void)spec_len; (void)weight;
 diff --git a/ui/linux/shell_linux.h b/ui/linux/shell_linux.h
-index 7dfce6c..679f3ae 100644
+index 896feb4..ff93b66 100644
 --- a/ui/linux/shell_linux.h
 +++ b/ui/linux/shell_linux.h
-@@ -377,6 +377,7 @@ UI_LINUX_INTERNAL uint64_t x11_set_window_level(LinuxShell *s, uint64_t level);
+@@ -203,7 +203,7 @@ typedef struct LinuxShell {
+     bool                  pending_full;
+     bool                  acked_full; // the last acked configure was fullscreen
+     bool                  is_maximized; // GT Page: what the last configure said
+-    bool                  is_deaf; // GT Page: while blood_linux_attend hears the desktop
++    atomic_bool           is_deaf; // GT Page: while blood_linux_attend hears the desktop, or a panel for files is open
+     double                ptr_x, ptr_y;
+     bool                  axis_fine;
+     int32_t               axis_discrete_y;
+@@ -405,6 +405,7 @@ UI_LINUX_INTERNAL uint64_t x11_set_window_level(LinuxShell *s, uint64_t level);
  UI_LINUX_INTERNAL uint64_t x11_toggle_fullscreen(LinuxShell *s);
  UI_LINUX_INTERNAL void     x11_minimize(LinuxShell *s); // GT Page
  UI_LINUX_INTERNAL void     x11_maximize(LinuxShell *s); // GT Page
@@ -61,7 +96,7 @@ index 7dfce6c..679f3ae 100644
  UI_LINUX_INTERNAL uint64_t x11_set_cursor(LinuxShell *s, uint32_t kind);
  UI_LINUX_INTERNAL uint64_t fill_x11_display(LinuxShell *s, bool at_pointer, UiDisplayMetrics *out);
 diff --git a/ui/linux/x11_linux.c b/ui/linux/x11_linux.c
-index d8af053..fb7e095 100644
+index 619bf03..b9c98d3 100644
 --- a/ui/linux/x11_linux.c
 +++ b/ui/linux/x11_linux.c
 @@ -98,7 +98,7 @@ static inline size_t x11_format_wm_class(const char *inst, char buf[512]) {
