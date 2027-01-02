@@ -17,21 +17,12 @@ const BROWSERS = {
   },
   iphone: { launch: () => webkit.launch(), device: devices['iPhone 15'] },
 };
-/** Starts a browser. */
-export async function launch(name) {
+/** Starts a browser for a test, or for all tests of a file. It is closed after them. */
+export async function start(name) {
   const { launch, device } = BROWSERS[name];
   const browser = await launch();
-  return {
-    name,
-    newPage: () => browser.newPage(device),
-    close: () => browser.close(),
-  };
-}
-/** Starts a browser for one test, which is closed after that. */
-export async function start(name) {
-  const browser = await launch(name);
   after(() => browser.close());
-  return browser;
+  return { name, newPage: () => browser.newPage(device) };
 }
 /** What the original's stylesheet has for the document, as far as it says where things are. */
 export const STYLE = `
