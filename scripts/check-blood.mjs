@@ -4,7 +4,7 @@
 //   pnpm check:blood                   everything
 //   pnpm check:blood lint              one step: check, lint, test or js
 //   pnpm check:blood test json view    only these packages and the ones inside them
-//   pnpm check:blood js --shard 1/3    the first third of the tests in JavaScript
+//   pnpm check:blood js --shard 1/3    a third of the tests in JavaScript
 //   pnpm check:blood js --mac          only those that say something about a Mac
 //   pnpm check:blood test --shard 1/2  half of the tests in Blood
 //
@@ -16,10 +16,12 @@ import { spawnSync } from 'node:child_process';
 import { globSync, readFileSync, writeFileSync } from 'node:fs';
 import { availableParallelism, homedir } from 'node:os';
 import { delimiter } from 'node:path';
+import { run as playFiles } from 'node:test';
+import { spec } from 'node:test/reporters';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { isGiven, seedOr } from '../tools/bloodjs/test/seeds.mts';
-import { failedIn, tell } from './again.mjs';
+import again, { failedIn, tell } from './again.mjs';
 import { lint as lintScripts } from './lint.mjs';
 
 // Blood can't see that the JavaScript in the body of a binding waits or throws.
@@ -48,19 +50,31 @@ const ON_A_MAC = [
 // These ask Chrome what keys and the mouse do on the system that they run on. Every check plays them on a Mac and on Ubuntu, and
 // Windows plays them at night.
 const ON_EACH = ['packages/doc/native/test/', 'packages/typing/'];
-// These take longest, two to seven minutes each at GitHub: folders with tests in Blood, and files with tests in JavaScript.
-// `--shard` deals them out first, so that they don't meet in one part.
-const LONGEST = [
-  'packages/page',
-  'packages/doc',
-  'packages/chars/test/chars.test.mjs',
-  'packages/doc/decorations/test/decorations.test.mjs',
-  'packages/doc/markdown/test/markdown.test.mjs',
-  'packages/doc/test/doc.test.mjs',
-  'packages/doc/web/test/editing-firefox.test.mjs',
-  'packages/view/native/test/selection.test.mjs',
-  'packages/view/native/test/window.test.mjs',
-];
+// What takes longest at GitHub, in minutes: folders with tests in Blood on a Mac, and files with tests in JavaScript. Anything
+// else counts as half a minute. `--shard` divides the tests by these, and the longest begin first, so that none is left alone at
+// the end.
+const MINUTES = {
+  'packages/access': 2,
+  'packages/doc': 3,
+  'packages/page': 4,
+  'packages/view': 3,
+  'packages/chars/test/chars.test.mjs': 4,
+  'packages/doc/decorations/test/decorations.test.mjs': 2.5,
+  'packages/doc/markdown/test/markdown.test.mjs': 2.5,
+  'packages/doc/native/test/composing.test.mjs': 1.5,
+  'packages/doc/native/test/keys.test.mjs': 1.5,
+  'packages/doc/native/test/mouse.test.mjs': 1.5,
+  'packages/doc/test/doc.test.mjs': 2,
+  'packages/doc/web/test/editing-firefox.test.mjs': 3.5,
+  'packages/doc/web/test/editing-iphone.test.mjs': 2,
+  'packages/doc/web/test/editing-webkit.test.mjs': 1.5,
+  'packages/doc/web/test/random.test.mjs': 1.5,
+  'packages/page/native/test/window.test.mjs': 5,
+  'packages/paint/native/photos/test/moving.test.mjs': 2,
+  'packages/view/native/test/selection.test.mjs': 8,
+  'packages/view/native/test/window.test.mjs': 7,
+};
+const minutes = (path) => MINUTES[path] ?? 0.5;
 const isIn = (folders) => (path) => folders.some((f) => path.startsWith(f));
 const needsMac = isIn(ON_A_MAC);
 const isMac = process.platform === 'darwin';
@@ -79,7 +93,7 @@ const NOT_OURS = {
 };
 
 // Each file of tests builds programs, which takes several cores, and others may use this machine too.
-const AT_ONCE = `--test-concurrency=${Math.max(2, Math.floor(availableParallelism() / 4))}`;
+const AT_ONCE = Math.max(2, Math.floor(availableParallelism() / 4));
 
 const cwd = fileURLToPath(new URL('..', import.meta.url));
 // Where the Blood installer puts it, for shells that don't have it on their path.
@@ -183,15 +197,19 @@ const hasTests = (folder) =>
   find(`${folder}/**/*.blood`).some((path) =>
     /^test "/m.test(readFileSync(`${cwd}${path}`, 'utf8'))
   );
-/** What `--shard` leaves of a list, such as every third of it for 1/3, or all. */
+/** What `--shard` leaves of a list, such as a third of the work for 1/3, or all. What takes longest comes first. */
 function share(all) {
-  if (!values.shard) return all;
+  const sorted = all.toSorted((a, b) => minutes(b) - minutes(a));
+  if (!values.shard) return sorted;
   const [part, parts] = values.shard.split('/').map(Number);
   if (!(part >= 1 && part <= parts))
     throw new Error(`--shard takes a part such as 1/3, not ${values.shard}`);
-  const long = LONGEST.filter((path) => all.includes(path));
-  const dealt = [...long, ...all.filter((path) => !long.includes(path))];
-  return dealt.filter((_, i) => i % parts === part - 1);
+  const dealt = Array.from({ length: parts }, () => []);
+  const sum = (paths) => paths.reduce((n, path) => n + minutes(path), 0);
+  // Each goes to the part that has the least so far.
+  for (const path of sorted)
+    dealt.reduce((a, b) => (sum(b) < sum(a) ? b : a)).push(path);
+  return dealt[part - 1];
 }
 
 const steps = {
@@ -257,18 +275,13 @@ const steps = {
     );
     const tests = share(values.mac ? aboutMac : isMac ? found : elsewhere);
     if (!tests.length) return;
-    const options = ['--test', AT_ONCE];
-    for (const reporter of ['spec', './scripts/again.mjs'])
-      options.push(
-        `--test-reporter=${reporter}`,
-        '--test-reporter-destination=stdout'
-      );
-    const run = spawnSync(process.execPath, [...options, ...tests], {
-      cwd,
-      env,
-      stdio: 'inherit',
+    // `node --test` would play them in the order of their names.
+    const events = playFiles({ files: tests, cwd, env, concurrency: AT_ONCE });
+    for (const reporter of [spec, again])
+      events.compose(reporter).pipe(process.stdout);
+    events.on('test:summary', ({ success }) => {
+      if (!success) process.exitCode = 1;
     });
-    if (run.status !== 0) process.exit(1);
   },
 };
 
