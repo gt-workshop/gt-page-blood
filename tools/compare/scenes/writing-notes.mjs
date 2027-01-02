@@ -185,6 +185,26 @@ export const scenes = [
     },
   },
   {
+    name: 'a click on selected text',
+    stored: { documents: crowded() },
+    async play({ clickText, press, capture }) {
+      await clickText('written', { times: 2 });
+      await capture('a word is selected');
+      await clickText('written');
+      await capture('a click on it');
+      await clickText('written');
+      await capture('another click there');
+      await press('Mod+a');
+      await clickText('calm');
+      await capture('a click beside all marks');
+      await clickText('calm');
+      await capture('another click beside them');
+      await clickText('written', { button: 'right' });
+      await press('Escape');
+      await capture('after a menu');
+    },
+  },
+  {
     name: 'the mouse is over a note',
     stored: { documents: crowded(), settings: all },
     async play({ hover, hoverText, capture }) {

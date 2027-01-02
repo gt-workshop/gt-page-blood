@@ -74,6 +74,22 @@ const places = file(
   ],
   { can: { edit: false, comment: false, rename: false } }
 );
+/** One with links around what the writing checks find. */
+const marked = file(
+  'river',
+  'Rivers',
+  [
+    line([
+      'The ',
+      to('first', 'https://one.example/'),
+      ' letter was written by the keeper, and ',
+      to('second', 'https://two.example/'),
+      ' boats perhaps went out.',
+    ]),
+    line(['They ', to('came back', 'https://three.example/'), '.']),
+  ],
+  { can: { edit: false, comment: false, rename: false } }
+);
 
 const PHOTO = 'https://lh3.googleusercontent.com/river';
 const points = (width, height) => ({
@@ -575,6 +591,50 @@ const byAddress = [
       await person.press('Escape');
       await menu(person);
       await person.capture('its menu');
+    },
+  },
+  {
+    name: 'a click on selected text that may only be read',
+    stored,
+    google: { files: [places] },
+    address,
+    async play(person) {
+      await connect(person);
+      await person.clickText('An odd one', { times: 2 });
+      await person.capture('a word is selected');
+      await person.clickText('An odd one');
+      await person.capture('a click on it');
+      await person.press('Shift+Tab');
+      await person.capture('back from there');
+      await person.clickText('An odd one');
+      await person.capture('another click there');
+      await person.press('Shift+Tab');
+      await person.capture('back from there again');
+      await person.press('Mod+a');
+      await person.clickText('stayed in.');
+      await person.capture('a click beside all marks');
+      await person.clickText('stayed in.');
+      await person.capture('another click beside them');
+      await person.press('Shift+Tab');
+      await person.capture('back from beside them');
+    },
+  },
+  {
+    name: 'from a note that a click has chosen, in one that may only be read',
+    stored,
+    google: { files: [marked] },
+    address,
+    async play(person) {
+      await connect(person);
+      await person.clickText('was written');
+      await person.press('Shift+Tab');
+      await person.capture('back from the first one');
+      await person.clickText('perhaps');
+      await person.press('Tab');
+      await person.capture('on to the second one');
+      await person.clickText('letter');
+      await person.press('Tab');
+      await person.capture('on from beside the marks');
     },
   },
   {
