@@ -17,14 +17,82 @@ pub fn Plan.paragraph_at(p: Plan, looks: styles.Page, s: styles.Scene, t: view.T
         if !(piece.kind is .Break) { continue }
         if piece.to <= at { from = piece.to } else if piece.from >= at {
             to = .Some(piece.from)
-            next = p.first_from(looks, s, t, i, piece.to)
+            // No line comes after the last break.
+            if piece.to < text.end() { next = p.first_from(looks, s, t, i, piece.to) }
             break
         }
     }
-    let end = p.last_to(looks, s, t, i, to ?? text.end()) ?? spot
     let start = p.first_from(looks, s, t, i, from) ?? spot
+    let end = p.last_to(looks, s, t, i, to ?? text.end()) ?? spot
+    // Where nobody can select anything between two ends of lines, all of it is right in front of the second one.
+    if end.is_before(start) { end = start }
     if next is .None { next = p.first_in(looks, s, t, p.boxes[i.to_u64()].end, p.boxes.len().to_u32()) }
     .Some(Paragraph { whole: Passage { from: start, to: end }, next })
+}
+/// The same for somebody who clicks there. A list that is closed ends it on both sides, because Chrome has a block in that. Only
+/// a click at the end of it all takes the lists along.
+pub fn Plan.paragraph_to_click(p: Plan, looks: styles.Page, s: styles.Scene, t: view.Tree, spot: Spot) -> Option<Paragraph> {
+    let one = p.paragraph_at(looks, s, t, spot)?
+    if one.ends_at(p, spot) { return .Some(one) }
+    let (i, at) = p.outermost(spot)?
+    let text = p.text_in(i)?
+    for piece in text.lines.pieces {
+        if !p.is_list(t, text, piece) { continue }
+        if piece.to <= at {
+            let after = p.first_from(looks, s, t, i, piece.to) ?? continue
+            if one.whole.from.is_before(after) { one.whole.from = after }
+        } else if piece.from >= at {
+            let end = p.last_to(looks, s, t, i, piece.from) ?? spot
+            let behind = Spot { node: p.boxes[text.boxes[piece.box.to_u64()].box.to_u64()].node, at: 1, side: .Before }
+            return .Some(if end.is_before(one.whole.to) { Paragraph { whole: Passage { to: end, ..one.whole }, next: .Some(behind) } } else { one })
+        }
+    }
+    .Some(one)
+}
+/// The same for somebody who clicks on a text. In its lines, that takes nothing beyond an element that nobody can select.
+pub fn Plan.paragraph_on_text(p: Plan, looks: styles.Page, s: styles.Scene, t: view.Tree, spot: Spot) -> Option<Paragraph> {
+    let one = p.paragraph_to_click(looks, s, t, spot)?
+    let (text, start) = (spot.node, one.whole.from.node)
+    let first = Spot { node: text }
+    for i in 0..std.num.max(text, start) - start {
+        let node = text - 1 - i
+        if is_kept_whole(looks, s, t, node) { one.whole.from = first; break }
+        if p.end_of(looks, s, t, node) is .Some(_) { first = Spot { node } }
+    }
+    let last = p.end_of(looks, s, t, text)?
+    for node in text + 1..t.nodes.len().to_u32() {
+        // Here the paragraph has ended.
+        if one.whole.to.is_before(last) || t.nodes[node.to_u64()].tag is .Br || p.is_block(node) { break }
+        if is_kept_whole(looks, s, t, node) { return .Some(Paragraph { whole: Passage { to: last, ..one.whole }, next: .None }) }
+        last = p.end_of(looks, s, t, node) ?? last
+    }
+    .Some(one)
+}
+/// Whether an element doesn't stand in the lines of a text.
+priv fn Plan.is_block(p: Plan, node: u32) -> bool {
+    let i = p.box_of(node)
+    if i == view.NOWHERE { return false }
+    let around = p.boxes[i.to_u64()].up
+    around == view.NOWHERE || p.text_in(around) is .None
+}
+/// Whether an element has a look and nobody can select it.
+priv fn is_kept_whole(looks: styles.Page, s: styles.Scene, t: view.Tree, node: u32) -> bool {
+    !(t.nodes[node.to_u64()].tag is .Text) && s.look(node) != view.NOWHERE && looks.look(s, node).style.ink.select is .None
+}
+/// The place behind all that a text says, or behind a picture or a control, if somebody can select it.
+priv fn Plan.end_of(p: Plan, looks: styles.Page, s: styles.Scene, t: view.Tree, node: u32) -> Option<Spot> {
+    if !can_select(looks, s, t, node) { return .None }
+    if t.nodes[node.to_u64()].tag is .Text {
+        let on = p.lines_of(node)?.1
+        return .Some(Spot { node, at: on.to - on.from, side: .Before })
+    }
+    let i = p.box_of(node)
+    if i != view.NOWHERE && p.is_letter(t, i) { .Some(Spot { node, at: 1, side: .Before }) } else { .None }
+}
+priv fn Plan.is_list(p: Plan, t: view.Tree, text: Text, piece: lines.Piece) -> bool {
+    if !(piece.kind is .Box) { return false }
+    let node = p.boxes[text.boxes[piece.box.to_u64()].box.to_u64()].node
+    node != view.NOWHERE && t.nodes[node.to_u64()].tag is .Select
 }
 /// Whether a place is at the end of a paragraph as people see it, where a space can still come that nobody sees.
 pub fn Paragraph.ends_at(one: Paragraph, p: Plan, spot: Spot) -> bool {

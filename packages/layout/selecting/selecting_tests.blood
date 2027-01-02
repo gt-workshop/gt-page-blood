@@ -89,6 +89,19 @@ test "the closest place is in the block at the height of a point, and in the nea
         assert l.near(0.0, 30.0) == "|left" && l.near(0.0, 290.0) == "left|" && l.near(41.0, 290.0) == "right|"
     }
 }
+test "beside what nobody sees, the closest place is in the nearest thing that people do see" {
+    provide { lines.Measure.Even } {
+        let l = laid(SHEET) { mut v =>
+            v.div("row") { mut v =>
+                v.say(.Span, "hidden", "unseen")
+                v.say(.Span, "", "right")
+            }
+            v.div("") { mut v => v.text("below") }
+            v.div("hidden") { mut v => v.text("unseen") }
+        }?
+        assert l.near(10.0, 10.0) == "|right" && l.near(300.0, 290.0) == "below|"
+    }
+}
 
 test "beside a label or below it is the first or the last place in it, however high the point is" {
     provide { lines.Measure.Even } {
@@ -208,6 +221,32 @@ test "a paragraph is a block, or what is between two line breaks in it, with wha
         assert l.paragraph(5.0, 60.0) == "four|five" && l.paragraph(5.0, 90.0) == "five|"
     }
 }
+test "behind the line break that ends a text, the next paragraph is the one in the next block" {
+    provide { lines.Measure.Even } {
+        let l = laid(SHEET) { mut v =>
+            v.el(.Pre, "") { mut v => v.text("one\n") }
+            v.div("") { mut v => v.text("two") }
+        }?
+        assert l.paragraph(5.0, 10.0) == "one|two"
+    }
+}
+test "a list that is closed ends the paragraph that somebody clicks on, and only a click behind all takes it along" {
+    provide { lines.Measure.Even } {
+        let l = laid("select { width: 40px; height: 20px }") { mut v => v.div("") { mut v =>
+            v.text("one ")
+            v.el(.Select, "") { mut _v => }
+            v.text(" two")
+        } }?
+        let p = l.all.plan()
+        let before = p.paragraph_to_click(l.looks, l.scene, l.tree, .{ node: 1, at: 1 }) ?? return
+        let behind = p.paragraph_to_click(l.looks, l.scene, l.tree, .{ node: 3, at: 1 }) ?? return
+        let all = p.paragraph_to_click(l.looks, l.scene, l.tree, .{ node: 3, at: 4, side: .Before }) ?? return
+        assert l.between(before.whole) == "one " && l.between(behind.whole).trim() == "two"
+        assert all.whole.from.node == 1 && all.whole.to.node == 3
+        // It is the line break of the text before it, and so selected with that.
+        assert before.next == .Some(Spot { node: 2, at: 1, side: .Before })
+    }
+}
 
 test "nobody gets into text that can't be selected or seen, but to the next place, or to the last one in its lines" {
     provide { lines.Measure.Even } {
@@ -232,6 +271,33 @@ test "nobody gets into text that can't be selected or seen, but to the next plac
     }
 }
 
+test "a picture can be selected where the text around it can, and nobody gets behind the line break that ends a text" {
+    provide { lines.Measure.Even } {
+        let l = laid("$SHEET img { width: 16px; height: 16px; user-select: none } .none, .row { height: 20px }") { mut v =>
+            v.div("none") { mut v => v.el(.Img, "") { mut _v => } }
+            v.div("row") { mut v => v.el(.Img, "") { mut _v => } }
+            v.el(.Pre, "") { mut v => v.text("one\n") }
+            v.div("none") { mut v => v.text("two") }
+        }?
+        // The nodes are div, img, div, img, pre, text, div, text.
+        assert l.spot(2.0, 10.0) == Spot { node: 3 } && l.spot(2.0, 30.0) == Spot { node: 3 }
+        assert l.near(10.0, 290.0) == "one|\n"
+        let empty = laid(SHEET) { mut v => v.div("none") { mut v => v.text("one") } }?
+        assert empty.all.plan().spot_at(empty.looks, empty.scene, empty.tree, view.NOWHERE, .{ x: 5.0, y: 10.0 }) is .None
+    }
+}
+test "how far it is from one place to another counts the text between them that nobody can select" {
+    provide { lines.Measure.Even } {
+        let l = laid(SHEET) { mut v => v.div("") { mut v =>
+            v.text("one ")
+            v.say(.Span, "none", "two")
+            v.text(" three")
+        } }?
+        let all = Passage { from: Spot { node: 1, at: 2 }, to: Spot { node: 4, at: 3 } }
+        assert l.between(all) == "e  th" && l.all.plan().all_text_in_passage(l.looks, l.scene, l.tree, all) == "e two th"
+    }
+}
+
 test "a copy that ends where the text of a button starts has the line break before it, and nothing of the button" {
     provide { lines.Measure.Even } {
         let l = laid("$SHEET button { display: block }") { mut v =>
@@ -240,6 +306,25 @@ test "a copy that ends where the text of a button starts has the line break befo
         }?
         assert l.between(.{ from: l.spot(32.0, 10.0), to: l.spot(0.0, 30.0) }) == "two\n"
         assert l.between(.{ from: l.spot(399.0, 10.0), to: l.spot(0.0, 30.0) }) == "\n"
+    }
+}
+
+test "a copy that starts in a block with nothing in it has the line break of the next block, and none of its own" {
+    provide { lines.Measure.Even } {
+        let l = laid("$SHEET .empty { height: 20px }") { mut v =>
+            v.div("") { mut v =>
+                v.say(.P, "", "one")
+                v.div("empty") { mut v => v.say(.Span, "gone", "nothing") }
+                v.text("two")
+                v.div("") { mut v => v.text("three") }
+            }
+        }?
+        // The nodes are div, p, text, div, span, text, text, div, text. All of an empty block is the same place.
+        let inside = Spot { node: 3 }
+        for x in [0.0f64, 350.0] { assert l.spot(x, 42.0) == inside }
+        assert l.between(.{ from: inside, to: .{ node: 6, at: 3 } }) == "two"
+        assert l.between(.{ from: inside, to: .{ node: 8, at: 2 } }) == "two\nth"
+        assert l.between(.{ from: .{ node: 2, at: 1 }, to: inside }) == "ne\n\n"
     }
 }
 
@@ -267,6 +352,21 @@ test "what a field says has a line of its own, and no line break comes after the
         let p = l.all.plan()
         let all = p.passage_in(l.looks, l.scene, l.tree, view.NOWHERE)
         assert all is .Some(own) && p.text_in_passage(l.looks, l.scene, l.tree, own, fields) == "one\nin it\ntwo\nin it"
+    }
+}
+
+test "a list that is closed has a line of its own, unless it ends everything" {
+    provide { lines.Measure.Even } {
+        for (is_last, says) in [(true, "one"), (false, "one\ntwo")] {
+            let l = laid(SHEET) { mut v =>
+                v.div("") { mut v =>
+                    v.text("one")
+                    v.el(.Select, "") { mut v => v.say(.Option, "", "a choice") }
+                }
+                if !is_last { v.div("") { mut v => v.text("two") } }
+            }?
+            assert l.says() == says
+        }
     }
 }
 

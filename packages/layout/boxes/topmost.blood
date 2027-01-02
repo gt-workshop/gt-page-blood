@@ -7,42 +7,48 @@ namespace layout
 @derive(Copy)
 struct Topmost {
     node: u32
+    /// Which of the texts or parts is meant that stand directly in the element, if it isn't the element itself.
+    inner: Option<Inner> = .None
     /// How far its upper edge is below that of the room in which things are scrolled, see [[upper_edge]].
     top: f64
     /// Whether it, or something around it, was given another size or place since the layout before. Then it is meant to move.
     is_let_go: bool = false
 }
+/// Something in an element that has none of its own: the first text in there, the second one, or a part.
+@derive(Copy, Eq)
+struct Inner { piece: Piece, number: u32 }
 
 /// Chooses one for everything that is scrolled down and has none yet. Of the new layout there are only the boxes by now.
 fn Plan.choose_topmost(mut p: Plan, looks: styles.Page, focus: u32) {
-    let chosen = std.mem.replace(mut p.topmost, Map.new())
+    if p.before.boxes.is_empty() { p.topmost = Map.new() }
+    p.follow_focus(focus)
     let areas = p.scrolled_down()
-    if p.before.boxes.is_empty() || areas.is_empty() { return }
+    if p.before.boxes.is_empty() || areas.is_empty() && p.topmost.is_empty() { return }
     let stays = p.which_stay()
+    p.forget_displeased(looks, stays)
+    for node in p.topmost.keys_view().to_vec() { if !p.still_counts(looks, stays, node) { let _ = p.topmost.remove(node) } }
+    let old = Old { scrolled: Map.new() }
+    for node in areas { if p.was_of(p.scroller_of(node)) is .Some(was) { let _ = old.scrolled.put(was, p.scrolled.lookup(node) ?? Scroll {}) } }
     for node in areas {
         let area = p.scroller_of(node)
         if area == view.NOWHERE || !stays[area.to_u64()] || !p.frame(looks, area).stays_in_sight { continue }
-        let s = p.sight_before(looks, area)
-        let t = match chosen.lookup(node) {
-            .Some(t) if p.box_of(t.node) != view.NOWHERE && stays[p.box_of(t.node).to_u64()] => t
-            _ => p.focused_guest(looks, stays, area, focus, s) ?? p.first_seen(looks, stays, area, s) ?? continue
-        }
-        let _ = p.topmost.put(node, Topmost { is_let_go: p.is_put_elsewhere(looks, p.box_of(t.node), area), ..t })
+        let t = p.topmost.lookup(node) ?? p.find_topmost(looks, stays, area, focus, mut old) ?? continue
+        let _ = p.topmost.put(node, Topmost { is_let_go: p.is_put_elsewhere(looks, p.box_of_topmost(t), area), ..t })
     }
 }
 /// Takes in that the boxes were made once more in the same layout, because something looks different at its new place.
 fn Plan.check_topmost(mut p: Plan, looks: styles.Page) {
     for node in p.topmost.keys_view().to_vec() {
         let t = p.topmost.lookup(node) ?? continue
-        if p.is_put_elsewhere(looks, p.box_of(t.node), p.scroller_of(node)) { let _ = p.topmost.put(node, Topmost { is_let_go: true, ..t }) }
+        if p.is_put_elsewhere(looks, p.box_of_topmost(t), p.scroller_of(node)) { let _ = p.topmost.put(node, Topmost { is_let_go: true, ..t }) }
     }
 }
 /// Scrolls everything along with the element that was chosen in it, as far as there is room for that.
 fn Plan.follow_topmost(mut p: Plan, looks: styles.Page) {
     for node in p.scrolled_down() {
         let t = p.topmost.lookup(node) ?? continue
-        let (area, i) = (p.scroller_of(node), p.box_of(t.node))
-        if area == view.NOWHERE || i == view.NOWHERE { continue }
+        let (area, i) = (p.scroller_of(node), p.box_of_topmost(t))
+        if area == view.NOWHERE || i == view.NOWHERE || !p.frame(looks, area).stays_in_sight { continue }
         let top = upper_edge(p.boxes[i.to_u64()], p.seen(i), p.things) - p.sight(looks, area).y
         let off = paint.snap(top, p.scale) - paint.snap(t.top, p.scale)
         if off == 0.0 { continue }
@@ -60,14 +66,50 @@ priv fn Plan.scrolled_down(p: Plan) -> Vec<u32> {
     out.sort()
     out
 }
-/// Somebody has scrolled this element. That also counts for everything around it that can be scrolled.
+
+/// Somebody has scrolled this element. That also counts for everything around what was chosen in it that can be scrolled, in
+/// there and outside.
 fn Plan.forget_topmost(mut p: Plan, node: u32) {
+    let chosen = if p.topmost.lookup(node) is .Some(t) { p.box_of_topmost(t) } else { view.NOWHERE }
     let _ = p.topmost.remove(node)
-    let at = p.scroller_of(node)
+    p.forget_around(if chosen == view.NOWHERE { p.scroller_of(node) } else { chosen })
+}
+/// Forgets what was chosen in everything around a box.
+priv fn Plan.forget_around(mut p: Plan, i: u32) {
+    let at = i
     while at != view.NOWHERE {
-        let _ = p.topmost.remove(p.boxes[at.to_u64()].node)
-        at = p.boxes[at.to_u64()].carrier
+        at = p.boxes[at.to_u64()].up
+        if at != view.NOWHERE { let _ = p.topmost.remove(p.boxes[at.to_u64()].node) }
     }
+}
+/// What is around an element that gets the focus or loses it gets a new one, because somebody who writes wants to see something
+/// else stay than somebody who reads.
+priv fn Plan.follow_focus(mut p: Plan, focus: u32) {
+    if focus == p.focused { return }
+    for node in [p.focused, focus] { if node != view.NOWHERE { p.forget_around(p.box_of(node)) } }
+    p.focused = focus
+}
+/// Once an element may stay in sight, or may not any more, everything around it gets a new one.
+priv fn Plan.forget_displeased(mut p: Plan, looks: styles.Page, stays: [bool]) {
+    if p.topmost.is_empty() { return }
+    for i in 0..p.boxes.len().to_u32() {
+        let (b, was) = (p.boxes[i.to_u64()], p.kin[i.to_u64()].was)
+        if !(b.piece is .Whole) || !stays[i.to_u64()] || b.look == p.before.boxes[was.to_u64()].look { continue }
+        if p.frame(looks, i).stays_in_sight == p.style_of(looks, p.before.boxes[was.to_u64()]).frame.stays_in_sight { continue }
+        let at = b.up
+        while at != view.NOWHERE {
+            let around = p.boxes[at.to_u64()]
+            if p.topmost.contains(around.node) { p.forget_topmost(around.node) }
+            at = around.up
+        }
+    }
+}
+/// Whether what was chosen in an element is still there, and there is a use for it. An element that isn't to keep anything in
+/// sight for now goes on from it later.
+priv fn Plan.still_counts(p: Plan, looks: styles.Page, stays: [bool], node: u32) -> bool {
+    let (area, i) = (p.scroller_of(node), if p.topmost.lookup(node) is .Some(t) { p.box_of_topmost(t) } else { view.NOWHERE })
+    if area == view.NOWHERE || i == view.NOWHERE || !stays[area.to_u64()] || !stays[i.to_u64()] { return false }
+    !p.frame(looks, area).stays_in_sight || (p.scrolled.lookup(node) ?? Scroll {}).y > 0.0
 }
 
 /// Which boxes stand for an element that is still in its place in the tree. As in a browser, one that was put before another
@@ -80,92 +122,165 @@ priv fn Plan.which_stay(p: Plan) -> Vec<bool> {
         last.push(0)
         let (b, was) = (p.boxes[i], p.kin[i].was)
         if b.up == view.NOWHERE { out.push(was != view.NOWHERE); continue }
+        // Texts and parts go along with their element. Whether there was one before is another question.
+        if !(b.piece is .Whole) { out.push(out[b.up.to_u64()]); continue }
         // What stands in lines of text is beside what stands between these.
         let up = (if p.boxes[b.up.to_u64()].piece is .Bare { p.boxes[b.up.to_u64()].up } else { b.up }).to_u64()
-        let stays = out[up] && (b.piece is .Bare || was != view.NOWHERE && was >= last[up])
-        if stays && !(b.piece is .Bare) { last[up] = was }
+        let stays = out[up] && was != view.NOWHERE && was >= last[up]
+        if stays { last[up] = was }
         out.push(stays)
     }
     out
 }
 
-/// What could be seen in the layout before: in which room, of what was scrolled with which box, and how far that was.
+/// What is known about the layout before, while somebody looks for what could be seen in it.
+priv struct Old {
+    /// How far everything was scrolled, by its box there.
+    scrolled: Map<u32, Scroll>
+    /// See [[Plan.ends_before]].
+    ends: Vec<f64> = []
+}
+/// Where somebody looks: in which box of the layout before, which of its boxes that is, and in which part of the window things in
+/// it could be seen.
 @derive(Copy)
-priv struct Sight { room: paint.Rect, carrier: u32, by: Scroll }
-priv fn Plan.sight_before(p: Plan, looks: styles.Page, area: u32) -> Sight {
-    let was = p.kin[area.to_u64()].was
-    Sight { room: p.before.boxes[was.to_u64()].at.within(p.rim(looks, area)), carrier: was, by: p.scroll_in(area) }
+priv struct Sight { area: u32, room: paint.Rect }
+
+/// The box in the layout before that stood for the same thing as one of the new ones.
+priv fn Plan.was_of(p: Plan, i: u32) -> Option<u32> {
+    if i == view.NOWHERE { return .None }
+    let b = p.boxes[i.to_u64()]
+    let was = if b.piece is .Whole { p.kin[i.to_u64()].was } else {
+        inner_box(p.before.boxes, p.was_of(b.up)?, Inner { piece: b.piece, number: rank_of(p.boxes, i) })
+    }
+    if was == view.NOWHERE { .None } else { .Some(was) }
+}
+/// How many boxes of the same kind stand before one in the same box.
+priv fn rank_of(boxes: [Box], i: u32) -> u32 {
+    let (out, at) = (0u32, boxes[i.to_u64()].up + 1)
+    while at < i {
+        if boxes[at.to_u64()].piece == boxes[i.to_u64()].piece { out += 1 }
+        at = boxes[at.to_u64()].end
+    }
+    out
+}
+priv fn inner_box(boxes: [Box], up: u32, inner: Inner) -> u32 {
+    let (left, at) = (inner.number, up + 1)
+    while at < boxes[up.to_u64()].end {
+        if boxes[at.to_u64()].piece == inner.piece {
+            if left == 0 { return at }
+            left -= 1
+        }
+        at = boxes[at.to_u64()].end
+    }
+    view.NOWHERE
+}
+priv fn Plan.box_of_topmost(p: Plan, t: Topmost) -> u32 {
+    let i = p.box_of(t.node)
+    if i == view.NOWHERE { i } else if t.inner is .Some(inner) { inner_box(p.boxes, i, inner) } else { i }
+}
+
+priv fn Plan.find_topmost(p: Plan, looks: styles.Page, stays: [bool], area: u32, focus: u32, mut old: Old) -> Option<Topmost> {
+    let was = p.was_of(area)?
+    let s = Sight { area: was, room: p.before.boxes[was.to_u64()].at.within(p.rim(looks, area)) }
+    if old.ends.is_empty() { old.ends = p.ends_before(looks) }
+    if p.focused_guest(looks, stays, area, focus, old, s) is .Some(one) { .Some(one) } else { p.first_seen_in(looks, stays, area, old, s) }
 }
 /// Somebody who writes in a guest wants to see their text stay, also when something before it can be seen.
-priv fn Plan.focused_guest(p: Plan, looks: styles.Page, stays: [bool], area: u32, focus: u32, s: Sight) -> Option<Topmost> {
+priv fn Plan.focused_guest(p: Plan, looks: styles.Page, stays: [bool], area: u32, focus: u32, old: Old, s: Sight) -> Option<Topmost> {
     let i = p.box_of(focus)
     if i == view.NOWHERE || !(p.boxes[i.to_u64()].holds is .Guest(_)) || !stays[i.to_u64()] { return .None }
-    let was = p.kin[i.to_u64()].was
-    if p.before.boxes[was.to_u64()].carrier != s.carrier { return .None }
     let at = i
     while at != area {
         if at == view.NOWHERE || !p.frame(looks, at).stays_in_sight { return .None }
         at = p.boxes[at.to_u64()].up
     }
-    p.before.part_seen(looks, was, s)?
-    .Some(p.topmost_of(focus, was, s))
+    let was = p.was_of(i)?
+    let by = p.moved_before(was, old, s)?
+    p.part_seen(was, by, old, s)?
+    .Some(p.topmost_of(i, was, by, s))
 }
-/// The first element in a box that could be seen. If that wasn't all of it, the first one in there counts.
-priv fn Plan.first_seen(p: Plan, looks: styles.Page, stays: [bool], i: u32, s: Sight) -> Option<Topmost> {
-    let next = i + 1
-    while next < p.boxes[i.to_u64()].end {
-        let k = next
-        let (b, was) = (p.boxes[k.to_u64()], p.kin[k.to_u64()].was)
-        next = b.end
-        // A text goes along with the element around it, unless something stands in its lines.
-        if b.piece is .Bare && p.first_seen(looks, stays, k, s) is .Some(one) { return .Some(one) }
-        if !stays[k.to_u64()] || was == view.NOWHERE { continue }
-        let (old, f) = (p.before.boxes[was.to_u64()], p.frame(looks, k))
-        if !f.stays_in_sight || old.is_free && old.carrier != s.carrier { continue }
-        let own = p.topmost_of(b.node, was, s)
-        // What is in a guest stays by itself, and what is below goes along with that.
-        if b.holds is .Guest(_) && own.top < s.room.h { return .Some(own) }
-        let part = p.before.part_seen(looks, was, s) ?? continue
-        if !(b.piece is .Whole) { return .None }
-        if part is .All { return .Some(own) }
-        let more = p.scroll_in(k)
-        return .Some(p.first_seen(looks, stays, k, if cuts_off(f) { Sight { carrier: was, by: s.by.and(more), ..s } } else { s }) ?? own)
+/// The first thing directly in a box that could be seen, or that had something in it that could.
+priv fn Plan.first_seen_in(p: Plan, looks: styles.Page, stays: [bool], i: u32, old: Old, s: Sight) -> Option<Topmost> {
+    let (at, end) = (i + 1, p.boxes[i.to_u64()].end)
+    while at < end {
+        if p.seen_at(looks, stays, at, old, s) is .Some(one) { return .Some(one) }
+        at = p.boxes[at.to_u64()].end
+    }
+    // What has its place counted from the edges of this box can stand in something that nobody saw.
+    for k in i + 1..end {
+        let b = p.boxes[k.to_u64()]
+        if b.is_free && b.up != i && p.holder_of(looks, k) == i && p.seen_at(looks, stays, k, old, s) is .Some(one) { return .Some(one) }
     }
     .None
 }
-/// An element, with the box that it had in the layout before.
-priv fn Plan.topmost_of(p: Plan, node: u32, was: u32, s: Sight) -> Topmost {
-    let b = p.before.boxes[was.to_u64()]
-    Topmost { node, top: upper_edge(b, b.at, p.before.things) - s.by.y - s.room.y }
+/// A box that could be seen. If that wasn't all of it, the first thing in there counts.
+priv fn Plan.seen_at(p: Plan, looks: styles.Page, stays: [bool], i: u32, old: Old, s: Sight) -> Option<Topmost> {
+    let b = p.boxes[i.to_u64()]
+    // Something that stands in the lines of a text comes before the text.
+    if b.piece is .Bare && p.first_seen_in(looks, stays, i, old, s) is .Some(one) { return .Some(one) }
+    if !stays[i.to_u64()] || !p.frame(looks, i).stays_in_sight { return .None }
+    let was = p.was_of(i)?
+    let by = p.moved_before(was, old, s)?
+    let own = p.topmost_of(i, was, by, s)
+    // What is in a guest stays by itself, and what is below goes along with that.
+    if b.holds is .Guest(_) && own.top < s.room.h { return .Some(own) }
+    let part = p.part_seen(was, by, old, s)?
+    if part is .All || b.piece is .Bare { return .Some(own) }
+    .Some(p.first_seen_in(looks, stays, i, old, s) ?? own)
+}
+/// What a box stands for, with the place that it had in the layout before.
+priv fn Plan.topmost_of(p: Plan, i: u32, was: u32, by: Scroll, s: Sight) -> Topmost {
+    let (b, old) = (p.boxes[i.to_u64()], p.before.boxes[was.to_u64()])
+    let inner: Option<Inner> = if b.piece is .Whole { .None } else { .Some(Inner { piece: b.piece, number: rank_of(p.boxes, i) }) }
+    Topmost { node: b.node, inner, top: upper_edge(old, old.at, p.before.things) - by.y - s.room.y }
 }
 /// The upper edge of a box that is there. For a guest, it is where the margin above it begins, because whoever shows something in
 /// it counts from there. That margin can become a part of the guest, for example with a padding, and then nothing has moved.
 priv fn upper_edge(b: Box, at: paint.Rect, things: [Thing]) -> f64 {
     if b.holds is .Guest(n) { at.y - things[n.to_u64()].above } else { at.y }
 }
+/// How far a box of the layout before was moved by what was scrolled in an area and in everything in there. None for what stays
+/// where it is when somebody scrolls the area.
+priv fn Plan.moved_before(p: Plan, was: u32, old: Old, s: Sight) -> Option<Scroll> {
+    let (out, at) = (Scroll {}, p.before.boxes[was.to_u64()].carrier)
+    while at != view.NOWHERE {
+        out = out.and(old.scrolled.lookup(at) ?? Scroll {})
+        if at == s.area { return .Some(out) }
+        at = p.before.boxes[at.to_u64()].carrier
+    }
+    .None
+}
 
 @derive(Copy)
 priv enum Seen { All, Some }
 /// How much of a box could be seen, if anything of it. What sticks out of it below counts too.
-priv fn Before.part_seen(b: Before, looks: styles.Page, i: u32, s: Sight) -> Option<Seen> {
-    let at = b.boxes[i.to_u64()].at.moved(-s.by.x, -s.by.y)
+priv fn Plan.part_seen(p: Plan, was: u32, by: Scroll, old: Old, s: Sight) -> Option<Seen> {
+    let at = p.before.boxes[was.to_u64()].at.moved(-by.x, -by.y)
     let (left, right, top, end) = (s.room.x, s.room.right(), s.room.y, s.room.bottom())
-    if at.w <= 0.0 || at.x >= right || at.right() <= left || at.y >= end { return .None }
-    // That only has to be looked up where it can matter.
-    let bottom = if at.y < top && at.bottom() > top || at.bottom() > end { at.bottom() } else { b.end_of(looks, i) - s.by.y }
-    if bottom <= top || bottom <= at.y { return .None }
+    let bottom = old.ends[was.to_u64()] - by.y
+    if at.w <= 0.0 || at.x >= right || at.right() <= left || at.y >= end || bottom <= top || bottom <= at.y { return .None }
     .Some(if at.x >= left && at.right() <= right && at.y >= top && bottom <= end { .All } else { .Some })
 }
-/// Where the lowest thing ends that is in a box or sticks out of it.
-priv fn Before.end_of(b: Before, looks: styles.Page, i: u32) -> f64 {
-    let (at, out) = (i, b.boxes[i.to_u64()].at.bottom())
-    while at < b.boxes[i.to_u64()].end {
-        let one = b.boxes[at.to_u64()]
-        let is_last = one.is_free || one.piece is .Whole && cuts_off(looks.look_at(one.look).style.frame)
-        if !one.is_free { out = std.num.max(out, one.at.bottom()) }
-        at = if is_last { one.end } else { at + 1 }
+/// Where each box of the layout before ended, with what stuck out of it below. What has its place counted from the edges of
+/// another box belongs to that one.
+priv fn Plan.ends_before(p: Plan, looks: styles.Page) -> Vec<f64> {
+    let boxes = p.before.boxes
+    let out = [b.at.bottom() for b in boxes]
+    for n in 0..boxes.len() {
+        let i = boxes.len() - 1 - n
+        let b = boxes[i]
+        if b.piece is .Whole && cuts_off(p.style_of(looks, b).frame) { out[i] = b.at.bottom() }
+        let around = if b.is_free { p.holder_before(looks, b) } else { b.up }
+        if around != view.NOWHERE { out[around.to_u64()] = std.num.max(out[around.to_u64()], out[i]) }
     }
     out
+}
+/// The same as [[Plan.holder_of]] for a box of the layout before.
+priv fn Plan.holder_before(p: Plan, looks: styles.Page, b: Box) -> u32 {
+    if p.style_of(looks, b).frame.position is .Fixed { return view.NOWHERE }
+    let up = b.up
+    while up != view.NOWHERE && p.style_of(looks, p.before.boxes[up.to_u64()]).frame.position is .Static { up = p.before.boxes[up.to_u64()].up }
+    up
 }
 
 /// Whether a stylesheet gives a box another size or place than in the layout before, or something around it up to another box.
@@ -174,16 +289,20 @@ priv fn Plan.is_put_elsewhere(p: Plan, looks: styles.Page, i: u32, outer: u32) -
     while at != view.NOWHERE {
         let was = p.kin[at.to_u64()].was
         if was != view.NOWHERE {
-            let (now, before) = (p.boxes[at.to_u64()].look, p.before.boxes[was.to_u64()].look)
-            if now != before && !has_same_place(looks.look_at(now).style.frame, looks.look_at(before).style.frame) { return true }
+            let (now, before) = (p.boxes[at.to_u64()], p.before.boxes[was.to_u64()])
+            if now.look != before.look && !has_same_place(p.style(looks, at), p.style_of(looks, before)) { return true }
         }
         if at == outer { return false }
         at = p.boxes[at.to_u64()].up
     }
     false
 }
-priv fn has_same_place(a: styles.Frame, b: styles.Frame) -> bool {
+priv fn has_same_place(a: styles.Style, b: styles.Style) -> bool { has_same_edges(a.frame, b.frame) && has_same_change(a.paint, b.paint) }
+priv fn has_same_edges(a: styles.Frame, b: styles.Frame) -> bool {
     a.position == b.position && a.inset == b.inset && a.margin == b.margin && a.padding == b.padding
         && a.width == b.width && a.min_width == b.min_width && a.max_width == b.max_width
         && a.height == b.height && a.min_height == b.min_height && a.max_height == b.max_height
+}
+priv fn has_same_change(a: styles.Paint, b: styles.Paint) -> bool {
+    a.move_x == b.move_x && a.move_y == b.move_y && a.transform == b.transform && a.turn == b.turn && a.scale_x == b.scale_x && a.scale_y == b.scale_y
 }

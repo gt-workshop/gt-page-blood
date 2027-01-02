@@ -346,9 +346,17 @@ async function look() {
       !/^(checkbox|radio|range|file|hidden|button|submit|reset|color)$/.test(
         e.type
       ));
+  // For the page, what is selected in a field is the place before that. This stays where it was when the page changes.
   const isInField = () => {
     const { isCollapsed, anchorNode, anchorOffset } = getSelection();
-    return isCollapsed && isField(anchorNode?.childNodes[anchorOffset]);
+    const said = String(getSelection());
+    return (
+      isCollapsed &&
+      (isField(anchorNode?.childNodes[anchorOffset]) ||
+        fields.some(
+          ({ text, from, to }) => from < to && text.slice(from, to) === said
+        ))
+    );
   };
   const saysAll = () =>
     ![...document.querySelectorAll('input, select, textarea, [alt]')].some(
@@ -396,14 +404,13 @@ async function look() {
     isShown:
       !!nameOf(focused) && getComputedStyle(focused).outlineStyle !== 'none',
     wrong: focused.validationMessage ?? '',
-    open: all
+    open: [...document.querySelectorAll('#root *')]
       .filter((e) => e.matches('dialog:modal, :popover-open, select:open'))
-      .map((e) => e.id)
+      .map(nameOf)
       .sort(),
     places,
     fields,
-    // What is selected on the page. A field says that by itself, and for the page that is the place before the field. Only a
-    // copy has what the controls say in between.
+    // What is selected on the page. A field says that by itself. Only a copy has what the controls say in between.
     selected: isInField() ? '' : saysAll() ? String(getSelection()) : null,
     copied: window.copied ?? null,
     markup: window.markup ?? '',
