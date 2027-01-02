@@ -33,6 +33,7 @@ const EXCUSED = {
 // for the mouse, and without a graphics processor Chrome scales pictures in another way. Or they try what only a Mac does.
 const ON_A_MAC = [
   'packages/app/native/test/keys.test.mjs',
+  'packages/app/native/test/menus.test.mjs',
   'packages/app/native/test/services.test.mjs',
   'packages/doc/native/paper/',
   'packages/fields/',

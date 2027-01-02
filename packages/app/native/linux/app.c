@@ -48,8 +48,8 @@ void gt_app_let_front(void) {}
 static char token[1024];
 void gt_app_take_token(const uint8_t *text, size_t size) { snprintf(token, sizeof token, "%.*s", (int)size, (const char *)text); }
 
-void gt_app_menus(uint64_t window, const uint8_t *rows, size_t size, int64_t show, int64_t quit) {
-  (void)window, (void)rows, (void)size, (void)show, (void)quit;
+void gt_app_menus(const uint8_t *rows, size_t size, int64_t show, int64_t quit) {
+  (void)rows, (void)size, (void)show, (void)quit;
 }
 void gt_app_allow(const uint8_t *lines, size_t count) { (void)lines, (void)count; }
 int64_t gt_app_next(void) { return -1; }

@@ -119,6 +119,8 @@ void gt_app_begin(const uint8_t *id, size_t size, bool is_hidden) {
     (void)id, (void)size;
     [NSApplication sharedApplication];
     [NSApp setActivationPolicy:is_hidden ? NSApplicationActivationPolicyAccessory : NSApplicationActivationPolicyRegular];
+    // `ui` makes no menus of its own then. The system takes a while for some, so ours come once somebody sees the window.
+    NSApp.mainMenu = [NSMenu new];
 }
 // Squirrel waits until the Electron app has ended, and starts this one.
 void gt_app_follow(void) {}
@@ -174,23 +176,19 @@ static void add_line(NSMenu *to, NSArray<NSString *> *row, NSInteger line) {
     twin.allowsKeyEquivalentWhenHidden = YES;
     [to addItem:twin];
 }
-// Comes after the first window, because `ui` makes menus of its own for that.
-void gt_app_menus(uint64_t window, const uint8_t *rows, size_t size, int64_t show, int64_t quit) {
-    // There is one bar for all windows.
-    (void)window;
+// There is one bar for all windows. It comes after the first one, because `ui` begins to hear the system with that.
+void gt_app_menus(const uint8_t *rows, size_t size, int64_t show, int64_t quit) {
     @autoreleasepool {
         show_line = show;
         quit_line = quit;
-        if (!app) {
-            app = [GTApp new];
-            app.next = NSApp.delegate;
-            NSApp.delegate = app;
-            [NSAppleEventManager.sharedAppleEventManager setEventHandler:app andSelector:@selector(quit:answer:)
-                                                           forEventClass:kCoreEventClass andEventID:kAEQuitApplication];
-            NSNotificationCenter *news = NSNotificationCenter.defaultCenter;
-            [news addObserver:app selector:@selector(sheetHasGone:) name:NSWindowDidEndSheetNotification object:nil];
-            [news addObserver:app selector:@selector(windowGoes:) name:NSWindowWillCloseNotification object:nil];
-        }
+        app = [GTApp new];
+        app.next = NSApp.delegate;
+        NSApp.delegate = app;
+        [NSAppleEventManager.sharedAppleEventManager setEventHandler:app andSelector:@selector(quit:answer:)
+                                                       forEventClass:kCoreEventClass andEventID:kAEQuitApplication];
+        NSNotificationCenter *news = NSNotificationCenter.defaultCenter;
+        [news addObserver:app selector:@selector(sheetHasGone:) name:NSWindowDidEndSheetNotification object:nil];
+        [news addObserver:app selector:@selector(windowGoes:) name:NSWindowWillCloseNotification object:nil];
         // The menu that a line of each depth goes into now.
         NSMutableArray<NSMenu *> *into = [NSMutableArray arrayWithObject:[[NSMenu alloc] initWithTitle:@""]];
         NSMenu *bar = into[0];
@@ -205,11 +203,12 @@ void gt_app_menus(uint64_t window, const uint8_t *rows, size_t size, int64_t sho
             }
             line++;
         }
-        // The system gives the line for full screen the key that Macs have for it now, unless another line has that already.
-        // So the bar that was there goes first.
-        NSApp.mainMenu = [NSMenu new];
         NSApp.mainMenu = bar;
         show_allowed(bar);
+        // The system gives the Window menu a line for each window that comes later.
+        for (NSWindow *one in NSApp.windows) {
+            if (one.visible && !one.excludedFromWindowsMenu) [NSApp changeWindowsItem:one title:one.title filename:NO];
+        }
     }
 }
 

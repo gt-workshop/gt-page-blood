@@ -4,7 +4,7 @@
 #include <stdio.h>
 
 void gt_app_begin(const uint8_t *id, size_t size, bool is_hidden);
-void gt_app_menus(uint64_t window, const uint8_t *rows, size_t size, int64_t show, int64_t quit);
+void gt_app_menus(const uint8_t *rows, size_t size, int64_t show, int64_t quit);
 
 static bool is_in_front = true;
 static NSWindow *with_keys, *used;
@@ -53,7 +53,7 @@ int main(void) {
     @autoreleasepool {
         [Trial sharedApplication];
         gt_app_begin(NULL, 0, true);
-        gt_app_menus(0, (const uint8_t *)"", 0, 0, 0);
+        gt_app_menus((const uint8_t *)"", 0, 0, 0);
         Unseen *page = window_of(@"the page"), *panel = window_of(@"the panel"), *about = window_of(@"about");
         used = page;
         const NSNotificationName sheet = NSWindowDidEndSheetNotification, closes = NSWindowWillCloseNotification;

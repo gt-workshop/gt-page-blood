@@ -73,8 +73,8 @@ void gt_app_define(uint64_t window, const uint8_t *text, size_t size, double poi
 void gt_app_speak(const uint8_t *text, size_t size) { (void)text, (void)size; }
 
 // The window has the menus.
-void gt_app_menus(uint64_t window, const uint8_t *rows, size_t size, int64_t show, int64_t quit) {
-    (void)window, (void)rows, (void)size, (void)show, (void)quit;
+void gt_app_menus(const uint8_t *rows, size_t size, int64_t show, int64_t quit) {
+    (void)rows, (void)size, (void)show, (void)quit;
 }
 void gt_app_allow(const uint8_t *lines, size_t count) { (void)lines, (void)count; }
 int64_t gt_app_next(void) { return -1; }

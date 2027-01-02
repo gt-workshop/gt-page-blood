@@ -15,7 +15,7 @@ pub struct Editor {
     priv zoom: f64
     priv text_size: f64
     /// When it is shown in any case. Before that it waits for the documents, so that nobody sees them come. Nothing once it
-    /// is shown, and for a window that nobody should notice.
+    /// is shown, or would be if nobody was meant to notice it.
     priv appears_at: Option<u64>
     priv outside: Outside = .{}
     /// The app's menus, where the system has no place for them, and what the bar with them in the window looks like now.
@@ -96,10 +96,7 @@ pub struct Opening {
     pub menus: Vec<Line> = []
 }
 
-pub fn Editor.open(o: Opening) -> Editor
-    needs { drops.native.System, host.Settings, lines.Measure, page.native.Errands, page.Shell, std.sys.Clock, std.sys.Fs, System, ui.WindowHost } fails {
-        page.native.NotOpened
-    } {
+pub fn Editor.open(o: Opening) -> Editor needs { Host } fails { page.native.NotOpened } {
     // An automatic run does the same on every computer.
     let text_size = if o.is_hidden { 1.0 } else { System.text_size(0) }
     let page = open_page(o, text_size) catch {
@@ -116,7 +113,7 @@ pub fn Editor.open(o: Opening) -> Editor
     if o.system is .Linux && !o.is_hidden { System.show_icon(number, std.sys.Fs.read(std.path.join(o.resources, "icon.argb")) ?? []) }
     let e = Editor {
         system: o.system, page: move page, number, zoom: o.zoom, text_size
-        appears_at: if o.is_hidden { .None } else { .Some(std.sys.Clock.now() + UNSEEN) }
+        appears_at: .Some(std.sys.Clock.now() + UNSEEN)
         // Nobody drags anything over a window that nobody sees.
         drops: if o.is_hidden { drops.native.no_link() } else { drops.native.link(number) }
         has_hints: !o.is_hidden && o.system is .Mac
@@ -128,8 +125,7 @@ pub fn Editor.open(o: Opening) -> Editor
     if !o.is_hidden { e.follow(Outside.of(number, o.system)) }
     e
 }
-priv fn open_page(o: Opening, text_size: f64) -> page.native.Window
-    needs { host.Settings, page.native.Errands, page.Shell, std.sys.Fs, System, ui.WindowHost } fails { page.native.NotOpened } {
+priv fn open_page(o: Opening, text_size: f64) -> page.native.Window needs { Host } fails { page.native.NotOpened } {
     // On Linux only a window without a place on the screen gives pictures of itself.
     let has_no_place = o.is_hidden && o.system is .Linux
     page.native.open(page.native.Opening {
@@ -141,28 +137,35 @@ priv fn open_page(o: Opening, text_size: f64) -> page.native.Window
 /// Only a Mac has a small window for what titles say. Elsewhere ours paints one, but not in an automatic run.
 priv fn Editor.show_tips(mut e: Editor) { if !e.is_hidden && !e.has_hints { e.page.show_tips(e.text_size) } }
 /// Begins again in the same window.
-pub fn Editor.start_over(mut e: Editor, is_safe: bool) needs { host.Settings, page.native.Errands, page.Shell } { e.page.start_over(is_safe) }
+pub fn Editor.start_over(mut e: Editor, is_safe: bool) needs { Host } { e.page.start_over(is_safe) }
 
 /// Waits until somebody does something, but not for long, and says what the whole app has to hear of it.
 pub fn Editor.step(mut e: Editor) -> Vec<Event> needs { Host } {
     let is_dragging = e.hear_drags()
     // A Mac goes on saying when it can show the next picture. The others only do so after one, and a film has none yet then.
     let has_to_look = e.page.plays() && !(e.system is .Mac)
-    let events = e.page.step(if is_dragging { 0.0 } else if has_to_look { FILM } else if e.appears_at is .Some(_) { SOON } else { WAIT })
+    let ms = e.page.show(if is_dragging { 0.0 } else if has_to_look { FILM } else if e.appears_at is .Some(_) { SOON } else { WAIT })
+    e.appear()
+    let events = e.page.hear(ms)
     e.page.play_videos(e.is_hidden)
     e.follow_films()
     e.answer_drags()
     e.serve()
     if e.has_hints && e.page.take_hint() is .Some(text) { System.hint(e.number, std.bytes.of_str(text)) }
     if e.page.take_keyboard() is .Some(comes) { System.keyboard(e.number, comes) }
-    if e.appears_at is .Some(at) && (e.page.look({ s => s.files.is_ready }) || std.sys.Clock.now() >= at) {
-        e.appears_at = .None
-        System.front(e.number)
-    }
     let meant = [e.meant_by(own) ?? continue for own in events]
     if e.page.take_chosen() is .Some(line) && e.menus[line.to_u64()].choice is .Some(choice) { meant.push(.Chose(choice)) }
     meant
 }
+/// Lets somebody see the window, once it shows a document.
+priv fn Editor.appear(mut e: Editor) needs { std.sys.Clock, System } {
+    let at = e.appears_at ?? return
+    let has_document = e.page.look({ s => s.files.is_ready }) && !e.page.screen().is_behind()
+    if !has_document && std.sys.Clock.now() < at { return }
+    e.appears_at = .None
+    if !e.is_hidden { System.front(e.number) }
+}
+pub fn Editor.has_appeared(e: Editor) -> bool { e.appears_at is .None }
 /// Tells the page what the system has done with things that somebody drags. Says whether there was any of that, because the
 /// system wants to know soon what the page thinks of it.
 priv fn Editor.hear_drags(mut e: Editor) -> bool needs { drops.native.System, host.native.System, lines.Measure } {

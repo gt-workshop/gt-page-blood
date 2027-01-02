@@ -62,7 +62,7 @@ pub enum NotOpened {
 priv const NAME: str = "GT Page"
 
 /// Opens the window, which is empty until the first step.
-pub fn open(move o: Opening) -> Window needs { Errands, host.Settings, page.Shell, std.sys.Fs, ui.WindowHost } fails { NotOpened } {
+pub fn open(move o: Opening) -> Window needs { Host, host.Settings, page.Shell, std.sys.Fs } fails { NotOpened } {
     let sheet = read_styles(o.resources)?
     let window = paint.native.open(paint.native.Opening {
         title: NAME, width: o.width, height: o.height, zoom: o.zoom, fonts: sheet.fonts.clone(), folder: o.resources.clone()
@@ -76,11 +76,18 @@ pub fn open(move o: Opening) -> Window needs { Errands, host.Settings, page.Shel
     w.begin()
     w
 }
-/// Lets GT Page open what the person has.
-priv fn Window.begin(mut w: Window) {
+/// Lets GT Page open what the person has. The computer looks for that while the app gets the rest of its window ready, so the
+/// first picture can show it.
+priv fn Window.begin(mut w: Window) needs { Host } {
     w.note_touch()
     w.program.send(.Start)
     if !w.opening.is_safe { w.program.send(.Own(.HasRules)) }
+    begin(mut w.program, mut w.paper)
+    w.hand_over()
+}
+priv fn begin(mut program: view.native.Program<page.State, page.Msg, page.Job>, mut paper: Paper)
+    needs { view.native.Host, OwnMenu, spelling.Checker } {
+    program.take_in { move ask, mut desk, mut screen => paper.answer(move ask, mut desk, mut screen) }
 }
 /// What GT Page knows when somebody opens it.
 priv fn first_state(o: Opening, width: f64) -> page.State needs { host.Settings, page.Shell } {
@@ -160,20 +167,23 @@ pub fn Window.set_bars(mut w: Window, kind: layout.BarKind, jumps: bool) { w.pro
 /// Takes over how the system shows text that somebody works on.
 pub fn Window.follow_look(mut w: Window, now: view.native.SystemLook) { w.program.screen.follow_look(now) }
 /// Begins again in the same window, as if someone had just opened it.
-pub fn Window.start_over(mut w: Window, is_safe: bool) needs { Errands, host.Settings, page.Shell } {
+pub fn Window.start_over(mut w: Window, is_safe: bool) needs { Host, host.Settings, page.Shell } {
     w.opening.is_safe = is_safe
     w.opening.is_blank = false
     // The bubble of an offer is still there.
     w.paper = Paper { offered: w.paper.offered.take() }
     w.program.start_over(first_state(w.opening, w.program.screen.size().width))
     w.begin()
-    w.hand_over()
 }
 
 /// Shows what has changed, and waits until something happens, but not longer than `most` milliseconds. It gives the events
 /// that the app around the window has to decide about, such as that somebody wants to close it.
-pub fn Window.step(mut w: Window, most: f64) -> Vec<ui.engine.HostEvent>
-    needs { Host } {
+pub fn Window.step(mut w: Window, most: f64) -> Vec<ui.engine.HostEvent> needs { Host } {
+    let ms = w.show(most)
+    w.hear(ms)
+}
+/// The first part of a step: shows what has changed. It gives the milliseconds that the window can wait then.
+pub fn Window.show(mut w: Window, most: f64) -> u64 needs { Host } {
     for done in move Errands.take() { if done.number > w.before { w.program.done(done.number - w.before, move done.msg) } }
     for chosen in move Errands.chosen() {
         // A panel can outlive the window that wanted it.
@@ -185,6 +195,10 @@ pub fn Window.step(mut w: Window, most: f64) -> Vec<ui.engine.HostEvent>
     w.take_paintings()
     let ms = w.get_ready(most)
     w.want_painting()
+    ms
+}
+/// The last part of a step: waits for so long until something happens, and gives what [[Window.step]] does.
+pub fn Window.hear(mut w: Window, ms: u64) -> Vec<ui.engine.HostEvent> needs { Host } {
     let events = w.wait(ms)
     let others = if w.opening.system is .Linux { w.go_on_with_primary(events) } else { w.go_on(events) }
     w.want_painting()
