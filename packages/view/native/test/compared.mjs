@@ -60,16 +60,19 @@ export function differences(theirs, ours, step, near = NEAR) {
   }
   return out;
 }
+const scrolls = (line) => / Scroll /.test(line);
 /**
- * What somebody hears after a step. Chrome can say twice in a row how far something is scrolled, and ours once. While a finger
+ * What somebody hears after a step. Chrome can say twice in a row how far something is scrolled, and ours once. It says so with
+ * its next picture, which on a busy computer comes before a button goes up that went down in the same step. While a finger
  * scrolls, both say it as often as they paint. For a movement, and for a menu that a finger asks for, Chrome has a number that
  * stands for no button.
  */
 const heard = (log, step) =>
   log
-    .filter((line, i) => !/ Scroll /.test(line) || line !== log[i - 1])
-    .filter((line) => step.kind !== 'touch' || !/ Scroll /.test(line))
-    .map((line) => line.replace(/^(\S+ \w+) -1 /, '$1 0 '));
+    .filter((line, i) => !scrolls(line) || line !== log[i - 1])
+    .filter((line) => step.kind !== 'touch' || !scrolls(line))
+    .map((line) => line.replace(/^(\S+ \w+) -1 /, '$1 0 '))
+    .toSorted((a, b) => (step.what === 'press' ? scrolls(a) - scrolls(b) : 0));
 const placeOf = (one) =>
   one ? `${one.x} ${one.y} ${one.w} x ${one.h}` : 'nothing';
 
