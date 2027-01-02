@@ -42,6 +42,7 @@ static void read_word(Wanted *out, const char *word, size_t size, float value) {
   else if (IS("track")) out->spacing = value;
   else if (IS("bold")) out->is_thickened = true;
   else if (IS("slant")) out->is_leaned = true;
+  else if (IS("grey")) out->is_grey = true;
   else if (size == 4 && out->axis_count < MOST_AXES) out->axes[out->axis_count++] = (Axis){ NAME(word[0], word[1], word[2], word[3]), value };
 #undef IS
 }

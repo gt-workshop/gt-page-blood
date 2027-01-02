@@ -12,7 +12,7 @@ typedef struct {
   Letters *thick;
   // The space behind each letter, counted in sizes of the font.
   float spacing;
-  bool is_leaned, is_tabular, has_no_ligatures;
+  bool is_leaned, is_grey, is_tabular, has_no_ligatures;
   // Whether some letters have colors of their own.
   bool has_colors;
   // It in each size that it was asked for.
@@ -60,7 +60,8 @@ void *lines_drawn_open(const char *name, size_t size) {
   *drawn = (Drawn){
     .font = { .letters = letters, .weight = wanted.is_of_system ? 0 : weight_in(&wanted), .units = all.units_per_em },
     .thick = wanted.is_thickened ? open_wanted(&wanted, wanted.made_up | MADE_BOLD) : NULL,
-    .spacing = wanted.spacing, .is_leaned = wanted.is_leaned, .has_colors = has_table(letters, NAME('C', 'O', 'L', 'R'))
+    .spacing = wanted.spacing, .is_leaned = wanted.is_leaned, .is_grey = wanted.is_grey,
+    .has_colors = has_table(letters, NAME('C', 'O', 'L', 'R'))
   };
   open_designed(&drawn->font);
   return drawn;
@@ -91,6 +92,7 @@ static const Face *in_size(Drawn *drawn, float size) {
   Face *face = face_of(&drawn->font, &like);
   if (!face) return NULL;
   face->is_leaned = drawn->is_leaned;
+  face->is_grey = drawn->is_grey;
   if (drawn->is_tabular) make_tabular(face);
   face->next = drawn->sizes;
   return drawn->sizes = face;
