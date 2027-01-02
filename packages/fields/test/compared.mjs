@@ -152,11 +152,13 @@ const KNOWN = [
     },
   },
   {
-    name: 'Chrome keeps a line in sight when a program sets a text, if it has set a shorter one before',
-    is: ({ step, differs, before }) =>
+    name: 'Chrome keeps a line in sight when a program sets a text, if it has set a shorter one before or the last line feed went away',
+    is: ({ step, differs, before, seen, was }) =>
       step.kind === 'set' &&
       differs.join() === 'top' &&
-      before.some(({ kind }) => kind === 'set'),
+      (before.some(({ kind }) => kind === 'set') ||
+        (seen.some(({ text }) => text.endsWith('\n')) &&
+          !was.text.endsWith('\n'))),
   },
   {
     name: 'Chrome tells of a change by Backspace that has changed nothing',
