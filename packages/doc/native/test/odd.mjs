@@ -1,5 +1,6 @@
 // What Chrome does oddly with some keys in rare places. Ours does something else there on purpose, so that somebody who
 // presses keys at random leaves them out. Each of these has its reason, and all others have to do the same as in Chrome.
+import { isMac } from '../../../typing/test/systems.mjs';
 import { schema, state } from '../../test/original.mjs';
 
 const isPicture = (node) => node?.type.name === 'google_image';
@@ -107,6 +108,8 @@ const deletesMany = (key) =>
   deletesWord(key) ||
   /^(Alt|Control|Meta|Control\+Shift)\+Backspace$/.test(key);
 const isPage = (key) => /PageUp|PageDown|^Control\+(Shift\+)?v$/.test(key);
+/** The keys that take the cursor a page up. Without Option, a Mac only scrolls. */
+const PAGE_UP = isMac ? /^Alt\+(Shift\+)?PageUp$/ : /^(Shift\+)?PageUp$/;
 /** Whether a key goes line by line, which those for a paragraph or a page do as well. */
 const goesByLines = (key) =>
   isPage(key) ||
@@ -225,11 +228,12 @@ const ODD = [
     $head.nodeAfter.marks.length > 0,
   // Option with Up only goes to the other side of a picture, and not to the start of the paragraph.
   (key, { $from }) => key === 'Alt+ArrowUp' && isPicture($from.nodeBefore),
-  // Option with Page Up does nothing when a picture is selected that comes right after another one. In a document that doesn't
-  // start with text, it goes to the words above the document.
+  // Page Up, on a Mac with Option, does nothing when a picture is selected that comes right after another one. In a document that
+  // doesn't start with text, it goes to the words above the document.
   (key, { $from, node }, doc) =>
-    (key === 'Alt+PageUp' && node?.isLeaf && $from.nodeBefore?.isLeaf) ||
-    (/^Alt\+(Shift\+)?PageUp$/.test(key) && !startsWithText(doc)),
+    PAGE_UP.test(key) &&
+    (!startsWithText(doc) ||
+      (!key.includes('Shift') && node?.isLeaf && $from.nodeBefore?.isLeaf)),
 
   // Behind a line break at the end of a component, the cursor is in it for some keys and behind it for others. So it is in
   // front of one that starts with a break.
