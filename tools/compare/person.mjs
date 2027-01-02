@@ -1,7 +1,7 @@
 // What a person does in a scene. They find things by what they are and what they're called, look at the page for a
 // second after each step, and use a real mouse, keyboard or finger.
 import { android } from './android.mjs';
-import { finger } from './finger.mjs';
+import { bounce, finger } from './finger.mjs';
 import { HERE } from './systems.mjs';
 
 /** How long a person waits after a step, in the time of the page. */
@@ -466,6 +466,7 @@ export function person({
       const at = await place(target);
       await mouse.move(at.x, at.y);
       await mouse.wheel(0, by);
+      await bounce();
       await after(options);
     },
 

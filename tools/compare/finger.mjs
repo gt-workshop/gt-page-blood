@@ -10,8 +10,8 @@ const TWICE = 60;
 const SLOP = 15;
 /** After this long without a move, the browser knows that the finger has stopped, by its own clock in milliseconds. */
 const REST = 60;
-/** On a Mac, a page that is at its end bounces for so long. */
-const BOUNCE = process.platform === 'darwin' ? 600 : 0;
+/** On a Mac, a page that goes past its end bounces for half a second, by a clock of the browser's own. Waits until that is over. */
+export const bounce = () => sleep(process.platform === 'darwin' ? 600 : 0);
 
 /** Marks the text between two points, as the handles at its ends do: the page only hears of what is marked then. */
 function mark([from, to]) {
@@ -205,7 +205,7 @@ export function finger({
       await sleep(REST);
       await send('touchMove', [at(0)]);
       await send('touchEnd', []);
-      await sleep(BOUNCE);
+      await bounce();
     });
   }
 
