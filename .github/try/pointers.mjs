@@ -88,6 +88,9 @@ async function play(whose) {
   const [x, y] = places.words; await go([x, y + 400]); await look('below the text');
   await go(await at('link', letters, 'link')); await look('a link');
   await go(await at('button', middle, '.toolbar button:not(:disabled)')); await look('a button of the bar');
+  await go(await at('off', middle, '.toolbar button:disabled')); await look('a button that is off');
+  await go(await at('size', middle, '.toolbar input')); await look('the field for the size');
+  await go(await at('edge', middle, '.sidebar-handle, .resize-handle, [role=separator]')); await look('the edge of the library');
   await go(await at('name', () => { const b = document.querySelector('.document-row:not(:has([aria-current])) > button')?.getBoundingClientRect(); return b && [b.x + b.width / 2, b.y + b.height / 2]; })); await look('a document');
   await go(await at('grip', () => { const b = document.querySelector('.document-row:not(:has([aria-current])) .document-grip')?.getBoundingClientRect(); return b && [b.x + b.width / 2, b.y + b.height / 2]; })); await look('the icon of a document'); await hands.look(`${whose}-screen-2-icon`);
   await hands.down(); await look('the icon is held');
@@ -97,8 +100,12 @@ async function play(whose) {
   await go(await at('box', letters, 'Some words')); await look('words in a component');
   await go(await at('handle', middle, '.jsx-grip')); await look('the grip of a component'); await hands.down(); await look('the grip is held'); await hands.up(); await hands.look(`${whose}-screen-5-grip`);
   await click(await at('readability', () => { const b = [...document.querySelectorAll('button')].find((one) => /^(Readability|Grade )/.test(one.textContent.trim()))?.getBoundingClientRect(); return b && [b.x + b.width / 2, b.y + b.height / 2]; })); await pause(500);
+  const named = (words) => { const b = [...document.querySelectorAll('button')].find((one) => one.textContent.trim() === words)?.getBoundingClientRect(); return b && [b.x + b.width / 2, b.y + b.height / 2]; };
+  await click(await at('rules', named, 'Manage rules')); await pause(900);
+  await go(await at('title', () => { const e = document.querySelector('dialog[open] h1, dialog[open] h2'); if (!e) return; const r = document.createRange(); r.selectNodeContents(e); const b = r.getBoundingClientRect(); return [b.x + b.width / 2, b.y + b.height / 2]; })); await look('the title of a dialog');
+  await go(await at('switch', middle, "dialog[open] [role='switch']")); await look('a switch');
   await go(await at('thumb', () => { const one = document.querySelector('.difficulty-slider input'); if (!one) return; const b = one.getBoundingClientRect(), thumb = parseFloat(getComputedStyle(one).getPropertyValue('--thumb')) || 16, part = (one.value - (one.min || 0)) / ((one.max || 100) - (one.min || 0)); return [b.x + thumb / 2 + part * (b.width - thumb), b.y + b.height / 2]; })); await look('the thumb of the slider'); await hands.look(`${whose}-screen-6-thumb`);
-  await hands.down(); await look('the thumb is held'); await hands.up(); await hands.escape(); await pause(400);
+  await hands.down(); await look('the thumb is held'); await hands.up(); await hands.escape(); await pause(500); await hands.escape(); await pause(500); await hands.look(`${whose}-screen-6-closed`);
 
   const play = await at('play', middle, '.jsx-play'); await click(play);
   for (let i = 0; i < 40; i++) { await pause(300); if (page ? await page.evaluate(() => (document.querySelector('video')?.currentTime ?? 0) > 0.3) : i > 12) break; }

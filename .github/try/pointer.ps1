@@ -47,7 +47,7 @@ public static class Pointer {
         IntPtr dc = g.GetHdc(); DrawIconEx(dc, 0, 0, i.Cursor, 0, 0, 0, IntPtr.Zero, 3); DrawIconEx(dc, width, 0, i.Cursor, 0, 0, 0, IntPtr.Zero, 3); g.ReleaseHdc(dc);
       }
       StringBuilder all = new StringBuilder();
-      for (int y = 0; y < height; y++) for (int x = 0; x < width * 2; x++) all.Append((to.GetPixel(x, y).ToArgb() & 0xffffff).ToString("x6"));
+      for (int y = 0; y < height; y++) for (int x = 0; x < width * 2; x++) all.Append((to.GetPixel(x, y).ToArgb() & 0xf8f8f8).ToString("x6"));
       hash = BitConverter.ToString(SHA1.Create().ComputeHash(Encoding.ASCII.GetBytes(all.ToString()))).Replace("-", "").Substring(0, 10).ToLower();
       to.Save(file);
     }
