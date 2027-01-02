@@ -89,6 +89,9 @@ const NOT_OURS = {
   tsan: ['race:libglib-2.0.so', 'race:libgio-2.0.so', 'race:Metal.framework'],
 };
 
+// So many tests may open no window on a machine of GitHub. A few need one that people see.
+const UNSEEN_AT_MOST = 30;
+
 // Each file of tests builds programs, which takes several cores, and others may use this machine too.
 const AT_ONCE = Math.max(2, Math.floor(availableParallelism() / 4));
 
@@ -139,6 +142,13 @@ function pass(name, run) {
   }
   const last = run.stdout.trim().split('\n').at(-1);
   console.log(`blood ${name}: ${last || 'ok'}`);
+  const unseen = run.stdout.split('There are no windows here').length - 1;
+  if (process.env.CI && unseen > UNSEEN_AT_MOST) {
+    console.error(
+      `${unseen} tests could open no window and were left out. On Linux, put xvfb-run -a in front of this.`
+    );
+    process.exit(1);
+  }
 }
 
 /** Whether a piece of advice is about a function that stands for JavaScript. */
