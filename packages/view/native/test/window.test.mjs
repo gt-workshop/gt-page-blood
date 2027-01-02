@@ -14,6 +14,7 @@ import { randomKeys, sessions as extending } from './extending.mjs';
 import { sessions as fields } from './fields.mjs';
 import { sessions as fingers } from './fingers.mjs';
 import { sessions as forms } from './forms.mjs';
+import { sessions as pulls } from './pulls.mjs';
 import { sessions as scrolls } from './scrolls.mjs';
 import { randomSession, sessions as selecting } from './selecting.mjs';
 import { sessions as selects } from './selects.mjs';
@@ -47,6 +48,7 @@ play('what stays in sight in a list that changes', () =>
 );
 play('sliders', sliders);
 play('fingers on a touch screen', fingers);
+play('what fingers pull', pulls);
 play('fingers on small things and just beside them', () =>
   seedsOr(1, 20).map((seed) => aim(seed))
 );

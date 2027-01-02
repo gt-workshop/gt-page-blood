@@ -27,7 +27,7 @@ priv fn Window.widths(w: Window) -> Vec<u32> {
 }
 
 test "the place of a large picture stays empty until somebody has painted it, and then another size is shown until the right one is there" {
-    provide { ui.WindowHost, std.sys.SystemFs } {
+    provide { Unable, ui.WindowHost, std.sys.SystemFs } {
         let .Some(w) = opened(true) else { return std.test.skip("There are no windows here") }
         let c = paint.Canvas.new()
         let picture = c.pictures.photo(red_square(600))
@@ -60,7 +60,7 @@ priv fn Window.show_page(mut w: Window, mut c: paint.Canvas, second: u32, first:
 }
 
 test "a photo that is out of sight is painted last, and no frame waits for it" {
-    provide { ui.WindowHost, std.sys.SystemFs } {
+    provide { Unable, ui.WindowHost, std.sys.SystemFs } {
         let .Some(w) = opened(true) else { return std.test.skip("There are no windows here") }
         let c = paint.Canvas.new()
         let (near, seen) = (c.pictures.photo(red_square(600)), c.pictures.photo(red_square(600)))
@@ -109,7 +109,7 @@ test "a picture that is higher than the processor takes one is painted smaller, 
 }
 
 test "nobody paints a picture again that is broken, and what was painted for another window is nobody's" {
-    provide { ui.WindowHost, std.sys.SystemFs } {
+    provide { Unable, ui.WindowHost, std.sys.SystemFs } {
         let (.Some(w), .Some(other)) = (opened(true), opened(true)) else { return std.test.skip("There are no windows here") }
         let c = paint.Canvas.new()
         let file = red_square(600)
@@ -130,6 +130,65 @@ test "nobody paints a picture again that is broken, and what was painted for ano
         assert other.next_painting(c.pictures) is .None && !other.awaits_paintings()
         w.close()
         other.close()
+    }
+}
+
+/// An AVIF of 12 by 8 pixels: the start of its file, and nothing where the pixels would be.
+priv fn foreign_file() -> Vec<u8> {
+    let out: Vec<u8> = []
+    for (name, body) in [
+        ("ftyp", "avif\0\0\0\0mif1")
+        ("meta", "\0\0\0\0\0\0\0\x0epitm\0\0\0\0\0\x01\0\0\0\x38iprp\0\0\0\x1cipco\0\0\0\x14ispe\0\0\0\0\0\0\0\x0c\0\0\0\x08\0\0\0\x14ipma\0\0\0\0\0\0\0\x01\0\x01\x01\x01")
+    ] {
+        out.push_bytes([0, 0, 0, (body.len() + 8).to_u8()])
+        out.push_bytes(std.bytes.of_str(name))
+        out.push_bytes(std.bytes.of_str(body))
+    }
+    out
+}
+/// A system that reads foreign pictures, and all of them are red.
+layer Red: paint.native.photos.Foreign {
+    fn read(_file: [u8], width: u32, height: u32) -> paint.native.photos.Answer {
+        let pixels: Vec<u8> = Vec.filled(width.to_u64() * height.to_u64() * 4, 255)
+        for i in 0..pixels.len() { if i % 4 == 1 || i % 4 == 2 { pixels[i] = 0 } }
+        .Pixels(image.Image { w: width, h: height, pixels })
+    }
+}
+/// One that has nothing for them.
+layer Unable: paint.native.photos.Foreign {
+    fn read(_file: [u8], _width: u32, _height: u32) -> paint.native.photos.Answer { .Unable }
+}
+
+test "a picture that only the system can read is painted beside the window, however small it is" {
+    provide { Red, ui.WindowHost, std.sys.SystemFs } {
+        let (.Some(w), .Some(other)) = (opened(true), opened(false)) else { return std.test.skip("There are no windows here") }
+        let c = paint.Canvas.new()
+        let picture = c.pictures.photo(foreign_file())
+        assert w.picture_size(c.pictures, picture) == .Some((12.0, 8.0))
+        assert w.show_square(mut c, picture, 40.0) == WHITE && w.awaits_paintings()
+        let .Some(own) = move w.next_painting(c.pictures) else { assert false; return }
+        w.take_painting(own.done())
+        assert w.show_square(mut c, picture, 40.0) == RED && !w.awaits_paintings() && !w.has_lost_pictures()
+        // Nobody asks the system where nobody paints beside the window.
+        assert other.picture_size(c.pictures, picture) is .None
+        w.close()
+        other.close()
+    }
+}
+test "once the system has turned out to have nothing for them, no such picture can be shown" {
+    provide { Unable, ui.WindowHost, std.sys.SystemFs } {
+        let .Some(w) = opened(true) else { return std.test.skip("There are no windows here") }
+        let c = paint.Canvas.new()
+        let (first, second) = (c.pictures.photo(foreign_file()), c.pictures.photo(foreign_file()))
+        for one in [first, second] { assert w.show_square(mut c, one, 40.0) == WHITE && w.picture_size(c.pictures, one) is .Some(_) }
+        let .Some(own) = move w.next_painting(c.pictures) else { assert false; return }
+        w.take_painting(own.done())
+        // That is news once.
+        assert w.has_lost_pictures() && !w.has_lost_pictures()
+        let third = c.pictures.photo(foreign_file())
+        for one in [first, second, third] { assert w.picture_size(c.pictures, one) is .None }
+        assert w.show_square(mut c, third, 40.0) == WHITE && !w.awaits_paintings()
+        w.close()
     }
 }
 

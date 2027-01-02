@@ -10,7 +10,15 @@ import {
 import { native } from '../../../../../tools/bloodjs/test/native.mjs';
 import { seedsOr } from '../../../../../tools/bloodjs/test/seeds.mts';
 import { decode, encode } from '../../../../../tools/compare/picture.mjs';
-import { grayPng, held, icon, profile, saying } from './files.mjs';
+import {
+  avif,
+  grayPng,
+  held,
+  icon,
+  profile,
+  saying,
+  turnedAvif,
+} from './files.mjs';
 
 /** How many pixels of the screen there are to a CSS pixel. */
 const SCALE = 2;
@@ -23,6 +31,7 @@ const NEAR = {
   png: SHARP,
   webp: { most: 8, average: 0.7 },
   jpeg: { most: 24, average: 0.7 },
+  avif: SHARP,
 };
 /** Dark colors at the edge of what a screen can show change a lot with the last bit of the others, when a profile is followed. */
 const WITH_PROFILE = { most: 40, average: 0.8 };
@@ -30,18 +39,24 @@ const WITH_PROFILE = { most: 40, average: 0.8 };
 const FEW = 300;
 
 const scaled = native(
-  `fn answer(question: str) -> str {
+  `fn pixels_of(file: [u8], width: u32, height: u32) -> Option<image.Image> needs { paint.native.photos.Foreign } {
+    if !paint.native.photos.is_avif(file) { return paint.native.photos.pixels_of(file, width, height) }
+    if move paint.native.photos.Foreign.read(file, width, height) is .Pixels(i) { .Some(move i) } else { .None }
+}
+fn answer(question: str) -> str needs { paint.native.photos.Foreign } {
     let parts = question.split(" ")
     let file = paint.native.photos.file_in(parts[2]) ?? return "no file"
     let head = paint.native.photos.head_of(file) ?? return "no head"
     let (width, height) = (std.num.parse_u32(parts[0]) ?? 0, std.num.parse_u32(parts[1]) ?? 0)
     // The place of one that can't be read stays empty.
-    let out = paint.native.photos.pixels_of(file, width, height) ?? image.Image {
+    let out = pixels_of(file, width, height) ?? image.Image {
         w: width, h: height, pixels: Vec.filled(width.to_u64() * height.to_u64() * 4, 0)
     }
     "\${head.width} \${head.height} \${std.enc.base64_str(out.pixels, .Standard)}"
 }`,
-  ['paint.native.photos']
+  ['paint.native.photos'],
+  [],
+  ['paint.native.photos.System', 'paint.native.photos.BySystem']
 );
 
 /**
@@ -140,6 +155,25 @@ async function iconOf(_, seed) {
   const address = inAddress('png', icon(c, pictures));
   const shown = [1 + c.below(300), 1 + c.below(300)];
   return { seed, format: 'png', says: ['icon'], address, shown };
+}
+
+/** A random AVIF of a photo, maybe turned. Everybody calls it a PNG, because documents take none that says what it is. */
+async function avifOf(_, seed) {
+  const c = new Chance(seed);
+  const size = [16 + c.below(1000), 16 + c.below(600)];
+  const own = noise(c, size, true, c.pick([2, 4, 8]));
+  const [kind, way] = c.pick([
+    ['irot', 0],
+    ['irot', c.below(4)],
+    ['imir', c.below(2)],
+  ]);
+  const file = turnedAvif(avif(encode(own), c.pick([80, 95])), kind, way);
+  const [across, down] = kind === 'irot' && way % 2 ? size.toReversed() : size;
+  const width = c.pick([624, 1 + c.below(700)]);
+  const height = Math.round((width * down) / across);
+  const shown = [width, Math.max(1, Math.min(480, height))];
+  const says = [`${kind} ${way}`];
+  return { seed, format: 'avif', says, address: inAddress('png', file), shown };
 }
 
 /**
@@ -250,6 +284,14 @@ test('pictures look as in Chrome', { timeout: 300_000 }, () =>
 );
 test('icons look as in Chrome', { timeout: 300_000 }, () =>
   compare(seedsOr(1, 40), iconOf)
+);
+test(
+  'AVIF pictures look as in Chrome',
+  {
+    timeout: 300_000,
+    skip: process.platform !== 'darwin' && 'only a Mac writes them',
+  },
+  () => compare(seedsOr(1, 20), avifOf)
 );
 test('PNGs without their end look as in Chrome', { timeout: 300_000 }, () =>
   compare(seedsOr(1, 40), cutOf)

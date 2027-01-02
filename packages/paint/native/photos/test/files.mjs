@@ -1,4 +1,8 @@
 // Writes into the files of pictures how the camera was held, and which colors are meant.
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { crc32, deflateSync } from 'node:zlib';
 
 const text = (words) => Buffer.from(words, 'latin1');
@@ -31,6 +35,30 @@ export function grayPng({ width, height, pixels }) {
     part('IEND', Buffer.alloc(0)),
   ];
   return Buffer.concat([start, ...all]);
+}
+
+/** An AVIF of a PNG, which every Mac can write. */
+export function avif(png, quality) {
+  const folder = mkdtempSync(join(tmpdir(), 'avif-'));
+  const [from, to] = ['picture.png', 'picture.avif'].map((name) =>
+    join(folder, name)
+  );
+  try {
+    writeFileSync(from, png);
+    const how = ['-s', 'format', 'avif', '-s', 'formatOptions', `${quality}`];
+    execFileSync('sips', [...how, from, '--out', to], { stdio: 'ignore' });
+    return readFileSync(to);
+  } finally {
+    rmSync(folder, { recursive: true });
+  }
+}
+/** Lets somebody see it turned by so many quarters to the left, or mirrored. The encoder has left a box for that. */
+export function turnedAvif(file, kind, way) {
+  const out = Buffer.from(file);
+  const at = out.indexOf('irot', 0, 'latin1');
+  out.write(kind, at, 'latin1');
+  out[at + 4] = way;
+  return out;
 }
 
 /** What a camera writes about how it was held, as a number from 1 to 8. Either end of a number can come first. */
