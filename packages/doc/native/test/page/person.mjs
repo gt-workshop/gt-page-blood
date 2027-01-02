@@ -332,6 +332,8 @@ export async function look(points = [], isPressed = false) {
   return {
     doc: doc.toJSON(),
     selection: selected(),
+    dom: (({ anchorNode: a, anchorOffset: i, focusNode: f, focusOffset: j, type }) =>
+      `${a?.nodeName} ${i} ${f?.nodeName} ${j} ${type} ${view.dom.innerHTML.slice(0, 160)}`)(getSelection()),
     marks: storedMarks?.map((mark) => mark.toJSON()) ?? null,
     pageHeight: pageHeight(),
     atTop: scrollY < 1,

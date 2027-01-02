@@ -96,6 +96,13 @@ for (const where of ['', ' in tables'])
     const sessions = await sessionsOf((own) =>
       record(browser, script, own, Boolean(where))
     );
+    if (process.env.TELL && !where)
+      for (const { own, steps } of sessions)
+        steps.forEach((s, i) =>
+          console.log(
+            `TOLD ${own} ${i} ${JSON.stringify(s.selection)} dom ${s.dom} THEN ${JSON.stringify(s.set ?? s.key ?? s.mouse ?? 'the end').slice(0, 130)} ${JSON.stringify(s.points?.[0]?.hit ?? '')}`
+          )
+        );
     // Chrome also scrolls by itself while the mouse drags something near an edge of the window, and doesn't say when. That is
     // in one or two of 24 sessions, and a new mistake in far more.
     playAgain(sessions, sessions.length / 6);
