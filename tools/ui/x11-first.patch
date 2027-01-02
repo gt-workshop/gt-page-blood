@@ -1,0 +1,96 @@
+diff --git a/ui/linux/shell_linux.c b/ui/linux/shell_linux.c
+index 1e0ce79..36afa09 100644
+--- a/ui/linux/shell_linux.c
++++ b/ui/linux/shell_linux.c
+@@ -1976,6 +1976,7 @@ static uint64_t present_scene(
+         if (!wayland_frame_ready(s) || !ui_shell_core_is_visible(&s->core) || s->w_pt != w || s->h_pt != h) return 0;
+         wayland_request_frame(s);
+     }
++    if (s->kind == UI_SURFACE_XCB) x11_come(s); // GT Page
+     uint32_t tn = (uint32_t)(tri_count < UINT32_MAX ? tri_count : UINT32_MAX);
+     uint32_t qn = (uint32_t)(quad_count < UINT32_MAX ? quad_count : UINT32_MAX);
+     uint32_t rn = (uint32_t)(run_count < UINT32_MAX ? run_count : UINT32_MAX);
+diff --git a/ui/linux/shell_linux.h b/ui/linux/shell_linux.h
+index 896feb4..67caabf 100644
+--- a/ui/linux/shell_linux.h
++++ b/ui/linux/shell_linux.h
+@@ -279,6 +279,7 @@ typedef struct LinuxShell {
+     uint32_t          x11_map_seq;
+     uint8_t           x11_above_mode;     // 0 = default (panel/override-redirect), 1 = off, 2 = on
+     uint8_t           x11_withdraw_state; // 0 = idle, 1 = pending, 2 = show pending
++    bool              x11_is_new;         // GT Page: waits for its first picture
+     bool              x11_mapped;         // non-synthetic MapNotify seen since open or last hide
+     bool              x11_acked_full;     // last WM-observed _NET_WM_STATE_FULLSCREEN while mapped
+ 
+@@ -400,6 +401,7 @@ UI_LINUX_INTERNAL void     teardown_x11(LinuxShell *s);
+ UI_LINUX_INTERNAL void     pump_x11(LinuxShell *s);
+ UI_LINUX_INTERNAL void     x11_wait(LinuxShell *s, uint64_t host, int timeout);
+ UI_LINUX_INTERNAL void     x11_set_visible(LinuxShell *s);
++UI_LINUX_INTERNAL void     x11_come(LinuxShell *s); // GT Page
+ UI_LINUX_INTERNAL void     x11_front(LinuxShell *s); // GT Page
+ UI_LINUX_INTERNAL uint64_t x11_set_window_level(LinuxShell *s, uint64_t level);
+ UI_LINUX_INTERNAL uint64_t x11_toggle_fullscreen(LinuxShell *s);
+diff --git a/ui/linux/x11_linux.c b/ui/linux/x11_linux.c
+index 6ad6c95..ffda867 100644
+--- a/ui/linux/x11_linux.c
++++ b/ui/linux/x11_linux.c
+@@ -1174,10 +1174,12 @@ static xcb_visualid_t x11_argb_visual(xcb_screen_t *screen) {
+ }
+ 
+ static bool x11_create_window(LinuxShell *s, xcb_screen_t *scr, uint32_t events, bool override_redirect, xcb_visualid_t argb) {
+-    uint32_t mask = XCB_CW_BACK_PIXEL | XCB_CW_EVENT_MASK;
++    // GT Page: as in Chromium, what there is no picture for yet is white, and the last one stays where it is when the size changes.
++    uint32_t mask = XCB_CW_BACK_PIXEL | XCB_CW_BIT_GRAVITY | XCB_CW_EVENT_MASK;
+     xcb_create_window_value_list_t attrs = {
+-        .background_pixel = argb ? 0 : scr->black_pixel,
++        .background_pixel = argb ? 0 : scr->white_pixel,
+         .border_pixel = 0,
++        .bit_gravity = XCB_GRAVITY_NORTH_WEST,
+         .override_redirect = override_redirect,
+         .event_mask = events,
+     };
+@@ -1268,6 +1270,22 @@ static void x11_map_with_state(LinuxShell *s) {
+     xcb_flush(s->xcb);
+ }
+ 
++// GT Page: a window comes with its first picture, as on Wayland. X11 forgets what is drawn into one that isn't there, and the
++// desktop takes a moment to put it there.
++UI_LINUX_INTERNAL void x11_come(LinuxShell *s) {
++    enum { MOST_NS = 200000000 };
++    if (!s->x11_is_new) return;
++    s->x11_is_new = false;
++    x11_map_with_state(s);
++    for (uint64_t end = mono_ns() + MOST_NS; !xcb_connection_has_error(s->xcb) && mono_ns() < end;) {
++        xcb_get_window_attributes_reply_t *now = xcb_get_window_attributes_reply(s->xcb, xcb_get_window_attributes(s->xcb, s->xwin), NULL);
++        bool is_there = now && now->map_state == XCB_MAP_STATE_VIEWABLE;
++        free(now);
++        if (is_there) return;
++        nanosleep(&(struct timespec){ .tv_nsec = 500000 }, NULL);
++    }
++}
++
+ static bool x11_can_sync_wm_state(const LinuxShell *s) {
+     return !s->dead && ui_shell_core_is_visible(&s->core)
+         && s->x11_withdraw_state == X11_WITHDRAW_IDLE;
+@@ -1494,10 +1512,7 @@ UI_LINUX_INTERNAL bool open_x11(LinuxShell *s) {
+     }
+     x11_set_identity(s);
+     if (!s->ignores_mouse) x11_listen_to_touch(s); // GT Page
+-    if (ui_shell_core_is_visible(&s->core)) {
+-        xcb_void_cookie_t mc = xcb_map_window(s->xcb, s->xwin);
+-        s->x11_map_seq = (uint32_t)mc.sequence;
+-    }
++    s->x11_is_new = ui_shell_core_is_visible(&s->core); // GT Page
+     xcb_flush(s->xcb);
+     UiSurface sd = { .kind = UI_SURFACE_XCB, .display = s->xcb, .xcb_window = s->xwin };
+     s->gpu = ui_gpu_create(&sd, s->w_pt, s->h_pt, s->scale);
+@@ -2076,7 +2091,8 @@ UI_LINUX_INTERNAL void x11_set_visible(LinuxShell *s) {
+         }
+         return;
+     }
+-    x11_map_with_state(s);
++    s->x11_is_new = true; // GT Page
++    ui_linux_request_repaint(s);
+ }
+ 
+ UI_LINUX_INTERNAL uint64_t x11_set_window_level(LinuxShell *s, uint64_t level) {
