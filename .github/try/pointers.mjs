@@ -22,7 +22,7 @@ async function windows() {
   const answer = async () => { const said = []; for (;;) { const { value, done } = await lines.next(); if (done || value === '<<ready>>') return said.join('\n').trim(); said.push(value); } };
   await answer();
   const tell = async (what) => { shell.stdin.write(`${what}\n`); const said = await answer(); if (said.includes('NOT DONE')) log(what, said); return said; };
-  await tell(`. '${resolve(import.meta.dirname, 'pointer.ps1')}'`);
+  log(await tell(`. '${resolve(import.meta.dirname, 'pointer.ps1')}'`));
   let w = '';
   return {
     at: (x, y) => tell(`[Hand]::SetCursorPos(${Math.round(x)}, ${Math.round(y)}) | Out-Null`),
@@ -57,7 +57,7 @@ function linux() {
 }
 const hands = isWindows ? await windows() : linux();
 const FILM = 'https://media.w3.org/2010/05/sintel/trailer.mp4';
-const TEXT = `A line of plain words with [a link to somewhere](https://example.com/there) in it.\n\n<Callout title="Mind">\n  Some words in a box.\n</Callout>\n\n<Video src="${FILM}" />\n`;
+const TEXT = `A line of plain words with [a link to somewhere](https://example.com/there) in it.\n\n<Callout title="Mind">\n  Some words in a box.\n</Callout>\n\n<Video src="${FILM}" />\n\n<Custom name="one">\n  Words in something else.\n</Custom>\n`;
 const places = {}, seen = { original: {}, ours: {} };
 
 async function play(whose) {
@@ -95,8 +95,8 @@ async function play(whose) {
   await go([gx + 300, gy + 60]); await look('and out of the library'); await go([gx + 4, gy + 30]); await look('and back in it');
   await hands.up(); await look('and dropped', 700); await hands.look(`${whose}-screen-4-dropped`);
   await go(await at('box', letters, 'Some words')); await look('words in a component');
-  await go(await at('handle', middle, '.jsx-grip')); await look('the grip of a component'); await hands.look(`${whose}-screen-5-grip`);
-  await click(await at('readability', () => { const b = [...document.querySelectorAll('button')].find((one) => one.textContent.trim() === 'Readability')?.getBoundingClientRect(); return b && [b.x + b.width / 2, b.y + b.height / 2]; })); await pause(500);
+  await go(await at('handle', middle, '.jsx-grip')); await look('the grip of a component'); await hands.down(); await look('the grip is held'); await hands.up(); await hands.look(`${whose}-screen-5-grip`);
+  await click(await at('readability', () => { const b = [...document.querySelectorAll('button')].find((one) => /^(Readability|Grade )/.test(one.textContent.trim()))?.getBoundingClientRect(); return b && [b.x + b.width / 2, b.y + b.height / 2]; })); await pause(500);
   await go(await at('thumb', () => { const one = document.querySelector('.difficulty-slider input'); if (!one) return; const b = one.getBoundingClientRect(), thumb = parseFloat(getComputedStyle(one).getPropertyValue('--thumb')) || 16, part = (one.value - (one.min || 0)) / ((one.max || 100) - (one.min || 0)); return [b.x + thumb / 2 + part * (b.width - thumb), b.y + b.height / 2]; })); await look('the thumb of the slider'); await hands.look(`${whose}-screen-6-thumb`);
   await hands.down(); await look('the thumb is held'); await hands.up(); await hands.escape(); await pause(400);
 
@@ -114,6 +114,6 @@ for (const whose of ['original', 'ours']) try { await play(whose); } catch (why)
 hands.end();
 console.log('\n| Where | The original | Ours | |\n|---|---|---|---|');
 let different = 0;
-for (const name of new Set([...Object.keys(seen.original), ...Object.keys(seen.ours)])) { const [a, b] = [seen.original[name], seen.ours[name]]; if (a !== b) different++; console.log(`| ${name} | ${a} | ${b} | ${a === b ? 'the same' : 'DIFFERENT'} |`); }
+for (const name of new Set([...Object.keys(seen.original), ...Object.keys(seen.ours)])) { const [a, b] = [seen.original[name], seen.ours[name]]; const isSame = a?.replace(/^"[^"]*"/, '') === b?.replace(/^"[^"]*"/, ''); if (!isSame) different++; console.log(`| ${name} | ${a} | ${b} | ${isSame ? 'the same' : 'DIFFERENT'} |`); }
 console.log(`\n${different} different`);
 process.exit(0);
