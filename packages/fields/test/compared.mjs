@@ -31,6 +31,8 @@ const lastOf = (before, names) =>
 const addsLines = (seen, at) =>
   seen[at + 1].hasChanged && lines(seen[at + 1].text) > lines(seen[at].text);
 const UP_OR_DOWN = /^(Shift\+)?Arrow(Up|Down)$/;
+/** Burmese and Khmer, where several letters are drawn as one. */
+const STACKED = /^[\p{Script=Khmer}\p{Script=Myanmar}]{1,4}$/u;
 /** The signs that put the next letter of Burmese or Khmer below the last one. */
 const PUTS_BELOW = /[\u1039\u17d2]/;
 const characters = new Intl.Segmenter('en', { granularity: 'grapheme' });
@@ -93,6 +95,18 @@ const KNOWN = [
         differs.some((k) => ['text', 'from', 'to'].includes(k)) &&
         places.some((at) => PUTS_BELOW.test(was.text[at - 1]))
       );
+    },
+  },
+  {
+    name: 'Chrome puts the cursor too early into a syllable of Burmese or Khmer, because it counts letters that have several signs',
+    is: ({ step, was, theirs, ours }) => {
+      if (!['press', 'drag', 'release'].includes(step.kind)) return false;
+      const between = (a, b) => was.text.slice(Math.min(a, b), Math.max(a, b));
+      const apart = [
+        between(theirs.from, ours.from),
+        between(theirs.to, ours.to),
+      ].filter(Boolean);
+      return apart.length > 0 && apart.every((text) => STACKED.test(text));
     },
   },
   {
