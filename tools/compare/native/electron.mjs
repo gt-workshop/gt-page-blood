@@ -62,6 +62,21 @@ function start(folder, scale, hasBars) {
 }
 
 /**
+ * Runs in the page before anything else, and notes whether the pointer is the one for what is below the mouse. Playwright
+ * drags without the system, so there the pointer stays as it was until the mouse moves freely again. Chromium doesn't look
+ * again below a mouse at rest while the window is behind others, and a new page doesn't know yet where the mouse is.
+ */
+function followPointer() {
+  const note = (isPointed) => () => {
+    window.__isPointed = isPointed;
+  };
+  const isBehind = note(false);
+  addEventListener('mousemove', note(true), true);
+  addEventListener('dragstart', note(false), true);
+  addEventListener('blur', ({ target }) => target === window && isBehind());
+}
+
+/**
  * Something like a browser of Playwright's, whose contexts have one page each. Every context that is open has a program for
  * itself, and the next one takes it over. All of them have the clipboard of the computer, so only one scene can play at a
  * time.
@@ -100,7 +115,11 @@ export function electron(chromium, scale, hasBars) {
       await page.setViewportSize(viewport);
       page.turnWindow = (isOn) => own.order(isOn ? 'focus' : 'blur');
       page.pdf = ({ format }) => own.order('print', { pageSize: format });
-      page.pointer = () => own.order('pointer');
+      await page.addInitScript(followPointer);
+      page.pointer = async () =>
+        (await page.evaluate(() => window.__isPointed))
+          ? own.order('pointer')
+          : undefined;
       context.newPage = async () => page;
       context.close = async () => {
         await browser.close();

@@ -1,5 +1,6 @@
 // Runs in Electron, and does what ../electron.mjs asks for. It has one window at a time. Its page is as that of the
 // original's app, and keeps nothing of what others have stored.
+import { setTimeout } from 'node:timers/promises';
 import { app, BrowserWindow, screen } from 'electron';
 
 /** How far left a window is that isn't below the mouse of this computer. Otherwise its page would believe the mouse to be there. */
@@ -54,7 +55,11 @@ const orders = {
   async print(options) {
     await window.webContents.printToPDF(options);
   },
-  pointer: () => pointer,
+  async pointer() {
+    // The page tells of a new one a moment after it has drawn.
+    await setTimeout(40);
+    return pointer;
+  },
 };
 
 // It has no window for a moment between two scenes.

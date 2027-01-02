@@ -215,7 +215,9 @@ const source = (name) =>
 const kept = await openKept(
   app.url,
   {
-    native: source('chrome') + source('electron') + source('read'),
+    native: ['chrome', 'electron', 'electron/window', 'read']
+      .map(source)
+      .join(''),
     heard: options.heard && source('heard'),
     ...(scale !== 2 && { scale }),
     ...(hasBars && { hasBars }),
