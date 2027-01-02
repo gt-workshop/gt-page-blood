@@ -1,0 +1,147 @@
+/// The letters of the bar and its menus, and what it all looks like.
+namespace view.native
+
+/// Where the line between two groups is in its room, and how thick it is.
+priv const INTO_GAP: f64 = 8.0
+priv const THIN: f64 = 1.0
+/// How round the boxes over a name and a line are.
+priv const NAME_ROUND: f64 = 4.0
+priv const LINE_ROUND: f64 = 3.0
+/// The ring is so thick, and so far from the name.
+priv const RING: f64 = 2.0
+/// How much is seen of the box over the name that has the keys, and of the one whose menu is open.
+priv const TINT: f64 = 0.128
+priv const OPEN_TINT: f64 = 0.28
+/// How much of their own color the keys have.
+priv const FAINT_KEYS: f64 = 0.55
+/// The shadows of a menu: how dark, how far below and how soft.
+priv const SHADOWS: [(f64, f64, f64); 2] = [(0.169, 12.5, 14.8), (0.105, 0.5, 7.9)]
+
+// Letters. Chromium gives each a whole number of points on Linux, whatever the screen has.
+
+fn Screen.bar_letters(s: Screen, size: f64) -> lines.Look needs { lines.Measure } {
+    let look = s.own_letters(size).0
+    look.features.ligatures = false
+    look
+}
+/// How far they go up and down from their line, and how high capitals are.
+@derive(Copy)
+struct Rise { up: f64, down: f64, capitals: f64 }
+priv fn rise_of(look: lines.Look, is_windows: bool) -> Rise needs { lines.Measure } {
+    let m = lines.Measure.metrics(look, 1.0)
+    if is_windows { return Rise { up: m.ascent.round(), down: m.descent.round(), capitals: m.cap_height.round() } }
+    Rise { up: m.ascent.ceil(), down: m.descent.ceil(), capitals: m.cap_height.ceil() }
+}
+/// Where their line is in something higher than they are. Capitals are in the middle of it, as far as every letter has room. Where a
+/// font doesn't say how high they are, all letters are.
+fn Rise.baseline_in(r: Rise, height: f64) -> f64 {
+    let free = height - r.up - r.down
+    if r.capitals == r.up { return r.up + (free / 2.0).floor() }
+    std.num.clamp(r.capitals + ((height - r.capitals) / 2.0).floor(), r.up, r.up + free)
+}
+priv fn spell(text: str, look: lines.Look, is_windows: bool) -> Spelled needs { lines.Measure } {
+    let (together, others): (Vec<i32>, Vec<lines.Other>) = ([], [])
+    lines.Measure.widths(text, look, 1.0, false, mut together, mut others)
+    let out = Spelled {}
+    if is_windows {
+        for step in together { out.width += pixels_of(step) }
+        if !text.is_empty() { out.letters.push((text.clone(), 0.0)) }
+        out.width = out.width.ceil()
+        return out
+    }
+    let i: u64 = 0
+    for c in text.chars() {
+        let letter = std.text.from_scalar(c)
+        let alone: Vec<i32> = []
+        lines.Measure.widths(letter, look, 1.0, false, mut alone, mut others)
+        // What a letter is nearer to the next one than alone isn't rounded.
+        let (own, nearer) = (pixels_of(alone[0]), pixels_of(together[i] - alone[0]))
+        i += letter.len()
+        out.letters.push((move letter, out.width))
+        out.width += own.round() + nearer
+    }
+    out.width = out.width.ceil()
+    out
+}
+priv fn pixels_of(step: i32) -> f64 { step.to_f64() / 65536.0 }
+
+/// Paints the bar over what the page shows there, and the menu that is open.
+fn Screen.paint_menu_bar(mut s: Screen) {
+    if s.window.top == 0.0 && s.menu_bar.open is .None { return }
+    let (point, scale, bar) = (s.bar_point(), s.window.scale, std.mem.replace(mut s.menu_bar, .{}))
+    if bar.look is .Some(look) {
+        let brush = Brush { point, scale, is_windows: look.is_windows, family: bar.family.clone() }
+        if s.window.top > 0.0 { bar.paint(mut s.canvas, brush, look, paint.rect(0.0, -s.window.top, s.window.width, s.window.top)) }
+        if bar.open is .Some(open) { open.paint(mut s.canvas, brush, look) }
+    }
+    s.menu_bar = move bar
+}
+priv struct Brush { point: f64, scale: f64, is_windows: bool, family: str }
+/// Paints a text from a corner that it is counted from.
+priv fn Brush.write(b: Brush, mut c: paint.Canvas, text: Spelled, left: f64, baseline: f64, size: f64, color: styles.Color) {
+    let font = c.fonts.number(paint.Font { family: b.family.clone(), ligatures: false })
+    for (letter, x) in text.letters {
+        if letter == " " { continue }
+        let at = left + (text.x + x) * b.point
+        // Room enough for all of it, and for the widest letter.
+        c.text(letter, if b.is_windows { at } else { paint.snap(at, b.scale) }, baseline, (text.width + 2.0 * size) * b.point, font, size * b.point, color)
+    }
+}
+priv fn solid(color: u32) -> styles.Color { styles.rgba(color << 8 | 255) }
+
+priv fn MenuBar.paint(bar: MenuBar, mut c: paint.Canvas, b: Brush, look: BarLook, at: paint.Rect) {
+    let p = b.point
+    c.fill(at, solid(look.colors.bar))
+    for name in bar.names { b.write(mut c, name, 0.0, at.y + bar.baseline * p, look.size, solid(look.colors.names)) }
+    let n = if bar.open is .Some(open) { open.n ?? return } else { bar.at ?? return }
+    let name = bar.names[n]
+    let box = paint.rect((name.x - BESIDE_NAME) * p, at.y, (name.width + 2.0 * BESIDE_NAME) * p, at.h).snapped(b.scale)
+    let tint = styles.Color { a: if bar.open is .Some(_) { OPEN_TINT } else { TINT }, ..tint_on(solid(look.colors.bar)) }
+    c.add(.Fill(paint.Fill { at: box, color: tint, corners: paint.round(NAME_ROUND * p) }))
+    if bar.at is .None { return }
+    c.begin_clip(at, paint.round(0.0))
+    c.add(.Fill(paint.Fill {
+        at: box.grown(2.0 * RING * p), corners: paint.round((NAME_ROUND + 2.0 * RING) * p), line: RING * p
+        line_color: solid(look.colors.ring ?? if is_light(solid(look.colors.bar)) { 0x0b57d0 } else { 0xa8c7fa })
+    }))
+    c.end_clip()
+}
+/// The color of a box over a name: half of what is behind it, and half of its opposite.
+priv fn tint_on(behind: styles.Color) -> styles.Color {
+    styles.mix(if is_light(behind) { solid(0x202124) } else { styles.WHITE }, 0.506, behind, 0.494)
+}
+priv fn is_light(c: styles.Color) -> bool { c.r * 0.299 + c.g * 0.587 + c.b * 0.114 > 0.5 }
+
+priv fn OpenMenu.paint(m: OpenMenu, mut c: paint.Canvas, b: Brush, look: BarLook) {
+    let (p, at, size) = (b.point, m.place, look.size + look.larger)
+    for (dark, y, blur) in SHADOWS {
+        let color = styles.Color { a: dark, ..styles.BLACK }
+        c.add(.Shadow(paint.Shadow { at, corners: paint.round(MENU_ROUND * p), y: y * p, blur: blur * p, color }))
+    }
+    c.add(.Fill(paint.Fill { at, color: solid(look.colors.menu), corners: paint.round(MENU_ROUND * p) }))
+    for i in 0..m.rows.len() {
+        let row = m.rows[i]
+        let top = at.y + row.top * p
+        if row.label.letters.is_empty() {
+            let thin = paint.rect(at.x, std.f64.floor((top + GAP / 2.0 * p) * b.scale) / b.scale, at.w, 1.0 / b.scale)
+            c.fill(if b.is_windows { thin } else { paint.rect(at.x, top + INTO_GAP * p, at.w, THIN * p).snapped(b.scale) }, solid(look.colors.gap))
+            continue
+        }
+        let is_chosen = m.at == .Some(i)
+        if is_chosen {
+            let fill = paint.Fill { at: paint.rect(at.x, top, at.w, row.height * p).snapped(b.scale), color: solid(look.colors.chosen) }
+            if look.colors.chosen_edge is .Some(edge) {
+                fill.line = THIN * p
+                fill.line_color = solid(edge)
+                fill.corners = paint.round(LINE_ROUND * p)
+            }
+            c.add(.Fill(move fill))
+        }
+        let label = solid(if is_chosen { look.colors.chosen_lines } else { look.colors.lines })
+        let keys = if is_chosen { label } else if look.colors.keys is .Some(own) { solid(own) } else {
+            styles.mix(label, FAINT_KEYS, solid(look.colors.menu), 1.0 - FAINT_KEYS)
+        }
+        b.write(mut c, row.label, at.x, top + row.baseline * p, size, label)
+        b.write(mut c, row.keys, at.x, top + row.baseline * p, size, keys)
+    }
+}
