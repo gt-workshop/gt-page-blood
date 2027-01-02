@@ -76,6 +76,12 @@ export const sessions = () => [
     ...keys(' ', ' ', 'Tab', 'Tab')
   ),
   play(
+    'Space and Enter with Shift in the list',
+    form('apple'),
+    ...keys('Tab', 'Tab', ' ', 'ArrowDown', 'Shift+Enter', 'Shift+ '),
+    ...keys('ArrowDown', ' ', 'Enter', 'b', 'ArrowUp', ' ')
+  ),
+  play(
     'through the list',
     form('apple'),
     ...keys('Tab', 'Tab', ' ', 'ArrowUp', 'End', 'ArrowDown', 'ArrowUp'),
