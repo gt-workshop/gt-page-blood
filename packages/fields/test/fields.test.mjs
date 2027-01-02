@@ -6,7 +6,7 @@ import { isNew, seedsOr } from '../../../tools/bloodjs/test/seeds.mts';
 import { compare } from './compared.mjs';
 
 /**
- * Which part of the sessions that nobody has tried yet may differ. About one of 300 still finds something rare, and the log
+ * Which part of the sessions that nobody has tried yet may differ. About one of 100 still finds something rare, and the log
  * names it. A new mistake is in far more.
  */
 const MAY_DIFFER = isNew ? 1 / 16 : 0;
