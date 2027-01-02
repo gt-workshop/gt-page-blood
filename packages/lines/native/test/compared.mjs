@@ -60,7 +60,8 @@ export function differenceOf(p, ours, chrome, scale = 2) {
 
 function differentLetter(p, ours, chrome, { sameRect, sameRects }, isMoved) {
   const own = new Map(ours.chars);
-  // What was cut off still has rectangles in Chrome, and a text that ends with three dots has two for the same letter.
+  // What was cut off still has rectangles in Chrome, and a text that ends with three dots has two for the same letter. The
+  // last letter before the dots also has the one of a hyphen that was cut off, behind its two.
   const isSeen = ([left, top, width, height]) =>
     width > 0 &&
     left < p.width &&
@@ -75,10 +76,10 @@ function differentLetter(p, ours, chrome, { sameRect, sameRects }, isMoved) {
     }
     const shown = mine.filter(isSeen);
     if (!shown.length) continue;
-    const seen = all.filter(
-      (rect, i) =>
-        isSeen(rect) && !all.slice(0, i).some((other) => sameRect(other, rect))
+    const second = all.findIndex((rect, i) =>
+      all.slice(0, i).some((other) => sameRect(other, rect))
     );
+    const seen = all.slice(0, second < 0 ? undefined : second).filter(isSeen);
     if (!sameRects(shown, seen)) return { what: 'letter', at, mine, all: seen };
   }
 }
