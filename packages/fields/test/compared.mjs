@@ -31,6 +31,8 @@ const lastOf = (before, names) =>
 const addsLines = (seen, at) =>
   seen[at + 1].hasChanged && lines(seen[at + 1].text) > lines(seen[at].text);
 const UP_OR_DOWN = /^(Shift\+)?Arrow(Up|Down)$/;
+/** The signs that put the next letter of Burmese or Khmer below the last one. */
+const PUTS_BELOW = /[\u1039\u17d2]/;
 const characters = new Intl.Segmenter('en', { granularity: 'grapheme' });
 /** Whether a place is in the middle of a character, such as an emoji. */
 const isInside = (text, at) =>
@@ -80,6 +82,18 @@ const KNOWN = [
   {
     name: 'Chrome moves an end that a program has put into the middle of a character',
     is: ({ was }) => isInside(was.text, was.from) || isInside(was.text, was.to),
+  },
+  {
+    name: 'Chrome needs two steps for a syllable of Burmese or Khmer in which a letter stands below another',
+    is: ({ differs, was, theirs }) => {
+      // Where the cursor is, or the end of what a key has deleted, in the text before the step.
+      const gone = was.text.length - theirs.text.length;
+      const places = gone > 0 ? [theirs.to + gone] : [theirs.from, theirs.to];
+      return (
+        differs.some((k) => ['text', 'from', 'to'].includes(k)) &&
+        places.some((at) => PUTS_BELOW.test(was.text[at - 1]))
+      );
+    },
   },
   {
     name: 'Chrome has other widths for some pictures, such as emoji, where the letters are small',
