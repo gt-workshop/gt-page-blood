@@ -100,7 +100,7 @@ for (const where of ['', ' in tables'])
       for (const { own, steps } of sessions)
         steps.forEach((s, i) =>
           console.log(
-            `TOLD ${own} ${i} ${JSON.stringify(s.selection)} dom ${s.dom} THEN ${JSON.stringify(s.set ?? s.key ?? s.mouse ?? 'the end').slice(0, 130)} ${JSON.stringify(s.points?.[0]?.hit ?? '')}`
+            `TOLD ${own} ${i} ${JSON.stringify(s.selection)} dom ${s.dom.slice(0, 70)} CAME BY ${s.log} THEN ${JSON.stringify(s.set ?? s.key ?? s.mouse ?? 'the end').slice(0, 130)} ${JSON.stringify(s.points?.[0]?.hit ?? '')}`
           )
         );
     // Chrome also scrolls by itself while the mouse drags something near an edge of the window, and doesn't say when. That is

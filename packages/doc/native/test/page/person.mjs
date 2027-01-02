@@ -320,6 +320,21 @@ function selected() {
   };
 }
 
+const log = [];
+const where = () => {
+  const { anchorNode: a, anchorOffset: i, focusNode: f, focusOffset: j } = getSelection();
+  return `${a?.nodeName}${i}-${f?.nodeName}${j}`;
+};
+for (const type of 'pointerdown,mousedown,selectstart,selectionchange,mouseup,click,dragstart,focus,blur,focusin,focusout'.split(','))
+  addEventListener(type, (e) => log.push(`${type}${e.defaultPrevented ? '!' : ''} ${e.target?.nodeName} ${where()} ${Math.round(performance.now())}`), { capture: true });
+addEventListener('mousedown', (e) => setTimeout(() => log.push(`after mousedown ${e.defaultPrevented} ${where()}`), 0));
+for (const name of ['collapse', 'extend', 'setBaseAndExtent', 'removeAllRanges', 'addRange']) {
+  const own = Selection.prototype[name];
+  Selection.prototype[name] = function (...args) {
+    log.push(`CALL ${name} ${new Error().stack.split('\n').slice(2, 5).map((l) => l.trim().split(' ')[1]).join('<')}`);
+    return own.apply(this, args);
+  };
+}
 /** What there is now, and what is at some points. A press beside the document takes the focus away until the button is up. */
 export async function look(points = [], isPressed = false) {
   await settle();
@@ -332,6 +347,7 @@ export async function look(points = [], isPressed = false) {
   return {
     doc: doc.toJSON(),
     selection: selected(),
+    log: log.splice(0).join(' | '),
     dom: (({ anchorNode: a, anchorOffset: i, focusNode: f, focusOffset: j, type }) =>
       `${a?.nodeName} ${i} ${f?.nodeName} ${j} ${type} ${view.dom.innerHTML.slice(0, 160)}`)(getSelection()),
     marks: storedMarks?.map((mark) => mark.toJSON()) ?? null,
