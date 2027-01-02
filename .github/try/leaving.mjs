@@ -26,7 +26,11 @@ async function once_(i) {
   const child = spawn(program, [`--user-data-dir=${folder}`], { env: { ...process.env, GT_PAGE_AUTOMATION: '1' }, stdio: 'inherit' });
   const ended = once(child, 'exit').then(([code]) => code);
   const page = pageOf(folder);
-  await page.find('Button', 'Welcome to GT Page · GT Page document');
+  try { await page.find('Button', 'Welcome to GT Page · GT Page document'); } catch (error) {
+    console.log(`${error.message}. It has ${JSON.stringify((await page.things()).map(({ role, name }) => `${role} ${name}`)).slice(0, 3000)}`);
+    console.log(readdirSync(folder, { recursive: true }).join(' ').slice(0, 1500));
+    process.exit(1);
+  }
   const ready = performance.now();
   await tell(folder, 'choose New Document');
   await page.find('Button', 'Untitled · GT Page document');
