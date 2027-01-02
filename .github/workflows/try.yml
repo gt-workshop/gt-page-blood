@@ -1,0 +1,84 @@
+name: Play some things
+on: push
+permissions:
+  contents: read
+  actions: read
+env:
+  GH_TOKEN: ${{ github.token }}
+  ORIGINALS: 53162427047
+  OURS: 53247016138
+jobs:
+  # Only our compiler can make gt-grader, and it doesn't run on Windows.
+  grader:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version-file: .nvmrc }
+      - run: pnpm install --frozen-lockfile
+      - uses: ./.github/actions/blood
+      - run: pnpm --filter gt-grader build; ls npm/grader/dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: grader, path: npm/grader/dist, retention-days: 3 }
+  table:
+    needs: grader
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    env:
+      SYSTEM: ${{ matrix.os == 'windows-latest' && 'windows' || matrix.os == 'macos-latest' && 'mac' || 'linux' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version-file: .nvmrc }
+      - run: pnpm install --frozen-lockfile
+      - name: Get both apps
+        shell: bash
+        run: |
+          gh run download "$OURS" --repo ${{ github.repository }} -n "installers-$SYSTEM" -D ours
+          gh run download ${{ github.run_id }} --repo ${{ github.repository }} -n grader -D npm/grader/dist
+          if [ "$SYSTEM" = mac ]; then
+            gh run download "$ORIGINALS" --repo ${{ github.repository }} -n original-build -D apps/desktop/dist
+            (cd apps/desktop && node scripts/package.mjs) > package.txt 2>&1 || { tail -40 package.txt; exit 1; }
+            mkdir -p originals && cp apps/desktop/dist/downloads/*.dmg originals/
+          else
+            gh run download "$ORIGINALS" --repo ${{ github.repository }} -n "original-$SYSTEM" -D originals
+          fi
+          ls -l ours originals
+      - name: Measure on Windows
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          $programs = "$env:LOCALAPPDATA\Programs\gt-page-desktop"
+          Start-Process -Wait originals\GT-Page-Windows.exe -ArgumentList /S
+          Copy-Item -Recurse $programs original
+          Start-Process -Wait "$programs\Uninstall GT Page.exe" -ArgumentList /S; Start-Sleep 5
+          Start-Process -Wait ours\GT-Page-Windows.exe -ArgumentList /S
+          node .github/try/table.mjs "$PWD\original\GT Page.exe" $programs 3
+      - name: Measure on Linux
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -qqy --no-install-recommends mesa-vulkan-drivers xvfb xauth x11-xserver-utils libgtk-3-0t64 > /dev/null 2>&1
+          sudo apt-get install -qqy ./ours/GT-Page-Linux-x64.deb > /dev/null 2>&1
+          mkdir original && dpkg-deb -x originals/GT-Page-Linux-x64.deb original
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          ours="/opt/GT Page"; theirs="$PWD/original/opt/GT Page/gt-page"
+          echo "== the original at one pixel for each point, ours at two"
+          xvfb-run -a -s "-screen 0 1600x1000x24" node .github/try/table.mjs "$theirs" "$ours" 2
+          echo "== both at two pixels for each point"
+          xvfb-run -a -s "-screen 0 3200x2000x24" bash -c 'echo "Xft.dpi: 192" | xrdb -merge -; node .github/try/table.mjs "$0" "$1" 2 speed' "$theirs" "$ours"
+      - name: Measure on a Mac
+        if: matrix.os == 'macos-latest'
+        run: |
+          take() { mkdir -p "$2" volume; hdiutil attach -quiet -readonly -noautoopen -nobrowse -mountpoint volume "$1"; ditto "volume/GT Page.app" "$2/GT Page.app"; hdiutil detach -quiet volume; }
+          take originals/GT-Page-macOS.dmg original; take ours/GT-Page-macOS.dmg mine
+          node .github/try/table.mjs "$PWD/original/GT Page.app/Contents/MacOS/GT Page" "$PWD/mine/GT Page.app" 3
