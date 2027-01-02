@@ -1,0 +1,152 @@
+diff --git a/ui/linux/gt_page_painted.h b/ui/linux/gt_page_painted.h
+new file mode 100644
+index 0000000..1d59dc1
+--- /dev/null
++++ b/ui/linux/gt_page_painted.h
+@@ -0,0 +1,106 @@
++// GT Page: letters that are drawings with colors of their own (version 1 of the table COLR), as the emoji of Fedora are. FreeType
++// only says what is in such a drawing. cairo draws it, which is there wherever GTK is, and is loaded when the first one comes.
++// A drawing can leave a part to the color of the text, which is black here. None of Fedora's does.
++#ifndef GT_PAGE_PAINTED_LINUX_H
++#define GT_PAGE_PAINTED_LINUX_H
++
++#include <dlfcn.h>
++#include <fontconfig/fontconfig.h>
++#include <hb-ot.h>
++#include "gt_page_pictures.h"
++
++// What cairo.h and cairo-ft.h say.
++typedef struct { double xx, yx, xy, yy, x0, y0; } CairoMatrix;
++typedef struct { unsigned long number; double x, y; } CairoGlyph;
++typedef struct { double x, y, width, height, step_x, step_y; } CairoExtents;
++typedef struct {
++    int   (*version)(void);
++    void *(*ft_font_face_create_for_pattern)(FcPattern *font);
++    void  (*font_face_destroy)(void *face);
++    void *(*image_surface_create_for_data)(unsigned char *pixels, int format, int width, int height, int row);
++    void  (*surface_destroy)(void *surface);
++    void *(*create)(void *surface);
++    void  (*destroy)(void *pen);
++    int   (*status)(void *pen);
++    void  (*set_font_face)(void *pen, void *face);
++    void  (*set_font_matrix)(void *pen, const CairoMatrix *matrix);
++    void  (*glyph_extents)(void *pen, const CairoGlyph *glyphs, int count, CairoExtents *out);
++    void  (*show_glyphs)(void *pen, const CairoGlyph *glyphs, int count);
++} Cairo;
++
++// cairo, or NULL without one that knows such drawings.
++static const Cairo *gt_cairo(void) {
++    static Cairo cairo;
++    static bool has_asked, is_there;
++    if (has_asked) return is_there ? &cairo : NULL;
++    has_asked = true;
++    void *library = dlopen("libcairo.so.2", RTLD_NOW);
++    if (!library) return NULL;
++#define GT_LOAD(name) if (!(*(void **)&cairo.name = dlsym(library, "cairo_" #name))) return NULL
++    GT_LOAD(version); GT_LOAD(ft_font_face_create_for_pattern); GT_LOAD(font_face_destroy); GT_LOAD(image_surface_create_for_data);
++    GT_LOAD(surface_destroy); GT_LOAD(create); GT_LOAD(destroy); GT_LOAD(status); GT_LOAD(set_font_face); GT_LOAD(set_font_matrix);
++    GT_LOAD(glyph_extents); GT_LOAD(show_glyphs);
++#undef GT_LOAD
++    enum { KNOWS_DRAWINGS = 11708 }; // 1.17.8
++    is_there = cairo.version() >= KNOWS_DRAWINGS;
++    return is_there ? &cairo : NULL;
++}
++
++// Whether a font can have such letters. Chrome puts them on whole pixels, where other letters stand on quarters of one.
++static bool gt_has_drawings(FT_Face letters) { return FT_HAS_COLOR(letters) && FT_IS_SCALABLE(letters); }
++
++// Whether a letter is such a drawing and can be drawn. HarfBuzz knows them since version 7.
++static bool gt_is_painted(FT_Face letters, hb_face_t *tables, FT_UInt glyph) {
++    static hb_bool_t (*has_paint)(hb_face_t *tables, hb_codepoint_t glyph);
++    static bool has_asked;
++    if (!gt_has_drawings(letters)) return false;
++    if (!has_asked) *(void **)&has_paint = dlsym(dlopen(NULL, RTLD_NOW), "hb_ot_color_glyph_has_paint");
++    has_asked = true;
++    return has_paint && has_paint(tables, glyph) && gt_cairo();
++}
++
++// Draws a letter into `width` times `height` pixels, or only says how large it is.
++static bool gt_use_cairo(const Cairo *c, void *face, const CairoMatrix *size, CairoGlyph glyph, Pixel *pixels, int width, int height, CairoExtents *out) {
++    enum { ARGB32 = 0 }; // The same as Pixel
++    void *surface = c->image_surface_create_for_data((unsigned char *)pixels, ARGB32, width, height, width * (int)sizeof(Pixel));
++    void *pen = c->create(surface);
++    c->set_font_face(pen, face);
++    c->set_font_matrix(pen, size);
++    if (out) c->glyph_extents(pen, &glyph, 1, out);
++    else c->show_glyphs(pen, &glyph, 1);
++    bool has_worked = !c->status(pen);
++    c->destroy(pen);
++    c->surface_destroy(surface);
++    return has_worked;
++}
++
++// Draws the letter of a font file, which stands on a whole pixel.
++static Picture gt_paint(const char *path, int index, float size, bool is_leaned, FT_UInt glyph) {
++    const Cairo *c = gt_cairo();
++    // cairo keeps all letters that it has drawn of a font, about 70 KB for each, and only forgets what belongs to a font when 256
++    // others came after that. So each letter gets a font of its own here, whose letters are that many pixels further to the right.
++    CairoMatrix matrix = { .xx = size, .xy = is_leaned ? -0.25 * size : 0.0, .yy = size, .x0 = glyph };
++    CairoGlyph letter = { .number = glyph };
++    CairoExtents box = { 0 };
++    Picture out = { 0 };
++    Pixel none = 0;
++    // It opens the file itself, because it changes the size of a face that it gets, and keeps that.
++    FcPattern *font = FcPatternBuild(NULL, FC_FILE, FcTypeString, path, FC_INDEX, FcTypeInteger, index, (char *)NULL);
++    void *face = c->ft_font_face_create_for_pattern(font);
++    if (gt_use_cairo(c, face, &matrix, letter, &none, 1, 1, &box) && box.width > 0 && box.height > 0 && box.width < 2048 && box.height < 2048) {
++        box.x -= matrix.x0;
++        // With a pixel more at each side, for edges that are soft.
++        out.left = (int)floor(box.x) - 1;
++        out.top = (int)floor(box.y) - 1;
++        out.width = (int)ceil(box.x + box.width) + 1 - out.left;
++        out.height = (int)ceil(box.y + box.height) + 1 - out.top;
++        letter.x = -out.left - matrix.x0;
++        letter.y = -out.top;
++        out.pixels = calloc((size_t)out.width * (size_t)out.height, sizeof(Pixel));
++        if (out.pixels) gt_use_cairo(c, face, &matrix, letter, out.pixels, out.width, out.height, NULL);
++    }
++    c->font_face_destroy(face);
++    FcPatternDestroy(font);
++    return out;
++}
++#endif
+diff --git a/ui/linux/text_linux.c b/ui/linux/text_linux.c
+index ccb8edb..9d02c51 100644
+--- a/ui/linux/text_linux.c
++++ b/ui/linux/text_linux.c
+@@ -25,6 +25,7 @@ UI_LINUX_DEP_LIB("freetype");
+ #include <hb-ft.h>
+ #include "hb_linux.h"
+ #include "gt_page_font.h" // GT Page
++#include "gt_page_painted.h"
+ 
+ #define FONT_CACHE   96u
+ // The glyph map is open-addressed; GLYPH_BITS sizes it, a power of two.
+@@ -365,7 +366,9 @@ static SizedFont *get_font(UiText *t, uint32_t slot, uint16_t size_milli) {
+ 
+ // GT Page: draws a letter that is a picture. One that can't be drawn is remembered as an empty one.
+ static const GlyphEntry *raster_picture(UiText *t, SizedFont *f, GlyphEntry *e, uint64_t key, uint32_t gid, uint32_t subbin) {
+-    Picture picture = gt_draw_picture(f->ft, f->steps.picture_scale, f->use->is_leaned, gid, (float)subbin * 0.25f);
++    const FaceFile *from = f->key >> 16 == FALLBACK_SLOT ? &t->fallback : &t->faces[f->key >> 16];
++    Picture picture = f->steps.pictures ? gt_draw_picture(f->ft, f->steps.picture_scale, f->use->is_leaned, gid, (float)subbin * 0.25f)
++                                        : gt_paint(from->path, from->index, f->px, f->use->is_leaned, gid);
+     uint32_t x = 0, y = 0;
+     bool is_drawn = picture.pixels && picture.width < (int)UI_PICTURES_DIM - 2 && picture.height < (int)UI_PICTURES_DIM - 2;
+     if (is_drawn && !gt_keep_picture(&t->pictures, UI_PICTURES_DIM, &picture, &x, &y)) {
+@@ -395,6 +398,7 @@ static const GlyphEntry *raster(UiText *t, SizedFont *f, uint32_t gid, uint32_t
+     }
+     // 64 occupied probes is a saturated map, not a missing glyph: start over.
+     if (ix == GLYPH_CAP) { t->atlas_full = true; return NULL; }
++    if (gt_is_painted(f->ft, hb_font_get_face(f->steps.font), gid)) return raster_picture(t, f, &t->glyphs[ix], key, gid, subbin); // GT Page
+     GlyphEntry *e = &t->glyphs[ix];
+     if (f->steps.pictures) return raster_picture(t, f, e, key, gid, subbin); // GT Page
+ 
+@@ -585,7 +589,7 @@ typedef struct {
+ 
+ static void emit_glyph(UiText *t, Emit *em, SizedFont *f, uint32_t gid, float gx, float base_px, float dy) {
+     if (em->n >= em->cap || !isfinite(gx) || !isfinite(base_px) || !isfinite(dy)) return;
+-    bool single_bin = (f->key & 0xFFFFu) > GLYPH_SINGLE_BIN_PX * 64u;
++    bool single_bin = (f->key & 0xFFFFu) > GLYPH_SINGLE_BIN_PX * 64u || gt_has_drawings(f->ft); // GT Page
+     if (!single_bin) gx += 0.125f; // GT Page: the nearest quarter of a pixel
+     float fl = single_bin ? roundf(gx) : floorf(gx);
+     uint32_t subbin = single_bin ? 0u : ((uint32_t)floorf((gx - fl) * 4.0f) & 3u);
