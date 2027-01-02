@@ -1,8 +1,70 @@
+diff --git a/ui/gt_page_together.h b/ui/gt_page_together.h
+new file mode 100644
+index 0000000..678c16d
+--- /dev/null
++++ b/ui/gt_page_together.h
+@@ -0,0 +1,48 @@
++// GT Page: does things at the same time that take long and don't need each other. At a start these are the window's shaders:
++// each takes some milliseconds, and the first picture needs them.
++#ifndef GT_PAGE_TOGETHER_H
++#define GT_PAGE_TOGETHER_H
++#include <stdatomic.h>
++#include <stddef.h>
++#ifndef _WIN32
++#include <pthread.h>
++#endif
++
++typedef struct {
++    void (*make)(void *of, size_t i);
++    void *of;
++    size_t count;
++    atomic_size_t next;
++} GtTogether;
++
++static void gt_make_next(GtTogether *all) {
++    for (size_t i; (i = atomic_fetch_add(&all->next, 1u)) < all->count;) all->make(all->of, i);
++}
++
++enum { GT_HELPERS = 7 };
++
++// Calls `make` once with each number below `count`, in several threads, and comes back when all of it is done. This thread takes
++// its part, so it also works when there can't be another one.
++#ifdef _WIN32
++static DWORD WINAPI gt_help(void *all) { gt_make_next(all); return 0; }
++static void gt_make_together(void (*make)(void *, size_t), void *of, size_t count) {
++    GtTogether all = { .make = make, .of = of, .count = count };
++    HANDLE helpers[GT_HELPERS];
++    DWORD n = 0;
++    while (!getenv("GT_ALONE") && n < GT_HELPERS && n + 1u < count && (helpers[n] = CreateThread(NULL, 0, gt_help, &all, 0, NULL))) n++;
++    gt_make_next(&all);
++    if (n) WaitForMultipleObjects(n, helpers, TRUE, INFINITE);
++    while (n) CloseHandle(helpers[--n]);
++}
++#else
++static void *gt_help(void *all) { gt_make_next(all); return NULL; }
++static void gt_make_together(void (*make)(void *, size_t), void *of, size_t count) {
++    GtTogether all = { .make = make, .of = of, .count = count };
++    pthread_t helpers[GT_HELPERS];
++    size_t n = 0;
++    while (!getenv("GT_ALONE") && n < GT_HELPERS && n + 1u < count && pthread_create(&helpers[n], NULL, gt_help, &all) == 0) n++;
++    gt_make_next(&all);
++    while (n) pthread_join(helpers[--n], NULL);
++}
++#endif
++#endif
 diff --git a/ui/linux/wgpu_linux.c b/ui/linux/wgpu_linux.c
-index d65fb57..c28cb14 100644
+index d65fb57..6586632 100644
 --- a/ui/linux/wgpu_linux.c
 +++ b/ui/linux/wgpu_linux.c
-@@ -327,6 +327,38 @@ static WGPURenderPipeline make_pso(UiGpu *g, WGPUPipelineLayout pl, const char *
+@@ -42,6 +42,7 @@ UI_LINUX_DEP_LIB("wgpu_native");
+ #include "shaders_wgsl.h"
+ #include "../ui_clips.h"
+ #include "../gt_page_changes.h"
++#include "../gt_page_together.h"
+ #include "gt_page_ways.h"
+ 
+ // GT Page: targets and pictures hold sRGB numbers, which the graphics processor mixes as they are.
+@@ -327,6 +328,38 @@ static WGPURenderPipeline make_pso(UiGpu *g, WGPUPipelineLayout pl, const char *
      return make_pso_with_blend(g, pl, vs, fs, blend);
  }
  
@@ -41,7 +103,21 @@ index d65fb57..c28cb14 100644
  static WGPUBuffer make_buffer(UiGpu *g, WGPUBufferUsage usage, uint64_t size) {
      WGPUBufferDescriptor bd = WGPU_BUFFER_DESCRIPTOR_INIT;
      bd.usage = usage | WGPUBufferUsage_CopyDst;
-@@ -526,7 +558,9 @@ static bool make_pipelines(UiGpu *g) {
+@@ -521,12 +554,23 @@ static bool configure_targets(UiGpu *g) {
+     return true;
+ }
+ 
++static WGPURenderPipeline *at_start(UiGpu *g, size_t i) {
++    WGPURenderPipeline *all[] = {
++        &g->quad_pso, &g->vibrancy_pso, &g->glyph_pso, &g->tri_pso, &g->stroke_pso, &g->image_pso, &g->plain_pso,
++        &g->plain_image_pso, &g->edge_pso, &g->shadow_pso, &g->still_pso, &g->kept_pso,
++    };
++    return all[i];
++}
++static void make_one(void *g, size_t i) { made(g, at_start(g, i)); }
++
+ static bool make_pipelines(UiGpu *g) {
+     WGPUShaderSourceWGSL wgsl = WGPU_SHADER_SOURCE_WGSL_INIT;
      wgsl.code = (WGPUStringView){ .data = ui_shaders_wgsl, .length = sizeof(ui_shaders_wgsl) - 1 };
      WGPUShaderModuleDescriptor smd = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
      smd.nextInChain = &wgsl.chain;
@@ -51,18 +127,14 @@ index d65fb57..c28cb14 100644
      if (!g->shader) return false;
  
      // Group 0, every pipeline: uniforms, the six instance/clip buffers, glyph atlas, target size.
-@@ -566,28 +600,13 @@ static bool make_pipelines(UiGpu *g) {
+@@ -566,28 +610,11 @@ static bool make_pipelines(UiGpu *g) {
      g->image_pl = wgpuDeviceCreatePipelineLayout(g->device, &pld);
      if (!g->frame_pl || !g->image_pl) return false;
  
 -    WGPUBlendState vib_blend = {
 -        .color = { .operation = WGPUBlendOperation_Add, .srcFactor = WGPUBlendFactor_Zero, .dstFactor = WGPUBlendFactor_OneMinusSrcAlpha },
 -        .alpha = { .operation = WGPUBlendOperation_Add, .srcFactor = WGPUBlendFactor_Zero, .dstFactor = WGPUBlendFactor_OneMinusSrcAlpha },
-+    if (g->by_processor && !getenv("GT_EAGER")) return true;
-+    WGPURenderPipeline *at_start[] = {
-+        &g->quad_pso, &g->vibrancy_pso, &g->glyph_pso, &g->tri_pso, &g->stroke_pso, &g->image_pso, &g->plain_pso,
-+        &g->plain_image_pso, &g->edge_pso, &g->shadow_pso, &g->still_pso, &g->kept_pso,
-     };
+-    };
 -    g->quad_pso = make_pso(g, g->frame_pl, "quad_vs", "quad_fs");
 -    g->vibrancy_pso = make_pso_with_blend(g, g->frame_pl, "quad_vs", "vibrancy_fs", vib_blend);
 -    g->glyph_pso = make_pso(g, g->frame_pl, "glyph_vs", "glyph_fs");
@@ -81,12 +153,15 @@ index d65fb57..c28cb14 100644
 -    WGPUBlendComponent as_it_is = { .operation = WGPUBlendOperation_Add, .srcFactor = WGPUBlendFactor_One, .dstFactor = WGPUBlendFactor_Zero };
 -    g->kept_pso = make_pso_with_blend(g, g->image_pl, "kept_vs", "kept_fs", (WGPUBlendState){ .color = as_it_is, .alpha = as_it_is });
 -    return is_made && g->kept_pso;
-+    for (size_t i = 0; i < (g->by_processor ? 12u : 7u); i++) if (!made(g, at_start[i])) return false;
++    if (g->by_processor && !getenv("GT_EAGER")) return true;
++    size_t count = g->by_processor ? 12u : 7u;
++    gt_make_together(make_one, g, count);
++    for (size_t i = 0; i < count; i++) if (!*at_start(g, i)) return false;
 +    return true;
  }
  
  static WGPUBindGroup make_frame_group(UiGpu *g) {
-@@ -835,6 +854,8 @@ static void release_instance(void) {
+@@ -835,6 +862,8 @@ static void release_instance(void) {
  
  #include "gt_page_spare.h"
  UiGpu *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_pt, float scale) {
@@ -95,7 +170,7 @@ index d65fb57..c28cb14 100644
      UiGpu *g = calloc(1, sizeof(UiGpu));
      if (!g) return NULL;
      g->width_pt = width_pt > 0 ? width_pt : 1u;
-@@ -845,6 +866,7 @@ UiGpu *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_p
+@@ -845,6 +874,7 @@ UiGpu *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_p
      g->view_fmt = WGPUTextureFormat_BGRA8UnormSrgb;
  
      g->instance = acquire_instance();
@@ -103,7 +178,7 @@ index d65fb57..c28cb14 100644
      if (!g->instance) { free(g); return NULL; }
      if (!g->headless) {
          WGPUSurfaceDescriptor sd = WGPU_SURFACE_DESCRIPTOR_INIT;
-@@ -884,6 +906,7 @@ UiGpu *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_p
+@@ -884,6 +914,7 @@ UiGpu *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_p
          }
      }
  
@@ -111,7 +186,7 @@ index d65fb57..c28cb14 100644
      WGPURequestAdapterOptions aopts = WGPU_REQUEST_ADAPTER_OPTIONS_INIT;
      aopts.backendType = WGPUBackendType_Vulkan;
      aopts.compatibleSurface = g->surface;
-@@ -911,8 +934,10 @@ UiGpu *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_p
+@@ -911,8 +942,10 @@ UiGpu *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_p
      if (!g->adapter) { ui_gpu_destroy(g); return NULL; }
  
      // GT Page
@@ -122,7 +197,7 @@ index d65fb57..c28cb14 100644
          g->by_processor = about.adapterType == WGPUAdapterType_CPU;
          if (g->headless) gt_return_blocks(about.vendorID);
          wgpuAdapterInfoFreeMembers(about);
-@@ -961,16 +986,21 @@ UiGpu *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_p
+@@ -961,16 +994,21 @@ UiGpu *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_p
      device_wait_release(dw);
      if (!g->device) { ui_gpu_destroy(g); return NULL; }
      g->queue = wgpuDeviceGetQueue(g->device);
@@ -145,7 +220,7 @@ index d65fb57..c28cb14 100644
      if (!built || failed) {
          fprintf(stderr, "ui wgpu: could not build the renderer\n");
          ui_gpu_destroy(g);
-@@ -1175,9 +1205,9 @@ static void draw_images(UiGpu *g, WGPURenderPassEncoder rp, uint32_t first, uint
+@@ -1175,9 +1213,9 @@ static void draw_images(UiGpu *g, WGPURenderPassEncoder rp, uint32_t first, uint
          uint32_t slot = image_index(img);
          if (slot != UINT32_MAX && g->images[slot].group) {
              wgpuRenderPassEncoderSetBindGroup(rp, 1, g->images[slot].group, 0, NULL);
@@ -157,7 +232,7 @@ index d65fb57..c28cb14 100644
                  wgpuRenderPassEncoderDraw(rp, 6, j - i, 0, i);
              }
          }
-@@ -1193,29 +1223,30 @@ static void draw(WGPURenderPassEncoder rp, WGPURenderPipeline pso, uint32_t firs
+@@ -1193,29 +1231,30 @@ static void draw(WGPURenderPassEncoder rp, WGPURenderPipeline pso, uint32_t firs
  
  // GT Page: the letters in the part that is drawn right now. A page has more than a thousand, and all of them would cost the
  // processor some milliseconds for each part, even where none of them is seen.
@@ -195,7 +270,7 @@ index d65fb57..c28cb14 100644
  }
  
  // GT Page: the window shows the picture that stays. Not every driver copies into the picture of a window: the one that comes
-@@ -1240,7 +1271,7 @@ static void show_kept(UiGpu *g, WGPUCommandEncoder enc, WGPUTexture window_tex,
+@@ -1240,7 +1279,7 @@ static void show_kept(UiGpu *g, WGPUCommandEncoder enc, WGPUTexture window_tex,
      desc.colorAttachmentCount = 1; desc.colorAttachments = &onto;
      WGPURenderPassEncoder rp = group ? wgpuCommandEncoderBeginRenderPass(enc, &desc) : NULL;
      if (rp) {
@@ -204,7 +279,7 @@ index d65fb57..c28cb14 100644
          wgpuRenderPassEncoderSetBindGroup(rp, 0, g->frame_bg, 0, NULL);
          wgpuRenderPassEncoderSetBindGroup(rp, 1, group, 0, NULL);
          wgpuRenderPassEncoderDraw(rp, 3, 1, 0, 0);
-@@ -1262,7 +1293,7 @@ static void draw_quads(UiGpu *g, WGPURenderPassEncoder rp, uint32_t first, uint3
+@@ -1262,7 +1301,7 @@ static void draw_quads(UiGpu *g, WGPURenderPassEncoder rp, uint32_t first, uint3
          GtPart between;
          GtWay way = gt_way_of_quad(&g->now, &g->quads[i], &between);
          if (way == GT_IN_PARTS) {
@@ -213,7 +288,7 @@ index d65fb57..c28cb14 100644
              i++;
              continue;
          }
-@@ -1365,11 +1396,11 @@ static void draw_layer(
+@@ -1365,11 +1404,11 @@ static void draw_layer(
      if (max_band == 0u) {
          draw_quads(g, rp, q_start, q_count);
          if (t_count) {
@@ -227,7 +302,7 @@ index d65fb57..c28cb14 100644
          draw_letters(g, rp, ig_start, ig_count); // GT Page
          draw_letters(g, rp, g_start, g_count);
          return;
-@@ -1387,7 +1418,7 @@ static void draw_layer(
+@@ -1387,7 +1426,7 @@ static void draw_layer(
          if (ti < te) {
              uint32_t t_end = ui_tri_band_end(g->tris, ti, te, b);
              if (t_end > ti) {
@@ -236,7 +311,7 @@ index d65fb57..c28cb14 100644
                  wgpuRenderPassEncoderDraw(rp, 3, t_end - ti, 0, ti);
              }
              ti = t_end;
-@@ -1399,7 +1430,7 @@ static void draw_layer(
+@@ -1399,7 +1438,7 @@ static void draw_layer(
          }
          if (si < se) {
              uint32_t s_end = ui_stroke_band_end(s_src, si, se, b);
@@ -245,7 +320,7 @@ index d65fb57..c28cb14 100644
              si = s_end;
          }
          if (ig_first && ui_band_mask_has(ig_mask, b)) {
-@@ -1701,6 +1732,9 @@ uint64_t ui_gpu_render_scene(
+@@ -1701,6 +1740,9 @@ uint64_t ui_gpu_render_scene(
  
      if (is_device_lost(g) || (!g->headless && probe_device_lost(g))) return 0;
      uint64_t t0 = now_ns();
@@ -255,7 +330,7 @@ index d65fb57..c28cb14 100644
  
      WGPUTexture frame_tex = NULL;
      WGPUTextureView view = acquire(g, &frame_tex);
-@@ -1826,7 +1860,9 @@ uint64_t ui_gpu_render_scene(
+@@ -1826,7 +1868,9 @@ uint64_t ui_gpu_render_scene(
          release_unpresented_frame(g, view, frame_tex);
          return 0;
      }
@@ -265,7 +340,7 @@ index d65fb57..c28cb14 100644
      wgpuCommandBufferRelease(cb);
      if (is_known && !g->is_incomplete) gt_changes_drawn(&g->changes); // GT Page
      bool presented = true;
-@@ -1856,6 +1892,8 @@ uint64_t ui_gpu_render_scene(
+@@ -1856,6 +1900,8 @@ uint64_t ui_gpu_render_scene(
      }
      uint64_t t1 = now_ns();
      if (!is_device_lost(g)) wgpuDevicePoll(g->device, g->headless, NULL);
@@ -274,3 +349,142 @@ index d65fb57..c28cb14 100644
      return present_elapsed_us(presented, t0, t1);
  }
  
+diff --git a/ui/win/d3d12_win.c b/ui/win/d3d12_win.c
+index f7532c9..a933e0e 100644
+--- a/ui/win/d3d12_win.c
++++ b/ui/win/d3d12_win.c
+@@ -39,6 +39,9 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include "../gt_page_together.h"
++static double try_ms(void) { LARGE_INTEGER n, f; QueryPerformanceCounter(&n); QueryPerformanceFrequency(&f); return n.QuadPart * 1e3 / f.QuadPart; }
++static void try_say(const char *what, double since) { if (getenv("GT_TIMES")) { fprintf(stderr, "GT_TIMES %.2f %s %.2f\n", try_ms(), what, try_ms() - since); fflush(stderr); } }
+ 
+ // GT Page: targets and pictures hold sRGB numbers, which the graphics processor mixes as they are.
+ #define DXGI_FORMAT_B8G8R8A8_UNORM_SRGB DXGI_FORMAT_B8G8R8A8_UNORM
+@@ -417,7 +420,28 @@ static ID3D12PipelineState *make_pso(
+     );
+ }
+ 
++static void make_one(void *of, size_t i) {
++    UiWinShared *s = of;
++#define BYTES(name) ui_dxil_##name, sizeof(ui_dxil_##name)
++    const struct { ID3D12PipelineState **to; const uint8_t *vs; size_t vs_len; const uint8_t *ps; size_t ps_len; UiBlendMode blend; const char *name; } all[] = {
++        { &s->quad_pso, BYTES(quad_vs), BYTES(quad_fs), UI_BLEND_PREMUL, "quad" },
++        { &s->vibrancy_pso, BYTES(quad_vs), BYTES(vibrancy_fs), UI_BLEND_VIBRANCY, "vibrancy" },
++        { &s->tri_pso, BYTES(tri_vs), BYTES(tri_fs), UI_BLEND_PREMUL, "tri" },
++        { &s->glyph_pso, BYTES(glyph_vs), BYTES(glyph_fs), UI_BLEND_PREMUL, "glyph" },
++        { &s->glyph_ct_pso, BYTES(glyph_ct_vs), BYTES(glyph_ct_fs), UI_BLEND_CLEARTYPE, "glyph_ct" },
++        { &s->stroke_pso, BYTES(stroke_vs), BYTES(stroke_fs), UI_BLEND_PREMUL, "stroke" },
++        { &s->image_pso, BYTES(image_vs), BYTES(image_fs), UI_BLEND_PREMUL, "image" },
++        { &s->dcomp_pso, BYTES(dcomp_vs), BYTES(dcomp_fs), UI_BLEND_NONE, "dcomp" },
++    };
++#undef BYTES
++    DXGI_FORMAT format = all[i].blend == UI_BLEND_NONE ? DXGI_FORMAT_B8G8R8A8_UNORM : DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
++    double since = try_ms();
++    *all[i].to = make_pso_ex(s->device, s->root_sig, all[i].vs, all[i].vs_len, all[i].ps, all[i].ps_len, format, all[i].blend, true, NULL);
++    try_say(all[i].name, since);
++}
++
+ static bool shared_create_pipelines(UiWinShared *s) {
++    double begun = try_ms();
+     D3D12_DESCRIPTOR_RANGE range_bufs = {
+         .RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
+         .NumDescriptors = 6u,
+@@ -523,19 +547,9 @@ static bool shared_create_pipelines(UiWinShared *s) {
+     COM_RELEASE(blob);
+     if (FAILED(hr) || !s->root_sig) return false;
+ 
+-    s->quad_pso     = make_pso(s->device, s->root_sig, ui_dxil_quad_vs, sizeof(ui_dxil_quad_vs), ui_dxil_quad_fs, sizeof(ui_dxil_quad_fs), UI_BLEND_PREMUL);
+-    s->vibrancy_pso = make_pso(s->device, s->root_sig, ui_dxil_quad_vs, sizeof(ui_dxil_quad_vs), ui_dxil_vibrancy_fs, sizeof(ui_dxil_vibrancy_fs), UI_BLEND_VIBRANCY);
+-    s->tri_pso      = make_pso(s->device, s->root_sig, ui_dxil_tri_vs, sizeof(ui_dxil_tri_vs), ui_dxil_tri_fs, sizeof(ui_dxil_tri_fs), UI_BLEND_PREMUL);
+-    s->glyph_pso    = make_pso(s->device, s->root_sig, ui_dxil_glyph_vs, sizeof(ui_dxil_glyph_vs), ui_dxil_glyph_fs, sizeof(ui_dxil_glyph_fs), UI_BLEND_PREMUL);
+-    s->glyph_ct_pso = make_pso(s->device, s->root_sig, ui_dxil_glyph_ct_vs, sizeof(ui_dxil_glyph_ct_vs), ui_dxil_glyph_ct_fs, sizeof(ui_dxil_glyph_ct_fs), UI_BLEND_CLEARTYPE);
+-    s->stroke_pso   = make_pso(s->device, s->root_sig, ui_dxil_stroke_vs, sizeof(ui_dxil_stroke_vs), ui_dxil_stroke_fs, sizeof(ui_dxil_stroke_fs), UI_BLEND_PREMUL);
+-    s->image_pso    = make_pso(s->device, s->root_sig, ui_dxil_image_vs, sizeof(ui_dxil_image_vs), ui_dxil_image_fs, sizeof(ui_dxil_image_fs), UI_BLEND_PREMUL);
+-    s->dcomp_pso    = make_pso_ex(
+-        s->device, s->root_sig,
+-        ui_dxil_dcomp_vs, sizeof(ui_dxil_dcomp_vs),
+-        ui_dxil_dcomp_fs, sizeof(ui_dxil_dcomp_fs),
+-        DXGI_FORMAT_B8G8R8A8_UNORM, UI_BLEND_NONE, true, NULL
+-    );
++    try_say("shared:signature", begun);
++    gt_make_together(make_one, s, 8u);
++    try_say("shared:pipelines", begun);
+     return s->quad_pso && s->vibrancy_pso && s->tri_pso && s->glyph_pso && s->glyph_ct_pso &&
+            s->stroke_pso && s->image_pso && s->dcomp_pso;
+ }
+@@ -547,6 +561,8 @@ static bool env_is_one(const char *name) {
+ }
+ 
+ static UiWinShared *shared_create_new(bool prefer_warp, uint64_t generation) {
++    double begun = try_ms();
++    try_say("shared:begins", begun);
+     UiWinShared *s = calloc(1u, sizeof(UiWinShared));
+     if (!s) return NULL;
+     s->generation = generation;
+@@ -578,6 +594,7 @@ static UiWinShared *shared_create_new(bool prefer_warp, uint64_t generation) {
+         }
+     }
+ 
++    try_say("shared:factory", begun);
+     s->is_warp = false;
+     if (!prefer_warp) {
+         // Select minimum-power adapter and inspect GetDesc1 BEFORE D3D12CreateDevice so Optimus
+@@ -624,6 +641,7 @@ static UiWinShared *shared_create_new(bool prefer_warp, uint64_t generation) {
+         s->is_warp = true;
+     }
+ 
++    try_say(s->is_warp ? "shared:warp" : "shared:device", begun);
+     D3D12_COMMAND_QUEUE_DESC qd = {
+         .Type = D3D12_COMMAND_LIST_TYPE_DIRECT,
+         .Priority = D3D12_COMMAND_QUEUE_PRIORITY_NORMAL,
+@@ -2245,6 +2263,8 @@ static bool ensure_ct_atlas_gpu(UiGpu *g) {
+ }
+ 
+ UiGpu *ui_gpu_create(const UiWinSurface *surf, uint32_t width_pt, uint32_t height_pt, float scale) {
++    double begun = try_ms();
++    try_say("create:begins", begun);
+     UiGpu *g = calloc(1, sizeof(UiGpu));
+     if (!g) return NULL;
+     InitializeSRWLock(&g->pso_mu);
+@@ -2268,8 +2288,11 @@ UiGpu *ui_gpu_create(const UiWinSurface *surf, uint32_t width_pt, uint32_t heigh
+     g->imgs     = calloc(INITIAL_IMAGE_INSTS, sizeof(ImageInst));
+     if (g->imgs) g->imgs_cap = INITIAL_IMAGE_INSTS;
+     g->image_max_bytes = MAX_IMAGE_INST_BYTES;
++    try_say("create:lists", begun);
+     g->text     = ui_text_create(g->scale);
++    try_say("create:text", begun);
+     g->shared   = shared_acquire(g->surf.prefer_warp);
++    try_say("create:shared", begun);
+ 
+     if (!g->fence_ev || !g->quads || !g->tris || !g->glyphs || !g->clips || !g->imgs || !g->text || !g->shared) {
+         ui_gpu_destroy(g);
+@@ -2279,6 +2302,7 @@ UiGpu *ui_gpu_create(const UiWinSurface *surf, uint32_t width_pt, uint32_t heigh
+         ui_gpu_destroy(g);
+         return NULL;
+     }
++    try_say("create:ends", begun);
+     return g;
+ }
+ 
+@@ -4201,6 +4225,9 @@ shape_again:;
+ 
+     // 7. Acquire ring slot (wait for GPU to finish with this slot's previous submission).
+     uint64_t t0 = now_us();
++    static int pictures = 0;
++    double at = try_ms();
++    if (pictures < 4) try_say("picture:begins", at);
+     uint32_t ri = g->ring_ix;
+     if (!wait_fence_value(g, g->ring_fence[ri])) {
+         g->device_lost = true;
+@@ -4601,6 +4628,8 @@ shape_again:;
+         g->target_fresh = false;
+     }
+ 
++    if (pictures < 4) try_say("picture:presented", at);
++    pictures++;
+     uint64_t t1 = now_us();
+     if (g->headless) {
+         if (!wait_fence_value(g, sig)) {
