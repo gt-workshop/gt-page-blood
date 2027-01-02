@@ -101,7 +101,6 @@ async function openIn(context, { front, device }, documents, settings = {}) {
     await page.evaluate(store, {
       settings,
       raw: {},
-      session: {},
       documents,
       versions: [],
       rules: [],

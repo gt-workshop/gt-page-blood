@@ -9,8 +9,6 @@ export async function store(kept) {
     );
   for (const [name, value] of Object.entries(kept.raw))
     localStorage.setItem(name, value);
-  for (const [name, value] of Object.entries(kept.session))
-    sessionStorage.setItem(name, value);
 
   /** Opens a database, makes its stores and puts the rows into them. */
   async function fill(name, version, stores) {

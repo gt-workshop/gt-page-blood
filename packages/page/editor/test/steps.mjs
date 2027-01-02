@@ -5,7 +5,7 @@ import '../../test/app.mjs';
 export const STEPS = String.raw`
 /// What someone may do, and the computer that they have.
 @derive(json.Json)
-struct May { is_mac: bool = true, can_copy: bool = true, has_files: bool = true, is_framed: bool = false, is_linked: bool = false }
+struct May { is_mac: bool = true, can_copy: bool = true, has_files: bool = true, is_linked: bool = false }
 /// What came of something. 'waits' is what the browser was asked for and still has to answer.
 struct Seen { is_done: bool = true, asks: Vec<str> = [], waits: Option<page.Job> = .None }
 
@@ -13,7 +13,6 @@ fn opened(move content: json.Value, may: May) -> page.State {
     let s = provide { host.Settings.Brief } { page.start(1440.0, false) }
     s.system = if may.is_mac { .Mac } else { .Windows }
     s.now = 1000
-    s.is_framed = may.is_framed
     let source: Option<str> = if may.has_files { .Some("https://example.com/docs/start.md") } else { .None }
     let d = library.Document { id: "a", markdown_url: source, content, created_at: 0.0, updated_at: 0.0 }
     let loaded = page.files.Loaded { entries: [library.Entry.of(d)], folders: [], is_ordered: false, active: "a" }

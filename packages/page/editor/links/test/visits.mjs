@@ -130,7 +130,6 @@ export async function randomVisit(c) {
     canEdit: c.is(0.85),
     canCopy: c.is(0.85),
     hasFiles: c.is(0.7),
-    isFramed: c.is(0.1),
   };
   const selected = selection(c, doc);
   const page = new Page(doc, selected, may);

@@ -74,12 +74,6 @@ export const noise = {
    */
   last: ['.stats-slot > .desktop-update'],
 
-  /**
-   * Frames that don't count with where their page comes from. The original's app has a file for an editor that somebody
-   * made, and its website the page itself. What is in a frame is compared by itself.
-   */
-  frames: ['iframe.custom-frame'],
-
   /** Attributes without a meaning of their own. `value`, `checked` and `selected` are read from the live field. */
   attributes: [
     'value',

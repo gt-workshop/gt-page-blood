@@ -109,13 +109,9 @@ export function person({
 
   const after = (options) => time.pass(options?.time ?? PACE);
 
-  /**
-   * An element by its role and name. `in` says inside of which other one, as [role, name]. A page inside of the page is
-   * a `frame`.
-   */
+  /** An element by its role and name. `in` says inside of which other one, as [role, name]. */
   function find(role, name, { in: place, nth } = {}) {
     const inside = place ? find(...place) : page;
-    if (role === 'frame') return inside.frameLocator(`iframe[title="${name}"]`);
     const named = name === undefined ? {} : { name, exact: true };
     const found = inside.getByRole(role, named);
     return nth === undefined ? found : found.nth(nth);

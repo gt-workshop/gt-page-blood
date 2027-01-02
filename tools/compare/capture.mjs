@@ -34,25 +34,6 @@ export async function capture({
     optimizeForSpeed: true,
   });
   const seen = await page.evaluate(read, { noise, without });
-  // A saved editor runs in a frame of its own.
-  const frames = [];
-  for (const frame of page.frames().slice(1)) {
-    const inside = await frame
-      .evaluate(read, { noise, without })
-      .catch(() => undefined);
-    if (inside)
-      frames.push(
-        ...inside.page.map((line) =>
-          // The lines of a frame come after those of the frames before it.
-          line.replaceAll(
-            /\(line (\d+)\)/g,
-            (_, number) => `(line ${frames.length + Number(number)})`
-          )
-        ),
-        `focus: ${inside.focus}`,
-        ...inside.selection.map((line) => `selection: ${line}`)
-      );
-  }
   await page.evaluate(layOutAll, noise.classes);
   const { nodes } = await devtools.send('Accessibility.getFullAXTree');
   await page.evaluate(leaveOutAgain);
@@ -78,7 +59,6 @@ export async function capture({
 
   const parts = {
     page: seen.page,
-    frames,
     accessibility: tree(nodes, leftOut, last),
     focus: [seen.focus],
     // What a finger has touched looks as if a mouse were over it, until the next touch. That explains a picture.

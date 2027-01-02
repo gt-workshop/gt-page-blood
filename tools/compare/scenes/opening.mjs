@@ -67,6 +67,7 @@ export const scenes = [
   },
   {
     name: 'before the program is there, in the dark and in safe mode',
+    stored: { documents: few() },
     holds: ['scripts'],
     opening: 0,
     theme: 'dark',

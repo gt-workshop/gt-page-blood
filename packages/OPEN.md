@@ -10,7 +10,6 @@ What people notice most comes first. As far as anybody knows, nothing in the fir
 
 On the website nothing is missing.
 
-- Somebody who has written an editor of their own can't use it in the app, because it needs a browser. The app says so and opens the usual one. Next: show it in the web view that each system has, see [page/own](page/own).
 - Some videos are only a link. On a Mac these are WebM, live ones, and those of servers that can't send a part of a file. Elsewhere they are those that the system can't play, and on Linux all of them without GStreamer. It would take a decoder that comes with the app, in [videos/native](videos/native).
 - Pictures in AVIF need [a decoder of the system](../apps/native/README.md#installers), which not every Windows and Linux has, and one that moves stands still. Next: read all of its pictures as a `Film` in [reading.blood](paint/native/reading.blood), as with a GIF.
 - Keys for media do nothing while a video plays, and only a Mac has “Picture in Picture”. Elsewhere that needs a second window that stays in front of the others.

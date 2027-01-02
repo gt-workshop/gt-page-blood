@@ -6,13 +6,10 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { availableParallelism, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { Worker } from 'node:worker_threads';
-import {
-  maxCodeTokens,
-  validCodeBlocks,
-} from '../../../apps/page/src/editor/codeBlocks.ts';
+import { maxCodeTokens } from '../../../apps/page/src/editor/codeBlocks.ts';
 import { files as grammars } from '../scripts/grammars.mjs';
 import { bundledLanguages } from '../scripts/shiki.mjs';
 import { ours } from './both.mjs';
@@ -39,9 +36,6 @@ for (const [name, text] of grammars())
   writeFileSync(join(folder, 'grammars', `${name}.json`), text);
 
 const highlighter = await ours(folder, 'fast');
-const { fits } = await import(
-  pathToFileURL(join(folder, 'fast/highlight.js')).href
-);
 
 /** All names of each language, by the one that Shiki calls it. */
 const names = new Map(Array.from(samples.keys(), (lang) => [lang, []]));
@@ -90,27 +84,6 @@ test('code has both colors of the docs, at UTF-16 offsets', () => {
   const batch = highlight(dense);
   assert.ok(batch.length < dense.length);
   assert.equal(batch.flat().length, maxCodeTokens);
-});
-
-test('only a limited amount of code gets colors', () => {
-  const block = (units, name = 2) => ({
-    lang: 'é'.repeat(name),
-    text: '漢'.repeat(units),
-  });
-  for (const blocks of [
-    [],
-    [{ lang: 'tsx', text: '<Button/>' }],
-    [block(32_768)],
-    [block(32_769)],
-    [block(40_000)],
-    [block(1, 64)],
-    [block(1, 65)],
-    Array(100).fill(block(1000)),
-    Array(100).fill(block(1000)).concat(block(1)),
-    Array(128).fill(block(1)),
-    Array(129).fill(block(1)),
-  ])
-    assert.equal(fits(blocks), validCodeBlocks(blocks));
 });
 
 /** Compares both in workers, a few at a time, and says how much that was. */

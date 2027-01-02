@@ -7,7 +7,6 @@ export function read({ noise, without, within }) {
   const closed = noise.contents.join(',');
   const wrappers = noise.wrappers.join(',');
   const last = noise.last.join(',');
-  const frames = noise.frames.join(',');
   const dropped = new Set(noise.attributes);
   const unseen = noise.unseen.elements.join(',');
   const references = new Set(noise.references);
@@ -54,7 +53,6 @@ export function read({ noise, without, within }) {
       if (dropped.has(name) || name === 'class' || name === 'style') continue;
       if (noise.unseen.attributes.includes(name) && element.matches(unseen))
         continue;
-      if (/^src(?:doc)?$/.test(name) && element.matches(frames)) continue;
       // ../names.mjs compares these with the other version.
       if (name === 'id') say('id', isGenerated(value) ? '(made up)' : value);
       else if (references.has(name)) {
@@ -242,8 +240,6 @@ export function read({ noise, without, within }) {
   // ---- What is stored
   async function stored() {
     const list = [];
-    // A frame without an origin may not store anything.
-    if (window !== window.top) return list;
     const text = (value) => {
       try {
         return sorted(JSON.parse(value));

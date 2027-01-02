@@ -28,8 +28,8 @@ export { createGradingPlugin };
 
 /** What the workspace and the page of a document show about Pangram. */
 export function Workspace({ paper }) {
-  const { key, isCustom, canCopy, view, graded } = useSyncExternalStore(paper.listen, paper.read);
-  const unavailable = isCustom ? texts.custom : canCopy ? '' : texts.restricted;
+  const { key, canCopy, view, graded } = useSyncExternalStore(paper.listen, paper.read);
+  const unavailable = canCopy ? '' : texts.restricted;
   const { controls, check, progress } = usePangram(false, key, unavailable);
   const own = unavailable ? undefined : check;
   useEffect(() => { if (view) updateExternalCheck(view, own); }, [view, own]);
@@ -103,16 +103,15 @@ class Paper {
     this.#listeners.add(notify);
     return () => this.#listeners.delete(notify);
   };
-  /** Shows a document. GT Page doesn't read one that is in a custom editor. */
-  open({ key, doc, canCopy }, isCustom) {
+  /** Shows a document. */
+  open({ key, doc, canCopy }) {
     let { view } = this.#now;
-    if (isCustom || key !== this.#now.key) {
+    if (key !== this.#now.key) {
       view?.destroy();
       view = undefined;
     }
-    if (!isCustom)
-      view ??= new View(doc, () => this.#change({ graded: view.graded }));
-    this.#change({ key, canCopy, isCustom, view, graded: view?.graded });
+    view ??= new View(doc, () => this.#change({ graded: view.graded }));
+    this.#change({ key, canCopy, view, graded: view.graded });
   }
   close() {
     this.#now.view?.destroy();
@@ -206,7 +205,7 @@ export class TheirComputer extends TheirMain {
     return names.find((name) => name.startsWith('Likely AI-generated'));
   }
   expand = () => this.grade.press(this.list);
-  open = (document, isCustom) => this.paper.open(document, isCustom);
+  open = (document) => this.paper.open(document);
   edit = (tr) => this.paper.read().view.dispatch(tr);
 
   /** It cuts a long quote anywhere, even in the middle of a character. Ours never does. */

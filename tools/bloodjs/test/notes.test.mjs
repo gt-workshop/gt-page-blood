@@ -16,7 +16,7 @@ const ELSEWHERE = /^(json|script|segments|texts|urls|yaml)\b/;
 /** They do something else on purpose, and say so. */
 const DIFFERENT = [
   ...['chars.is_whole', 'chars.joined', 'chars.joined_back', 'chars.width'],
-  ...['google.has_half', 'grader.en.has_markers', 'page.own.nowhere'],
+  ...['google.has_half', 'grader.en.has_markers'],
 ];
 /** They give a number, and not a place in the text. */
 const COUNTS = ['chars.units', 'google.bytes'];

@@ -7,7 +7,7 @@ import { named } from '../names.mjs';
 import { noise } from '../noise.mjs';
 import { read } from '../page/read.mjs';
 
-/** A dialog, a field, two menus and the frame of a saved editor, as the original writes them. */
+/** A dialog, a field and two menus, as the original writes them. */
 const ORIGINAL = `
   <dialog open aria-labelledby="_r_1_-title" aria-describedby="_r_1_-body">
     <h2 id="_r_1_-title">Rename</h2>
@@ -19,13 +19,9 @@ const ORIGINAL = `
   <button aria-controls="_r_5_">Edit</button>
   <div class="menu" id="_r_5_"><button>Undo</button></div>
   <img src="/gt-logo.svg"><svg data-slot="icon"></svg>
-  <iframe class="custom-frame" src="/preview.html"></iframe>
   <main id="main">Text</main>`;
 
-/**
- * The same with names that people can read, nothing in the closed menu, a logo with a hash in its name, and the page of
- * the frame as a text.
- */
+/** The same with names that people can read, nothing in the closed menu, and a logo with a hash in its name. */
 const SAME = `
   <dialog open aria-labelledby="rename-title" aria-describedby="rename-body">
     <h2 id="rename-title">Rename</h2>
@@ -37,7 +33,6 @@ const SAME = `
   <button aria-controls="menu-(edit)">Edit</button>
   <div class="menu" id="menu-(edit)"><button>Undo</button></div>
   <img src="/assets/gt-logo-Ot7-sFdi.svg"><svg></svg>
-  <iframe class="custom-frame" srcdoc="&lt;p>"></iframe>
   <main id="main">Text</main>`;
 
 /** What is changed in the second page, and what has to be said about it. */

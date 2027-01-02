@@ -91,7 +91,7 @@ export function finger({
   ];
   /** Opens what an element is in, if that's closed. */
   async function open(target) {
-    if (target[0] === 'frame' || (await isThere(target))) return;
+    if (await isThere(target)) return;
     for (const [i, door] of doors().entries()) {
       if (!(await door.count())) continue;
       const use = async () => {

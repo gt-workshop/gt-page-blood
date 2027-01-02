@@ -233,7 +233,7 @@ const settings = {
   theme: 'dark',
   'document-order': JSON.stringify(['é', '👋']),
   'document-folders': JSON.stringify(some(3, 9, () => line())),
-  build: JSON.stringify({ id: 'one', js: 'x'.repeat(9000), css: '“”' }),
+  large: `“${'x'.repeat(9000)}”`,
 };
 const rules = some(5, 9, (_, i) => ({
   id: `${'rule-'.repeat(1 + random(4))}${i}`,
@@ -301,6 +301,8 @@ test('documents, versions, rules and settings come over as they were', async () 
     async ({ settings, rules }) => {
       for (const [name, text] of Object.entries(settings))
         localStorage.setItem(`gt-page-${name}`, text);
+      // An editor that somebody changed for themselves. There are none any more.
+      localStorage.setItem('gt-page-build', '{"id":"one"}');
       for (const rule of rules) await window.original.writeRule(null, rule);
     },
     { settings, rules }
@@ -324,14 +326,14 @@ test('documents, versions, rules and settings come over as they were', async () 
   assert.ok(files(two.folder, '.ldb').length, 'there are tables');
   assert.ok(files(two.folder, '.blob/').length, 'there are large values');
 
-  const ours = taken(two.folder, Object.keys(settings));
+  const ours = taken(two.folder, [...Object.keys(settings), 'build']);
   const where = `seed ${seed}`;
   assert.equal(ours.problem, '', where);
   // The library passes over what it doesn't know, and the original doesn't.
   const known = theirs.documents.map(({ later, odd, ...doc }) => doc);
   assert.deepEqual(ours.documents, whole(known), where);
   assert.deepEqual(ours.versions, whole(theirs.versions), where);
-  assert.deepEqual(ours.settings, Object.values(settings), where);
+  assert.deepEqual(ours.settings, [...Object.values(settings), '-'], where);
   assert.deepEqual(JSON.parse(ours.rules), theirs.rules, where);
   // Each file has all that was saved.
   for (const [id, text] of theirs.raw)

@@ -63,15 +63,12 @@ fn names_of<T>(work: Vec<(str, T)>) -> str { std.text.join([name.clone() for (na
   }
 );
 
-// What is different on purpose. An editor that somebody has made for themselves hears `null` from the app when no heading was
-// chosen, and nothing about that in a browser, see `packages/page/own/telling.blood`.
-const plain = (line) => line.replaceAll(/,?"jump":null/g, '');
-// As soon as a text isn't plain ASCII, there is more. Positions in a document are bytes natively and units of UTF-16 in
+// What is different on purpose, as soon as a text isn't plain ASCII. Positions in a document are bytes natively and units of UTF-16 in
 // JavaScript, and so a grade doesn't always take over as much of the last one, such as the numbers of its findings. What
 // lies at all these positions is compared anyway: the page, the document and what is selected. In the text that Pangram
 // gets, a space stands for each of them that is code. Where a text gets too long, only JavaScript can cut a character in two.
 const any = (line) => {
-  const own = plain(line)
+  const own = line
     .replaceAll('\ufffd', '')
     .replaceAll(/\bfix-(help-)?\d+/g, 'fix-$1_');
   if (!/^(state|hears|asked|request) /.test(own)) return own;
@@ -90,7 +87,7 @@ test('the app and the website show the same page', async () => {
     seeds.map((seed, i) =>
       i % 2
         ? play({ seed, steps: 400, given: 'any', alike: any })
-        : play({ seed, steps: 400, alike: plain })
+        : play({ seed, steps: 400 })
     )
   );
 });

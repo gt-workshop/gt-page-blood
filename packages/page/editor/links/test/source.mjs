@@ -108,7 +108,7 @@ fn units(p: doc.Pool, root: doc.Node, pos: u64) -> json.Value { json.number(p.to
 // The window beside a link, in a page.
 
 @derive(json.Json)
-struct May { can_edit: bool = true, can_copy: bool = true, has_files: bool = true, is_framed: bool = false }
+struct May { can_edit: bool = true, can_copy: bool = true, has_files: bool = true }
 @derive(json.Json)
 struct Step { act: str, text: str, at: u64, held: Vec<str>, is_on: bool, selection: json.Value }
 fn Step.holds(a: Step, name: str) -> bool { a.held.contains(name) }
@@ -119,7 +119,6 @@ fn visit(content: json.Value, selected: json.Value, may: May, steps: Vec<Step>) 
     let s = provide { host.Settings.Brief } { page.start(1440.0, false) }
     s.system = .Mac
     s.now = 1000
-    s.is_framed = may.is_framed
     let source: Option<str> = if may.has_files { .Some("https://example.com/docs/start.md") } else { .None }
     let d = library.Document { id: "a", markdown_url: source, content: content.clone(), created_at: 0.0, updated_at: 0.0 }
     let loaded = page.files.Loaded { entries: [library.Entry.of(d)], folders: [], is_ordered: false, active: "a" }

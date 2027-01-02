@@ -54,9 +54,6 @@ const TROUBLES = [
 ];
 const ONE_OR_NONE = [undefined, 'some'];
 const YES_NO = [true, false];
-/** Why a document isn't checked, and the name of what the original says about that. */
-const WHY = { Sharing: 'restricted', OwnEditor: 'custom' };
-const BARRIERS = [undefined, ...Object.keys(WHY)];
 
 /** Every way to choose one of each. */
 const all = (choices) =>
@@ -80,7 +77,7 @@ const STATES = [
     isConnected: [true],
     isAutomatic: [false],
     setup: YES_NO,
-    barrier: BARRIERS,
+    isRestricted: YES_NO,
   }),
   // The settings, or only their row.
   ...all({
@@ -92,13 +89,13 @@ const STATES = [
     error: ONE_OR_NONE,
     isChecking: YES_NO,
     problem: ONE_OR_NONE,
-    barrier: BARRIERS,
+    isRestricted: YES_NO,
   }).filter(
     (s) =>
       // Documents are only checked when nothing else goes on. What is wrong with the last check is gone by the next one.
       !(
         (s.isChecking || s.problem) &&
-        (!s.isAutomatic || s.deed || s.barrier)
+        (!s.isAutomatic || s.deed || s.isRestricted)
       ) &&
       !(s.isChecking && s.problem) &&
       !(s.deed && s.error)
@@ -112,7 +109,8 @@ function inOurs(s) {
   state.files.isReady = s.isReady;
   own.isConnected = !!s.isConnected;
   own.isAutomatic = !!s.isAutomatic;
-  for (const name of ['barrier', 'deed', 'error', 'setup', 'settings'])
+  own.isRestricted = !!s.isRestricted;
+  for (const name of ['deed', 'error', 'setup', 'settings'])
     own[name] = s[name];
   if (s.isSigningIn || s.deed === 'SignIn')
     own.signIn = { until: 0, step: 'Starting' };
@@ -129,7 +127,7 @@ function inTheirs(s) {
     account &&
       element(theirs.ConnectionSetups, { key: 'setup', pangram: account }),
   ]);
-  let account = accountOf({ ...s, deed: undefined, barrier: undefined }, said);
+  let account = accountOf({ ...s, deed: undefined, isRestricted: false }, said);
   if (s.settings !== undefined) {
     assert.ok(screen.press(theirs.dialog.settings));
     if (s.settings !== s.isAutomatic)
@@ -155,7 +153,7 @@ function accountOf(s, said) {
     error: about(s.error),
     problem: about(s.problem),
     scanning: !!s.isChecking,
-    unavailable: theirs.texts[WHY[s.barrier]] ?? '',
+    unavailable: s.isRestricted ? theirs.texts.restricted : '',
     update: says('update'),
     stop: says('stop'),
     clearError: says('clearError'),

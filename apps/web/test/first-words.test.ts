@@ -510,7 +510,7 @@ test('only somebody new sees a page to write on before GT Page is there', () =>
     ][] = [
       ['somebody new', true],
       ['somebody new with a link that counts visitors', true, '/?ref=friends'],
-      ['safe mode', false, '/?safe=1'],
+      ['somebody new in safe mode', true, '/?safe=1'],
       ['a link to a document', false, '/example.com/notes.md'],
       [
         'a browser without storage',

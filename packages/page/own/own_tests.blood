@@ -1,86 +1,44 @@
-/// Somebody with rules and an editor of their own, from the first day to the last.
+/// Somebody with writing rules of their own, from the first day to the last.
 namespace page.own
 
-/// They, and what the frame has heard so far.
-struct Owner { p: page.Person, heard: Vec<str> = [] }
-
-/// Opens GT Page for somebody who has this, and does all the work for that.
-fn open_as(move has: Vec<Msg>, is_app: bool = false) -> Owner needs { library.Store, page.Desk, library.Rules, library.Editors, rules.Engine } {
-    let o = Owner { p: page.open_page(1280.0) }
-    o.p.s.origin = "https://gt.page"
-    o.p.s.own.has_browser = !is_app
-    o.p.s.own.add(parts())
-    for msg in move has { o.tell(move msg) }
-    o
-}
-fn Owner.tell(mut o: Owner, move msg: Msg) needs { library.Store, page.Desk, library.Rules, library.Editors, rules.Engine } {
-    o.p.tell(.Own(move msg))
-    o.work()
+/// Opens GT Page for them, and does all the work for that.
+fn open_with_rules() -> page.Person needs { library.Store, page.Desk, library.Rules, rules.Engine } {
+    let p = page.open_page(1280.0)
+    p.s.own.add(parts())
+    p.tell(.Own(.HasRules))
+    work(mut p)
+    p
 }
 /// Does what there is to do, until there is nothing more.
-fn Owner.work(mut o: Owner) needs { library.Store, page.Desk, library.Rules, library.Editors, rules.Engine } {
-    while !o.p.own.is_empty() { for job in move std.mem.take(mut o.p.own) { o.do_job(move job) } }
-}
-fn Owner.do_job(mut o: Owner, move job: Job) needs { library.Store, page.Desk, library.Rules, library.Editors, rules.Engine } {
-    match move job {
-        .Frame(.Connect(number)) => o.heard.push("connect $number")
-        .Frame(.Post(message)) => o.heard.push(message.write())
-        .Frame(.Close) => o.heard.push("close")
-        other => {
-            let msg = perform(move other)
-            o.p.tell(move msg)
-        }
-    }
-}
-/// Lets the editor in the frame say something.
-fn Owner.says(mut o: Owner, message: str) needs { library.Store, page.Desk, library.Rules, library.Editors, rules.Engine } {
-    let .Some(said) = read(json.parse(message) ?? json.null()) else { return }
-    let frame = if o.p.s.own.frame is .Some(f) { f.number } else { 0 }
-    o.tell(.Frame(.Said { frame, said }))
-}
-/// Chooses something in the menu of the document, if it is there.
-fn Owner.chooses(mut o: Owner, item: str) -> bool needs { library.Store, page.Desk } {
-    o.p.tell(.Ui(.OpenMenu { name: "file", from_end: false }))
-    o.p.press(item)
-}
-/// What the frame has heard since the last time.
-fn Owner.hears(mut o: Owner) -> str { std.text.join(std.mem.take(mut o.heard), " ") }
-/// Opens the editor in the frame until it shows the document.
-fn Owner.opens(mut o: Owner) needs { library.Store, page.Desk, library.Rules, library.Editors, rules.Engine } {
-    o.tell(.Frame(.Loaded))
-    o.says(r#"{"type":"connected"}"#)
-    o.says(r#"{"type":"ready"}"#)
+fn work(mut p: page.Person) needs { library.Store, page.Desk, library.Rules, rules.Engine } {
+    while !p.own.is_empty() { for job in move std.mem.take(mut p.own) { p.tell(perform(move job)) } }
 }
 
-/// An editor as an older GT Page kept it.
-fn kept(id: str, form: u32) -> str { "{\"id\":\"$id\",\"js\":\"run()\",\"css\":\"a{}\",\"sources\":{\"Page.tsx\":\"x\"},\"documentVersion\":$form}" }
 fn rule_named(id: str, source: str) -> library.Rule {
     library.Rule { id: id.clone(), name: "Rule $id", description: "Say which.", color: "#0a7d4f", source: source.clone() }
 }
 fn notes_with(text: str) -> library.Document { page.page_with("a", "Notes", [("paragraph", text.clone())]) }
 fn found_at(places: [(u64, u64)]) -> Result<Vec<rules.Span>, rules.Trouble> { .Ok([rules.Span { start, end } for (start, end) in places]) }
 
-// Rules.
-
 test "rules mark the document beside our checks" {
     let answers: Map<str, Result<Vec<rules.Span>, rules.Trouble>> = Map.new()
     answers.insert("rivers", found_at([(4, 9)]))
     provide {
-        page.Desk, library.Store.Brief([notes_with("The river runs.")]), library.Editors.Brief(.None, .None)
+        page.Desk, library.Store.Brief([notes_with("The river runs.")])
         library.Rules.Brief([rule_named("rivers", "rivers"), rule_named("broken", "other")]), rules.Engine.Told(answers)
     } {
-        let o = open_as([.HasRules])
-        assert o.p.names() == "Notes" && o.p.s.editor.open is .Some(_)
-        o.p.ring("grade")
-        o.work()
-        let .Some(report) = o.p.s.editor.writing.checks.report else { assert false }
+        let p = open_with_rules()
+        assert p.names() == "Notes" && p.s.editor.open is .Some(_)
+        p.ring("grade")
+        work(mut p)
+        let .Some(report) = p.s.editor.writing.checks.report else { assert false }
         std.test.assert_eq("found", std.text.join(["${f.check} ${f.from}-${f.to}" for f in report.findings if f.check.starts_with("custom.")], ","), "custom.rivers 5-10")
         // The one without a function is turned off, so that nobody asks for it any more.
         assert report.failed == ["custom.broken"]
-        o.p.tell(.Editor(.Writing(.Toggle("custom.broken"))))
-        o.p.ring("grade")
-        o.work()
-        let .Some(after) = o.p.s.editor.writing.checks.report else { assert false }
+        p.tell(.Editor(.Writing(.Toggle("custom.broken"))))
+        p.ring("grade")
+        work(mut p)
+        let .Some(after) = p.s.editor.writing.checks.report else { assert false }
         assert after.failed.is_empty() && host.Settings.get(page.CHECKS) == .Some(r#"{"target":{"hard":10,"veryHard":14},"disabled":["english.adverb","custom.broken"]}"#)
     }
 }
@@ -90,260 +48,39 @@ test "rules stop after the one that is at work when the text changes" {
     answers.insert("a", found_at([(0, 3)]))
     answers.insert("b", found_at([(4, 9)]))
     provide {
-        page.Desk, library.Store.Brief([notes_with("The river runs.")]), library.Editors.Brief(.None, .None)
+        page.Desk, library.Store.Brief([notes_with("The river runs.")])
         library.Rules.Brief([rule_named("a", "a"), rule_named("b", "b")]), rules.Engine.Told(answers)
     } {
-        let o = open_as([.HasRules])
-        o.p.ring("grade")
-        assert o.p.own.len() == 1 && o.p.own[0] is .Run { run: 1, .. }
-        let asked = std.mem.take(mut o.p.own)
+        let p = open_with_rules()
+        p.ring("grade")
+        assert p.own.len() == 1 && p.own[0] is .Run { run: 1, .. }
+        let asked = std.mem.take(mut p.own)
         // Another check is turned off meanwhile.
-        o.p.tell(.Editor(.Writing(.Toggle("spelling.typo"))))
-        for job in move asked { o.do_job(move job) }
-        assert o.p.own.is_empty()
-        o.p.ring("grade")
-        assert o.p.own.len() == 1 && o.p.own[0] is .Run { run: 2, .. }
-        o.work()
-        let .Some(report) = o.p.s.editor.writing.checks.report else { assert false }
+        p.tell(.Editor(.Writing(.Toggle("spelling.typo"))))
+        for job in move asked { p.tell(perform(move job)) }
+        assert p.own.is_empty()
+        p.ring("grade")
+        assert p.own.len() == 1 && p.own[0] is .Run { run: 2, .. }
+        work(mut p)
+        let .Some(report) = p.s.editor.writing.checks.report else { assert false }
         assert [f.check.clone() for f in report.findings if f.check.starts_with("custom.")] == ["custom.a", "custom.b"]
     }
 }
 
 test "a warning says why there are no rules" {
-    provide { page.Desk, library.Store.Brief([]), library.Editors.Brief(.None, .None), library.Rules.Brief([]), rules.Engine.Told(Map.new()) } {
-        let o = open_as([.HasRules])
-        assert !o.p.sees("warning") && o.p.s.editor.writing.checks.settings.rules.is_empty()
-        o.tell(.Rules(.Err(.NoAccess)))
-        assert o.p.reads("warning").starts_with(library.NoRules.NoAccess.problem().text())
-        assert o.p.press("Dismiss") && !o.p.sees("warning")
+    provide { page.Desk, library.Store.Brief([]), library.Rules.Brief([]), rules.Engine.Told(Map.new()) } {
+        let p = open_with_rules()
+        assert !p.sees("warning") && p.s.editor.writing.checks.settings.rules.is_empty()
+        p.tell(.Own(.Rules(.Err(.NoAccess))))
+        assert p.reads("warning").starts_with(library.NoRules.NoAccess.problem().text())
+        assert p.press("Dismiss") && !p.sees("warning")
     }
 }
 
-// The editor.
-
-test "their editor shows the document and changes it" {
-    provide {
-        page.Desk, library.Store.Brief([notes_with("One.")]), library.Editors.Brief(.Some(kept("e", 4)), .None), library.Rules.Brief([])
-        rules.Engine.Told(Map.new())
-    } {
-        let o = open_as([.HasEditor])
-        // There is no toolbar of ours, and no grade.
-        assert o.p.sees("custom-frame") && !o.p.sees("editor-area") && o.p.s.editor.open is .None
-        o.tell(.Frame(.Loaded))
-        // Whatever the frame loads after that gets nothing.
-        o.tell(.Frame(.Loaded))
-        std.test.assert_eq("line", o.hears(), "connect 1")
-        o.says(r#"{"type":"connected"}"#)
-        std.test.assert_eq("first", o.hears(), r#"{"build":{"js":"run()","css":"a{}"},"theme":"light","settings":{"target":{"hard":10,"veryHard":14},"disabled":["english.adverb"],"rules":[]},"panel":true,"writingWidth":260,"jump":null,"doc":{"id":"a","title":"Notes","content":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"One."}]}]}}}"#)
-        // What happens before the editor is there comes with the first change after that.
-        o.p.tell(.Frame(.ToggleTheme))
-        assert o.hears() == "" && { o.says(r#"{"type":"ready"}"#); o.hears() == r#"{"theme":"dark"}"# }
-        o.says(r#"{"type":"edit","value":{"title":"More","content":{"type":"doc","content":[{"type":"heading","attrs":{"level":2},"content":[{"type":"text","text":"Two"}]}]}}}"#)
-        assert o.hears() == r#"{"name":"More"}"# && o.p.names() == "More"
-        let .Some(saved) = library.Store.read("a")? else { assert false }
-        assert saved.title == "More" && library.outline(saved.content)[0].title == "Two"
-        // Somebody goes to that heading twice.
-        assert o.p.press("Two") && o.p.press("Two")
-        o.work()
-        assert o.hears() == r#"{"jump":{"index":0}} {"jump":{"index":0}}"#
-        o.says(r#"{"type":"panel","value":false}"#)
-        o.says(r#"{"type":"writingWidth","value":300}"#)
-        o.says(r#"{"type":"settings","value":{"target":{"hard":8,"veryHard":12},"disabled":["spelling.typo"]}}"#)
-        std.test.assert_eq("notes", o.hears(), r#"{"panel":false} {"writingWidth":300} {"settings":{"target":{"hard":8,"veryHard":12},"disabled":["spelling.typo"],"rules":[]}}"#)
-        assert host.Settings.get("writing") == .Some("false") && host.Settings.get("writing-width") == .Some("300")
-    }
-}
-
-test "what an editor says is checked" {
-    provide {
-        page.Desk, library.Store.Brief([notes_with("One.")]), library.Editors.Brief(.Some(kept("e", 4)), .None), library.Rules.Brief([])
-        rules.Engine.Told(Map.new())
-    } {
-        let o = open_as([.HasEditor])
-        o.opens()
-        let _ = o.hears()
-        for (message, problem) in [
-            (r#"{"type":"edit","value":{"title":5}}"#, "The custom editor sent a title that isn’t text.")
-            (r#"{"type":"edit","value":{"content":{"type":"paragraph"}}}"#, "The custom editor sent an unsupported document.")
-            (r#"{"type":"edit","value":{}}"#, "The custom editor sent an empty update.")
-            (r#"{"type":"edit","value":"text"}"#, "The custom editor sent an empty update.")
-            (r#"{"type":"settings","value":{"target":{"hard":9,"veryHard":9},"disabled":[]}}"#, "The custom editor sent unsupported writing settings.")
-            (r#"{"type":"edit"}"#, "gt.page couldn’t apply the custom editor’s update.")
-            (r#"{"type":"edit","value":{"content":null}}"#, "gt.page couldn’t apply the custom editor’s update.")
-            (r#"{"type":"edit","value":{"content":{"type":"doc","content":[{"type":"text","text":"x"}]}}}"#, "gt.page couldn’t apply the custom editor’s update.")
-            (r#"{"type":"error"}"#, "The custom editor stopped working.")
-        ] {
-            o.says(message)
-            std.test.assert_eq(message, o.p.reads("warning"), "$problem Choose Restore default editor to keep writing. Restore default editorDismiss")
-            assert o.p.press("Dismiss") && !o.p.sees("warning")
-        }
-        for message in [r#"{"type":"open"}"#, r#"{"type":"panel","value":1}"#, r#"{"type":"writingWidth","value":"1"}"#, "5", "null", "[]"] { o.says(message) }
-        assert !o.p.sees("warning") && o.hears() == "" && o.p.names() == "Notes"
-        // Questions that are wrong get an empty answer.
-        o.says(r#"{"type":"highlight","value":[{"lang":"js"}]}"#)
-        o.says(r#"{"type":"rules","value":5}"#)
-        assert o.hears() == r#"{"codeResult":[]} {"ruleResult":{"issues":[],"ruleErrors":[]}}"#
-    }
-}
-
-test "their editor asks what the rules find" {
-    let answers: Map<str, Result<Vec<rules.Span>, rules.Trouble>> = Map.new()
-    answers.insert("face", found_at([(0, 2), (3, 5)]))
-    provide {
-        page.Desk, library.Store.Brief([notes_with("One.")]), library.Editors.Brief(.Some(kept("e", 4)), .None)
-        library.Rules.Brief([rule_named("faces", "face"), rule_named("broken", "")]), rules.Engine.Told(answers)
-    } {
-        let o = open_as([.HasEditor, .HasRules])
-        o.opens()
-        assert o.hears().contains(r##""rules":[{"id":"custom.faces","name":"Rule faces","description":"Say which.","color":"#0a7d4f"}"##)
-        o.says(r#"{"type":"rules","value":"😀 no"}"#)
-        std.test.assert_eq("found", o.hears(), r#"{"ruleResult":{"issues":[{"type":"custom.faces","start":0,"end":2},{"type":"custom.faces","start":3,"end":5}],"ruleErrors":["custom.broken"]}}"#)
-        // Other settings end a question early, and another question waits for the answer to the first.
-        o.p.tell(.Own(.Frame(.Said { frame: 1, said: .Check(.Some("abcde")) })))
-        o.p.tell(.Own(.Frame(.Said { frame: 1, said: .Check(.Some("abc")) })))
-        assert o.p.own.len() == 1
-        let asked = std.mem.take(mut o.p.own)
-        o.says(r#"{"type":"settings","value":{"target":{"hard":8,"veryHard":12},"disabled":[]}}"#)
-        for job in move asked { o.do_job(move job) }
-        o.work()
-        assert o.hears().ends_with(r#"{"ruleResult":{"issues":[{"type":"custom.faces","start":0,"end":2},{"type":"custom.faces","start":3,"end":5}],"ruleErrors":[]}}"#)
-    }
-}
-
-test "a document that only an account can read opens in our editor" {
-    let mine = library.Document { github_access: .Some(.Private), ..page.page_with("b", "Work", [("paragraph", "Two.")]) }
-    provide {
-        page.Desk, library.Store.Brief([notes_with("One."), mine]), library.Editors.Brief(.Some(kept("e", 4)), .None), library.Rules.Brief([])
-        rules.Engine.Told(Map.new())
-    } {
-        let o = open_as([.HasEditor])
-        o.p.tell(.Files(.Open("b")))
-        o.work()
-        assert !o.p.sees("custom-frame") && o.p.s.editor.open is .Some(_)
-        o.p.tell(.Files(.Open("a")))
-        o.work()
-        assert o.p.sees("custom-frame") && o.p.s.editor.open is .None
-        // What an older frame says late isn't about this document.
-        let frame = if o.p.s.own.frame is .Some(f) { f.number } else { 0 }
-        let _ = o.hears()
-        o.tell(.Frame(.Said { frame: frame - 1, said: .Edit { title: .Some("Wrong"), content: .None } }))
-        assert o.p.names().contains("Notes") && !o.p.names().contains("Wrong")
-    }
-}
-
-test "somebody goes back to the editor before, and then to ours" {
-    provide {
-        page.Desk, library.Store.Brief([notes_with("One.")]), library.Editors.Brief(.Some(kept("b", 4)), .Some("b\n${kept("a", 4)}"))
-        library.Rules.Brief([]), rules.Engine.Told(Map.new())
-    } {
-        let o = open_as([.HasEditor])
-        o.opens()
-        assert o.chooses("Undo editor change")
-        o.work()
-        // The frame of the other editor is another one.
-        assert o.hears().ends_with("close") && o.p.s.own.frame is .Some(f) && f.number == 2 && !o.chooses("Undo editor change")
-        assert o.chooses("Restore default editor")
-        o.work()
-        assert !o.p.sees("custom-frame") && o.p.s.editor.open is .Some(_) && !o.chooses("Restore default editor")
-        assert library.own_editor()? is .None
-    }
-}
-
-test "an editor from an older GT Page isn't used, which somebody reads once" {
-    provide {
-        page.Desk, library.Store.Brief([notes_with("One.")]), library.Editors.Brief(.Some(kept("b", 3)), .Some("b\n${kept("a", 2)}"))
-        library.Rules.Brief([]), rules.Engine.Told(Map.new())
-    } {
-        let o = open_as([.HasEditor])
-        assert o.p.s.editor.open is .Some(_) && !o.p.sees("custom-frame")
-        std.test.assert_eq("notice", o.p.reads("warning"), "${OLD_EDITOR.text()} Dismiss")
-        // Something else that goes wrong comes first.
-        o.p.tell(.Warn("It broke."))
-        assert o.p.reads("warning") == "It broke. Dismiss" && o.p.press("Dismiss") && o.p.reads("warning").starts_with("Your saved editor")
-        assert o.p.press("Dismiss") && !o.p.sees("warning")
-        assert o.chooses("Undo editor change")
-        o.work()
-        assert !o.p.sees("warning") && o.chooses("Restore default editor")
-        o.work()
-        assert library.own_editor()? is .None
-    }
-}
-
-test "the app can't run their editor, so ours opens and says why" {
-    provide {
-        page.Desk, library.Store.Brief([notes_with("One.")]), library.Editors.Brief(.Some(kept("e", 4)), .None), library.Rules.Brief([])
-        rules.Engine.Told(Map.new())
-    } {
-        let o = open_as([.HasEditor], true)
-        assert o.p.s.editor.open is .Some(_) && !o.p.sees("custom-frame")
-        std.test.assert_eq("notice", o.p.reads("warning"), "${NOT_IN_THE_APP.text()} Dismiss")
-        o.p.tell(.Warn("It broke."))
-        assert o.p.reads("warning") == "It broke. Dismiss" && o.p.press("Dismiss") && o.p.press("Dismiss") && !o.p.sees("warning")
-        // It stays until somebody removes it.
-        assert library.own_editor()? is .Some(_) && o.chooses("Restore default editor")
-        o.work()
-        assert library.own_editor()? is .None && !o.chooses("Restore default editor")
-        // One that is too old says so everywhere.
-        library.Editors.replace(.Some(kept("f", 3)))?
-        std.test.assert_eq("old", open_as([.HasEditor], true).p.reads("warning"), "${OLD_EDITOR.text()} Dismiss")
-    }
-}
-
-test "a warning gives a way out of a broken editor" {
-    provide {
-        page.Desk, library.Store.Brief([notes_with("One.")]), library.Editors.Brief(.Some(kept("e", 4)), .None), library.Rules.Brief([])
-        rules.Engine.Told(Map.new())
-    } {
-        let o = open_as([.HasEditor])
-        o.opens()
-        o.says(r#"{"type":"error"}"#)
-        assert o.p.press("Restore default editor")
-        o.work()
-        assert !o.p.sees("warning") && o.p.s.editor.open is .Some(_) && library.own_editor()? is .None
-    }
-}
-
-test "another tab has changed the editor" {
-    provide {
-        page.Desk, library.Store.Brief([notes_with("One.")]), library.Editors.Brief(.Some(kept("e", 4)), .None), library.Rules.Brief([])
-        rules.Engine.Told(Map.new())
-    } {
-        let o = open_as([.HasEditor])
-        library.Editors.replace(.Some(kept("f", 4)))?
-        assert o.chooses("Restore default editor")
-        o.work()
-        assert o.p.reads("warning").starts_with(library.NoEditor.Changed.problem().text()) && o.p.sees("custom-frame")
-        // The same button in the warning says nothing about that again.
-        o.tell(.GiveUp)
-        assert !o.p.sees("warning") && o.p.sees("custom-frame")
-    }
-}
-
-test "our editor waits for theirs, and opens when that can't be loaded" {
+test "a warning says so when what runs the rules can't be loaded" {
     provide { page.Desk, library.Store.Brief([notes_with("One.")]) } {
-        let p = page.Person { s: page.start(1280.0, false) }
-        p.s.own.is_awaited = true
-        p.tell(.Start)
-        // The rest of the page is there already.
-        assert p.names() == "Notes" && p.sees("real-page") && p.s.editor.open is .None
+        let p = page.open_page(1280.0)
         p.tell(.Own(.Missing))
         assert p.s.editor.open is .Some(_) && p.reads("warning").starts_with(NOT_LOADED.text())
-    }
-}
-
-test "an empty page gets the focus, and the key for everything goes to the frame" {
-    provide {
-        page.Desk, library.Store.Brief([page.page_with("a", "", [])]), library.Editors.Brief(.Some(kept("e", 4)), .None), library.Rules.Brief([])
-        rules.Engine.Told(Map.new())
-    } {
-        let o = open_as([.HasEditor])
-        let _ = o.p.asks()
-        o.tell(.Frame(.Loaded))
-        o.tell(.Frame(.SelectAll))
-        assert o.p.asks() == "" && { o.says(r#"{"type":"connected"}"#); o.p.asks() == "focus custom-frame" }
-        o.says(r#"{"type":"ready"}"#)
-        let _ = o.hears()
-        o.tell(.Frame(.SelectAll))
-        assert o.p.asks() == "focus custom-frame" && o.hears() == "\"gt.page:select-all\""
     }
 }

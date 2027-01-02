@@ -19,8 +19,6 @@ pub fn open(build: str) -> page.State needs { host.Settings, pangram.Memory } {
     let s = page.start(1440.0, false)
     s.add_rest(page.Parts { follow, ..page.parts() })
     provide { chatgpt.Memory.Brief } { page.connections.add(mut s, build) }
-    s.own.add(page.own.parts())
-    s.own.has_browser = true
     s.files.is_ready = true
     s
 }
@@ -36,11 +34,6 @@ fn follow(mut s: page.State, at: page.Moment, mut c: view.Commands<page.Msg, pag
 const PRIVATE: str = "private"
 pub fn set_can_copy(mut s: page.State, id: str, can_copy: bool) {
     s.files.shelf.edit(s.files.place_of(id) ?? return) { mut e => e.document.title = if can_copy { "" } else { PRIVATE } }
-}
-/// From now on documents are shown by an editor of somebody's own, or by ours again.
-pub fn change_editor(is_custom: bool) -> page.Msg {
-    let own = library.OwnEditor { id: "own", js: "", css: "", is_current: true }
-    .Own(.Editor { saved: if is_custom { .Some(own) } else { .None }, can_undo: false })
 }
 /// The edit of the document that these steps make.
 pub fn edit(mut s: page.State, steps: str) -> page.Msg fails { json.Bad } {
@@ -109,9 +102,8 @@ export class OurComputer extends Ours {
   #running = new Map();
   #visits = 0;
   #analyzer = fast.analyzer();
-  /** The documents that are in the library, and whether an editor of somebody's own shows them. */
+  /** The documents that are in the library. */
   #library = new Set();
-  #isCustom = false;
   static async make(clock, line, keychain, bytes) {
     const ours = await super.make(fast, folder, keychain, {
       clock: clock.service,
@@ -130,7 +122,6 @@ export class OurComputer extends Ours {
     this.state = call(fast.open, [this.build], this.services);
     this.#running.clear();
     this.#library.clear();
-    this.#isCustom = false;
     this.timers = new Map();
     this.tell({ $: 'Pangram', _0: 'Start' });
   }
@@ -197,12 +188,10 @@ export class OurComputer extends Ours {
     if (msg) this.tell(msg);
     return !!msg;
   }
-  open({ key, doc, canCopy }, isCustom) {
+  open({ key, doc, canCopy }) {
     if (!this.#library.has(key)) fast.add(this.state, key, JSON.stringify(doc));
     this.#library.add(key);
     fast.setCanCopy(this.state, key, canCopy);
-    if (isCustom !== this.#isCustom) this.tell(fast.changeEditor(isCustom));
-    this.#isCustom = isCustom;
     this.tell({ $: 'Files', _0: { $: 'Open', _0: key } });
   }
   edit = ({ steps }) => this.tell(fast.edit(this.state, JSON.stringify(steps)));

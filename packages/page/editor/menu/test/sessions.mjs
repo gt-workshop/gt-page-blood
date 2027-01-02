@@ -113,8 +113,9 @@ const NOTHING = {
 export async function randomSession(c) {
   const doc = document(c);
   const may = {
-    ...{ isMac: c.is(0.7), canCopy: c.is(0.9) },
-    ...{ hasFiles: c.is(0.7), isFramed: c.is(0.1) },
+    isMac: c.is(0.7),
+    canCopy: c.is(0.9),
+    hasFiles: c.is(0.7),
   };
   const selected = selection(c, doc);
   const page = new Pointed(doc, selected, may);

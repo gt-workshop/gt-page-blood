@@ -138,10 +138,8 @@ function missing(scene) {
     return 'parts that load later';
   // The native app keeps files, and no browser counts how much room they have.
   const stored = typeof scene.stored === 'function' ? {} : scene.stored;
-  for (const name of ['newer', 'full', 'space', 'session'])
+  for (const name of ['newer', 'full', 'space'])
     if (stored?.[name]) return `stored.${name}`;
-  // An editor of somebody's own is a web page, which a native window can't show.
-  if (scene.group.startsWith('saved editor')) return 'a saved editor';
   return Object.keys(scene.app ?? {}).find((name) => !AROUND.includes(name));
 }
 

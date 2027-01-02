@@ -60,13 +60,9 @@ async function insertMdx(made: Made) {
   return `@font-face{${face}}.toolbar .mdx-insert{font-family:"GT Page MDX",monospace}`;
 }
 
-/** An editor that somebody made is in a frame that counts as another website, and has these fonts too. */
 export const FONTS = {
   src: '^/fonts/[^/]*\\.woff2$',
-  headers: {
-    'Access-Control-Allow-Origin': '*',
-    'Cache-Control': 'public, max-age=31536000, immutable',
-  },
+  headers: { 'Cache-Control': 'public, max-age=31536000, immutable' },
   continue: true,
 };
 
@@ -93,7 +89,7 @@ async function installersThere() {
 
 /** What a visitor's own settings and the scripts can add to a page. */
 const LATER = [
-  '<html data-theme="dark" data-library-hidden data-writing-hidden data-custom-editor>',
+  '<html data-theme="dark" data-library-hidden data-writing-hidden>',
   '<div data-suggestions="true">',
   '<dialog open data-held>',
 ];

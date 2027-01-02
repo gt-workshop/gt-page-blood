@@ -50,7 +50,7 @@ export class Page {
   hasFocus = true;
   now = 1000;
 
-  constructor(doc, selection, { canEdit, canCopy, hasFiles, isFramed }) {
+  constructor(doc, selection, { canEdit, canCopy, hasFiles }) {
     const ask = (what) => void this.asks.push(what);
     const view = {
       state: EditorState.create({
@@ -93,7 +93,7 @@ export class Page {
     this.screen = new Screen(() => this.rules.window() || null, ways);
     // What the browser does for the page, until another one is made.
     globalThis.window = { open: (href) => ask(`open ${href}`) };
-    window.top = isFramed ? {} : window;
+    window.top = window;
     globalThis.computer.clipboard.writeText = (text) => {
       ask(`copy ${text}`);
       return new Promise((done, fail) => this.copies.push({ done, fail }));

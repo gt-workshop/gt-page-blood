@@ -11,7 +11,6 @@ import {
   p,
   picture,
 } from '../documents.mjs';
-import { savedEditor } from '../editor.mjs';
 
 export const covers = [
   'editor/Surfaces.tsx',
@@ -362,27 +361,6 @@ export const scenes = [
       await wait(3000);
       await comeBack();
       await capture('back after a while');
-    },
-  },
-  {
-    name: 'a saved editor of somebody’s own',
-    native: { needs: 'a saved editor' },
-    stored: async () => ({
-      documents: few(),
-      raw: { 'gt-page-build': await savedEditor() },
-    }),
-    async play({ page, wait, goAway, comeBack, type, capture }) {
-      await page
-        .frameLocator('.custom-frame')
-        .getByText('The river was high')
-        .first()
-        .click();
-      await wait(1000);
-      await goAway();
-      await capture('without a cursor');
-      await comeBack();
-      await type(' It rained.');
-      await capture('writing goes on');
     },
   },
 ];

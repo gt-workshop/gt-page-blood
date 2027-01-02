@@ -41,7 +41,7 @@ async function open(browser, url, { size, stored, device }) {
     route.fulfill({ contentType: 'text/html', body: '<!doctype html>' })
   );
   await page.goto(before);
-  await page.evaluate(store, { raw: {}, session: {}, rules: [], ...stored });
+  await page.evaluate(store, { raw: {}, rules: [], ...stored });
   await page.goto(url);
   return version;
 }

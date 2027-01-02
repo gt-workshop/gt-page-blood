@@ -5,7 +5,7 @@
 import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { app, dist } from './folders.ts';
-import type { Has, Page, Route, Site } from './site.ts';
+import type { Page, Route, Site } from './site.ts';
 
 const FOREVER = 'public, max-age=31536000, immutable';
 
@@ -117,6 +117,3 @@ const inOrder = (routes: Route[]) => [
 ];
 const json = (value: unknown) => JSON.stringify(value, undefined, 2) + '\n';
 const escape = (path: string) => path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-
-/** Whether a request has something, for [Has] conditions that are written here. */
-export const hasQuery = (key: string): Has => ({ type: 'query', key });
