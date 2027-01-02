@@ -20,6 +20,8 @@ struct Images {
     later: Later = .{}
     /// Whether the processor has got more since [[Window.tidy_up]] last looked.
     has_new: bool = false
+    /// See [[Window.longest_side]].
+    longest: Option<f64> = .None
 }
 
 /// A picture in one size, in pixels, turned by so many steps.
@@ -40,8 +42,8 @@ struct Image { id: ui.ImageId, is_shape: bool, is_solid: bool, at: paint.Rect, p
 priv const MOST_IMAGES: u64 = 900
 /// These take 128 megabytes.
 priv const MOST_PIXELS: u64 = 32 << 20
-/// It takes none with a longer side. One that is higher, such as that of a whole website, is painted smaller and stretched.
-priv const LONGEST_SIDE: f64 = 16384.0
+/// Every processor takes a picture with sides of so many pixels, and `ui` asks for four times as many at most.
+priv const SHORT_SIDE: u64 = 4096
 /// A turned picture is painted again for each of these steps.
 const STEPS: f64 = 120.0
 
@@ -56,13 +58,33 @@ fn Window.image(
     let is_shape = if w.images.read.get_view(p.picture) is .Some(.Shapes(s)) { s.is_shape } else { false }
     .Some(Image { id: there.id, is_shape, is_solid: there.is_solid, at: p.now(fit.at), part: fit.part })
 }
+/// The longest side of a picture that the processor takes. One that is higher, such as that of a whole website, is painted smaller
+/// and stretched. Most take 16,384 pixels, and the driver that comes with the app for Linux half of that. The window finds out with
+/// an empty picture, as soon as it has one to show that may be too high.
+fn Window.longest_side(mut w: Window) -> f64 needs { ui.WindowHost } {
+    if w.images.longest is .Some(known) { return known }
+    let side = SHORT_SIDE * 4
+    while side > SHORT_SIDE {
+        let id = w.ui.upload_image(Vec.filled(side * 4, 0u8), 1, side)
+        if !id.is_none() {
+            w.ui.release_image(id)
+            break
+        }
+        side /= 2
+    }
+    w.images.longest = .Some(side.to_f64())
+    side.to_f64()
+}
 /// Where a picture goes, the part of it that is seen there, and the size in which the whole of it has to be painted for that.
 struct Fitted { at: paint.Rect, part: paint.Rect, key: Shown }
-fn Window.fit_of(mut w: Window, pictures: paint.Pictures, p: paint.Picture, colors: Colors) -> Fitted needs { std.sys.Fs } {
+fn Window.fit_of(
+    mut w: Window, pictures: paint.Pictures, p: paint.Picture, colors: Colors
+) -> Fitted needs { ui.WindowHost, std.sys.Fs } {
     w.read(pictures, p.picture)
     let (at, part) = if w.size_of(p.picture) is .Some((width, height)) { fitted(p, width, height, w.scale) } else { (p.rest ?? p.at, ALL_OF_IT) }
     let (width, height) = (at.w / part.w * w.scale, at.h / part.h * w.scale)
-    let by = std.num.min(LONGEST_SIDE / std.num.max(width, height), 1.0)
+    let side = std.num.max(width, height)
+    let by = if side > SHORT_SIDE.to_f64() { std.num.min(w.longest_side() / side, 1.0) } else { 1.0 }
     let key = Shown { picture: p.picture, width: (width * by + 0.5).to_u32(), height: (height * by + 0.5).to_u32(), turn: steps(p.turn), colors }
     Fitted { at, part, key }
 }
