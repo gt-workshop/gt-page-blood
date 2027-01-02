@@ -29,6 +29,7 @@ export async function measure(app) {
 /** Starts the app and waits until it shows a document. Gives how long that took, with what `use` gives. */
 async function open(app, folder, use) {
   const started = performance.now();
+  if (process.env.GT_TIMES) console.error(`GT_TIMES ${(Number(process.hrtime.bigint()) / 1e6).toFixed(2)} spawn 0`);
   const program = spawn(programIn(app), [`--user-data-dir=${folder}`], {
     env: { ...process.env, GT_PAGE_AUTOMATION: '1' },
     stdio: 'inherit',
@@ -37,6 +38,7 @@ async function open(app, folder, use) {
   try {
     await until(folder, (things) => things.some(isDocument));
     const took = performance.now() - started;
+    if (process.env.GT_TIMES) console.error(`GT_TIMES ${(Number(process.hrtime.bigint()) / 1e6).toFixed(2)} there ${took.toFixed(1)}`);
     const times = await use(folder);
     await quit(folder);
     const [code] = await ended;
