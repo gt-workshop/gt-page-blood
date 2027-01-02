@@ -69,6 +69,13 @@ int main(int argc, char **argv) {
         turn(is_late ? 0.02 : 0.5);
         double t6 = at();
         if (is_late) set_bar();
+        if (is_late && argc > 2) {
+            for (NSWindow *one in NSApp.windows) {
+                if (!one.visible || one.excludedFromWindowsMenu) continue;
+                if (!strcmp(argv[2], "add")) [NSApp addWindowsItem:one title:one.title filename:NO];
+                else [NSApp changeWindowsItem:one title:one.title filename:NO];
+            }
+        }
         double t7 = at();
         turn(0.5);
         fprintf(stderr, "application %.1f, finish %.1f, window %.1f, bar before %.1f, front %.1f, bar after %.1f; active %d, key %d\n",
