@@ -18,10 +18,7 @@ import {
 } from './paragraphs.mjs';
 
 const seed = seedOr(1);
-/**
- * How many pixels there are to a point. Windows has screens with parts of one. There, about one paragraph of a hundred has a
- * place where a click finds another letter than in Chrome, and nobody knows why yet.
- */
+/** How many pixels there are to a point. Windows has screens with parts of one. */
 const scalesOf = ({ moves }) => (moves ? [1, 2] : [1, 1.25, 1.5, 2]);
 const dir = mkdtempSync(join(tmpdir(), 'lines-'));
 const chromes = {};
