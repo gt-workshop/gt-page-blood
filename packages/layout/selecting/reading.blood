@@ -10,6 +10,9 @@ pub struct Reader {
     pub tree: view view.Tree
     /// The element, or [[view.NOWHERE]] for all of the screen.
     pub within: u32
+    /// Whether it reads what is a text for somebody who looks for words, as Chrome does: also what people see and nobody can
+    /// select. A button has words of its own, and is a letter for those before it.
+    pub is_for_words: bool = false
 }
 /// A paragraph as one text. What a label in its lines says is a part of it, and a picture or a control is one character.
 pub struct Reading {
@@ -41,7 +44,8 @@ priv const PICTURE: str = "\u{fffc}"
 pub fn Reader.around(r: Reader, spot: Spot) -> Option<(Reading, u64)> {
     let own = if r.plan.lines_of(spot.node) is .Some((i, _)) { i } else { r.plan.box_of(spot.node) }
     if own == view.NOWHERE { return .None }
-    let one = r.first_from(r.plan.paragraph_around(own))?
+    let button = if r.is_for_words { r.button_around(own) } else { view.NOWHERE }
+    let one = r.first_from(if button == view.NOWHERE { r.plan.paragraph_around(own) } else { button })?
     for p in one.phrases {
         if p.node < spot.node { continue }
         if p.node > spot.node { return .Some((one, p.from)) }
@@ -67,9 +71,21 @@ priv fn Reader.starts_line(r: Reader, one: Reading, p: Phrase) -> bool {
 /// The same for one of its nodes.
 fn Reader.spot_in(r: Reader, p: Phrase, at: u64) -> Spot {
     let is_start = at <= p.from
-    let l = r.lines_in(p.box) ?? return Spot { node: p.node, at: if is_start { 0 } else { 1 } }
+    let l = r.lines_in(p.box) ?? return if is_start { Spot { node: p.node } } else { r.end_of(p.node) }
     let place = l.place_of(p.shown + std.num.clamp(at, p.from, p.to) - p.from, !is_start)
     Spot { node: p.node, at: std.num.clamp(place, p.run.from, p.run.to) - p.run.from }
+}
+/// The place behind a picture or a control, or behind all that a button says.
+priv fn Reader.end_of(r: Reader, node: u32) -> Spot {
+    let inside: Option<Passage> = if r.is_button(node) { r.plan.passage_in(r.looks, r.scene, r.tree, node) } else { .None }
+    if inside is .Some(all) { all.to } else { Spot { node, at: 1 } }
+}
+priv fn Reader.is_button(r: Reader, node: u32) -> bool { node != view.NOWHERE && r.tree.nodes[node.to_u64()].tag is .Button }
+/// The box of the button that a box is in, or [[view.NOWHERE]].
+priv fn Reader.button_around(r: Reader, i: u32) -> u32 {
+    let at = i
+    while at != view.NOWHERE && !r.is_button(r.plan.boxes[at.to_u64()].node) { at = r.plan.boxes[at.to_u64()].up }
+    at
 }
 /// The same place as every other one that looks the same.
 pub fn Reader.settled(r: Reader, spot: Spot) -> Spot {
@@ -139,7 +155,11 @@ priv fn Reader.take(r: Reader, mut out: Reading, i: u32, place: Option<u64>) {
     }
     for (at, one) in text.members() {
         match one {
-            .Stands(box) => r.take(mut out, box, .Some(place ?? at))
+            .Stands(box) => {
+                let node = r.plan.boxes[box.to_u64()].node
+                if r.is_for_words && r.is_button(node) { out.add(Phrase { node, place: place ?? at, run: Run { node, from: 0, to: 1 } }, PICTURE) }
+                r.take(mut out, box, .Some(place ?? at))
+            }
             .Says(run) => if text.says(r.tree, run) && r.can_reach(run.node) {
                 let p = Phrase { node: run.node, place: place ?? at, box: i, run, shown: text.lines.shown_before(run.from) }
                 out.add(p, text.lines.text_between(run.from, run.to))
@@ -152,7 +172,9 @@ priv fn Reading.add(mut one: Reading, p: Phrase, text: str) {
     one.text.push(text)
     one.phrases.push(Phrase { from, to: one.text.len(), ..p })
 }
-priv fn Reader.can_reach(r: Reader, node: u32) -> bool { can_select(r.looks, r.scene, r.tree, node) }
+priv fn Reader.can_reach(r: Reader, node: u32) -> bool {
+    if r.is_for_words { can_see(r.looks, r.scene, r.tree, node) } else { can_select(r.looks, r.scene, r.tree, node) }
+}
 
 /// What stands in the lines of a text: what a node says, or a box.
 @derive(Copy)

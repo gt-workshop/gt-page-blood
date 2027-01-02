@@ -17,13 +17,14 @@ fn Screen.press_text(mut s: Screen, element: u32) needs { lines.Measure } {
     if clicks == 2 && before is .Some(_) { return }
     let by: typing.Unit = match clicks { 1 => .Character, 2 => .Word, _ => .Paragraph }
     let here = s.unit_pressed(element, by) ?? return s.forget_selected()
-    if clicks == 1 && s.mouse.held.shift && s.chosen() is .Some(all) { return s.extend_to(all, element, here.from) }
-    let is_on_text = clicks == 1 && !s.is_beside_dialog(element)
-    if is_on_text && before is .Some(all) && s.spot_at(element) is .Some(spot) && all.has(spot) { return s.selecting.does = .Waits(spot) }
-    s.selecting.by = by
-    s.select_from(here)
+    if clicks == 1 && s.mouse.held.shift && s.chosen() is .Some(all) { return s.extend_to_mouse(all) }
+    let is_on_text = clicks == 1 && !s.is_beside_dialog(element, s.mouse.x, s.mouse.y)
+    if is_on_text && before is .Some(all) && s.spot_at(element) is .Some(spot) && all.has(spot) { return s.selecting.does = .Waits }
+    // A press where nothing is selected already changes nothing, and leaves how much the mouse takes at once.
+    if clicks > 1 || s.chosen() != .Some(here) { s.selecting.by = by }
     // The spaces behind a word are only selected until the mouse goes on by words.
-    if by is .Word && typing.habits_of(s.system).selects_spaces { s.selecting.now = .Some(s.stretch_of(s.with_spaces(here))) }
+    if by is .Word && typing.habits_of(s.system).selects_spaces { here = s.with_spaces(here) }
+    s.select_from(here.from, here.to)
 }
 /// The button was pressed on a control that can't be used now. A field takes away what is selected, as others do.
 fn Screen.press_disabled(mut s: Screen, element: u32, button: u8) needs { lines.Measure } {
@@ -44,69 +45,77 @@ fn Screen.can_select_from(s: Screen, element: u32) -> bool {
 }
 /// Whether nobody can select what an element says.
 fn Screen.is_kept_whole(s: Screen, element: u32) -> bool { s.look(element) is .Some(look) && look.style.ink.select is .None }
-priv fn Screen.select_from(mut s: Screen, here: layout.Passage) {
+priv fn Screen.select_from(mut s: Screen, anchor: layout.Spot, head: layout.Spot) {
     s.selecting.is_all = false
     s.selecting.beyond = .None
     s.selecting.moved = .None
-    s.selecting.pressed = .Some(s.stretch_of(here))
-    s.selecting.now = .Some(s.stretch_of(here))
+    s.selecting.ends = .Some(s.stretch_of(anchor, head))
     s.repaint()
 }
-/// Goes on with what is selected up to another place, by as much at once as before.
-priv fn Screen.extend_to(mut s: Screen, all: layout.Passage, element: u32, spot: layout.Spot) {
-    let here = s.unit_pressed(element, s.selecting.by) ?? return
-    s.select_from(s.kept_for(all, spot))
-    s.selecting.now = .Some(s.stretch_of(here))
-}
-/// What stays selected then. On a Mac the end that is nearer to the place moves, and elsewhere the one that has moved before.
-priv fn Screen.kept_for(s: Screen, all: layout.Passage, spot: layout.Spot) -> layout.Passage {
-    if typing.habits_of(s.system).has_direction {
-        if s.selecting.is_all { return layout.Passage.at(all.from) }
-        if s.selecting.pressed is .Some(p) && s.passage_of(p) is .Some(pressed) { return pressed }
-    }
+
+/// Goes on with what is selected up to the mouse, by as much at once as before. On a Mac the end that is nearer to it moves,
+/// and elsewhere the one that has moved before.
+priv fn Screen.extend_to_mouse(mut s: Screen, all: layout.Passage) {
+    let spot = s.spot_to_take(s.mouse.x, s.mouse.y, all) ?? return
+    if typing.habits_of(s.system).has_direction { return s.take_to(spot, all) }
     let is_back = spot.is_before(all.from) || !all.to.is_before(spot) && s.length_of(all.from, spot) <= s.length_of(spot, all.to)
-    if is_back { layout.Passage.at(all.to) } else { s.unit_around(all.from, s.selecting.by) }
+    let anchor = if is_back { all.to } else { all.from }
+    s.select_from(anchor, s.edge_at(.{ side: .After, ..spot }, anchor, is_back))
 }
 priv fn Screen.length_of(s: Screen, from: layout.Spot, to: layout.Spot) -> u64 {
     chars.units((s.letters() ?? return 0).text_in_passage(s.looks, s.scene, s.tree, .{ from, to }, .new()))
+}
+/// Takes the end that moves to a place. A word or a paragraph that was pressed stays selected as a whole, on whichever side of
+/// it the mouse is.
+priv fn Screen.take_to(mut s: Screen, spot: layout.Spot, all: layout.Passage) {
+    let (anchor, head) = s.chosen_ends() ?? (all.from, all.to)
+    let (was_back, is_back, by) = (head.is_before(anchor), spot.is_before(anchor), s.selecting.by)
+    if was_back != is_back && !(by is .Character) {
+        anchor = if is_back { s.unit_around(.{ side: .After, ..anchor }, by).to } else { s.unit_around(s.letter_before(anchor), by).from }
+    }
+    s.select_from(anchor, s.edge_at(spot, anchor, is_back))
+}
+/// Where the mouse that comes from behind a place begins what it takes there, or where it ends that when it comes from before.
+/// It takes all of a list that is closed, and nothing of a field.
+priv fn Screen.edge_at(s: Screen, spot: layout.Spot, anchor: layout.Spot, is_back: bool) -> layout.Spot {
+    let (before, behind) = (layout.Spot { node: spot.node }, layout.Spot { node: spot.node, at: 1, side: .Before })
+    if s.tree.nodes[spot.node.to_u64()].tag is .Select { return if is_back { before } else { behind } }
+    if is_text_field(s.tree, spot.node) { return if anchor.node == spot.node { anchor } else if is_back { behind } else { before } }
+    let one = s.unit_around(spot, s.selecting.by)
+    if is_back { one.from } else { one.to }
+}
+/// The place that the mouse takes at a point. In what can only be selected as a whole, that is the end which isn't yet.
+priv fn Screen.spot_to_take(s: Screen, x: f64, y: f64, all: layout.Passage) -> Option<layout.Spot> {
+    let element = s.below(x, y)
+    let spot = s.spot_near(element, x, y)?
+    let whole = s.whole_at(element) ?? return .Some(spot)
+    .Some(if whole.from.is_before(all.from) { whole.from } else if all.to.is_before(whole.to) { whole.to } else { spot })
 }
 
 /// The mouse moves, wherever it is now.
 fn Screen.drag_over_text(mut s: Screen) needs { lines.Measure } {
     if s.selecting.does is .Nothing { return }
     s.settle()
-    if s.selecting.does is .Waits(spot) {
-        // Somebody who has held what is selected for long enough drags it instead of taking it away.
-        if s.now - s.mouse.clicked_at >= typing.habits_of(s.system).drag_delay.to_f64() { return s.carry_text() }
-        s.selecting.does = .Places(spot)
-    }
+    // Somebody who has held what is selected for long enough drags it instead of taking it away.
+    let has_held = s.now - s.mouse.clicked_at >= typing.habits_of(s.system).drag_delay.to_f64()
+    if s.selecting.does is .Waits && has_held { return s.carry_text() }
     s.offer_press()
     s.select_to_mouse()
     if s.selected() is .Some(_) && s.selecting.scrolls_at is .None { s.selecting.scrolls_at = .Some(s.now + FRAME) }
 }
+/// Selects up to the mouse. While nothing is selected, as after a press on what was, Chrome first goes back to where the button
+/// went down, and only selects from there once the mouse was at that place. Until then the place goes along with the mouse.
 priv fn Screen.select_to_mouse(mut s: Screen) {
-    let element = s.below(s.mouse.x, s.mouse.y)
-    if s.selecting.does is .Places(spot) {
-        let here = s.unit_at(element, .Character) ?? return
-        if here.from.is_at(spot) { s.selecting.does = .Starts }
-        return s.select_from(here)
-    }
-    let here = s.unit_at(element, s.selecting.by) ?? return
-    s.selecting.now = .Some(s.stretch_of(if s.selecting.does is .Starts { s.from_press(element, here) } else { here }))
-    s.repaint()
-}
-/// How far the mouse has come from a press on what was selected. Further down, that begins at the place of the press. Once the
-/// mouse goes back, the whole word or paragraph there belongs to it, as after several clicks.
-priv fn Screen.from_press(mut s: Screen, element: u32, here: layout.Passage) -> layout.Passage {
-    let from = (s.passage_of(s.selecting.pressed ?? return here) ?? return here).from
-    if !(s.spot_at(element) ?? return here).is_before(from) { return layout.Passage { from, to: here.to } }
-    s.select_from(s.unit_around(from, s.selecting.by))
+    let all = s.chosen() ?? return
+    let spot = s.spot_to_take(s.mouse.x, s.mouse.y, all) ?? return
+    let start = s.spot_to_take(s.mouse.clicked_x, s.mouse.clicked_y, all) ?? return
+    let has_begun = !(s.selecting.does is .Waits) && (!all.is_empty() || all.from.is_at(start))
     s.selecting.does = .Selects
-    here
+    if has_begun { s.take_to(spot, all) } else { s.select_from(spot, spot) }
 }
 fn Screen.release_text(mut s: Screen) {
     let is_same = s.mouse.x.floor() == s.mouse.clicked_x.floor() && s.mouse.y.floor() == s.mouse.clicked_y.floor()
-    if s.selecting.does is .Waits(_) && is_same { s.forget_selected() }
+    if s.selecting.does is .Waits && is_same { s.forget_selected() }
     s.selecting.does = .Nothing
     s.selecting.scrolls_at = .None
 }
@@ -147,7 +156,7 @@ fn Screen.pick_word(mut s: Screen, element: u32) needs { lines.Measure } {
     let can_select = s.can_select_from(element)
     if can_select && s.mouse.held.shift && s.chosen() is .Some(all) {
         s.selecting.by = .Character
-        return s.extend_to(all, element, here.from)
+        return s.extend_to_mouse(all)
     }
     if !typing.habits_of(s.system).selects_for_menu || !s.is_on_letters(element) {
         if can_select { s.select_anew(here, .Character) }
@@ -162,7 +171,7 @@ fn Screen.pick_word(mut s: Screen, element: u32) needs { lines.Measure } {
 fn Screen.select_anew(mut s: Screen, all: layout.Passage, by: typing.Unit) {
     s.focus.selects = view.NOWHERE
     s.selecting.by = by
-    s.select_from(all)
+    s.select_from(all.from, all.to)
 }
 /// Whether the mouse is on letters of an element.
 fn Screen.is_on_letters(s: Screen, element: u32) -> bool {

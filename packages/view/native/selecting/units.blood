@@ -3,27 +3,27 @@ namespace view.native
 
 /// What is below the mouse while that is on this element. Nothing when there is no text at all.
 fn Screen.unit_at(s: Screen, element: u32, by: typing.Unit) -> Option<layout.Passage> {
-    let whole = s.whole_around(s.node_to_select(element))
-    if whole != view.NOWHERE { return s.passage_in(whole) }
+    if s.whole_at(element) is .Some(whole) { return .Some(whole) }
     .Some(s.unit_around(s.spot_at(element)?, by))
 }
 /// The same for somebody who presses a button there. Behind a line that goes on in the next one without a space, as after a
 /// hyphen or in Chinese, this is on the word that comes next, while the mouse that selects up to there takes the one before.
 fn Screen.unit_pressed(s: Screen, element: u32, by: typing.Unit) -> Option<layout.Passage> {
-    if by is .Character || s.whole_around(s.node_to_select(element)) != view.NOWHERE { return s.unit_at(element, by) }
+    if by is .Character || s.whole_at(element) is .Some(_) { return s.unit_at(element, by) }
     .Some(s.unit_around(.{ side: .After, ..s.spot_at(element)? }, by))
 }
-/// The place in the text that is closest to the mouse. All that is around an open dialog belongs to it, and is where its text
-/// begins.
-fn Screen.spot_at(s: Screen, element: u32) -> Option<layout.Spot> {
+/// The place in the text that is closest to the mouse.
+fn Screen.spot_at(s: Screen, element: u32) -> Option<layout.Spot> { s.spot_near(element, s.mouse.x, s.mouse.y) }
+/// The same for any point on an element. All that is around an open dialog belongs to it, and is where its text begins.
+fn Screen.spot_near(s: Screen, element: u32, x: f64, y: f64) -> Option<layout.Spot> {
     let node = s.node_to_select(element)
-    if s.is_beside_dialog(element) { return .Some(s.passage_in(node)?.from) }
+    if s.is_beside_dialog(element, x, y) { return .Some(s.passage_in(node)?.from) }
     let goes_to_ends = typing.habits_of(s.system).goes_to_ends
-    s.letters()?.spot_at(s.looks, s.scene, s.tree, node, .{ x: s.mouse.x, y: s.mouse.y, goes_to_ends })
+    s.letters()?.spot_at(s.looks, s.scene, s.tree, node, .{ x, y, goes_to_ends })
 }
-/// Whether this is the open dialog, and the mouse is beside what people see of it.
-fn Screen.is_beside_dialog(s: Screen, element: u32) -> bool {
-    element != view.NOWHERE && element == s.open_dialog() && s.place(element) is .Some(at) && !at.holds(s.mouse.x, s.mouse.y)
+/// Whether this is the open dialog, and a point is beside what people see of it.
+fn Screen.is_beside_dialog(s: Screen, element: u32, x: f64, y: f64) -> bool {
+    element != view.NOWHERE && element == s.open_dialog() && s.place(element) is .Some(at) && !at.holds(x, y)
 }
 /// All that somebody can select in a node, or in the whole window.
 fn Screen.passage_in(s: Screen, node: u32) -> Option<layout.Passage> { s.letters()?.passage_in(s.looks, s.scene, s.tree, node) }
@@ -32,14 +32,14 @@ priv fn Screen.node_to_select(s: Screen, element: u32) -> u32 {
     let guest = s.guest_around(element)
     s.elements.node(if guest == view.NOWHERE { element } else { guest })
 }
-/// The outermost element around a node that can only be selected as a whole, or [[view.NOWHERE]].
-priv fn Screen.whole_around(s: Screen, node: u32) -> u32 {
-    let (out, at) = (view.NOWHERE, node)
+/// All of the outermost element around this one that can only be selected as a whole.
+fn Screen.whole_at(s: Screen, element: u32) -> Option<layout.Passage> {
+    let (out, at) = (view.NOWHERE, s.node_to_select(element))
     while at != view.NOWHERE && s.scene.look(at) != view.NOWHERE && s.looks.look(s.scene, at).style.ink.select is .All {
         out = at
         at = s.tree.nodes[at.to_u64()].parent
     }
-    out
+    if out == view.NOWHERE { .None } else { s.passage_in(out) }
 }
 
 /// What is taken at once around a place.
@@ -47,7 +47,9 @@ fn Screen.unit_around(s: Screen, spot: layout.Spot, by: typing.Unit) -> layout.P
     let none = layout.Passage.at(spot)
     if by is .Character { return none }
     let p = s.letters() ?? return none
-    let one = p.paragraph_at(s.looks, s.scene, s.tree, spot) ?? return none
+    // Beside a field, Chrome has the cursor in there, and so nothing of the page is taken.
+    if is_text_field(s.tree, spot.node) { return none }
+    let one = p.paragraph_to_click(s.looks, s.scene, s.tree, spot) ?? return none
     // The line break after a paragraph belongs to it.
     let end = one.next ?? one.whole.to
     if !(by is .Word) { return layout.Passage { to: end, ..one.whole } }
@@ -56,23 +58,15 @@ fn Screen.unit_around(s: Screen, spot: layout.Spot, by: typing.Unit) -> layout.P
     s.word_around(spot, is_last) ?? none
 }
 /// The word around a place, or what is between two. At the end of what a line shows, and at the end of everything, it is the
-/// word before. A picture or a control is one by itself. A label that stands in a line like a letter has words of its own, and
-/// right behind it is the last one of them.
+/// word before. A picture or a control is one by itself. Words go on in a label that stands in a line like a letter, and in
+/// text that nobody can select, but not in what nobody sees.
 priv fn Screen.word_around(s: Screen, spot: layout.Spot, is_last: bool) -> Option<layout.Passage> {
-    let p = s.letters()?
-    let .Some((i, r)) = p.lines_of(spot.node) else { return s.passage_in(spot.node) }
-    let text = p.text_in(i)?
-    let l: view lines.Layout = text.lines
-    let place = lines.Spot { at: r.from + spot.at, side: spot.side }
-    let (words, at) = l.text_around(place.at)
-    let is_before = at > 0 && (is_last || ends_line(l, place))
-    for side in [lines.Side.Before, .After] {
-        if side is .After && is_before { break }
-        if p.place_in_label(s.looks, s.scene, s.tree, i, .{ at: place.at, side }) is .Some(inner) { return s.word_around(inner, false) }
-    }
-    let found = segments.at(words, if is_before { at - chars.width(chars.before(words, at)) } else { at }, .Word)?
-    let (from, to) = (lines.Spot { at: l.place_of(found.from, false) }, lines.Spot { at: l.place_of(found.to, true), side: .Before })
-    .Some(layout.Passage { from: text.spot_of(s.tree, from)?, to: text.spot_of(s.tree, to)? })
+    let r = layout.Reader { is_for_words: true, ..s.reader()? }
+    let here = r.settled(spot)
+    let (one, at) = r.around(here)?
+    let is_before = at > 0 && (is_last || s.ends_line(here))
+    let found = segments.at(one.text, if is_before { at - chars.width(chars.before(one.text, at)) } else { at }, .Word)?
+    .Some(layout.Passage { from: r.spot(one, found.from), to: layout.Spot { side: .Before, ..r.spot(one, found.to) } })
 }
 /// The same with all spaces behind it.
 fn Screen.with_spaces(s: Screen, one: layout.Passage) -> layout.Passage {
@@ -86,7 +80,10 @@ fn Screen.with_spaces(s: Screen, one: layout.Passage) -> layout.Passage {
 }
 /// Whether a place is at the end of what a line shows, where the text goes on after it: in the next line, or after a label
 /// that stands in a line like a letter. Where nobody sees the space between two lines, both sides of the place are.
-priv fn ends_line(l: lines.Layout, spot: lines.Spot) -> bool {
+priv fn Screen.ends_line(s: Screen, at: layout.Spot) -> bool {
+    let p = s.letters() ?? return false
+    let (i, r) = p.lines_of(at.node) ?? return false
+    let (l, spot): (view lines.Layout, lines.Spot) = ((p.text_in(i) ?? return false).lines, lines.Spot { at: r.from + at.at, side: at.side })
     let n = l.line_of(spot)
     let is_there = spot.side is .Before || spot.at < l.lines[n].to || n + 1 == l.lines.len()
     is_there && !l.ends_hard(n) && l.pieces_of(l.lines[n]).all({ p => p.to <= spot.at })

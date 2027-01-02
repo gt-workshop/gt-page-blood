@@ -18,30 +18,34 @@ play('keys that go on with what is selected on a page', extending);
  */
 const isSooner = (what, { what: pressed }, { selected }) =>
   what.startsWith('selected:') && pressed === 'down' && selected === '';
+/**
+ * Two clicks on an emoji. Chrome looks for the start of the word from the middle of it, and takes what is before it along: a
+ * space, or the last word of the paragraph above.
+ */
+const takesMore = (what, { clicks }) =>
+  clicks === 2 && what.endsWith('in Chrome, "😀" here');
+const isOfChrome = (...step) => isSooner(...step) || takesMore(...step);
 /** Pages on which ours selects something else, by their seeds. Nobody will notice. */
 const WAITING = new Map([
   [31677, 'a break in front of copied HTML that begins in text nobody sees'],
-  [110867, 'a field comes along when somebody drags by words up to it'],
+  [110867, 'one more element around a space with which copied HTML begins'],
 ]);
 const pages = () =>
   seedsOr(1, 40).filter((seed) => isGiven || !WAITING.has(seed));
 play(
   'what people select on pages by chance',
   () => pages().map(randomSession),
-  { isKnown: isSooner }
+  { isKnown: isOfChrome }
 );
-
-/** Two clicks on an emoji that is the first thing in an element, as on top of `extending.mjs`. */
-const takesMore = (what, { clicks }) =>
-  clicks === 2 && what.endsWith('in Chrome, "😀" here');
 play(
   'keys that go on with what is selected by chance',
   () => seedsOr(1, 40).map(randomKeys),
-  { isKnown: (...step) => isSooner(...step) || takesMore(...step) }
+  { isKnown: isOfChrome }
 );
-
-play('what people copy from pages by chance, as HTML', () =>
-  seedsOr(1, 60).map(randomCopy)
+play(
+  'what people copy from pages by chance, as HTML',
+  () => seedsOr(1, 60).map(randomCopy),
+  { isKnown: takesMore }
 );
 
 const walks = (count, options) => () =>
