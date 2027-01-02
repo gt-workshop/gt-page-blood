@@ -5,6 +5,15 @@ import { schema, state } from '../../test/original.mjs';
 const isPicture = (node) => node?.type.name === 'google_image';
 const isComponent = (node) => node?.type.name === 'mdx_span';
 const isBreak = (node) => node?.type.name === 'hard_break';
+const isCode = (node) =>
+  Boolean(
+    node?.marks.some(({ type }) => /^(code|mdx_inline)$/.test(type.name))
+  );
+/** Whether a page has no word for a mark: those for changes in Google's documents, and parts of links. */
+const isUnsaid = ({ type, attrs }) =>
+  type.name === 'link'
+    ? Boolean(attrs.title) || !/^https?:/.test(attrs.href)
+    : type.name.startsWith('google_');
 const textOf = (node) =>
   node.textBetween(0, node.content.size, '\ufffc', '\ufffc');
 /** Both nodes that each end of what is selected is between. */
@@ -36,17 +45,23 @@ const hasTextBefore = (doc, pos) => {
   return found;
 };
 
+/** At the start of a block, or behind the end of a line. */
+const endsLine = ({ nodeBefore }) =>
+  !nodeBefore || isBreak(nodeBefore) || nodeBefore.text?.endsWith('\n');
 /** In front of a component that starts a line, or at the start of its text. */
 const startsLine = ($pos) => {
   const { parent, parentOffset, doc } = $pos;
   const isInside = isComponent(parent) && !parentOffset;
   const at = isInside ? doc.resolve($pos.before()) : $pos;
-  const { nodeBefore, nodeAfter } = at;
-  return (
-    isComponent(nodeAfter) &&
-    (!nodeBefore || isBreak(nodeBefore) || nodeBefore.text?.endsWith('\n'))
-  );
+  return isComponent(at.nodeAfter) && endsLine(at);
 };
+/** In front of a picture or a break that starts a text or comes right after another one. ProseMirror hides a picture there. */
+const isHidden = ({ nodeBefore, nodeAfter, parentOffset }) =>
+  [isBreak, isPicture].some((isIt) => isIt(nodeAfter)) &&
+  (!parentOffset || isBreak(nodeBefore) || isPicture(nodeBefore));
+/** In front of a break that starts a text or comes right after another one. */
+const isHiddenLine = ({ nodeBefore, nodeAfter, parentOffset }) =>
+  isBreak(nodeAfter) && (!parentOffset || isBreak(nodeBefore));
 /** Whether all of a component's text is selected, which can be none. */
 const isWhole = ({ $from, $to }) =>
   isComponent($from.parent) &&
@@ -54,6 +69,20 @@ const isWhole = ({ $from, $to }) =>
   !$from.parentOffset &&
   $to.parentOffset === $to.parent.content.size;
 const isEmpty = (node) => isComponent(node) && !node.childCount;
+/** Whether what is selected is in one text of the page, where each decoration starts and ends one. */
+const isOnePiece = ({ $from, $to }, decorated) =>
+  Boolean($from.nodeAfter?.isText) &&
+  $to.pos <= $from.pos + $from.nodeAfter.nodeSize &&
+  !decorated.some(({ from, to }) =>
+    [from, to].some((pos) => pos > $from.pos && pos < $to.pos)
+  );
+/** Whether a picture of Google in a block comes right before another one or the end, where ProseMirror hides one more. */
+const hidesPicture = ({ children }) =>
+  children.some(
+    (node, i) =>
+      isPicture(node) &&
+      (i === children.length - 1 || isPicture(children[i + 1]))
+  );
 /** Whether a component in a block has a line break at its start or its end. */
 const hasBreakAtEdge = (block) => {
   let found = false;
@@ -71,6 +100,12 @@ const hasCells = (table) => {
   return found;
 };
 const deletes = (key) => /(Backspace|Delete)$|^Control\+[dhk]$/.test(key);
+/** Deleting the next word, for which Windows and Linux have Control. */
+const deletesWord = (key) => /^(Alt|Control)\+Delete$/.test(key);
+/** Deleting a word in any direction, or the line up to the cursor. */
+const deletesMany = (key) =>
+  deletesWord(key) ||
+  /^(Alt|Control|Meta|Control\+Shift)\+Backspace$/.test(key);
 const isPage = (key) => /PageUp|PageDown|^Control\+(Shift\+)?v$/.test(key);
 /** Whether a key goes line by line, which those for a paragraph or a page do as well. */
 const goesByLines = (key) =>
@@ -86,9 +121,9 @@ const swapped = ({ $from }) => {
 
 const ODD = [
   // Where Control-K joins two blocks, Chrome loses pictures, gives the text that comes along the size that it had, and makes
-  // a space of each end of a line in it. Where the second one is in another component or list item, ProseMirror reads more of
-  // the page again and loses such things there, too. And Chrome has rules of its own for what is left of several blocks that
-  // are selected. Ours joins them as Backspace does.
+  // a space of each end of a line in it. What was inserted or deleted in a document of Google looks as if it never was. Where
+  // the second one is in another component or list item, ProseMirror reads more of the page again and loses such things there,
+  // too. And Chrome has rules of its own for what is left of several blocks that are selected. Ours joins them as Backspace does.
   (key, { $from, $to, empty }, doc) => {
     if (key !== 'Control+k') return false;
     if (!$from.sameParent($to) || !$from.parent.isTextblock) return true;
@@ -96,7 +131,12 @@ const ODD = [
     const next = doc.resolve($to.after()).nodeAfter;
     if (!next) return $to.depth > 1;
     if (next.type.name === 'horizontal_rule') return !$to.parentOffset;
+    let isLost = false;
+    next.descendants(({ marks }) => {
+      if (marks.some(isUnsaid)) isLost = true;
+    });
     return (
+      isLost ||
       !next.sameMarkup($to.parent) ||
       /[\n\ufffc]/.test(textOf($to.parent) + textOf(next))
     );
@@ -108,13 +148,25 @@ const ODD = [
       key
     ) &&
     (startsLine($from) || startsLine($to)),
-  // ProseMirror hides a picture in front of a break that starts a text or comes right after another one. Where what is selected
-  // begins there, Chrome doesn't know the line either, and Command-Right leads to the end of the document.
-  (key, { $from, anchor, head }) =>
-    /^(Meta|Control)\+ArrowRight$/.test(key) &&
-    anchor < head &&
-    isBreak($from.nodeAfter) &&
-    (!$from.parentOffset || isBreak($from.nodeBefore)),
+  // Where all of a block is selected that starts or ends with a link, Control-K takes the block away as well. What ProseMirror
+  // reads then has a line break in it, and the next block loses its ends of lines.
+  (key, { $from, $to, empty }) =>
+    key === 'Control+k' &&
+    !empty &&
+    !$from.parentOffset &&
+    $to.parentOffset === $to.parent.content.size &&
+    [$from.nodeAfter, $to.nodeBefore].some((n) =>
+      n?.marks.some(({ type }) => type.name === 'link')
+    ),
+  // ProseMirror hides a picture in front of a break that starts a text or comes right after another one. Chrome doesn't know the
+  // line there either. End leads to the end of the document, and so does Command-Right where what is selected begins there.
+  // Control-K adds one more break, in front of a picture as well.
+  (key, { $from, $to, anchor, head }) =>
+    (key === 'Control+k' && isHidden($from)) ||
+    (/^(Meta|Control)\+ArrowRight$/.test(key) &&
+      anchor < head &&
+      isHiddenLine($from)) ||
+    (/^(Shift\+)?End$/.test(key) && [$from, $to].some(isHiddenLine)),
   // Chrome has no place before what comes first if that isn't text. With it selected as a whole, or something else before the
   // first text, its keys do nothing, or select something else although nothing moves.
   (key, { from, jsonID }, doc) =>
@@ -200,27 +252,32 @@ const ODD = [
   // Where nothing of a document can be seen, which the app never lets happen, Chrome writes into a new paragraph before it.
   (key, { $from }, doc, texts) =>
     key.length === 1 && !texts.length && blockOf($from).isTextblock,
-  // Chrome loses what somebody types in front of a component that starts a line, and a space over all of a component's text.
-  // A space over what comes right behind one gets a component of its own.
-  (key, selected) => {
-    const { $from, empty } = selected;
+  // Chrome loses what somebody types in front of a component that starts a line, even over a picture there, and a space over all
+  // of a component's text. What is typed over several things right behind a component gets a component of its own, and a space
+  // always does.
+  (key, selected, doc, texts, decorated) => {
+    const { $from, $to, empty } = selected;
     if (key.length > 1) return false;
     if (empty) return startsLine($from) && Boolean($from.nodeBefore);
-    return key === ' ' && (isWhole(selected) || isComponent($from.nodeBefore));
+    if (isComponent($to.nodeAfter) && endsLine($from)) return true;
+    if (!isComponent($from.nodeBefore)) return key === ' ' && isWhole(selected);
+    return key === ' ' || !isOnePiece(selected, decorated);
   },
   // Chrome takes a component apart when its last letter goes, or its last word with Option and Delete. ProseMirror puts that
   // back then, in most cases with the text in it.
   (key, { $from, empty }, doc) => {
     if (!empty || !deletes(key)) return false;
     const { parent, parentOffset, nodeAfter } = $from;
-    const next =
-      nodeAfter || !isComponent(parent)
-        ? nodeAfter
-        : doc.resolve($from.after()).nodeAfter;
-    if (key === 'Alt+Delete' && isComponent(next)) return true;
+    const next = isComponent(parent)
+      ? doc.resolve($from.after()).nodeAfter
+      : nodeAfter;
+    if (deletesWord(key) && [nodeAfter, next].some(isComponent)) return true;
     if (!isComponent(parent)) return false;
-    const isWord = !parentOffset && !/\s/.test(textOf(parent));
-    return parent.content.size === 1 || (key === 'Alt+Delete' && isWord);
+    // A word can go on behind the component.
+    const isWord =
+      !/\s/.test(textOf(parent.cut(parentOffset))) &&
+      (!parentOffset || (next && !/^\s/.test(next.text)));
+    return parent.content.size === 1 || (deletesWord(key) && isWord);
   },
   // When a paragraph that starts with a component is joined to the one before, ProseMirror reads the words of the controls as
   // text. Behind a component at the end of a heading, text that comes there gets the size that it had.
@@ -246,41 +303,78 @@ const ODD = [
     deletes(key) &&
     isComponent($from.parent) &&
     ($from.depth > depthOf($from) + 1 || isComponent($from.nodeAfter)),
-  // A word that begins in a component can go on behind it. When it goes, ProseMirror reads the whole paragraph again and makes
-  // a space of each end of a line in it.
-  (key, { $from }) =>
-    key === 'Alt+Delete' &&
-    isComponent($from.parent) &&
+  // A word or line can be on both sides of where a component starts or ends. When it goes, ProseMirror reads the whole paragraph
+  // again and makes a space of each end of a line in it.
+  (key, { $from, $to }) =>
+    deletesMany(key) &&
+    [$from, $to].some((at) => isComponent(at.parent)) &&
     textOf(blockOf($from)).includes('\n'),
+  // At the end of a component that ends its block, Chrome joins the next block itself, and can lose pictures, components and ends
+  // of lines. Option and Delete leaves half of a component there.
+  (key, { $from, empty }) =>
+    empty &&
+    /(^|\+)Delete$|^Control\+d$/.test(key) &&
+    isComponent($from.parent) &&
+    !$from.nodeAfter &&
+    $from.after() === $from.end(depthOf($from)),
+  // At the start of a component that comes right behind one with a single letter, Backspace leaves that letter.
+  (key, { $from, empty }, doc) => {
+    if (!empty || !/^(Backspace|Control\+h)$/.test(key)) return false;
+    if (!isComponent($from.parent) || $from.parentOffset) return false;
+    const before = doc.resolve($from.before()).nodeBefore;
+    return isComponent(before) && before.content.size === 1;
+  },
+  // ProseMirror hides a picture between two of Google's as well, and behind one that ends a block. Chrome's words end there.
+  // A word or line that it deletes can take a picture beside it along.
+  (key, { $from, $to }) => {
+    const picturesOf = ($pos) => blockOf($pos).children.filter(isPicture);
+    if (deletesMany(key)) return picturesOf($from).length > 0;
+    return (
+      /^(Alt|Control)\+(Shift\+)?Arrow(Left|Right)$/.test(key) &&
+      [$from, $to].some((at) => hidesPicture(blockOf(at)))
+    );
+  },
   // Option with Backspace only moves the cursor when a component is selected that comes right after another one.
   (key, { $from: { nodeBefore }, node }) =>
     key === 'Alt+Backspace' &&
     [nodeBefore, node].every((n) => n?.type.name === 'mdx_component'),
 
   // When somebody types over the start of a text that has a line through or below it and other marks, Chrome takes the
-  // marks away from what is left.
+  // marks away from what is left. Behind the end of a line, the new text can get that line as well.
   (key, { $from, $to, empty }) =>
     key.length === 1 &&
     !empty &&
-    $from.textOffset === 0 &&
     $to.textOffset > 0 &&
-    $to.nodeAfter.marks.length > 1 &&
     $to.nodeAfter.marks.some(({ type }) =>
       /^(strike|underline)$/.test(type.name)
-    ),
-  // What somebody types behind an end of a line is in the text that comes next, also if that is a link, or in none of the
-  // marks around if nothing comes. Behind a component that ends with one it goes in there, and a space into a component of its
-  // own. The end of the line becomes a space then.
-  (key, { $from: { nodeBefore, nodeAfter, textOffset } }) => {
-    const isBehind = isComponent(nodeBefore);
-    const before = isBehind ? nodeBefore.lastChild : nodeBefore;
+    ) &&
+    (($from.textOffset === 0 && $to.nodeAfter.marks.length > 1) ||
+      Boolean($from.nodeBefore?.text?.endsWith('\n'))),
+  // Text in the place of all that is code gets its size, where ProseMirror reads the page again. At the start of a line, text in
+  // front of code gets the size of what it takes the place of.
+  (key, { $from: { nodeBefore, nodeAfter, textOffset, pos }, $to, empty }) =>
+    key.length === 1 &&
+    !empty &&
+    ((!textOffset &&
+      isCode(nodeAfter) &&
+      $to.pos >= pos + nodeAfter.nodeSize) ||
+      (isCode($to.nodeAfter) && Boolean(nodeBefore?.text?.endsWith('\n')))),
+  // When the end of a line in front of a picture goes, or somebody types over it, Chrome takes the picture along.
+  (key, { $from, $to, empty }, doc) => {
+    if (key.length > 1 ? !deletes(key) : empty) return false;
+    const isBefore = empty && $from.nodeAfter?.text === '\n';
+    const at = isBefore ? doc.resolve($from.pos + 1) : $to;
     return (
-      key.length === 1 &&
-      !textOffset &&
-      Boolean(before?.text?.endsWith('\n')) &&
-      (isBehind || [before, nodeAfter].some((node) => node?.marks.length > 0))
+      isPicture(at.nodeAfter) && Boolean(at.nodeBefore?.text?.endsWith('\n'))
     );
   },
+  // What somebody types behind a component that ends with an end of a line goes in there, and a space into a component of its
+  // own. The end of the line becomes a space then.
+  (key, { $from: { nodeBefore, textOffset } }) =>
+    key.length === 1 &&
+    !textOffset &&
+    isComponent(nodeBefore) &&
+    Boolean(nodeBefore.lastChild?.text?.endsWith('\n')),
   // A space typed over everything in a code block is gone again right away.
   (key, { $from, $to, empty }) =>
     key === ' ' &&

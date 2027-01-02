@@ -7,10 +7,10 @@ pub fn Hands.push_menu<S: Places>(mut h: Hands, mut s: S, p: doc.Pool, now: Show
     h.press = .None
     h.composing = .None
     let .Some(hit) = s.hit(p, at.x, at.y) else { return .Nothing }
-    let (d, hidden) = (now.doc, s.hidden())
+    let (d, hidden, caret) = (now.doc, s.hidden(), s.caret(p, at.x, at.y) ?? hit)
     if !typing.habits_of(h.system).selects_for_menu {
-        let .Some(place) = stop_at(p, d, hidden, hit.pos) else { return .Done }
-        return if h.ends.holds(place) { .Done } else { h.take(p, now, place, place, hit) }
+        let .Some(place) = stop_at(p, d, hidden, caret.pos) else { return .Done }
+        return if h.ends.holds(place) { .Done } else { h.take(s, p, now, place, place, caret) }
     }
     let pressed: Option<doc.Type> = if node_under(p, d, hit) is .Some(n) { .Some(p.type_of(n)) } else { .None }
     // Nothing comes of a press on a picture of its own.
@@ -18,22 +18,22 @@ pub fn Hands.push_menu<S: Places>(mut h: Hands, mut s: S, p: doc.Pool, now: Show
     if hit.inside is .Some(pos) && pressed is .Some(.HorizontalRule) {
         if h.ends.holds(.Before(pos)) { return .Done }
         let (from, to) = around_rule(p, d, hidden, pos)
-        return h.take_word(p, now, from, to, hit)
+        return h.take_word(s, p, now, from, to, hit)
     }
-    let .Some(place) = stop_at(p, d, hidden, hit.pos) else { return .Done }
+    let .Some(place) = stop_at(p, d, hidden, caret.pos) else { return .Done }
     if h.ends.holds(place) { return .Done }
     let pos = place.pos()
     let around = lines_around(mut s, p, d, Place { stop: place, side: .Before })
     if hit.inside is .Some(on) && around is .Some(a) && selected_on(p, d, a.lines[a.at], on, at.x) is .Some((from, to)) {
-        return h.take_word(p, now, from, to, hit)
+        return h.take_word(s, p, now, from, to, hit)
     }
     let is_past = has_hidden(p, p.resolve(d, pos)) && is_past_hidden(p, d, around, pos, at.x)
     // A press on a picture, or behind a hidden one, is never on the cursor for Chrome.
     if is_past || hit.inside == .Some(pos) { place = .Behind(pos) }
     else if h.ends.anchor == place && h.ends.head == place { return .Done }
-    let is_at_line_end = hit.side < 0 && around is .Some(a) && is_full_at(p, d, a.lines, a.at, pos)
+    let is_at_line_end = caret.side < 0 && around is .Some(a) && is_full_at(p, d, a.lines, a.at, pos)
     let (from, to) = word_under(p, d, hidden, place, is_at_line_end)
-    h.take_word(p, now, from, to, hit)
+    h.take_word(s, p, now, from, to, caret)
 }
 /// What comes of a press on words that nobody can edit here. ProseMirror takes those of a component's controls for where its
 /// text starts, and those of an object for a side of it: both sides for the first word, and the one behind it for the others. On
@@ -66,7 +66,7 @@ priv fn is_past_hidden(p: doc.Pool, d: doc.Node, around: Option<Around>, pos: u6
 priv fn around_rule(p: doc.Pool, d: doc.Node, hidden: Hidden, pos: u64) -> (Stop, Stop) {
     let (rule, before) = (Stop.Before(pos), flow_before(p, d, hidden, pos))
     let from: Option<Stop> = if before is .Some(f) { f.stop_back(p, d, f.text.len()) } else { .None }
-    (from ?? rule, if first_seen(p, d, hidden, pos + 1) is .Some(.Place(next)) { next } else { rule })
+    (from ?? rule, first_stop(p, d, pos + 1, hidden) ?? rule)
 }
 /// The last text before a position.
 priv fn flow_before(p: doc.Pool, d: doc.Node, hidden: Hidden, pos: u64) -> Option<Flow> {
@@ -114,14 +114,9 @@ priv fn kind_at(f: Flow, i: u64) -> Option<RunKind> {
 priv fn end_under(p: doc.Pool, d: doc.Node, hidden: Hidden, f: Flow, place: Stop) -> (Stop, Stop) {
     let (pos, i, from) = (place.pos(), f.place_of(place), place.as_start(p, d))
     let ends_line = i < f.text.len() && p.node_at(d, pos) is .Some(n) && p.type_of(n) is .HardBreak | .Text
-    let next: Option<Stop> = if ends_line { .Some(.Inside(pos + 1)) } else {
-        match first_seen(p, d, hidden, f.to) {
-            .Some(.Place(next)) => .Some(next)
-            .Some(.Controls(_)) => .None
-            .None => return (if i == 0 { place } else { start_before(p, d, hidden, f, i) ?? place }, place)
-        }
-    }
-    if is_in_cell(p, d, pos) { (place, place) } else { (from, next ?? from) }
+    let next: Option<Stop> = if ends_line { .Some(.Inside(pos + 1)) } else { first_stop(p, d, f.to, hidden) }
+    let .Some(to) = next else { return (if i == 0 { place } else { start_before(p, d, hidden, f, i) ?? place }, place) }
+    if is_in_cell(p, d, pos) { (place, place) } else { (from, to) }
 }
 /// Where the word or the sign before a place in a text starts, which can be in the text before that one.
 priv fn start_before(p: doc.Pool, d: doc.Node, hidden: Hidden, f: Flow, i: u64) -> Option<Stop> {

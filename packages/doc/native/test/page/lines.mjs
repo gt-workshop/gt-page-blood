@@ -43,13 +43,14 @@ class Lines {
     line.to = run.to;
     line.runs.push({ ...plain(rect), ...run });
   }
-  /** One cluster of a text, which ends at `x`. */
-  addCluster(rect, from, to, height, x) {
+  /** One cluster of a text, which ends at `x`. Every text has a run of its own, because Chrome rounds where it starts. */
+  addCluster(rect, from, to, height, x, isFirst) {
     const line = this.lineFor(rect, from, height);
     line.to = to;
     const last = line.runs.at(-1);
     const stop = { pos: to, x };
     if (
+      !isFirst &&
       last &&
       !last.fixed &&
       last.stops &&
@@ -120,7 +121,7 @@ function addText(lines, node, pos) {
       start = index + 1;
     } else {
       const x = endOf(node, index + segment.length, rect);
-      lines.addCluster(rect, at, at + segment.length, height, x);
+      lines.addCluster(rect, at, at + segment.length, height, x, !index);
     }
   }
 }

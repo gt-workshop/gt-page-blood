@@ -1,6 +1,13 @@
 // Sessions in Chrome, each with a document and a seed of its own, which our rules play once more.
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after } from 'node:test';
@@ -12,7 +19,7 @@ import {
   seedsOr,
 } from '../../../../tools/bloodjs/test/seeds.mts';
 import { root } from '../../../lines/native/test/ours.mjs';
-import { isMac } from '../../../typing/test/keys.mjs';
+import { act, builtFor, isMac, system } from '../../../typing/test/systems.mjs';
 import { schema } from '../../test/original.mjs';
 import { STYLE } from '../../web/test/browsers.mjs';
 
@@ -27,6 +34,7 @@ const MAY_DIFFER = isNew && !isMac ? 1 / 8 : 0;
 
 const OWN_STYLE = `
   .jsx-block { border: 1px solid; margin: 8px 0 } .jsx-block > .jsx-body { padding: 13px 16px }
+  .jsx-block > .jsx-controls { user-select: none }
   .jsx-body:empty, [data-closed] > .jsx-body { display: none }
   .jsx-inline { padding: 2px 4px } .jsx-inline > .jsx-controls { font-size: 12px }
   .ProseMirror img.google-image { display: inline-block; width: 30px; height: 20px }
@@ -35,14 +43,19 @@ const OWN_STYLE = `
   .ProseMirror table { margin: 1.2em 0; font-size: 0.94em }
   .ProseMirror td { padding: 0.35em 0.65em; border: 1px solid; vertical-align: top; overflow-wrap: anywhere }
   .ProseMirror td p { margin: 0 }
+  /* What text that somebody writes can take over from the one in its place. */
+  .ProseMirror strong { font-weight: 630 }
+  .ProseMirror :is(h1, h2, h3, h4, h5, h6) { font-weight: 550; letter-spacing: -0.03em }
+  .ProseMirror a { text-decoration: underline }
+  .ProseMirror :not(pre) > code { font: 0.88em/1.7 monospace; padding: 0.08em 0.25em }
+  .google-insert { text-decoration: underline } .google-delete { text-decoration: line-through }
 `;
 
-/** A page with a random document, which can be one of tables. */
-export async function open(browser, script, own, c, hasTables) {
-  const page = await browser.newPage({
-    viewport: { width: 700, height: 200 + c.below(500) },
-  });
+/** A page that has nothing in it yet but the script. */
+export async function emptyPage(browser, script, own, height) {
+  const page = await browser.newPage({ viewport: { width: 700, height } });
   page.on('pageerror', (error) => console.error(`SEED=${own}`, error));
+  await act(page);
   // Every session has a site and so a process of its own, because what Control-K cuts out is kept for the process.
   const body = `<!doctype html><title>Test</title><style>${STYLE}${OWN_STYLE}</style><body>`;
   const picture =
@@ -57,25 +70,40 @@ export async function open(browser, script, own, c, hasTables) {
   });
   await page.goto(`http://test${own}.test/`);
   await page.addScriptTag({ content: script });
-  const devtools = await page.context().newCDPSession(page);
+  return { page, devtools: await page.context().newCDPSession(page) };
+}
+/** One with a random document, which can be one of tables. */
+export async function open(browser, script, own, c, hasTables) {
+  const tab = await emptyPage(browser, script, own, 200 + c.below(500));
   // RARE puts more of what is rare into documents.
-  await page.evaluate(
+  await tab.page.evaluate(
     ([own, kind]) => globalThis.tests.start(own, kind),
     [own, { hasRare: Boolean(process.env.RARE), hasTables }]
   );
-  return { page, devtools };
+  return tab;
 }
 
-/** Records all sessions, a few at a time. */
-export async function sessionsOf(record) {
-  const seeds = seedsOr(1, SESSIONS);
+/**
+ * Where to keep the sessions that differ, and where there are some to play again instead of new ones. They say on which system
+ * they were, and can be played on any.
+ */
+const { KEEP, PLAY } = process.env;
+const keptSessions = () =>
+  readdirSync(PLAY)
+    .filter((name) => name.endsWith('.json'))
+    .map((name) => JSON.parse(readFileSync(join(PLAY, name), 'utf8')));
+
+/** Records so many sessions, a few at a time. */
+export async function sessionsOf(record, often = SESSIONS) {
+  if (PLAY) return keptSessions();
+  const seeds = seedsOr(1, often);
   const sessions = [];
   const work = async () => {
     for (let own; (own = seeds.shift()) !== undefined; ) {
       const late = later(MOST_MS, undefined, { ref: false });
       const steps = await Promise.race([record(own), late]);
       if (!steps) throw new Error(`SEED=${own} never ended in Chrome`);
-      sessions.push({ own, steps });
+      sessions.push({ own, system, builtFor, steps });
     }
   };
   await Promise.all(Array.from({ length: AT_ONCE }, work));
@@ -91,18 +119,21 @@ build(
   ['build', 'doc.native.trial.main', '-o', program],
   { cwd: root }
 );
-/** What `doc.native.trial` says to sessions in JSON, each of which is one line. */
+/** What `doc.native.trial` says to each session. */
 function play(sessions) {
-  const file = join(dir, 'sessions.txt');
-  writeFileSync(file, sessions.join('\n'));
-  const said = execFileSync(program, [file], {
-    encoding: 'utf8',
-    maxBuffer: 1 << 30,
-  });
-  return said
-    .trim()
-    .split('\n')
-    .map((line) => JSON.parse(line));
+  const systems = new Set(sessions.map((one) => one.system));
+  for (const system of systems) {
+    const own = sessions.filter((one) => one.system === system);
+    const file = join(dir, 'sessions.txt');
+    writeFileSync(
+      file,
+      own.map(({ steps }) => JSON.stringify(steps)).join('\n')
+    );
+    const args = [file, system, own[0].builtFor];
+    const options = { encoding: 'utf8', maxBuffer: 1 << 30 };
+    const said = execFileSync(program, args, options).trim().split('\n');
+    own.forEach((one, i) => (one.said = JSON.parse(said[i])));
+  }
 }
 
 /** What there was before the step that went wrong, and two steps before it. */
@@ -121,13 +152,21 @@ function tell(steps, said) {
 }
 /** Plays all of it once more. Not more sessions than these may differ, and none that somebody asked for. */
 export function playAgain(sessions, mayDiffer = sessions.length * MAY_DIFFER) {
-  const answers = play(sessions.map(({ steps }) => JSON.stringify(steps)));
-  const wrong = answers
-    .map(
-      (said, i) =>
-        said && `SEED=${sessions[i].own}\n${tell(sessions[i].steps, said)}`
-    )
-    .filter(Boolean);
+  play(sessions);
+  const different = sessions.filter(({ said }) => said);
+  if (KEEP) {
+    mkdirSync(KEEP, { recursive: true });
+    for (const one of different) {
+      const text = JSON.stringify(one);
+      // The same seed can have made two sessions, one of them in tables.
+      const name = `${one.system}-${one.own}-${text.length}.json`;
+      writeFileSync(join(KEEP, name), text);
+    }
+  }
+  const wrong = different.map(
+    ({ own, system, said, steps }) =>
+      `SEED=${own} on ${system}\n${tell(steps, said)}`
+  );
   if (!wrong.length) return;
   const said = `${wrong.length} of ${sessions.length} sessions:\n${wrong.join('\n\n')}`;
   if (isGiven || wrong.length > mayDiffer) throw new Error(said);

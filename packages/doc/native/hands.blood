@@ -41,19 +41,26 @@ pub fn Hands.follow(mut h: Hands, p: doc.Pool, before: Shown, now: Shown) {
         let x = if stays(p, before, now) { h.ends.x } else { h.kept }
         h.ends = next
         h.ends.x = x
-        if h.clicked is .Some(hit) && now.selection.is_empty() && hit.pos == now.selection.head() && hit.side < 0 {
-            h.ends.side = .Before
-        }
+        let is_at_end = h.clicked is .Some(hit) && now.selection.is_empty() && hit.pos == now.selection.head() && hit.side < 0
+        // ProseMirror gets to the end of a line from in front of its last character. Inside a letter that is made of several Chrome has no
+        // place, and takes the one behind it, in the next line.
+        if is_at_end && !is_behind_long(p, now.doc, now.selection.head()) { h.ends.side = .Before }
     }
     h.kept = .None
     h.clicked = .None
     h.follow_composing(p, before, now)
     if before.doc != now.doc { h.follow_dragged(p, before.doc, now.doc) }
 }
-/// Whether the cursor is at the same place of the same text, and only something else has changed. Chrome doesn't notice that.
+/// Whether the cursor, or both ends of what is selected, are at the same places of the same texts, and only something else has
+/// changed. Chrome doesn't notice that.
 priv fn stays(p: doc.Pool, before: Shown, now: Shown) -> bool {
-    if before.doc == now.doc || !before.selection.is_empty() || !now.selection.is_empty() { return false }
-    let (a, b) = (p.resolve(before.doc, before.selection.head()), p.resolve(now.doc, now.selection.head()))
+    let (a, b) = (before.selection, now.selection)
+    before.doc != now.doc && a.is_empty() == b.is_empty()
+        && is_same_place(p, before.doc, a.head(), now.doc, b.head())
+        && (a.is_empty() || is_same_place(p, before.doc, a.anchor(), now.doc, b.anchor()))
+}
+priv fn is_same_place(p: doc.Pool, before: doc.Node, from: u64, now: doc.Node, to: u64) -> bool {
+    let (a, b) = (p.resolve(before, from), p.resolve(now, to))
     if a.parent_offset != b.parent_offset || !p.eq(a.parent(), b.parent()) { return false }
     // Of two empty blocks ProseMirror deletes the first one, and the cursor goes on from there into the second.
     p.type_of(a.parent()).is_textblock() && (p.count(a.parent()) > 0 || a.pos != b.pos)
@@ -122,18 +129,30 @@ pub fn Hands.run<S: Places>(mut h: Hands, mut s: S, mut p: doc.Pool, now: Shown,
     // For Chrome, something has changed also when only the head is the end now that moves next.
     if has_moved && !(is_same && h.ends.is_like(before, h.system)) { h.shows = .Some(.Moved(h.ends, how)) }
     if !has_moved || is_same { return .Done }
-    h.select(p, now)
+    h.select(s, p, now)
 }
 /// Whether a place is at a position between blocks, and not in the text of one.
-priv fn Stop.is_beside(s: Stop, pos: u64) -> bool { s is .Before(at) | .After(at) && at == pos }
-/// Selects what is between the ends, as ProseMirror reads it from a page.
-pub fn Hands.select(mut h: Hands, p: doc.Pool, now: Shown) -> Outcome {
+fn Stop.is_beside(s: Stop, pos: u64) -> bool { s is .Before(at) | .After(at) && at == pos }
+/// Selects what is between the ends, as ProseMirror reads it from a page. Where that has other places for them than Chrome, it
+/// puts them there, and the place in the line is forgotten.
+pub fn Hands.select<S: Places>(mut h: Hands, s: S, p: doc.Pool, now: Shown) -> Outcome {
     let (anchor, head) = (h.ends.anchor.pos(), h.ends.head.pos())
     let side: doc.Side = if head > now.selection.head() { .After } else { .Before }
-    let s = p.selection_between(p.resolve(now.doc, anchor), p.resolve(now.doc, head), side)
-    let next = ends_of(p, now.doc, s)
-    if !h.ends.looks_like(next, p, now.doc) || h.ends.ends_before_code(p, now.doc) { h.ends = next }
-    now.select(s)
+    let selected = p.selection_between(p.resolve(now.doc, anchor), p.resolve(now.doc, head), side)
+    let next = ends_of(p, now.doc, selected)
+    let is_same = h.ends.looks_like(next, p, now.doc) && !h.ends.ends_before_code(p, now.doc)
+    if !is_same || h.ends.starts_at_cut(s, p, now.doc) { h.ends = next }
+    now.select(selected)
+}
+/// Whether what is selected starts at the edge of a decoration. Chrome has that end in the text after it, and ProseMirror in the
+/// text before it or in front of all. For ProseMirror these are two places, because text with a decoration has an element of its own.
+priv fn Ends.starts_at_cut<S: Places>(e: Ends, s: S, p: doc.Pool, d: doc.Node) -> bool {
+    let .Inside(pos) = e.start() else { return false }
+    if !e.is_range() || !s.is_cut(p, d, pos) { return false }
+    let at = p.resolve(d, pos)
+    let end = at.end(at.depth)
+    // Within one text, ProseMirror takes the start of that for the start of its first piece.
+    pos < end && (pos > at.start(at.depth) || e.end().pos() > end)
 }
 /// Whether what is selected ends at the start of a code block. Chrome has that end in front of the element for the code, and
 /// ProseMirror puts it into that.

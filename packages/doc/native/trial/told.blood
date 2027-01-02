@@ -12,9 +12,8 @@ priv struct Told {
     hidden: doc.native.Hidden = .{}
     sets: Vec<doc.decorations.DecorationSet> = []
 }
-/// A point of the page, with what is there and whether that is selected.
-@derive(Copy)
-priv struct Point { x: f64, y: f64, hit: Option<doc.Hit>, is_selected: bool }
+/// A point of the page, with what is there, the position that Chrome itself has for it, and whether it is on something selected.
+priv struct Point { x: f64, y: f64, hit: Option<doc.Hit>, caret: Option<u64>, is_selected: bool }
 /// A textblock, with both sides of its box.
 priv struct Text { start: u64, left: f64, right: f64, lines: Vec<Row> }
 priv struct Row { from: u64, to: u64, top: f64, bottom: f64, runs: Vec<Run> }
@@ -28,8 +27,8 @@ priv struct Mark { pos: u64, x: f64 }
 priv struct Box { from: u64, to: u64, rect: doc.native.Rect }
 
 /// Reads it. Positions there are in units of UTF-16.
-priv fn told_of(p: doc.Pool, d: doc.Node, v: json.Value) -> Told {
-    let step = typing.page_of(systems.here(), number(v, "pageHeight"), 1.0)
+priv fn told_of(p: doc.Pool, d: doc.Node, v: json.Value, built_for: systems.System) -> Told {
+    let step = typing.page_of(built_for, number(v, "pageHeight"), 1.0)
     let t = Told { step, is_at_top: is_on(v, "atTop"), is_at_bottom: is_on(v, "atBottom") }
     for text in list(v, "texts") {
         let rows: Vec<Row> = []
@@ -58,7 +57,8 @@ priv fn told_of(p: doc.Pool, d: doc.Node, v: json.Value) -> Told {
             let inside: Option<u64> = if number(h, "inside") < 0.0 { .None } else { .Some(pos_of(p, d, h, "inside")) }
             hit = .Some(doc.Hit { pos: pos_of(p, d, h, "pos"), inside, side: number(h, "affinity").to_i32() })
         }
-        t.points.push(Point { x: number(at, "x"), y: number(at, "y"), hit, is_selected: is_on(at, "selected") })
+        let caret: Option<u64> = if at.number_at("caret") is .Some(_) { .Some(pos_of(p, d, at, "caret")) } else { .None }
+        t.points.push(Point { x: number(at, "x"), y: number(at, "y"), hit, caret, is_selected: is_on(at, "selected") })
     }
     t
 }
@@ -118,12 +118,29 @@ impl doc.native.Places for Told {
         match scroll { .ToStart | .PageUp => !t.is_at_top, .ToEnd | .PageDown => !t.is_at_bottom }
     }
     fn hit(mut t: Told, p: doc.Pool, x: f64, y: f64) -> Option<doc.Hit> { t.point_at(x, y)?.hit }
+    fn caret(mut t: Told, p: doc.Pool, x: f64, y: f64) -> Option<doc.Hit> {
+        let found = t.point_at(x, y)?
+        let pos = found.caret?
+        .Some(doc.Hit { pos, side: t.side_at(pos, y) ?? (if found.hit is .Some(h) { h.side } else { 1 }) })
+    }
     fn edges(t: Told) -> doc.native.Rect { t.edges }
     fn is_on(mut t: Told, p: doc.Pool, from: u64, to: u64, x: f64, y: f64) -> bool {
         t.point_at(x, y) is .Some(at) && at.is_selected
     }
     fn hidden(t: Told) -> doc.native.Hidden { t.hidden.clone() }
     fn cuts(t: Told, p: doc.Pool, d: doc.Node, pos: u64) -> Vec<u64> { doc.native.cuts_around(p, d, t.sets, pos) }
+    fn is_cut(t: Told, p: doc.Pool, d: doc.Node, pos: u64) -> bool { doc.native.is_cut_at(p, d, t.sets, pos) }
+}
+/// Whether the cursor is at the end of a line or at the start of the next one, for a point at that height, or between two blocks
+/// whether it belongs to the one before. Nothing for a place that is in one line only.
+priv fn Told.side_at(t: Told, pos: u64, y: f64) -> Option<i32> {
+    for b in t.boxes { if b.to == pos { return .Some(if y < b.rect.bottom { -1 } else { 1 }) } }
+    for text in t.texts {
+        for i in 1..text.lines.len() {
+            if text.lines[i - 1].to == pos && text.lines[i].from == pos { return .Some(if y < text.lines[i].top { -1 } else { 1 }) }
+        }
+    }
+    .None
 }
 priv fn Told.point_at(t: Told, x: f64, y: f64) -> Option<Point> {
     for at in t.points { if at.x == x && at.y == y { return .Some(at) } }

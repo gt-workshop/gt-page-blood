@@ -203,37 +203,22 @@ pub fn step_before(text: str, i: u64) -> u64 {
     i - s.from
 }
 
+/// Whether the text before a position ends with a character that takes more than one unit of UTF-16, such as an emoji or a letter
+/// with its accent in a character of its own.
+pub fn is_behind_long(p: doc.Pool, d: doc.Node, pos: u64) -> bool {
+    let at = p.resolve(d, pos)
+    let .Some(n) = child_before(p, at) else { return false }
+    if !p.type_of(n).is_text() { return false }
+    let (text, inside) = (p.text(n), at.text_offset())
+    let i = if inside > 0 { inside } else { text.len() }
+    chars.units(text[i - step_before(text, i)..i]) > 1
+}
+
 // From a position between blocks.
 
-/// What comes first from a position on, or last before it.
-@derive(Copy)
-priv enum Seen {
-    Place(Stop)
-    /// The controls of a component, where the cursor can't be, and the position at the other side of them.
-    Controls(u64)
-}
-
-/// The first place at a position or after it, looking into the blocks there.
-pub fn first_stop(p: doc.Pool, d: doc.Node, from: u64) -> Option<Stop> {
-    let pos = from
-    loop {
-        match first_seen(p, d, Hidden {}, pos)? {
-            .Place(stop) => return .Some(stop)
-            .Controls(after) => pos = after
-        }
-    }
-}
-/// The last place at a position or before it.
-pub fn last_stop(p: doc.Pool, d: doc.Node, from: u64) -> Option<Stop> {
-    let pos = from
-    loop {
-        match last_seen(p, d, Hidden {}, pos)? {
-            .Place(stop) => return .Some(stop)
-            .Controls(before) => pos = before
-        }
-    }
-}
-priv fn first_seen(p: doc.Pool, d: doc.Node, hidden: Hidden, from: u64) -> Option<Seen> {
+/// The first place at a position or after it, looking into the blocks there. The controls of a component hold none, because nobody
+/// can select anything in them.
+pub fn first_stop(p: doc.Pool, d: doc.Node, from: u64, hidden: Hidden = .{}) -> Option<Stop> {
     let pos = from
     loop {
         pos = hidden.past(pos, false)
@@ -241,17 +226,17 @@ priv fn first_seen(p: doc.Pool, d: doc.Node, hidden: Hidden, from: u64) -> Optio
         let .Some(n) = p.maybe_child(at.parent(), at.index(at.depth)) else {
             if at.depth == 0 { return .None }
             pos = at.after(at.depth)
-            if p.type_of(at.parent()) is .GoogleTable { return .Some(.Place(.After(pos))) }
+            if p.type_of(at.parent()) is .GoogleTable { return .Some(.After(pos)) }
             continue
         }
         let kind = p.type_of(n)
-        if has_sides(kind) { return .Some(.Place(.Before(pos))) }
+        if has_sides(kind) { return .Some(.Before(pos)) }
         pos += 1
-        if kind is .MdxComponent { return .Some(.Controls(pos)) }
-        if kind.is_textblock() || kind is .GoogleCell && p.count(n) == 0 { return .Some(.Place(.Inside(pos))) }
+        if kind.is_textblock() || kind is .GoogleCell && p.count(n) == 0 { return .Some(.Inside(pos)) }
     }
 }
-priv fn last_seen(p: doc.Pool, d: doc.Node, hidden: Hidden, from: u64) -> Option<Seen> {
+/// The last place at a position or before it.
+pub fn last_stop(p: doc.Pool, d: doc.Node, from: u64, hidden: Hidden = .{}) -> Option<Stop> {
     let pos = from
     loop {
         pos = hidden.past(pos, true)
@@ -259,29 +244,40 @@ priv fn last_seen(p: doc.Pool, d: doc.Node, hidden: Hidden, from: u64) -> Option
         let .Some(n) = child_before(p, at) else {
             if at.depth == 0 { return .None }
             pos = at.before(at.depth)
-            if p.type_of(at.parent()) is .GoogleTable { return .Some(.Place(.Before(pos))) }
-            if p.type_of(at.parent()) is .MdxComponent { return .Some(.Controls(pos)) }
+            if p.type_of(at.parent()) is .GoogleTable { return .Some(.Before(pos)) }
             continue
         }
         let kind = p.type_of(n)
-        if has_sides(kind) { return .Some(.Place(.After(pos))) }
+        if has_sides(kind) { return .Some(.After(pos)) }
         pos -= 1
-        if kind.is_textblock() { return .Some(.Place(front_of(p, d, pos))) }
-        if kind is .GoogleCell && p.count(n) == 0 { return .Some(.Place(.Inside(pos))) }
+        if kind.is_textblock() { return .Some(front_of(p, d, pos)) }
+        if kind is .GoogleCell && p.count(n) == 0 { return .Some(.Inside(pos)) }
     }
 }
 
 /// Where Chrome has the cursor when a program puts it between two blocks or in something hidden: at the next place, unless only
-/// the one before is in the same block around them. There is none where nothing but the controls of a component can be seen.
+/// the one before is in the same block around them.
 pub fn stop_between(p: doc.Pool, d: doc.Node, hidden: Hidden, pos: u64) -> Option<Stop> {
-    let next: Option<Stop> = if first_seen(p, d, hidden, pos) is .Some(.Place(stop)) { .Some(stop) } else { .None }
-    let previous: Option<Stop> = if last_seen(p, d, hidden, pos) is .Some(.Place(stop)) { .Some(stop) } else { .None }
+    let (next, previous) = (first_stop(p, d, pos, hidden), last_stop(p, d, pos, hidden))
     let (.Some(after), .Some(before)) = (next, previous) else { return if next is .Some(_) { next } else { previous } }
     let at = p.resolve(d, hidden.past(pos, true))
     let depth = at.depth
     while depth > 0 && p.type_of(at.node(depth)) is .GoogleTable | .GoogleRow { depth -= 1 }
     let (from, to) = (at.start(depth), at.end(depth))
     .Some(if after.pos() > to && before.pos() >= from { before } else { after })
+}
+/// The place that the mouse finds at a position. Between two blocks that is beside one of them that nobody can be in, such as a
+/// picture: beside the one before if its side is below 0. The picture that ProseMirror hides has no height, so the mouse is always
+/// behind it.
+pub fn stop_found(p: doc.Pool, d: doc.Node, hidden: Hidden, hit: doc.Hit) -> Option<Stop> {
+    let at = p.resolve(d, hit.pos)
+    let found = stop_at(p, d, hidden, hit.pos)
+    if p.type_of(at.parent()).has_inline_content() {
+        return if found == .Some(.Inside(hit.pos)) && has_hidden(p, at) { .Some(.Behind(hit.pos)) } else { found }
+    }
+    let is_behind = child_before(p, at) is .Some(n) && has_sides(p.type_of(n))
+    let is_in_front = p.maybe_child(at.parent(), at.index(at.depth)) is .Some(n) && has_sides(p.type_of(n))
+    if is_behind && (!is_in_front || hit.side < 0) { .Some(.After(hit.pos)) } else if is_in_front { .Some(.Before(hit.pos)) } else { found }
 }
 /// The first or the last place of the document, as the keys find it that go there.
 pub fn end_stop(p: doc.Pool, d: doc.Node, hidden: Hidden, is_back: bool) -> Option<Stop> {

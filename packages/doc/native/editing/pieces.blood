@@ -22,6 +22,15 @@ pub fn cuts_around(p: doc.Pool, d: doc.Node, sets: Vec<doc.decorations.Decoratio
     cuts
 }
 
+/// Whether a decoration is over the text on one side of a position, and that is another piece than the text on the other side.
+pub fn is_cut_at(p: doc.Pool, d: doc.Node, sets: Vec<doc.decorations.DecorationSet>, pos: u64) -> bool {
+    let is_inside = p.resolve(d, pos).text_offset() > 0
+    for s in sets {
+        for one in s.find(pos, pos) { if one.is_inline() && (!is_inside || one.from == pos || one.to == pos) { return true } }
+    }
+    false
+}
+
 /// Some text, or something else in a line. All pieces in one child of the textblock have the same `branch`, as all of a link has.
 @derive(Copy)
 priv struct Shred {
@@ -64,37 +73,60 @@ priv fn pieces_around(p: doc.Pool, d: doc.Node, cuts: Vec<u64>, from: u64, to: u
     }
     out
 }
-priv fn is_link(p: doc.Pool, n: doc.Node) -> bool { p.marks(n).count() > 0 && p.mark_at(p.marks(n), 0) is .Link { .. } }
+/// Whether a text is a link for Chrome, which it isn't with an address that the app refuses.
+priv fn is_link(p: doc.Pool, n: doc.Node) -> bool {
+    p.marks(n).count() > 0 && p.mark_at(p.marks(n), 0) is .Link { href, .. } && doc.is_safe_link(href)
+}
 /// Whether a child and the next one are in the same element for a mark.
 priv fn share_first_mark(p: doc.Pool, around: doc.Node, i: u64) -> bool {
     let (a, b) = (p.marks(p.child(around, i)), p.marks(p.child(around, i + 1)))
     a.count() > 0 && b.count() > 0 && p.mark_at(a, 0) == p.mark_at(b, 0)
 }
 
-/// Where a page puts a text that somebody writes.
+/// Where a page puts a text that somebody writes, once what it replaces is gone.
 @derive(Copy)
 priv enum Landing {
-    /// In the place of letters that are all in one piece. Otherwise it deletes them first.
+    /// There is none.
+    Nowhere
+    /// In the place of letters that are all in one piece. Those aren't gone first.
     InPlace
     /// Behind the text before it.
     Before
-    /// In a new text. Nothing that is written at an end of a link becomes a part of it.
-    Between
     /// In the text around it, or in front of the next one.
     Inside
+    /// In a new text. Nothing that is written at an end of a link becomes a part of it.
+    Between
+    /// In a new text that is in the same element as the one before it.
+    Beside
 }
-priv fn landing(pieces: Vec<Shred>, from: u64, to: u64, text: str) -> Landing {
-    if text.is_empty() { return .Inside }
+/// What the text before a place has to do with its line.
+@derive(Copy)
+priv struct Edge {
+    /// Whether it ends one, so that the place is in front of what comes next.
+    ends_line: bool = false
+    /// Whether nothing comes next, and the page had no break at its end. Chrome adds one then.
+    gets_break: bool = false
+}
+/// Whether a range is a part of one piece, and a rest of that stays.
+priv fn leaves_rest(pieces: Vec<Shred>, from: u64, to: u64) -> bool {
+    pieces.any({ one => one.from <= from && to <= one.to && to - from < one.to - one.from })
+}
+priv fn landing(pieces: Vec<Shred>, from: u64, to: u64, text: str, edge: Edge) -> Landing {
+    if text.is_empty() { return .Nowhere }
     let before = pieces.find({ one => one.is_text && one.from < from && one.to >= from })
-    let first = pieces.find({ one => one.to > from })
     let next = pieces.find({ one => one.to > to })
-    // A link goes with the last of its text, unless there is a text before it.
-    let link = if before is .Some(_) { before } else { first }
-    let is_at_link = link is .Some(a) && a.is_link && !(next is .Some(b) && b.branch == a.branch)
-    if before is .None && is_at_link { return .Between }
-    if from < to && first is .Some(one) && one.is_text && to <= one.to && !text.contains(" ") { return .InPlace }
-    if is_at_link || before is .None && next is .Some(b) && b.is_link { return .Between }
-    if before is .Some(a) && a.to == from { .Before } else { .Inside }
+    let is_behind_text = before is .Some(_) && !edge.ends_line
+    if from < to && !text.contains(" ") && pieces.find({ one => one.to > from }) is .Some(first) && first.is_text && to <= first.to {
+        // When all of a link goes, and there is no text that the new one can follow, it isn't a link.
+        let is_rest = [before, next].any({ one => one is .Some(other) && other.branch == first.branch })
+        if is_behind_text || is_rest || !first.is_link { return .InPlace }
+    }
+    if is_behind_text && before is .Some(a) {
+        if a.is_link && !(next is .Some(b) && b.branch == a.branch) { return .Between }
+        return if a.to > to { .Inside } else { .Before }
+    }
+    if edge.gets_break && before is .Some(a) && pieces.any({ one => one.to > from && one.branch == a.branch }) { return .Beside }
+    if next is .Some(b) && b.is_text && (!b.is_link || before is .Some(a) && a.branch == b.branch) { .Inside } else { .Between }
 }
 
 /// What ProseMirror reads again.
@@ -104,15 +136,15 @@ priv fn reread(pieces: Vec<Shred>, from: u64, to: u64, puts: Landing) -> Reread 
     // Where there is no text, it is something new between the others.
     let r = Reread { from, to }
     for one in pieces {
-        let is_changed = if from < to {
-            // Chrome looks after a space that comes right behind what it deletes, and that counts as a change of the text there.
-            one.from < to && one.to > from || one.from == to && one.has_space && !(puts is .InPlace)
-        } else { puts is .Inside && one.is_text && one.from <= from && one.to > from }
-        if is_changed || puts is .Before && one.to == from {
+        // Chrome looks after a space that comes right behind what it deletes, and that counts as a change of the text there.
+        let has_gone = from < to && (one.from < to && one.to > from || one.from == to && one.has_space && !(puts is .InPlace))
+        let is_written = puts is .Before && one.to == from || puts is .Inside && one.is_text && one.from <= to && one.to > to
+        if has_gone || is_written {
             r.from = std.num.min(r.from, one.from)
             r.to = std.num.max(r.to, one.to)
         }
     }
+    if from < to && !(puts is .InPlace) && end_of_gone(pieces, from, to) is .Some(end) { r.to = std.num.max(r.to, end) }
     let first = pieces.find({ one => one.to >= r.from }) ?? return r
     let last = pieces.find({ one => one.to > r.to }) ?? pieces[pieces.len() - 1]
     for one in pieces {
@@ -120,4 +152,23 @@ priv fn reread(pieces: Vec<Shred>, from: u64, to: u64, puts: Landing) -> Reread 
         if one.branch == last.branch { r.to = std.num.max(r.to, one.to) }
     }
     r
+}
+/// Chrome takes out what is deleted as a whole, one element after the other, and ProseMirror finds the place by what came next. When
+/// that is gone too, it reads everything up to the end of the element around them, which is this position.
+priv fn end_of_gone(pieces: Vec<Shred>, from: u64, to: u64) -> Option<u64> {
+    let (found, before): (Option<u64>, Option<Shred>) = (.None, .None)
+    for one in pieces {
+        if one.from < from || one.to > to { continue }
+        if before is .Some(last) {
+            let (first, own) = (pieces.filter({ other => other.branch == last.branch }), pieces.filter({ other => other.branch == one.branch }))
+            if last.branch == one.branch {
+                // All of a link is in one element, which goes at once.
+                if !own.all({ other => other.from >= from && other.to <= to }) { found = .Some(own[own.len() - 1].to) }
+            } else if first.all({ other => other.from >= from }) && own.all({ other => other.to <= to }) {
+                return .Some(pieces[pieces.len() - 1].to)
+            }
+        }
+        before = .Some(one)
+    }
+    found
 }

@@ -7,48 +7,46 @@ namespace doc.native
 priv fn change(
     mut tr: doc.Transaction, mut p: doc.Pool, cuts: Vec<u64>, from: u64, to: u64, text: str
 ) -> bool fails { doc.ReplaceError } {
-    let at = p.resolve(tr.doc, from)
+    let (at, end) = (p.resolve(tr.doc, from), p.resolve(tr.doc, to))
     let pieces = pieces_around(p, tr.doc, cuts, from, to)
-    let puts = landing(pieces, from, to, text)
+    let puts = landing(pieces, from, to, text, edge_at(p, tr.doc, from, to))
     let r = reread(pieces, from, to, puts)
-    if !has_line_end(p, tr.doc, r, from, to) {
+    if (from == to || text.is_empty()) && !has_line_end(p, tr.doc, r, from, to) {
         if text.is_empty() { tr.delete(mut p, from, to)? } else { tr.insert_text_at(mut p, text, from, to)? }
         return true
     }
+    let marks = marks_of_put(p, at, end, puts)
+    // Chrome remembers what the first text that goes looked like. Where it gives that to the new one, the page is different from there
+    // on.
+    if !text.is_empty() && from < to && !(puts is .InPlace) && !leaves_rest(pieces, from, to) {
+        let other = with_look(mut p, marks, look_of(p, marks_behind(p, at)), look_of(p, marks_behind(p, end)))
+        if !p.same_marks(other, marks) && !(puts is .Inside) { r.to = at.end(at.depth) }
+        marks = other
+    }
     let start = at.start(at.depth)
     let old = p.cut(p.content(at.parent()), r.from - start, r.to - start)
-    let marks = marks_of_put(mut p, at, from < to, puts)
     let read = Read { from: r.from, text: text.clone(), marks, gone: from, back: to, cursor: from }
     read.add_all(mut p, at, r)
-    let cursor = read.cursor
+    let cursor = doc.Selection.cursor_at(read.cursor)
     let now = p.fragment(move read.nodes)
     let selected = tr.selection(p)
-    let c = find_change(p, old, now, r.from, selected.from()) ?? return true
+    // Somebody can write the same over a text.
+    let c = find_change(p, old, now, r.from, selected.from()) ?? Change { start: from, old_end: to, new_end: to }
     c.cover(selected)
-    put(mut tr, mut p, c, old, now, r.from)?
-    tr.set_selection(doc.Selection.cursor_at(cursor))
+    put(mut tr, mut p, c, old, now, r.from, cursor)?
     false
 }
 /// Whether a change of a text changes more than that, which is when a line ends near it.
 priv fn changes_more(p: doc.Pool, d: doc.Node, cuts: Vec<u64>, from: u64, to: u64) -> bool {
-    has_line_end(p, d, reread(pieces_around(p, d, cuts, from, to), from, to, .Inside), from, to)
+    has_line_end(p, d, reread(pieces_around(p, d, cuts, from, to), from, to, .Nowhere), from, to)
 }
 
-/// The marks that the page gives it: those of the text that it goes into, and some of the first one that it replaces.
-priv fn marks_of_put(mut p: doc.Pool, at: doc.ResolvedPos, replaces: bool, puts: Landing) -> doc.Marks {
-    let i = at.index(at.depth)
-    let next: Option<doc.Node> = if p.maybe_child(at.parent(), i) is .Some(n) && p.type_of(n).is_text() { .Some(n) } else { .None }
-    let marks = match puts {
-        .Before if at.text_offset() == 0 => p.marks(p.child(at.parent(), i - 1))
-        .Between => p.no_marks()
-        _ => return if next is .Some(n) { p.marks(n) } else { p.no_marks() }
-    }
-    let .Some(first) = next else { return marks }
-    if !replaces || at.text_offset() > 0 || puts is .Between && !is_link(p, first) { return marks }
-    for mark in p.list_marks(p.marks(first)) {
-        if mark is .Em | .Strong | .Strike | .Underline { marks = p.add_mark(marks, mark) }
-    }
-    marks
+/// What the text before a range has to do with the line that it ends, once the range is gone.
+priv fn edge_at(p: doc.Pool, d: doc.Node, from: u64, to: u64) -> Edge {
+    if !(text_before(p, d, from) is .Some(before) && before.ends_with("\n")) { return .{} }
+    let end = p.resolve(d, to)
+    let is_last = from < to && to == end.end(end.depth) && text_before(p, d, to) is .Some(last) && !last.ends_with("\n")
+    .{ ends_line: true, gets_break: is_last }
 }
 
 /// Whether a line ends in a range, outside of what the change takes out.
@@ -165,19 +163,46 @@ priv fn Change.cover(mut c: Change, s: doc.Selection) {
         c.old_end = to
     }
 }
-/// Makes a change. Text gets the marks of the text around it, unless there is more than one.
+/// Makes a change, with the cursor at a place. Text gets the marks of the text around it, unless there is more than one.
 priv fn put(
-    mut tr: doc.Transaction, mut p: doc.Pool, c: Change, old: doc.Fragment, now: doc.Fragment, from: u64
+    mut tr: doc.Transaction, mut p: doc.Pool, c: Change, old: doc.Fragment, now: doc.Fragment, from: u64, cursor: doc.Selection
 ) -> () fails { doc.ReplaceError } {
-    if c.start >= c.new_end { return tr.delete(mut p, c.start, c.old_end)? }
+    if c.start >= c.new_end {
+        let marks = p.resolve(tr.doc, c.start).marks_across(mut p, p.resolve(tr.doc, c.old_end))
+        tr.delete(mut p, c.start, c.old_end)?
+        tr.set_selection(cursor)
+        if marks is .Some(m) { tr.ensure_marks(mut p, m) }
+        return
+    }
     let line = p.node_with(.Paragraph, now)
     let (start, end) = (c.start - from, c.new_end - from)
     let (a, b) = (p.resolve(line, start), p.resolve(line, end))
     let last = b.index(b.depth) - if b.text_offset() > 0 { 0 } else { 1 }
-    if a.same_parent(b) && p.type_of(p.child(a.parent(), a.index(a.depth))).is_text() && a.index(a.depth) == last {
+    if c.old_end == c.new_end && mark_change(mut p, p.cut(old, start, end), p.cut(now, start, end)) is .Some((mark, comes)) {
+        if comes { tr.add_mark(mut p, c.start, c.old_end, mark)? } else { tr.remove_mark(mut p, c.start, c.old_end, mark)? }
+    } else if a.same_parent(b) && p.type_of(p.child(a.parent(), a.index(a.depth))).is_text() && a.index(a.depth) == last {
         let text = p.text_between(line, start, end, doc.Gaps {})
-        return tr.insert_text_at(mut p, text, c.start, c.old_end)?
+        tr.insert_text_at(mut p, text, c.start, c.old_end)?
+    } else {
+        let slice = p.slice(line, start, end, false)
+        tr.replace(mut p, c.start, c.old_end, slice)?
     }
-    let slice = p.slice(line, start, end, false)
-    tr.replace(mut p, c.start, c.old_end, slice)?
+    tr.set_selection(cursor)
+}
+/// The one mark that is all of a change, and whether it comes or goes.
+priv fn mark_change(mut p: doc.Pool, was: doc.Fragment, now: doc.Fragment) -> Option<(doc.Mark, bool)> {
+    let (before, after) = (p.marks(p.first(was)?), p.marks(p.first(now)?))
+    let new = [m for m in move p.list_marks(after) if !p.has_mark(before, m)]
+    let gone = [m for m in move p.list_marks(before) if !p.has_mark(after, m)]
+    if new.len() + gone.len() != 1 { return .None }
+    let comes = gone.is_empty()
+    new.append_move(move gone)
+    let .Ok(mark) = try new.pop() else { return .None }
+    let changed: Vec<doc.Node> = []
+    for n in p.nodes(was) {
+        let marks = if comes { p.add_mark(p.marks(n), mark) } else { p.remove_mark(p.marks(n), mark) }
+        changed.push(p.with_marks(n, marks))
+    }
+    let all = p.fragment(move changed)
+    if p.same_content(all, now) { .Some((move mark, comes)) } else { .None }
 }

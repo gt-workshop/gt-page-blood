@@ -2,9 +2,10 @@
 /// and always finds one. Then ProseMirror leaves the blocks around that place that aren't as high up as the point.
 namespace doc.native.paper
 
-/// What is at a point, while the blocks around it are left. `is_held` says that none of them is left any more.
+/// What is at a point, while the blocks around it are left. `is_held` says that none of them is left any more, and `caret` is
+/// where Chrome has the cursor if one was left, with its side.
 @derive(Copy)
-struct Place { pos: u64, side: i32, is_held: bool = false }
+struct Place { pos: u64, side: i32, is_held: bool = false, caret: Option<(u64, i32)> = .None }
 
 /// A pixel of the window, the elements that it is on, from the outermost block on, and where the whole document is. ProseMirror
 /// looks in the last of the first `reach` elements.
@@ -17,13 +18,31 @@ priv const NEAR: f64 = 1.0
 /// What is at a pixel of the window, or nothing when that is beside the document. `left` and `top` are the corner of the paper.
 /// A block that wasn't laid out yet is added to `wanted`.
 pub fn Paper.hit(s: Paper, left: f64, top: f64, at: lines.Pixel, mut wanted: Vec<u32>) -> Option<doc.Hit> {
-    let (r, own) = (s.root.at.moved(left, top), s.place().moved(left, top))
     let path = s.elements_at(left, top, at)
+    let own = s.place().moved(left, top)
     if path.is_empty() { path = s.elements_at(left, top, at.within(own.x, own.y, own.w, own.h, NEAR) ?? return .None) }
-    let aim = Aim { at, reach: path.len(), path: move path, corner: r }
+    let aim = Aim { at, reach: path.len(), path: move path, corner: s.root.at.moved(left, top) }
     if s.is_left_of_item(aim) { aim.reach -= 1 }
-    let place = s.place_in(s.root, r, 0, 0, aim, mut wanted)
+    let place = s.place_in(s.root, aim.corner, 0, 0, aim, mut wanted)
     .Some(doc.Hit { pos: place.pos, inside: s.node_around(aim), side: place.side })
+}
+/// Where Chrome itself has the cursor for any pixel of the window. That is in a line of the closest block, also where ProseMirror is
+/// before or after that block. In the controls of a component that is a block, nobody can select anything.
+pub fn Paper.caret(s: Paper, left: f64, top: f64, at: lines.Pixel, mut wanted: Vec<u32>) -> Option<doc.Hit> {
+    let path = s.elements_at(left, top, at)
+    let aim = Aim { at, reach: path.len(), path: move path, corner: s.root.at.moved(left, top) }
+    if s.is_on_bar(aim) { return .None }
+    let place = s.place_in(s.root, aim.corner, 0, 0, aim, mut wanted)
+    let (pos, side) = place.caret ?? (place.pos, place.side)
+    .Some(doc.Hit { pos, side })
+}
+/// Whether a pixel is on the controls of a component that is a block.
+priv fn Paper.is_on_bar(s: Paper, aim: Aim) -> bool {
+    if aim.path.is_empty() { return false }
+    let e = aim.path[aim.path.len() - 1]
+    let body = s.bench.bodies.get(e.block) ?? return false
+    let .Some(n) = body.nest else { return false }
+    n.bar.node <= e.node && e.node < body.elements.tree.nodes[n.bar.node.to_u64()].end
 }
 /// Whether a pixel is a part of a block in an item of a list, but starts left of it. ProseMirror takes the item then.
 priv fn Paper.is_left_of_item(s: Paper, aim: Aim) -> bool {
@@ -69,7 +88,9 @@ priv fn Paper.place_in(
     let (pos, r) = (start + c.from, c.at.moved(at.x, at.y))
     let is_in_it = depth + 1 < aim.path.len()
     if !is_in_it && s.goes_beside(c, r, aim.at, !is_on && !s.takes_closest(b)) is .Some(is_after) {
-        return place_between(b, at, start, if is_after { i + 1 } else { i }, depth, aim.at)
+        let found = place_between(b, at, start, if is_after { i + 1 } else { i }, depth, aim.at)
+        found.caret = .Some(if is_after { (pos + c.size, -1) } else { (pos, 1) })
+        return found
     }
     let place = if c.kind.is_textblock() { s.place_in_text(c, r, pos + 1, aim, mut wanted) } else {
         s.place_in(c, r, pos + 1, depth + 1, aim, mut wanted)
@@ -81,7 +102,8 @@ priv fn Place.out_of(p: Place, b: Block, at: paint.Rect, pos: u64, y: f64) -> Pl
     if p.is_held { return p }
     if y >= at.y && y <= at.bottom() { return Place { is_held: true, ..p } }
     if b.role is .Row { .. } { return p }
-    if y < at.y { Place { pos, side: 1 } } else { Place { pos: pos + b.size, side: -1 } }
+    let caret: Option<(u64, i32)> = .Some(p.caret ?? (p.pos, p.side))
+    if y < at.y { Place { pos, side: 1, caret } } else { Place { pos: pos + b.size, side: -1, caret } }
 }
 
 /// Whether Chrome puts the cursor beside a block and not into it, and then whether after it. Nobody can be in a picture or a

@@ -20,6 +20,9 @@ const KEYS = [
   'Shift+Alt+ArrowLeft',
 ];
 
+const isOnBar = (page, { x, y }) =>
+  page.evaluate((at) => globalThis.tests.isOnBar(...at), [x, y]);
+
 /** What somebody did to a document, and what Chrome had before each event. */
 async function record(browser, script, own, hasTables) {
   const c = new Chance(own);
@@ -66,7 +69,11 @@ async function record(browser, script, own, hasTables) {
       const isPress = event.type === 'down';
       const hasShift = event.held.includes('shift');
       if (isBeside && (event.clicks > 2 || hasShift)) break;
-      const step = await look([[event.x, event.y], points[0]], !isPress);
+      // The program hears itself what somebody does with the controls of a component.
+      if (isPress && (await isOnBar(page, event))) break;
+      // Nothing gives the document its focus back between the two presses of a double click beside it.
+      const isFirst = isPress && event.clicks === 1;
+      const step = await look([[event.x, event.y], points[0]], !isFirst);
       if (isPress && hasShift && isOdd('Shift+Mouse', step)) break;
       const now = {
         ...event,

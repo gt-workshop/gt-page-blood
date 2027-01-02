@@ -1,17 +1,18 @@
 /// Plays what somebody did in Chrome once more, and says where the view does something else.
 namespace doc.native.trial
 
-/// Takes a session as JSON: what Chrome had before each step and what was done then. Gives nothing when all is the same.
-fn play(question: str) -> str {
-    let said: Option<str> = try played(question)
+/// Takes a session as JSON: what Chrome had before each step and what was done then. Gives nothing when all is the same. How far
+/// a page goes depends on the system that Chrome was `built_for`.
+fn play(question: str, system: systems.System, built_for: systems.System) -> str {
+    let said: Option<str> = try played(question, system, built_for)
     said ?? "it can't be read"
 }
-priv fn played(question: str) -> str fails { json.Bad, doc.Invalid } {
+priv fn played(question: str, system: systems.System, built_for: systems.System) -> str fails { json.Bad, doc.Invalid } {
     let p = doc.Pool.new()
     let steps = json.parse(question)?.items()
     let first = state_of(mut p, steps[0])?
     let now = doc.State { doc: first.doc, selection: first.selection, stored_marks: first.stored_marks }
-    let hands = doc.native.Hands.new(p, shown(now))
+    let hands = doc.native.Hands.new(p, shown(now), system)
     let said = ""
     for i in 0..steps.len() {
         let step = steps[i]
@@ -29,17 +30,17 @@ priv fn played(question: str) -> str fails { json.Bad, doc.Invalid } {
         }
         if step.get("composed") is .Some(c) {
             said = "the input method writes ${word(c, "text")}"
-            compose(mut p, mut now, mut hands, told_of(p, now.doc, step), c, at)
+            compose(mut p, mut now, mut hands, told_of(p, now.doc, step, built_for), c, at)
         }
         if step.get("mouse") is .Some(m) {
             said = "the button ${word(m, "type")}"
-            let told = told_of(p, now.doc, step)
+            let told = told_of(p, now.doc, step, built_for)
             use_mouse(mut p, mut now, mut hands, mut told, m, is_on(step, "canDrag"), at)
         }
         let .Some(k) = step.get("key") else { continue }
         let press = press_of(k)
         said = "${describe(press)} from ${write_ends(p, now.doc, hands.ends)}"
-        let told = told_of(p, now.doc, step)
+        let told = told_of(p, now.doc, step, built_for)
         do_key(mut p, mut now, mut hands, mut told, press, at)
     }
     ""
@@ -49,7 +50,7 @@ priv fn do_key(
     mut p: doc.Pool, mut now: doc.State, mut hands: doc.native.Hands, mut told: Told, press: doc.KeyPress, at: u64
 ) {
     let before = shown(now)
-    if move own_command(now, mut p, press) is .Some(tr) {
+    if move own_command(now, mut p, press, hands.system) is .Some(tr) {
         now.apply(mut p, mut tr, at)
         hands.follow(p, before, shown(now))
         return
@@ -145,9 +146,11 @@ priv fn write_selection(p: doc.Pool, d: doc.Node, s: doc.Selection) -> str {
     let kind = match s { .Text { .. } => "text", .Node { .. } => "node", .All { .. } => "all" }
     "$kind ${p.to_units(d, s.anchor())}-${p.to_units(d, s.head())}"
 }
-/// Where the view has the cursor, or both ends of what is selected.
+/// Where the view has the cursor, or both ends of what is selected, and the place in the line that it keeps.
 priv fn write_ends(p: doc.Pool, d: doc.Node, e: doc.native.Ends) -> str {
-    if e.is_range() { "${write_stop(p, d, e.start())}–${write_stop(p, d, e.end())}" } else { write_stop(p, d, e.start()) }
+    let kept = if e.x is .Some(x) { " (x $x)" } else { "" }
+    if e.is_range() { return "${write_stop(p, d, e.start())}–${write_stop(p, d, e.end())}$kept" }
+    "${if e.side is .Before { "the end of a line at " } else { "" }}${write_stop(p, d, e.start())}$kept"
 }
 priv fn write_stop(p: doc.Pool, d: doc.Node, s: doc.native.Stop) -> str {
     let side = match s { .Inside(_) => "", .Before(_) => "before ", .After(_) => "after ", .Behind(_) => "behind ", .Ahead(_) => "ahead " }

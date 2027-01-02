@@ -45,7 +45,8 @@ const component = (node) => {
   if (hides && !node.isInline) veil(hides, dom);
   const ignoreMutation = (m) =>
     m.type !== 'selection' && (m.target === dom || bar.contains(m.target));
-  return { dom, contentDOM: content, ignoreMutation };
+  const stopEvent = (event) => !node.isInline && bar.contains(event.target);
+  return { dom, contentDOM: content, ignoreMutation, stopEvent };
 };
 
 /** Shows a random document, or one that `hasTables` in most places, and waits for its pictures. */
@@ -66,10 +67,11 @@ export async function start(seed, { hasRare, hasTables }) {
   return said;
 }
 function open(doc, width, marks = []) {
-  // Our page has words above the document, and Chrome finds them when it looks for the one before the document's first.
+  // Our page has words above the document, and Chrome finds them when it looks for the one before the document's first. They are in
+  // the flow there, which matters for a drag from beside the document.
   const above = document.body.appendChild(document.createElement('header'));
   above.textContent = 'gt.page';
-  above.style.cssText = 'position: absolute; top: -100px';
+  above.style.cssText = 'position: relative; top: -100px; height: 0';
   const root = document.body.appendChild(document.createElement('div'));
   root.style.width = `${width}px`;
   view = new Theirs(root, doc, { marks: [marks] });
@@ -122,9 +124,15 @@ function make(tr) {
   if (tr.selectionSet && selection.$head.depth > 1 && !selection.eq(before))
     reveal(this.domAtPos(selection.head).node);
 }
-/** Shows a certain document with something selected. */
-export function show(json, selection) {
-  const said = open(schema.nodeFromJSON(json), 500);
+/** Shows a certain document with something selected, and with decorations over the parts of `decorated`. */
+export function show(json, selection, decorated = []) {
+  const marks = decorated.map(({ from, to }, number) => ({
+    look: 'Incoming',
+    from,
+    to,
+    number,
+  }));
+  const said = open(schema.nodeFromJSON(json), 500, marks);
   const { state } = view.view;
   view.view.dispatch(
     state.tr.setSelection(Selection.fromJSON(state.doc, selection))
@@ -245,21 +253,47 @@ function isSelected(x, y) {
     (r) => r.left <= x && r.right >= x && r.top <= y && r.bottom >= y
   );
 }
-/** The points of the document closest to one beside it, which is at the start or the end on a Mac when it is above or below. */
-function closest([x, y]) {
-  if (isInside(x, y)) return [];
-  const { left, top, right, bottom } = view.dom.getBoundingClientRect();
-  const within = Math.min(Math.max(y, top), bottom);
-  return [Math.min(Math.max(x, left), right), left, right].map((x) => [
-    x,
-    within,
-  ]);
+/** The bar of a component that is a block. The program draws that, and hears itself what somebody does there. */
+const BAR = '.jsx-block > .jsx-controls';
+export const isOnBar = (x, y) =>
+  Boolean(document.elementFromPoint(x, y)?.closest(BAR));
+/** What gives the document room on all sides, while everything in it stays where it is. */
+const room = new CSSStyleSheet();
+const ROOM = 20_000;
+/**
+ * The place in the document that is closest to a point outside of it. A drag selects up to there, but Chrome only says it for
+ * points in the window that are on the document.
+ */
+function closestAt(x, y) {
+  const within = [
+    Math.min(Math.max(x, 0), innerWidth - 1),
+    Math.min(Math.max(y, 0), innerHeight - 1),
+  ];
+  const by = [within[0] - x, within[1] - y];
+  room.replaceSync(
+    `body .ProseMirror { padding: ${ROOM}px; margin: -${ROOM}px; z-index: 1; translate: ${by[0]}px ${by[1]}px }`
+  );
+  document.adoptedStyleSheets = [room];
+  const found = document.caretPositionFromPoint(...within);
+  document.adoptedStyleSheets = [];
+  return found;
 }
-/** What the view finds at a point of the window. */
+/** The position that Chrome itself has for a point, or nothing where nobody can select. */
+function caretAt(x, y) {
+  if (isOnBar(x, y)) return null;
+  const isWithin = isInside(x, y);
+  const found = isWithin
+    ? document.caretPositionFromPoint(x, y)
+    : closestAt(x, y);
+  const { offsetNode: node, offset } = found;
+  return view.view.docView.posFromDOM(node, offset, -1);
+}
+/** What the view and Chrome find at a point of the window. */
 const pointAt = ([x, y]) => ({
   x,
   y,
   hit: view.view.posAtCoords({ left: x, top: y }),
+  caret: caretAt(x, y),
   selected: isSelected(x, y),
   over: isInside(x, y),
 });
@@ -336,7 +370,7 @@ export async function look(points = [], isPressed = false) {
     pageHeight: pageHeight(),
     atTop: scrollY < 1,
     atBottom: scrollY + innerHeight > document.documentElement.scrollHeight - 1,
-    points: points.flatMap((at) => [at, ...closest(at)]).map(pointAt),
+    points: points.map(pointAt),
     edges: plain(view.dom.getBoundingClientRect()),
     hidden: hidden(view.view),
     decorated: decorated(),

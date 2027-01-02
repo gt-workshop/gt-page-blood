@@ -1,9 +1,11 @@
 // A mouse that somebody moves in Chrome, where every event has a time of its own.
-import { isMac } from '../../../typing/test/keys.mjs';
+import { builtFor, isActed, isMac } from '../../../typing/test/systems.mjs';
 
 const HELD = { alt: 1, ctrl: 2, meta: 4, shift: 8 };
 /** What somebody holds to select a node, and to drop a copy. */
 const [FOR_NODE, FOR_COPY] = isMac ? ['meta', 'alt'] : ['ctrl', 'ctrl'];
+/** Chrome for a Mac opens its menu for a press with Control, also while it acts as another system. */
+const CAN_HOLD = isMac || builtFor !== 'Mac';
 const modifiersOf = (held) => held.reduce((all, name) => all + HELD[name], 0);
 
 export class Mouse {
@@ -85,7 +87,8 @@ export class Mouse {
  * isn't among it, because GT Page has a menu of its own and keeps it from Chrome.
  */
 export function randomGesture(c, points) {
-  const held = c.pick([[], [], [], [], ['shift'], [FOR_NODE]]);
+  const forNode = CAN_HOLD ? [FOR_NODE] : [];
+  const held = c.pick([[], [], [], [], ['shift'], forNode]);
   const [from, to, between] = points;
   const at = ([x, y]) => ({ x, y });
   const events = [];
@@ -105,7 +108,8 @@ export function randomGesture(c, points) {
   }
   if (events.at(-1).type === 'up') return events;
   // Selecting or dragging: a real mouse doesn't jump at the start.
-  time += c.pick([0, 300]);
+  const wait = c.pick([0, 300]);
+  time += isActed ? 300 : wait;
   const near = [
     from[0] + c.pick([-5, 5, 2, 0, 7]),
     from[1] + c.pick([0, 4, -4, 6, 8]),
