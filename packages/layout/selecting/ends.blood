@@ -36,7 +36,7 @@ priv fn Copy.paragraph(c: Copy, spot: Spot) -> Option<Paragraph> {
 /// The first node that is copied, and whether that is in the next paragraph, because the copy starts at the end of one.
 fn Copy.first_copied(c: Copy) -> Option<(u32, bool)> {
     let from = c.all.from
-    if c.paragraph(from) is .Some(one) && c.is_same_place(one.whole.to, from) {
+    if c.paragraph(from) is .Some(one) && c.is_same_place(one.whole.to, from) && !c.goes_on(from) {
         let next = one.next?
         return .Some(if c.break_between(from, next) is .Some(node) { (node, false) } else { (next.node, true) })
     }
@@ -45,6 +45,11 @@ fn Copy.first_copied(c: Copy) -> Option<(u32, bool)> {
         return .Some((c.next_in_lines(from.node) ?? c.tree.next(from.node), false))
     }
     .Some((if from.at == 0 { from.node } else { c.tree.next(from.node) }, false))
+}
+/// Whether people see more after a text in the same line, which can be something that nobody can select.
+priv fn Copy.goes_on(c: Copy, spot: Spot) -> bool {
+    if !c.runs.contains(spot.node) || spot.at < c.length_of(spot.node) { return false }
+    c.next_in_lines(spot.node) is .Some(node) && !(c.tag(node) is .Br)
 }
 /// The closest node after one that people see in the same lines. What stands in a line like a letter, such as a label, has
 /// lines of its own, and these belong to that line.
@@ -80,9 +85,9 @@ priv fn Copy.with_lines(c: Copy, own: u32) -> Option<u32> {
     let up = if own == view.NOWHERE { own } else { c.plan.boxes[own.to_u64()].up }
     if up != view.NOWHERE && c.plan.text_in(up) is .Some(_) { .Some(up) } else { .None }
 }
-/// The box in which people see a text, the end of a line or something that counts as a letter.
+/// The box in which people see a text, the end of a line or something that counts as a letter. Nobody sees a space there alone.
 priv fn Copy.seen_in(c: Copy, node: u32) -> Option<u32> {
-    let (own, is_there) = if c.runs.lookup(node) is .Some((own, r)) { (own, r.to > r.from) } else {
+    let (own, is_there) = if c.runs.lookup(node) is .Some((own, r)) { (own, c.plan.text_in(own) is .Some(t) && t.says(c.tree, r)) } else {
         let own = c.plan.box_of(node)
         (own, own != view.NOWHERE && c.plan.is_letter(c.tree, own))
     }
@@ -107,10 +112,13 @@ fn Copy.end_copied(c: Copy) -> End {
     let starts_paragraph = if c.paragraph(to) is .Some(one) { c.is_same_place(one.whole.from, to) } else { to.at == 0 }
     let is_text = c.runs.contains(to.node)
     let (after, around) = (c.tree.next(to.node), if is_text { to.node } else { c.up(to.node) })
-    if to.at > 0 { return End { before: after, within: around, starts_paragraph } }
+    // A space that nobody sees at the start of a line is no letter.
+    if to.at > 0 && !c.is_same_place(.{ node: to.node }, to) { return End { before: after, within: around, starts_paragraph } }
     if c.is_empty_paragraph(to.node) { return End { before: to.node + 1, within: to.node, starts_paragraph } }
     if c.last_in_lines(to.node) is .Some(node) {
-        return End { before: c.tree.next(node), within: if c.runs.contains(node) { node } else { c.up(node) }, starts_paragraph }
+        // A `br` in front of it is copied itself, and nothing else stands for the end of its paragraph.
+        let starts = starts_paragraph && !(c.tag(node) is .Br)
+        return End { before: c.tree.next(node), within: if c.runs.contains(node) { node } else { c.up(node) }, starts_paragraph: starts }
     }
     let begun = c.begun_by(to.node)
     if begun != view.NOWHERE { return End { before: begun + 1, within: begun, starts_paragraph } }
