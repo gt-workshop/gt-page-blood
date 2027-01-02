@@ -19,21 +19,21 @@ void *as(IUnknown *object, const GUID *kind) {
   object->lpVtbl->Release(object);
   return out;
 }
+// Keeps the first of its kind. Two threads may have made one at the same time.
+static void *keep_first(void *volatile *first, IUnknown *made) {
+  if (made && InterlockedCompareExchangePointer(first, made, NULL)) made->lpVtbl->Release(made);
+  return *first;
+}
 Factory *factory(void) {
-  static Factory *one;
+  static void *volatile one;
   IUnknown *made = NULL;
-  double at = try_ms();
-  bool is_new = !one;
-  if (!one && SUCCEEDED(DWriteCreateFactory(0, &FACTORY_2, &made))) one = (Factory *)made;
-  if (is_new) try_say("fonts:factory", at);
-  return one;
+  return one || FAILED(DWriteCreateFactory(0, &FACTORY_2, &made)) ? one : keep_first(&one, made);
 }
 Analyzer *analyzer(void) {
-  static Analyzer *one;
+  static void *volatile one;
   IUnknown *made = NULL;
   Factory *all = factory();
-  if (!one && all && SUCCEEDED(all->table->CreateTextAnalyzer(all, &made))) one = as(made, &TEXT_ANALYZER_1);
-  return one;
+  return one || !all || FAILED(all->table->CreateTextAnalyzer(all, &made)) ? one : keep_first(&one, as(made, &TEXT_ANALYZER_1));
 }
 
 static Font *fonts;

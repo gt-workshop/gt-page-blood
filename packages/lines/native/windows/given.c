@@ -103,8 +103,8 @@ static Script script_of_letter(WCHAR letter) {
   return out;
 }
 Script rules_for(Script script) {
-  static Script none, latin;
-  static bool is_known;
+  static _Thread_local Script none, latin;
+  static _Thread_local bool is_known;
   if (!is_known) none = script_of_letter(L'1'), latin = script_of_letter(L'a'), is_known = true;
   return script.script == none.script ? latin : script;
 }

@@ -12,6 +12,6 @@ for i in 1 2 3; do
 done
 unset DISPLAY
 echo "== in turns"
-for i in 1 2 3; do for how in now:GT_LATE=1 early:GT_X=1; do
+for i in 1 2 3; do for how in now:GT_PLAIN=plain early:GT_X=1; do
   echo "1 ${how%:*}: $(env APP="$app" ${how#*:} xvfb-run -a -s "-screen 0 1600x1000x24" node tools/bench/run.mjs --only app --runs 5 --json 2>/dev/null | node .github/try/short.mjs)"
 done; done

@@ -6,6 +6,7 @@
 #include <commctrl.h>
 #include <shobjidl.h>
 #include <wininet.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -38,8 +39,21 @@ static wchar_t *wide(const void *bytes, size_t size) {
     return text;
 }
 
+// Whether the system can say at once if there is a connection. The first time, it gets a lot ready for that.
+static atomic_bool knows_connection;
+static DWORD WINAPI ask_for_connection(void *nothing) {
+    DWORD kind;
+    double at = try_ms();
+    InternetGetConnectedState(&kind, 0);
+    atomic_store(&knows_connection, true);
+    try_say("beside:online", at);
+    return (void)nothing, 0;
+}
 // The name of the app in the taskbar, which its shortcut in the Start menu has too. Nothing for one that isn't installed.
 void gt_app_begin(const uint8_t *id, size_t size, bool is_hidden) {
+    HANDLE other = getenv("GT_PLAIN") ? NULL : CreateThread(NULL, 0, ask_for_connection, NULL, 0, NULL);
+    if (other) CloseHandle(other);
+    else atomic_store(&knows_connection, true);
     if (!size || is_hidden) return;
     wchar_t *name = wide(id, size);
     if (name) SetCurrentProcessExplicitAppUserModelID(name);
@@ -182,12 +196,12 @@ void gt_app_front(uint64_t number) {
 bool gt_app_is_seen(uint64_t number) { return !IsIconic(blood_win_hwnd_for_host(number)); }
 // `ui` takes the frame away for that.
 bool gt_app_fills_screen(uint64_t number) { return fills_screen(blood_win_hwnd_for_host(number)); }
-// Whether the computer has a connection.
+// Whether the computer has a connection. Most have one, so nobody waits for the first answer.
 bool gt_app_is_online(void) {
     DWORD kind;
     static int asked;
     double at = try_ms();
-    bool is_online = InternetGetConnectedState(&kind, 0);
+    bool is_online = !atomic_load(&knows_connection) || InternetGetConnectedState(&kind, 0);
     if (asked++ < 2) try_say("around:online", at);
     return is_online;
 }
