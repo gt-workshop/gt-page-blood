@@ -47,15 +47,15 @@ public static class Look {
 
 # The same program in each way, in turns. What it says about its times goes to a file of its own.
 $program = $args[0]
-foreach ($round in 0..9) { foreach ($way in "now", "back") {
+foreach ($round in 0..4) { foreach ($way in "now") {
   $folder = "$env:RUNNER_TEMP\folder-$way"; if ($round -eq 0) { Remove-Item -Recurse -Force $folder -ErrorAction SilentlyContinue }
   $env:GT_BACK = if ($way -eq "back") { "1" } else { $null }
-  $env:GT_TIMES = if ($round -ge 8) { "1" } else { $null }
+  $env:GT_TIMES = if ($round -ge 2) { "1" } else { $null }
   $watch = [Diagnostics.Stopwatch]::StartNew()
   $began = [Diagnostics.Stopwatch]::GetTimestamp() * 1000.0 / [Diagnostics.Stopwatch]::Frequency
   $app = Start-Process $program -ArgumentList "--user-data-dir=$folder" -PassThru -RedirectStandardError "$env:RUNNER_TEMP\said-$way-$round.txt"
   "$way ${round}: $([Look]::Start($app.Id, $watch))"
   $app.CloseMainWindow() | Out-Null
   if (-not $app.WaitForExit(5000)) { "$way ${round}: HAD TO BE KILLED"; $app.Kill($true) }
-  if ($round -ge 8) { "GT_TIMES {0:0.00} $way-$round-begins 0" -f $began; Get-Content "$env:RUNNER_TEMP\said-$way-$round.txt" | Select-String "GT_TIMES" | Select-Object -First 70 | ForEach-Object { $_.Line } }
+  if ($round -ge 2) { "GT_TIMES {0:0.00} $way-$round-begins 0" -f $began; Get-Content "$env:RUNNER_TEMP\said-$way-$round.txt" | Select-String "GT_TIMES" | Select-Object -First 70 | ForEach-Object { $_.Line } }
 } }
