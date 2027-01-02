@@ -30,6 +30,7 @@ async function windows() {
     up: () => tell('[Hand]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)'),
     async middle() { await tell('[Hand]::mouse_event(32, 0, 0, 0, [UIntPtr]::Zero)'); await pause(50); await tell('[Hand]::mouse_event(64, 0, 0, 0, [UIntPtr]::Zero)'); },
     escape: () => tell(`keys '{ESC}'`),
+    home: () => tell(`keys '^{HOME}'`),
     async paste(text) { await tell(`Set-Clipboard -Value ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${Buffer.from(text).toString('base64')}')))`); await tell(`keys '^v'`); },
     look: (name) => tell(`picture '${resolve(out, name)}.png'`),
     pointer: (name) => tell(`pointer '${resolve(out, name)}.png'`),
@@ -43,7 +44,7 @@ async function windows() {
 }
 function linux() {
   return {
-    at: (x, y) => sh('xdotool', 'mousemove', Math.round(x), Math.round(y)), down: () => sh('xdotool', 'mousedown', 1), up: () => sh('xdotool', 'mouseup', 1), escape: () => sh('xdotool', 'key', 'Escape'),
+    at: (x, y) => sh('xdotool', 'mousemove', Math.round(x), Math.round(y)), down: () => sh('xdotool', 'mousedown', 1), up: () => sh('xdotool', 'mouseup', 1), escape: () => sh('xdotool', 'key', 'Escape'), home: () => sh('xdotool', 'key', 'ctrl+Home'),
     async paste(text) { spawnSync('xclip', ['-selection', 'clipboard'], { input: text, stdio: ['pipe', 'ignore', 'ignore'] }); await pause(200); sh('xdotool', 'key', 'ctrl+v'); },
     look: (name) => sh('scrot', '-p', '-o', `${resolve(out, name)}.png`),
     pointer(name) { const file = `${resolve(out, name)}.pam`; const said = sh(resolve(import.meta.dirname, 'pointer-x'), file); return said; },
@@ -83,7 +84,7 @@ async function play(whose) {
   const middle = (selector) => { const b = document.querySelector(selector)?.getBoundingClientRect(); return b && [b.x + b.width / 2, b.y + b.height / 2]; };
   const look = async (name, ms = 350) => { await pause(ms); const said = await hands.pointer(`${whose}-${name.replaceAll(' ', '-')}`); seen[whose][name] = said; log(whose.padEnd(9), name.padEnd(40), said); };
 
-  await click([from.width / 2, 300]); await hands.paste(TEXT); await pause(1500); await hands.look(`${whose}-screen-1-pasted`);
+  await click([from.width / 2, 300]); await hands.paste(TEXT); await pause(1500); await hands.home(); await pause(600); await hands.look(`${whose}-screen-1-pasted`);
   const letters = (words) => { const walk = document.createTreeWalker(document.querySelector('.ProseMirror'), NodeFilter.SHOW_TEXT); while (walk.nextNode()) { const n = walk.currentNode.data.indexOf(words); if (n >= 0) { const r = document.createRange(); r.setStart(walk.currentNode, n); r.setEnd(walk.currentNode, n + words.length); const b = r.getBoundingClientRect(); return [b.x + b.width / 2, b.y + b.height / 2]; } } };
   await go(await at('words', letters, 'plain')); await look('words');
   const [x, y] = places.words; await go([x, y + 400]); await look('below the text');
