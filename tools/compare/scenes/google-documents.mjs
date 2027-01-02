@@ -605,9 +605,17 @@ const byAddress = [
       await person.press('Shift+Home');
       await person.capture('from its start');
       await person.clickText('above');
+      await person.capture('clicked');
       await person.press('Shift+Tab');
+      await person.capture('one back');
       await person.press('Shift+Tab');
       await person.capture('back to the top');
+      await person.press('Shift+Tab');
+      await person.capture('three back');
+      await person.clickText('above');
+      await person.capture('clicked again');
+      await person.press('Shift+Tab');
+      await person.capture('one back again');
     },
   },
   {
