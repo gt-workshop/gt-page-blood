@@ -19,9 +19,9 @@ priv struct Many {
     stop_waiting: Option<js.Fn<fn() -> ()>> = .None
     stop_hearing: Option<js.Fn<fn() -> ()>> = .None
 }
-/// Whether the notes of a column have got their first places, or get them after the next frame.
+/// Whether the notes of a column have got their first places, or get them after the next frame, or now.
 @derive(Copy, Eq)
-priv enum Stage { New, Due, Placed }
+priv enum Stage { New, Due, Ready, Placed }
 /// The notes from one number up to another, and where they are.
 priv struct Group { name: str, node: js.Node, from: u64, to: u64, top: f64 = 0.0, height: f64 = 0.0 }
 
@@ -47,7 +47,8 @@ priv fn forget_groups(own: js.Ref<Notes>) {
 
 /// Puts each note beside its line, or right below the note before it.
 priv fn place_groups(own: js.Ref<Notes>, v: doc.web.View, column: js.Node, move now: Placed) {
-    if own.use({ mut n => n.many.stage }) != .Placed { return place_later(own) }
+    let stage = own.use { mut n => n.many.stage }
+    if stage is .New | .Due { return place_later(own) }
     if own.use({ mut n => n.placed == now }) { return }
     let program = own.use { mut n => n.program }
     let (places, selected, end) = program.look { s =>
@@ -74,13 +75,23 @@ priv fn place_groups(own: js.Ref<Notes>, v: doc.web.View, column: js.Node, move 
     bring(own)
     hear_scrolls(own)
     wait_for_calm(own)
+    if stage is .Ready {
+        own.use { mut n => n.many.stage = .Placed }
+        // The program asks for this as soon as somebody has chosen a note. If that has opened the column, all of it was hidden then.
+        if own.use({ mut n => n.many.selected_note() }) is .Some(note) { note.scroll_to("nearest") }
+    }
+}
+priv fn Many.selected_note(m: Many) -> Option<js.Node> {
+    let at = m.selected?
+    for g in m.groups { if at >= g.from && at < g.to { return note_in(g, at) } }
+    .None
 }
 /// Places all of them for the first time once the browser has shown the text that they are about. Both at once take
 /// long enough to feel it.
 priv fn place_later(own: js.Ref<Notes>) {
     if own.use({ mut n => std.mem.replace(mut n.many.stage, .Due) }) == .Due { return }
     let _ = js.after_paint { =>
-        own.use { mut n => n.many.stage = .Placed }
+        own.use { mut n => n.many.stage = .Ready }
         place(own)
     }
 }
@@ -177,6 +188,8 @@ priv fn fill(own: js.Ref<Notes>, i: u64) {
 }
 priv fn leave_rooms(own: js.Ref<Notes>, i: u64) {
     own.use { mut n =>
+        // In a list no note leaves any room.
+        if n.many.lines.is_empty() { return }
         let g: view Group = n.many.groups[i]
         for at in g.from..g.to { if note_in(g, at) is .Some(note) { leave_room(note, n.many.rooms[at]) } }
     }

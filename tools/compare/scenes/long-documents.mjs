@@ -81,4 +81,15 @@ export const scenes = [
       await capture('a letter less');
     },
   },
+  {
+    name: 'in a narrow window, a word with a note opens the list at that note',
+    stored,
+    size: [600, 800],
+    async play({ scroll, clickText, wait, capture }) {
+      await wait(LONG);
+      await scroll({ x: 300, y: 400 }, 12_000);
+      await clickText('approximately', { nth: 30 });
+      await capture('chosen');
+    },
+  },
 ];
