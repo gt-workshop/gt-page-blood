@@ -15,18 +15,14 @@ const text = (file) =>
         (answer) => answer.text()
       );
 
-// Blink prefers the script with the lower number in ICU, which are these first, and then the others by their short names.
-const OLD =
-  `Zyyy Zinh Arab Armn Beng Bopo Cher Copt Cyrl Dsrt Deva Ethi Geor Goth Grek
-  Gujr Guru Hani Hang Hebr Hira Knda Kana Khmr Laoo Latn Mlym Mong Mymr Ogam Ital Orya Runr Sinh Syrc Taml Telu Thaa
-  Thai Tibt Cans Yiii Tglg Hano Buhd Tagb Brai Cprt Limb Linb Osma Shaw Tale Ugar`.split(
-    /\s+/
-  );
-const rank = (name) => {
-  const place = OLD.indexOf(name);
-  return place < 0 ? name : String.fromCharCode(1, place);
-};
-const byRank = (a, b) => (rank(a) < rank(b) ? -1 : rank(a) > rank(b) ? 1 : 0);
+// The scripts that share characters with others, by their numbers in ICU.
+const ORDER =
+  `Arab Armn Beng Bopo Cher Copt Cyrl Deva Ethi Geor Goth Grek Gujr Guru Hani Hang Hebr Hira Knda Kana Latn Mlym
+  Mong Mymr Orya Runr Sinh Syrc Taml Telu Thaa Thai Tibt Yiii Tglg Hano Buhd Tagb Cprt Limb Linb Shaw Tale Bugi
+  Glag Sylo Tfng Hung Java Kali Lina Mand Mero Nkoo Orkh Perm Phag Cari Lyci Lydi Avst Cakm Kthi Mani Phlp Samr
+  Lisu Dupl Elba Gran Sind Shrd Takr Tang Khoj Tirh Aghb Mahj Modi Mult Adlm Newa Osge Gonm Dogr Gong Rohg Sogd
+  Nand Yezi Cpmn Ougr Toto Gara Gukh Onao Sunu Todr Tutg`.split(/\s+/);
+const isBefore = (a, b) => ORDER.indexOf(a) < ORDER.indexOf(b);
 
 // The long names of Scripts.txt, by what ScriptExtensions.txt calls them.
 const aliases = new Map(
@@ -58,22 +54,30 @@ const extensions = new Map();
 for (const { first, last, value } of lines(await text('ScriptExtensions.txt')))
   for (let c = first; c <= last; c++) extensions.set(c, value.split(/\s+/));
 
-/** The scripts of a character, in the order in which Blink looks at them. */
+/** The scripts of a character, in the order that `GetScripts` of Blink puts them in. */
 function scripts(c) {
   const own = primary[c];
+  if (own === 'Hira') return [own];
   const all = [...new Set((extensions.get(c) ?? [own]).map(joined))].sort(
-    byRank
+    (a, b) => ORDER.indexOf(a) - ORDER.indexOf(b)
   );
-  if (own === 'Hira' || all[0] === own) return own === 'Hira' ? [own] : all;
-  if (own !== 'Zinh' && own !== 'Zyyy')
-    return [own, ...all.filter((name) => name !== own)];
-  // Latin is only preferred when there is no other.
-  const [first, ...rest] = [
-    ...all.filter((name) => name !== 'Latn'),
-    ...all.filter((name) => name === 'Latn'),
-  ];
-  if (own === 'Zyyy') return all.length === 1 ? [own, first] : [first, ...rest];
-  return [own, first, ...rest];
+  if (all[0] === own) return all;
+  const swap = (i, k) => ([all[i], all[k]] = [all[k], all[i]]);
+  // The one with the lowest number comes first, apart from Latin, unless Latin is the last one that is looked at.
+  const prefer = (first) => {
+    for (let i = first + 1; i < all.length; i++)
+      if (all[first] === 'Latn' || isBefore(all[i], all[first])) swap(first, i);
+  };
+  if (own === 'Zinh') {
+    all.push(all[0]);
+    all[0] = own;
+    prefer(1);
+  } else if (own !== 'Zyyy') {
+    if (!all.includes(own)) all.push(own);
+    swap(0, all.indexOf(own));
+  } else if (all.length === 1) all.unshift(own);
+  else prefer(0);
+  return all;
 }
 
 const names = ['Zyyy', 'Zinh', 'Latn', 'Hebr'];

@@ -5,10 +5,15 @@ import { layOut, textOf } from './ours.mjs';
 /**
  * Compares numbers on a screen that has `scale` pixels to a CSS pixel. Both programs cut places to 64ths of a pixel of the
  * screen. Some sums of widths are a tiny bit larger or smaller than Chrome's, so a few letters stand one 64th beside it.
+ * Chrome's numbers have 32 bits, so where a letter is and how high is less exact the further down it stands.
  */
 function rulerFor(scale) {
-  const near = (a, b, room = 0) => Math.abs(a - b) < 0.001 + room / 64 / scale;
-  const sameRect = (a, b) => a.every((n, k) => near(n, b[k], k % 2 ? 0 : 1));
+  const near = (a, b, room = 0, most = Math.abs(a)) =>
+    Math.abs(a - b) < 0.001 + room / 64 / scale + most / 2 ** 23;
+  const sameRect = (a, b) => {
+    const most = Math.max(...a.map(Math.abs));
+    return a.every((n, k) => near(n, b[k], k % 2 ? 0 : 1, most));
+  };
   const sameRects = (a, b) =>
     a.length === b.length && a.every((rect, i) => sameRect(rect, b[i]));
   return { near, sameRect, sameRects };
