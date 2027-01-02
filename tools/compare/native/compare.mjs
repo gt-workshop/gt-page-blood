@@ -126,6 +126,10 @@ function missing(scene) {
   if (needs) return needs === 'needs' ? scene.needs : needs;
   const isHeard = (name) => PREFERENCES.includes(name);
   if (!Object.keys(scene.media ?? {}).every(isHeard)) return 'media';
+  // Only Windows tells pages of one. A Mac stands for it, but on Linux Chrome makes `Highlight` translucent, which nobody sees.
+  const hasTheme =
+    contrast || scene.media?.forcedColors || scene.group === 'contrast';
+  if (HERE === 'linux' && hasTheme) return 'a contrast theme';
   // The website signs in with a window of Google's, and the app with the person's browser.
   if (scene.google && !scene.app && !scene.native) return 'Google’s own window';
   if (scene.clipboard === false) return 'clipboard';
