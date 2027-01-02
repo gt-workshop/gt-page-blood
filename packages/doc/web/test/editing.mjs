@@ -186,6 +186,23 @@ async function writeFarAway(browser, both) {
     }
 }
 /**
+ * Clicks elsewhere while an input method still has a word, scrolls away, and only then is done with it. The view has left the
+ * word with the click, but Chrome goes on. It counts the letters before the word that are laid out, writes it for good, and
+ * puts the cursor behind it by that number.
+ */
+async function leaveWord(browser, both) {
+  if (!OTHERS[browser.name]?.includes('compose')) return;
+  const click = ['a click', (page) => page.mouse.click(60, 100)];
+  await both.show({ json: LONG, long: true });
+  await both.do(...scrollTo(400), 500);
+  await both.do(...click, 500);
+  await both.do('writing', (page) => writeOn(page, 'にほんご'), 300);
+  await both.do(...scrollTo(1000), 500);
+  await both.do(...click, 500);
+  await both.do(...scrollTo(3000), 500);
+  await both.do('the word', (page) => writeForGood(page, '日本語'), 300);
+}
+/**
  * Takes back the only letter of a table. Chrome tidies the texts of all blocks up to there then, and takes out those of
  * blocks that it hasn't laid out.
  */
@@ -323,6 +340,7 @@ export async function editIn(name) {
     play('going on before a drop is there', few, dropEarly);
     play('typing while marks come', 1, typeAmongMarks);
     play("writing where it's far away", 1, writeFarAway);
+    play('a word that is done once it is far away', 1, leaveWord);
     play('taking back the only letter of a table', 1, emptyTable);
     play("making everything bold where it's far away", 1, makeBold);
     if (name === 'chrome') play('holding a letter', 1, holdAfterScrolling);
