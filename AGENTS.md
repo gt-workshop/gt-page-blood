@@ -36,7 +36,7 @@ Random tests try the same input each time, so a red one is about your change. [T
 
 While you work on one package, `pnpm alone json` does all of that for this package by itself. `pnpm lint:fix packages/json` puts right what the linter and the formatter can.
 
-The same parts run [in GitHub's workflows](.github/workflows/check.yml), side by side in about 15 minutes, and in 25 after a change to our compiler. Their Macs take longest. For a branch that has been pushed, `gh workflow run check.yml --ref BRANCH` starts them. `pnpm compare:app` and `pnpm bench:app` are separate, because they need a built original. GitHub builds that too and plays all scenes in a few minutes: `gh workflow run compare.yml --ref BRANCH` in a browser, and `compare-native.yml` in the app's own window.
+The same parts run [in GitHub's workflows](.github/workflows/check.yml), side by side in about 14 minutes, and in about 20 after a change to our compiler. One check needs all five Macs that GitHub gives us at once, so a second one waits for them. For a branch that has been pushed, `gh workflow run check.yml --ref BRANCH` starts them. `pnpm compare:app` and `pnpm bench:app` are separate, because they need a built original. GitHub builds that too and plays all scenes in a few minutes: `gh workflow run compare.yml --ref BRANCH` in a browser, and `compare-native.yml` in the app's own window.
 
 ## Blood
 
