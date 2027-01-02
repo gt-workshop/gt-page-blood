@@ -88,6 +88,34 @@ test "the system reads an AVIF, and we turn it" {
         assert corners(turned("imir", 1)) == "green red white blue"
     }
 }
+/// A box with this in it.
+priv fn boxed(kind: str, parts: Vec<Vec<u8>>) -> Vec<u8> {
+    let out: Vec<u8> = [0, 0, 0, 0]
+    out.push_bytes(std.bytes.of_str(kind))
+    for one in parts { out.push_bytes(one) }
+    for i in 0..4u64 { out[i] = (out.len() >> ((3 - i) * 8).to_u32() & 0xff).to_u8() }
+    out
+}
+test "a file with thousands of boxes and a million links is read at once" {
+    provide { std.sys.Clock.Live } {
+        let (kinds, links): (Vec<u8>, Vec<u8>) = ([], [0, 0, 0, 1, 0, 0, 0x10, 0])
+        kinds.push_bytes(boxed("ispe", [[0, 0, 0, 0, 0, 0, 0, 12, 0, 0, 0, 8]]))
+        let veil = boxed("auxC", [[0, 0, 0, 0], std.bytes.of_str("urn:mpeg:hevc:2015:auxid:1\0")])
+        for _ in 0..30000u64 { kinds.push_bytes(veil) }
+        // Everything belongs to the picture, and nothing says how much of it is seen.
+        for _ in 0..0x1000u64 { links.push_bytes([0, 1, 255]); for i in 0..255u64 { links.push_bytes([(i & 0x7f).to_u8(), 1]) } }
+        let lists = boxed("iprp", [boxed("ipco", [kinds]), boxed("ipma", [links])])
+        let leads = boxed("iref", [[0, 0, 0, 0], boxed("auxl", [[0, 2, 0, 1, 0, 1]])])
+        let about = boxed("meta", [[0, 0, 0, 0], boxed("pitm", [[0, 0, 0, 0, 0, 1]]), leads, lists])
+        let file = boxed("ftyp", [std.bytes.of_str("avif\0\0\0\0")])
+        file.push_bytes(about)
+        let since = std.sys.Clock.now()
+        assert avif_in(file) is .Some(a) && a.size.width == 12 && a.veil is .None
+        assert untold(file).len() == file.len()
+        // In billionths of a second. It takes 0.3 seconds here, and took more than 100 when each link had to search a list.
+        assert std.sys.Clock.now() - since < 3000000000
+    }
+}
 @derive(Copy)
 priv struct Chance { at: u64 }
 priv fn Chance.below(mut c: Chance, most: u64) -> u64 {
