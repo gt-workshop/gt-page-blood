@@ -3,12 +3,15 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after } from 'node:test';
 import { CHROME, playwright } from '../../../../tools/bloodjs/test/chrome.mts';
+import { ARGS } from '../../../typing/test/systems.mjs';
 import { root } from './build.mjs';
 
 const { chromium, devices, firefox, webkit } = playwright;
 /** How each of them is started. WebKit is the engine of Safari. A phone is a browser that says it is on one. */
 const BROWSERS = {
-  chrome: { launch: () => chromium.launch({ executablePath: CHROME }) },
+  chrome: {
+    launch: () => chromium.launch({ executablePath: CHROME, args: ARGS }),
+  },
   webkit: { launch: () => webkit.launch() },
   firefox: { launch: () => firefox.launch() },
   android: {

@@ -1,8 +1,9 @@
 // Presses keys in Chrome as somebody at this computer would. On a Mac, every program asks the system what a key is for in a
 // text. Playwright has a copy of that table, which is wrong for pages, so this one asks the system's own.
 import { execFileSync } from 'node:child_process';
+import { isActed, isMac, system } from './systems.mjs';
 
-export const isMac = process.platform === 'darwin';
+export { isMac };
 
 /** The numbers that browsers have for keys, and what a Mac has in their place. */
 const KEYS = {
@@ -97,6 +98,31 @@ const RENAMED = {
   pageUpAndModifySelection: 'MovePageUpAndModifySelection',
   pageDownAndModifySelection: 'MovePageDownAndModifySelection',
 };
+/** The command that Chrome itself has for a key on other systems, as its `editing_behavior.cc` says. */
+function commandElsewhere({ key, shift, ctrl }) {
+  const unit = {
+    ArrowLeft: ctrl ? 'MoveWordLeft' : 'MoveLeft',
+    ArrowRight: ctrl ? 'MoveWordRight' : 'MoveRight',
+    ArrowUp: ctrl ? 'MoveParagraphBackward' : 'MoveUp',
+    ArrowDown: ctrl ? 'MoveParagraphForward' : 'MoveDown',
+    PageUp: ctrl ? '' : 'MovePageUp',
+    PageDown: ctrl ? '' : 'MovePageDown',
+    Home: `MoveToBeginningOf${ctrl ? 'Document' : 'Line'}`,
+    End: `MoveToEndOf${ctrl ? 'Document' : 'Line'}`,
+  }[key];
+  if (unit) return unit + (shift ? 'AndModifySelection' : '');
+  if (key === 'Backspace') {
+    if (ctrl && shift)
+      return system === 'Linux' ? 'DeleteToBeginningOfLine' : '';
+    return ctrl ? 'DeleteWordBackward' : 'DeleteBackward';
+  }
+  if (key === 'Delete' && !shift)
+    return ctrl ? 'DeleteWordForward' : 'DeleteForward';
+  return '';
+}
+/** The commands for a key that Chrome doesn't know by itself here. */
+const commandsFor = (k) =>
+  isMac ? commandsOf(k) : [commandElsewhere(k)].filter(Boolean);
 /** The commands that a Mac has for a key and Chrome does. It leaves out those that write something. */
 function commandsOf({ key, shift, ctrl, alt, meta }) {
   const isLetter = key.length === 1;
@@ -120,10 +146,11 @@ export async function press(page, devtools, k) {
   const held = Object.keys(HELD).filter((name) => k[HELD[name]]);
   // All others write something, or stand in a menu.
   const isForText = k.key in KEYS || (k.key.length === 1 && k.ctrl);
-  if (isMac ? !isForText : !k.alt)
+  const isKnown = isMac || isActed ? !isForText : true;
+  if (isKnown && (isMac || !k.alt))
     return page.keyboard.press([...held, k.key].join('+'));
   for (const name of held) await page.keyboard.down(name);
-  await send(devtools, k, isMac ? commandsOf(k) : []);
+  await send(devtools, k, isMac || isActed ? commandsFor(k) : []);
   for (const name of held.reverse()) await page.keyboard.up(name);
 }
 /** Lets Chrome do some commands by their names, for a key that has no other use. */
