@@ -1,9 +1,22 @@
+diff --git a/ui/linux/gt_page_font.h b/ui/linux/gt_page_font.h
+index 177acce..af28397 100644
+--- a/ui/linux/gt_page_font.h
++++ b/ui/linux/gt_page_font.h
+@@ -123,7 +123,7 @@ static void gt_set_weight(FT_Face letters, FontSteps *steps, uint32_t weight) {
+ 
+ // Gives a font its size, in 64ths of a pixel.
+ static bool gt_set_size(FontSteps *steps, FT_Face letters, uint32_t size) {
+-    *steps = (FontSteps){ 0 };
++    *steps = (FontSteps){ .picture_scale = 1.0f };
+     if (!gt_is_pictures(letters)) return FT_Set_Char_Size(letters, 0, (FT_F26Dot6)size, 72, 72) == 0;
+     steps->pictures = letters;
+     return (steps->picture_scale = gt_pick_pictures(letters, (float)size / 64.0f)) > 0.0f;
 diff --git a/ui/linux/gt_page_painted.h b/ui/linux/gt_page_painted.h
 new file mode 100644
-index 0000000..1d59dc1
+index 0000000..5b81763
 --- /dev/null
 +++ b/ui/linux/gt_page_painted.h
-@@ -0,0 +1,106 @@
+@@ -0,0 +1,112 @@
 +// GT Page: letters that are drawings with colors of their own (version 1 of the table COLR), as the emoji of Fedora are. FreeType
 +// only says what is in such a drawing. cairo draws it, which is there wherever GTK is, and is loaded when the first one comes.
 +// A drawing can leave a part to the color of the text, which is black here. None of Fedora's does.
@@ -65,6 +78,12 @@ index 0000000..1d59dc1
 +    return has_paint && has_paint(tables, glyph) && gt_cairo();
 +}
 +
++// Whether a letter has colors of its own: it is such a drawing, or one of version 0. That one is made of shapes with one color each,
++// which FreeType draws itself, as it does pictures.
++static bool gt_is_drawing(FT_Face letters, hb_face_t *tables, FT_UInt glyph) {
++    return gt_has_drawings(letters) && (gt_is_painted(letters, tables, glyph) || hb_ot_color_glyph_get_layers(tables, glyph, 0, NULL, NULL));
++}
++
 +// Draws a letter into `width` times `height` pixels, or only says how large it is.
 +static bool gt_use_cairo(const Cairo *c, void *face, const CairoMatrix *size, CairoGlyph glyph, Pixel *pixels, int width, int height, CairoExtents *out) {
 +    enum { ARGB32 = 0 }; // The same as Pixel
@@ -110,8 +129,26 @@ index 0000000..1d59dc1
 +    return out;
 +}
 +#endif
+diff --git a/ui/linux/gt_page_pictures.h b/ui/linux/gt_page_pictures.h
+index 9d15e71..47ebfc5 100644
+--- a/ui/linux/gt_page_pictures.h
++++ b/ui/linux/gt_page_pictures.h
+@@ -77,10 +77,11 @@ static Pixel gt_mixed(const Pixel *from, int width, int height, float x, float y
+ // A drawn picture: its pixels, which somebody has to free, and how far it is from the place of its letter.
+ typedef struct { Pixel *pixels; int width, height, left, top; } Picture;
+ 
+-// Draws a picture `over` pixels to the right. Like Chrome it starts from a copy that is up to three times as large.
++// Draws a picture `over` pixels to the right. Like Chrome it starts from a copy that is up to three times as large. FreeType makes
++// one of a letter that has some shapes with one color each.
+ static Picture gt_draw_picture(FT_Face letters, float scale, bool is_leaned, FT_UInt glyph, float over) {
+     const FT_Bitmap *bitmap = &letters->glyph->bitmap;
+-    if (FT_Load_Glyph(letters, glyph, FT_LOAD_COLOR) || bitmap->pixel_mode != FT_PIXEL_MODE_BGRA || !bitmap->width || !bitmap->rows) return (Picture){ 0 };
++    if (FT_Load_Glyph(letters, glyph, FT_LOAD_COLOR | FT_LOAD_NO_HINTING | FT_LOAD_RENDER) || bitmap->pixel_mode != FT_PIXEL_MODE_BGRA || !bitmap->width || !bitmap->rows) return (Picture){ 0 };
+     int width = (int)bitmap->width, height = (int)bitmap->rows, w = width, h = height;
+     Pixel *from = malloc((size_t)width * (size_t)height * sizeof(Pixel));
+     for (int y = 0; from && y < height; y++) memcpy(from + y * width, bitmap->buffer + (ptrdiff_t)y * bitmap->pitch, (size_t)width * sizeof(Pixel));
 diff --git a/ui/linux/text_linux.c b/ui/linux/text_linux.c
-index ccb8edb..9d02c51 100644
+index ccb8edb..ecdd3d4 100644
 --- a/ui/linux/text_linux.c
 +++ b/ui/linux/text_linux.c
 @@ -25,6 +25,7 @@ UI_LINUX_DEP_LIB("freetype");
@@ -122,26 +159,27 @@ index ccb8edb..9d02c51 100644
  
  #define FONT_CACHE   96u
  // The glyph map is open-addressed; GLYPH_BITS sizes it, a power of two.
-@@ -365,7 +366,9 @@ static SizedFont *get_font(UiText *t, uint32_t slot, uint16_t size_milli) {
+@@ -365,7 +366,10 @@ static SizedFont *get_font(UiText *t, uint32_t slot, uint16_t size_milli) {
  
  // GT Page: draws a letter that is a picture. One that can't be drawn is remembered as an empty one.
  static const GlyphEntry *raster_picture(UiText *t, SizedFont *f, GlyphEntry *e, uint64_t key, uint32_t gid, uint32_t subbin) {
 -    Picture picture = gt_draw_picture(f->ft, f->steps.picture_scale, f->use->is_leaned, gid, (float)subbin * 0.25f);
 +    const FaceFile *from = f->key >> 16 == FALLBACK_SLOT ? &t->fallback : &t->faces[f->key >> 16];
-+    Picture picture = f->steps.pictures ? gt_draw_picture(f->ft, f->steps.picture_scale, f->use->is_leaned, gid, (float)subbin * 0.25f)
-+                                        : gt_paint(from->path, from->index, f->px, f->use->is_leaned, gid);
++    Picture picture = gt_is_painted(f->ft, hb_font_get_face(f->steps.font), gid)
++        ? gt_paint(from->path, from->index, f->px, f->use->is_leaned, gid)
++        : gt_draw_picture(f->ft, f->steps.picture_scale, f->use->is_leaned, gid, (float)subbin * 0.25f);
      uint32_t x = 0, y = 0;
      bool is_drawn = picture.pixels && picture.width < (int)UI_PICTURES_DIM - 2 && picture.height < (int)UI_PICTURES_DIM - 2;
      if (is_drawn && !gt_keep_picture(&t->pictures, UI_PICTURES_DIM, &picture, &x, &y)) {
-@@ -395,6 +398,7 @@ static const GlyphEntry *raster(UiText *t, SizedFont *f, uint32_t gid, uint32_t
+@@ -395,6 +399,7 @@ static const GlyphEntry *raster(UiText *t, SizedFont *f, uint32_t gid, uint32_t
      }
      // 64 occupied probes is a saturated map, not a missing glyph: start over.
      if (ix == GLYPH_CAP) { t->atlas_full = true; return NULL; }
-+    if (gt_is_painted(f->ft, hb_font_get_face(f->steps.font), gid)) return raster_picture(t, f, &t->glyphs[ix], key, gid, subbin); // GT Page
++    if (gt_is_drawing(f->ft, hb_font_get_face(f->steps.font), gid)) return raster_picture(t, f, &t->glyphs[ix], key, gid, subbin); // GT Page
      GlyphEntry *e = &t->glyphs[ix];
      if (f->steps.pictures) return raster_picture(t, f, e, key, gid, subbin); // GT Page
  
-@@ -585,7 +589,7 @@ typedef struct {
+@@ -585,7 +590,7 @@ typedef struct {
  
  static void emit_glyph(UiText *t, Emit *em, SizedFont *f, uint32_t gid, float gx, float base_px, float dy) {
      if (em->n >= em->cap || !isfinite(gx) || !isfinite(base_px) || !isfinite(dy)) return;

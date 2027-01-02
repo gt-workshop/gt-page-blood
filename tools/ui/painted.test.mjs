@@ -1,4 +1,5 @@
-// Tries gt_page_painted.h of pictures-painted-linux.patch with Fedora's font for emoji, which isn't in the repository.
+// Tries gt_page_painted.h of pictures-painted-linux.patch with Fedora's font for emoji and with Mozilla's, which has the older
+// kind of drawings. They aren't in the repository.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -8,11 +9,14 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { uiIn } from './native.mjs';
 
-const font = process.env.EMOJI_FONT;
+const fonts = process.env.EMOJI_FONTS?.split(' ');
 
 test(
   'emoji that are drawings have their colors on Linux',
-  { skip: !font && 'This needs Linux and `Noto-COLRv1.ttf` in EMOJI_FONT' },
+  {
+    skip:
+      !fonts && 'This needs Linux and the paths of both fonts in EMOJI_FONTS',
+  },
   (t) => {
     const dir = mkdtempSync(join(tmpdir(), 'painted-'));
     t.after(() => rmSync(dir, { recursive: true }));
@@ -29,12 +33,14 @@ test(
       fileURLToPath(new URL('painted.c', import.meta.url)),
       ...[...libraries.trim().split(/\s+/), '-lm'],
     ]);
-    const lines = execFileSync(program, [font], { encoding: 'utf8' });
-    assert.deepEqual(lines.trim().split('\n'), [
-      '1F600: in color',
-      '2764: in color',
-      '1F308: in color',
-      '20: left alone',
-    ]);
+    for (const font of fonts) {
+      const lines = execFileSync(program, [font], { encoding: 'utf8' });
+      assert.deepEqual(lines.trim().split('\n'), [
+        '1F600: in color',
+        '2764: in color',
+        '1F308: in color',
+        '20: left alone',
+      ]);
+    }
   }
 );
