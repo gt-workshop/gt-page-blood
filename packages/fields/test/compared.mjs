@@ -31,6 +31,9 @@ const lastOf = (before, names) =>
 const addsLines = (seen, at) =>
   seen[at + 1].hasChanged && lines(seen[at + 1].text) > lines(seen[at].text);
 const UP_OR_DOWN = /^(Shift\+)?Arrow(Up|Down)$/;
+/** The keys that delete more than one letter at once. */
+const DELETES_MORE =
+  /^(Alt\+(Backspace|Delete)|Meta\+(Backspace|x)|Control\+k)$/;
 /** Burmese and Khmer, where several letters are drawn as one. */
 const STACKED = /^[\p{Script=Khmer}\p{Script=Myanmar}]{1,4}$/u;
 /** The signs that put the next letter of Burmese or Khmer below the last one. */
@@ -232,7 +235,10 @@ const KNOWN = [
     is: ({ name, session, differs, theirs, ours }) =>
       theirs.hasChanged &&
       differs.every((k) => k === 'left' || k === 'top') &&
-      (name.endsWith('z') || isShown(session, theirs, ours.cursor)),
+      // After these, it does so even if the cursor gets out of sight.
+      (name.endsWith('z') ||
+        (session.isLong && DELETES_MORE.test(name)) ||
+        isShown(session, theirs, ours.cursor)),
   },
 ];
 
