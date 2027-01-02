@@ -266,10 +266,11 @@ async function playNatively(scene, folder) {
         return;
       }
       const path = join(folder, `${captures.length}.png`);
-      const { places, message, copied } = await window.ask({
+      const { places, message, copied, pointer } = await window.ask({
         places: true,
         message: true,
         copied: true,
+        pointer: true,
         picture: path,
       });
       const isNew = JSON.stringify(copied) !== JSON.stringify(known);
@@ -278,7 +279,7 @@ async function playNatively(scene, folder) {
         window.ask({ picture: path })
       );
       captures.push({
-        ...{ name, places, message, picture },
+        ...{ name, places, message, picture, pointer },
         ...{ copied: byType(copied), isNew },
       });
     },
@@ -347,6 +348,10 @@ function compareLooks(scene, number, a, b, copies) {
   if (theirs !== ours)
     places.said.push(
       `The message beside a field says “${ours}” and should say “${theirs}”`
+    );
+  if (a.pointer && a.pointer !== b.pointer)
+    places.said.push(
+      `The pointer is “${b.pointer}” and should be “${a.pointer}”`
     );
   places.said.push(...copies);
   const pictures = comparePictures(a.picture, b.picture, {

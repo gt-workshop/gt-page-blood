@@ -51,7 +51,8 @@ function start(folder, scale, hasBars) {
   const both = Promise.all([address, once(program, 'message')]);
   const order = async (what, options) => {
     program.send({ order: what, ...options });
-    await Promise.race([once(program, 'message'), hasEnded]);
+    const [{ said }] = await Promise.race([once(program, 'message'), hasEnded]);
+    return said;
   };
   return Promise.race([both, hasEnded]).then(([address]) => ({
     program,
@@ -99,6 +100,7 @@ export function electron(chromium, scale, hasBars) {
       await page.setViewportSize(viewport);
       page.turnWindow = (isOn) => own.order(isOn ? 'focus' : 'blur');
       page.pdf = ({ format }) => own.order('print', { pageSize: format });
+      page.pointer = () => own.order('pointer');
       context.newPage = async () => page;
       context.close = async () => {
         await browser.close();

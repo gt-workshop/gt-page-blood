@@ -222,11 +222,15 @@ async function readCopied(page, clipboard) {
 /** A scene as it is for a window: with what it says about that in `native`. */
 export const inWindow = (scene) => ({ ...scene, ...scene.native });
 
-/** What somebody sees of a page: a picture, the places of everything, and the message beside a field. */
+/**
+ * What somebody sees of a page: a picture, the places of everything, the message beside a field, and the pointer, which only
+ * Electron tells.
+ */
 const see = async (page) => ({
   picture: await page.takePicture(),
   places: await page.evaluate(read),
   message: await page.evaluate(takeMessage),
+  pointer: await page.pointer?.(),
 });
 
 /**

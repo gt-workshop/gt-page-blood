@@ -9,7 +9,12 @@ function besideMouse(width) {
   return x < bounds.x + bounds.width / 2 ? x + 40 : x - width - 40;
 }
 
+/** Electron has names of its own for the two most common pointers. All others are called as in CSS. */
+const POINTERS = { pointer: 'default', hand: 'pointer' };
+
 let window;
+/** What the pointer looks like over the page, once it was there. */
+let pointer;
 const orders = {
   /** Opens a window in place of the one before. Playwright finds it by its name. */
   open({ name, width, height }) {
@@ -30,6 +35,10 @@ const orders = {
       },
     });
     window.removeMenu();
+    pointer = undefined;
+    window.webContents.on('cursor-changed', (_, type) => {
+      pointer = POINTERS[type] ?? type;
+    });
     // Nobody looks at what is saved, and the question where to would stay open.
     window.webContents.session.on('will-download', (event) =>
       event.preventDefault()
@@ -38,14 +47,16 @@ const orders = {
   },
   focus: () => window.focus(),
   blur: () => window.blur(),
-  print: (options) => window.webContents.printToPDF(options),
+  async print(options) {
+    await window.webContents.printToPDF(options);
+  },
+  pointer: () => pointer,
 };
 
 // It has no window for a moment between two scenes.
 app.on('window-all-closed', () => {});
 process.on('message', async ({ order, ...options }) => {
-  await orders[order](options);
-  process.send('done');
+  process.send({ said: await orders[order](options) });
 });
 // Waiting for this here would take forever: Electron isn't ready before all of this file has run.
 app.once('ready', () => process.send('ready'));
