@@ -16,7 +16,7 @@ const TEXT = { x: 700, y: 500 };
 /** So much time goes by until all of the document was looked at. */
 const LONG = 4000;
 /** In the app the page glides over such a way for a second and a half. Here the original is there at once. */
-const WAY = { time: 2000 };
+const WAY = { time: 400 };
 
 export const scenes = [
   {

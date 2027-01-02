@@ -37,10 +37,10 @@ index cdac25a..dd64bad 100644
              q.rect[0] + q.rect[2] + more, q.rect[1] + q.rect[3] + more, &clip
 diff --git a/ui/linux/gt_page_ways.h b/ui/linux/gt_page_ways.h
 new file mode 100644
-index 0000000..fe8957d
+index 0000000..3608df2
 --- /dev/null
 +++ b/ui/linux/gt_page_ways.h
-@@ -0,0 +1,101 @@
+@@ -0,0 +1,126 @@
 +// GT Page: how a processor draws the things in a picture, where there is no graphics card. The shaders work out for each pixel
 +// what round corners, lines and shadows make of it, which takes a processor far longer than the pixel itself. So it does
 +// that only near the edges of a thing, and what lies in between is drawn as if there were none. Only what is in the part that
@@ -115,6 +115,31 @@ index 0000000..fe8957d
 +    return gt_way(n, q->rect, q->flags, is_bare, in, between);
 +}
 +
++// Which shader draws a box that isn't plain: a small one that only knows round corners and lines, one that knows shadows too, or the one that
++// knows everything.
++typedef enum { GT_EDGES, GT_SHADOW, GT_ANYTHING } GtShader;
++static inline GtShader gt_shader_of(const QuadInst *q) {
++    enum { SQUIRCLE = 1u }; // `ui.engine.QUAD_SQUIRCLE`
++    if (q->kind || q->flags & SQUIRCLE) return GT_ANYTHING;
++    if (gt_lane(&q->shadow, 0) <= 0.01f || gt_lane(&q->shadow, 3) <= 0.001f) return GT_EDGES;
++    for (uint32_t i = 0; i < 4; i++) if (gt_lane(&q->radii, i) > 0.01f) return GT_SHADOW;
++    return GT_ANYTHING; // The shadow of a box with straight corners is another one.
++}
++
++// Whether a letter lies on whole pixels, as large as it is in the atlas, and nothing round or fading cuts it.
++static inline bool gt_is_still(const GtNow *n, const GlyphInst *l, float atlas) {
++    static const blood_f32x4 straight = { 0 };
++    enum { OWN_COLORS = 3 };
++    if ((l->clip_ix >> 16 & 0x3FFF) || l->clip_ix >> 30 == OWN_COLORS) return false;
++    for (uint32_t i = 0; i < 2; i++) {
++        if (l->pos[i] != floorf(l->pos[i]) || gt_lane(&l->uv_size, i) * atlas != gt_lane(&l->size, i)) return false;
++    }
++    uint32_t slot = l->clip_ix & 0xFFFF;
++    if (slot >= n->clip_count) return true;
++    const ClipRect *clip = &n->clips[slot];
++    return clip->rect[2] < 1e9f && clip->rect[3] < 1e9f && !memcmp(&clip->radii, &straight, sizeof(straight));
++}
++
 +// What is left of a part around the one in between.
 +static inline void gt_around(GtPart all, GtPart between, GtPart around[4]) {
 +    around[0] = (GtPart){ all.x0, all.y0, all.x1, between.y0 };
@@ -143,10 +168,124 @@ index 0000000..fe8957d
 +
 +#endif
 diff --git a/ui/linux/shaders.wgsl.inc b/ui/linux/shaders.wgsl.inc
-index 1cfc024..28198d7 100644
+index 1cfc024..c3c588e 100644
 --- a/ui/linux/shaders.wgsl.inc
 +++ b/ui/linux/shaders.wgsl.inc
-@@ -855,6 +855,50 @@ fn image_fs(in: ImageVOut) -> @location(0) vec4<f32> {
+@@ -475,6 +475,74 @@ fn plain_fs(in: PlainVOut) -> @location(0) vec4<f32> {
+     return select(vec4<f32>(0.0), in.fill, all(pt >= in.seen.xy) && all(pt < in.seen.zw));
+ }
+ 
++// GT Page: the rest of a page has round corners, lines or shadows, or lies in a box with round corners. `quad_fs` draws all of these
++// too, but a processor goes through everything in there for each pixel, also through the glass and the glows, which no browser has. So they have
++// shaders that know nothing else, `edge_fs` without a shadow and `shadow_fs` with one.
++struct EdgeVOut {
++    @builtin(position) pos: vec4<f32>,
++    @location(0) @interpolate(flat) rect: vec4<f32>,
++    @location(1) @interpolate(flat) radii: vec4<f32>,
++    @location(2) @interpolate(flat) fill: vec4<f32>,
++    @location(3) @interpolate(flat) ink: vec4<f32>,
++    @location(4) @interpolate(flat) line: f32,
++    @location(5) @interpolate(flat) shadow: vec3<f32>, // How soft, how far below and how dark it is.
++    @location(6) @interpolate(flat) clip: vec4<f32>,
++    @location(7) @interpolate(flat) clip_radii: vec4<f32>,
++}
++
++@vertex
++fn edge_vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> EdgeVOut {
++    let q = quads[iid];
++    let sh = f16x4(q.shadow);
++    var clip = ClipRect(q.clip, vec4<f32>(0.0));
++    if ((q.flags & 32u) != 0u) { clip = clips[q.flags >> 16u]; }
++    let pad = vec2<f32>(select(1.5, sh.x * 2.4 + abs(sh.y) + 2.0, sh.x > 0.01 && sh.w > 0.001));
++    var lo = q.rect.xy - pad;
++    var hi = q.rect.xy + q.rect.zw + pad;
++    if (any(clip.rect != vec4<f32>(0.0))) {
++        lo = max(lo, clip.rect.xy - vec2<f32>(1.5));
++        hi = max(lo, min(hi, clip.rect.xy + clip.rect.zw + vec2<f32>(1.5)));
++    }
++    var out: EdgeVOut;
++    out.pos = to_ndc(mix(lo, hi, unit_quad(vid)));
++    out.rect = q.rect;
++    out.radii = f16x4(q.radii);
++    out.fill = css(f16x4(q.fill));
++    out.line = f16x4(q.border).x;
++    out.ink = select(vec4<f32>(0.0), css(f16x4(q.second_ink)), out.line > 0.01);
++    out.shadow = sh.xyw;
++    out.clip = clip.rect;
++    out.clip_radii = clip.radii;
++    return out;
++}
++
++// The same as `quad_fs` makes of it.
++fn edge_color(in: EdgeVOut, under: f32, d: f32, pt: vec2<f32>, aa: f32) -> vec4<f32> {
++    var cov = clamp(0.5 - d / (2.0 * aa), 0.0, 1.0);
++    if (all(in.radii <= vec4<f32>(0.01))) { cov = sharp_fill_cov(in.rect, pt); }
++    let line = in.ink * clamp(cov - clamp(0.5 - (d + in.line) / (2.0 * aa), 0.0, 1.0), 0.0, 1.0);
++    let box = line + in.fill * max(cov - line.a, 0.0) + vec4<f32>(0.0, 0.0, 0.0, under * (1.0 - cov));
++    return box * clip_coverage(ClipRect(in.clip, in.clip_radii), pt, aa);
++}
++
++@fragment
++fn edge_fs(in: EdgeVOut) -> @location(0) vec4<f32> {
++    let pt = frag_pt(in.pos.xy);
++    let half_sz = in.rect.zw * 0.5;
++    let p = pt - (in.rect.xy + half_sz);
++    return edge_color(in, 0.0, sdf_rrect(p, half_sz, quad_corner_radius(p, in.radii), false), pt, 0.5 / max(u.scale, 1.0));
++}
++
++@fragment
++fn shadow_fs(in: EdgeVOut) -> @location(0) vec4<f32> {
++    let pt = frag_pt(in.pos.xy);
++    let half_sz = in.rect.zw * 0.5;
++    let p = pt - (in.rect.xy + half_sz);
++    let sp = p - vec2<f32>(0.0, in.shadow.y);
++    let under = shadow_rounded_box(sp, half_sz, shadow_corner_radius(sp, in.radii, in.shadow.x), in.shadow.x, false) * in.shadow.z;
++    return edge_color(in, under, sdf_rrect(p, half_sz, quad_corner_radius(p, in.radii), false), pt, 0.5 / max(u.scale, 1.0));
++}
++
+ struct GlyphVOut {
+     @builtin(position) pos: vec4<f32>,
+     @location(0) uv: vec2<f32>,
+@@ -590,6 +658,38 @@ fn glyph_fs(in: GlyphVOut) -> @location(0) vec4<f32> {
+     return lin * boosted;
+ }
+ 
++// GT Page: most letters lie on whole pixels and are as large as in the atlas, so each pixel has one texel, which a processor reads
++// without working out anything. `glyph_fs` asks for ten, for letters that move, grow or have colors of their own too.
++struct StillVOut {
++    @builtin(position) pos: vec4<f32>,
++    @location(0) @interpolate(flat) seen: vec4<f32>,
++    @location(1) @interpolate(flat) color: vec4<f32>,
++    @location(2) @interpolate(flat) to_texel: vec2<i32>,
++}
++
++@vertex
++fn still_vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> StillVOut {
++    let g = glyphs[iid];
++    let slot = g.clip_ix & 0xFFFFu;
++    var out: StillVOut;
++    out.pos = to_ndc((g.pos + unit_quad(vid) * unpack2x16float(g.size)) / max(u.scale, 1e-4));
++    out.seen = vec4<f32>(-1e9, -1e9, 1e9, 1e9);
++    if (slot < arrayLength(&clips)) {
++        let clip = clips[slot].rect;
++        if (any(clip != vec4<f32>(0.0))) { out.seen = vec4<f32>(clip.xy, clip.xy + clip.zw); }
++    }
++    out.color = css(f16x4(g.color));
++    out.to_texel = vec2<i32>(round(unpack2x16float(g.uv_pos) * vec2<f32>(textureDimensions(atlas)))) - vec2<i32>(g.pos);
++    return out;
++}
++
++@fragment
++fn still_fs(in: StillVOut) -> @location(0) vec4<f32> {
++    let pt = frag_pt(in.pos.xy);
++    let cov = textureLoad(atlas, vec2<i32>(in.pos.xy) + in.to_texel, 0).r;
++    return select(vec4<f32>(0.0), in.color * cov, all(pt >= in.seen.xy) && all(pt < in.seen.zw));
++}
++
+ struct StrokeVOut {
+     @builtin(position) pos: vec4<f32>,
+     @location(0) pt: vec2<f32>,
+@@ -855,6 +955,50 @@ fn image_fs(in: ImageVOut) -> @location(0) vec4<f32> {
      return out_col;
  }
  
@@ -227,7 +366,7 @@ index 0c139d3..02cdead 100644
  // IconRuns: caller runs still shape first for MAX_GLYPHS priority, while the icon glyphs draw
  // before caller glyphs within each layer and draw band. Consumed even on early return.
 diff --git a/ui/linux/wgpu_linux.c b/ui/linux/wgpu_linux.c
-index 09e26d2..bc33f79 100644
+index 7151c8b..460d29e 100644
 --- a/ui/linux/wgpu_linux.c
 +++ b/ui/linux/wgpu_linux.c
 @@ -42,6 +42,7 @@ UI_LINUX_DEP_LIB("wgpu_native");
@@ -255,6 +394,15 @@ index 09e26d2..bc33f79 100644
      bool                headless;
      bool                theme_light;
      uint32_t            width_pt, height_pt;
+@@ -166,7 +170,7 @@ struct UiGpu {
+     ImageInst          *imgs;
+     uint32_t            icon_run_prefix;
+     // GT Page
+-    WGPURenderPipeline  plain_pso;
++    WGPURenderPipeline  plain_pso, edge_pso, shadow_pso, still_pso;
+     bool                by_processor, is_incomplete;
+     GtChanges           changes;
+     uint64_t            last_age;
 @@ -338,7 +342,7 @@ static WGPUTextureFormat srgb_of(WGPUTextureFormat f) {
  static void choose_surface_format(UiGpu *g, UiSurfaceKind kind) {
      WGPUSurfaceCapabilities caps = WGPU_SURFACE_CAPABILITIES_INIT;
@@ -273,7 +421,16 @@ index 09e26d2..bc33f79 100644
      cfg.width = pw;
      cfg.height = ph;
      cfg.viewFormatCount = g->view_fmt != g->surface_fmt ? 1 : 0;
-@@ -560,7 +564,13 @@ static bool make_pipelines(UiGpu *g) {
+@@ -520,7 +524,7 @@ static bool make_pipelines(UiGpu *g) {
+         fe[b].visibility = WGPUShaderStage_Vertex | WGPUShaderStage_Fragment;
+         fe[b].buffer.type = b == 0 ? WGPUBufferBindingType_Uniform : WGPUBufferBindingType_ReadOnlyStorage;
+     }
+-    fe[6].binding = 6; fe[6].visibility = WGPUShaderStage_Fragment;
++    fe[6].binding = 6; fe[6].visibility = WGPUShaderStage_Vertex | WGPUShaderStage_Fragment; // GT Page: `still_vs` asks how large it is.
+     fe[6].texture.sampleType = WGPUTextureSampleType_Float; fe[6].texture.viewDimension = WGPUTextureViewDimension_2D;
+     fe[7].binding = 7; fe[7].visibility = WGPUShaderStage_Fragment; fe[7].sampler.type = WGPUSamplerBindingType_Filtering;
+     WGPUBindGroupLayoutDescriptor fd = WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
+@@ -560,7 +564,17 @@ static bool make_pipelines(UiGpu *g) {
      g->stroke_pso = make_pso(g, g->frame_pl, "stroke_vs", "stroke_fs");
      g->image_pso = make_pso(g, g->image_pl, "image_vs", "image_fs");
      g->plain_pso = make_pso(g, g->frame_pl, "plain_vs", "plain_fs"); // GT Page
@@ -281,14 +438,18 @@ index 09e26d2..bc33f79 100644
 +    bool is_made = g->tri_pso && g->quad_pso && g->vibrancy_pso && g->glyph_pso && g->stroke_pso && g->image_pso && g->plain_pso;
 +    if (!is_made || !g->by_processor) return is_made;
 +    g->plain_image_pso = make_pso(g, g->image_pl, "plain_image_vs", "plain_image_fs");
-+    if (g->headless || g->can_copy) return g->plain_image_pso != NULL;
++    g->edge_pso = make_pso(g, g->frame_pl, "edge_vs", "edge_fs");
++    g->shadow_pso = make_pso(g, g->frame_pl, "edge_vs", "shadow_fs");
++    g->still_pso = make_pso(g, g->frame_pl, "still_vs", "still_fs");
++    is_made = g->plain_image_pso && g->edge_pso && g->shadow_pso && g->still_pso;
++    if (g->headless || g->can_copy) return is_made;
 +    WGPUBlendComponent as_it_is = { .operation = WGPUBlendOperation_Add, .srcFactor = WGPUBlendFactor_One, .dstFactor = WGPUBlendFactor_Zero };
 +    g->kept_pso = make_pso_with_blend(g, g->image_pl, "kept_vs", "kept_fs", (WGPUBlendState){ .color = as_it_is, .alpha = as_it_is });
-+    return g->plain_image_pso && g->kept_pso;
++    return is_made && g->kept_pso;
  }
  
  static WGPUBindGroup make_frame_group(UiGpu *g) {
-@@ -1103,21 +1113,44 @@ void ui_gpu_release_image(UiGpu *g, uint32_t image) {
+@@ -1105,21 +1119,44 @@ void ui_gpu_release_image(UiGpu *g, uint32_t image) {
      if (g && slot != UINT32_MAX) drop_image(&g->images[slot]);
  }
  
@@ -336,7 +497,7 @@ index 09e26d2..bc33f79 100644
          }
          i = j;
      }
-@@ -1129,28 +1162,78 @@ static void draw(WGPURenderPassEncoder rp, WGPURenderPipeline pso, uint32_t firs
+@@ -1131,28 +1168,87 @@ static void draw(WGPURenderPassEncoder rp, WGPURenderPipeline pso, uint32_t firs
      wgpuRenderPassEncoderDraw(rp, 6, count, 0, first);
  }
  
@@ -352,20 +513,29 @@ index 09e26d2..bc33f79 100644
 +// processor some milliseconds for each part, even where none of them is seen.
 +static void draw_letters(const UiGpu *g, WGPURenderPassEncoder rp, uint32_t first, uint32_t count) {
 +    enum { FEW = 16 }; // Letters in between that are faster than another call.
-+    if (g->now.is_all) { draw(rp, g->glyph_pso, first, count); return; }
++    if (!g->by_processor) { draw(rp, g->glyph_pso, first, count); return; }
 +    uint32_t from = first, to = first; // Those that are drawn next.
++    bool are_still = false;
 +    for (uint32_t i = first; i < first + count; i++) {
 +        if (!gt_is_near_letter(&g->now, &g->glyphs[i], g->scale)) continue;
-+        if (i - to > FEW) { draw(rp, g->glyph_pso, from, to - from); from = i; }
++        bool is_still = gt_is_still(&g->now, &g->glyphs[i], UI_ATLAS_DIM);
++        if (i - to > FEW || is_still != are_still) {
++            draw(rp, are_still ? g->still_pso : g->glyph_pso, from, to - from);
++            from = i;
++            are_still = is_still;
++        }
 +        to = i + 1u;
 +    }
-+    draw(rp, g->glyph_pso, from, to - from);
++    draw(rp, are_still ? g->still_pso : g->glyph_pso, from, to - from);
  }
 -static WGPURenderPipeline pipeline_of(const UiGpu *g, const QuadInst *q) {
 -    return q->kind == 1u ? g->vibrancy_pso : is_plain(g, q) ? g->plain_pso : g->quad_pso;
 +
 +static WGPURenderPipeline pipeline_of(const UiGpu *g, const QuadInst *q, GtWay way) { // GT Page
-+    return q->kind == 1u ? g->vibrancy_pso : way == GT_PLAIN ? g->plain_pso : g->quad_pso;
++    if (q->kind == 1u) return g->vibrancy_pso;
++    if (way == GT_PLAIN) return g->plain_pso;
++    GtShader shader = g->by_processor ? gt_shader_of(q) : GT_ANYTHING;
++    return shader == GT_EDGES ? g->edge_pso : shader == GT_SHADOW ? g->shadow_pso : g->quad_pso;
  }
  
 +// GT Page: the window shows the picture that stays. Not every driver copies into the picture of a window: the one that comes
@@ -413,7 +583,7 @@ index 09e26d2..bc33f79 100644
 +        GtPart between;
 +        GtWay way = gt_way_of_quad(&g->now, &g->quads[i], &between);
 +        if (way == GT_IN_PARTS) {
-+            draw_in_parts(g, rp, i, between, gt_lane(&g->quads[i].fill, 3) > 0.0f ? g->plain_pso : NULL, g->quad_pso);
++            draw_in_parts(g, rp, i, between, gt_lane(&g->quads[i].fill, 3) > 0.0f ? g->plain_pso : NULL, pipeline_of(g, &g->quads[i], way));
 +            i++;
 +            continue;
 +        }
@@ -427,7 +597,7 @@ index 09e26d2..bc33f79 100644
          wgpuRenderPassEncoderSetPipeline(rp, pipeline);
          wgpuRenderPassEncoderDraw(rp, 6, j - i, 0, i);
          i = j;
-@@ -1249,8 +1332,8 @@ static void draw_layer(
+@@ -1251,8 +1347,8 @@ static void draw_layer(
          }
          draw_images(g, rp, i_start, i_count);
          draw(rp, g->stroke_pso, s_start, s_count);
@@ -438,7 +608,7 @@ index 09e26d2..bc33f79 100644
          return;
      }
      uint32_t qi = q_start, qe = q_start + q_count;
-@@ -1282,10 +1365,10 @@ static void draw_layer(
+@@ -1284,10 +1380,10 @@ static void draw_layer(
              si = s_end;
          }
          if (ig_first && ui_band_mask_has(ig_mask, b)) {
@@ -451,7 +621,7 @@ index 09e26d2..bc33f79 100644
          }
      }
  }
-@@ -1665,6 +1748,10 @@ uint64_t ui_gpu_render_scene(
+@@ -1667,6 +1763,10 @@ uint64_t ui_gpu_render_scene(
      wgpuRenderPassEncoderSetBindGroup(rp, 0, g->frame_bg, 0, NULL);
      // GT Page: the whole picture at once, or each part that has changed.
      for (uint32_t i = 0u; i < (is_whole ? 1u : part_count); i++) {
@@ -462,7 +632,7 @@ index 09e26d2..bc33f79 100644
          if (!is_whole) {
              wgpuRenderPassEncoderSetScissorRect(rp, parts[i].x0, parts[i].y0, parts[i].x1 - parts[i].x0, parts[i].y1 - parts[i].y0);
              draw_quads(g, rp, qn, 1u);
-@@ -1691,17 +1778,7 @@ uint64_t ui_gpu_render_scene(
+@@ -1693,17 +1793,7 @@ uint64_t ui_gpu_render_scene(
          g->post_ctx = NULL;
          fn(ctx, g->device, enc, g->target_tex, g->px_w, g->px_h);
      }
@@ -481,16 +651,17 @@ index 09e26d2..bc33f79 100644
      WGPUCommandBuffer cb = is_device_lost(g) ? NULL : wgpuCommandEncoderFinish(enc, NULL);
      wgpuCommandEncoderRelease(enc);
      pop_scopes(g, &failed);
-@@ -2165,8 +2242,10 @@ void ui_gpu_destroy(UiGpu *g) {
+@@ -2167,8 +2257,11 @@ void ui_gpu_destroy(UiGpu *g) {
      if (g->atlas_tex) wgpuTextureRelease(g->atlas_tex);
      WGPUBuffer bufs[6] = { g->uni_buf, g->quad_buf, g->glyph_buf, g->clip_buf, g->stroke_buf, g->image_buf };
      for (int i = 0; i < 6; i++) if (bufs[i]) wgpuBufferRelease(bufs[i]);
 -    WGPURenderPipeline psos[6] = { g->quad_pso, g->vibrancy_pso, g->glyph_pso, g->stroke_pso, g->image_pso, g->plain_pso }; // GT Page
 -    for (int i = 0; i < 6; i++) if (psos[i]) wgpuRenderPipelineRelease(psos[i]);
-+    WGPURenderPipeline psos[8] = { // GT Page
++    WGPURenderPipeline psos[11] = { // GT Page
 +        g->quad_pso, g->vibrancy_pso, g->glyph_pso, g->stroke_pso, g->image_pso, g->plain_pso, g->plain_image_pso, g->kept_pso,
++        g->edge_pso, g->shadow_pso, g->still_pso,
 +    };
-+    for (int i = 0; i < 8; i++) if (psos[i]) wgpuRenderPipelineRelease(psos[i]);
++    for (int i = 0; i < 11; i++) if (psos[i]) wgpuRenderPipelineRelease(psos[i]);
      if (g->image_pl) wgpuPipelineLayoutRelease(g->image_pl);
      if (g->frame_pl) wgpuPipelineLayoutRelease(g->frame_pl);
      if (g->image_bgl) wgpuBindGroupLayoutRelease(g->image_bgl);

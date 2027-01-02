@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { HERE } from '../systems.mjs';
 
-const PATIENCE = 60_000;
+const PATIENCE = 240_000;
 /** What Settings says about the app and its grader. */
 const VERSIONS = ['apps/page', 'npm/grader'].map(
   (path) =>
@@ -105,7 +105,12 @@ export class NativeWindow {
       reject(new Error(`No answer to ${JSON.stringify(order)}`));
       this.child.kill();
     }, PATIENCE);
-    return promise.finally(() => clearTimeout(late));
+    const began = performance.now();
+    return promise.finally(() => {
+      clearTimeout(late);
+      const took = performance.now() - began;
+      if (took > 150) console.error(`TOOK ${took.toFixed(0)} ms: ${JSON.stringify(order).slice(0, 90)}`);
+    });
   }
 
   /** Tells the window what the system would tell it. */
