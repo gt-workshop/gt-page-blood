@@ -14,6 +14,7 @@ import { randomKeys, sessions as extending } from './extending.mjs';
 import { sessions as fields } from './fields.mjs';
 import { sessions as fingers } from './fingers.mjs';
 import { sessions as forms } from './forms.mjs';
+import { page } from './places.mjs';
 import { sessions as pulls } from './pulls.mjs';
 import { sessions as scrolls } from './scrolls.mjs';
 import { randomSession, sessions as selecting } from './selecting.mjs';
@@ -53,6 +54,10 @@ play('fingers on small things and just beside them', () =>
   seedsOr(1, 20).map((seed) => aim(seed))
 );
 play('sizes that change', sizes);
+for (const pixels of [1.25, 1.5, 2])
+  play(`places by chance with ${pixels} pixels to a point`, () =>
+    seedsOr(1, 40).map((seed) => page(seed, pixels))
+  );
 play('bars that stay beside what is scrolled', bars);
 play('the text of a page', selecting);
 play('keys that go on with what is selected on a page', extending);

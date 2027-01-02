@@ -126,6 +126,7 @@ export async function compare(
   const chrome = await openChrome({
     bars: sessions.some((one) => one.bars),
     fingers: sessions.some((one) => one.fingers),
+    pixels: sessions[0].pixels,
   });
   const work = async () => {
     const page = await chrome.open();

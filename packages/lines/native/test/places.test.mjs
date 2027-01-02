@@ -18,13 +18,18 @@ import {
 } from './paragraphs.mjs';
 
 const seed = seedOr(1);
+/**
+ * How many pixels there are to a point. Windows has screens with parts of one. There, about one paragraph of a hundred has a
+ * place where a click finds another letter than in Chrome, and nobody knows why yet.
+ */
+const scalesOf = ({ moves }) => (moves ? [1, 2] : [1, 1.25, 1.5, 2]);
 const dir = mkdtempSync(join(tmpdir(), 'lines-'));
 const chromes = {};
 let program;
 
 before(async () => {
   program = build('lines.native.trial.main', join(dir, 'trial'));
-  for (const scale of [1, 2]) chromes[scale] = await openChrome(scale);
+  for (const scale of scalesOf({})) chromes[scale] = await openChrome(scale);
 });
 after(async () => {
   for (const chrome of Object.values(chromes)) await chrome.close();
@@ -75,7 +80,7 @@ const KINDS = {
   },
 };
 for (const [name, kinds] of Object.entries(KINDS))
-  for (const scale of [1, 2])
+  for (const scale of scalesOf(kinds))
     test(`200 paragraphs with ${name} and ${scale} pixels to a point, from seed ${seed}`, (t) => {
       const r = randomFrom(seed + scale);
       const list = Array.from({ length: 200 }, () => paragraphOf(r, kinds));

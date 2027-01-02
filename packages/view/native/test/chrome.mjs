@@ -38,10 +38,14 @@ function buildPage() {
 }
 
 /**
- * Opens Chrome as it is on a screen with two pixels to a CSS pixel, where scrolling isn't animated. It has no bars unless
+ * Opens Chrome as it is on a screen with so many pixels to a CSS pixel, where scrolling isn't animated. It has no bars unless
  * they should stay, and a touch screen only with `fingers`.
  */
-export async function openChrome({ bars = false, fingers = false } = {}) {
+export async function openChrome({
+  bars = false,
+  fingers = false,
+  pixels = 2,
+} = {}) {
   const dir = buildPage();
   const browser = await playwright.chromium.launch({
     // Playwright hides the bars by itself, and would take out the same argument of ours too.
@@ -49,7 +53,7 @@ export async function openChrome({ bars = false, fingers = false } = {}) {
     executablePath: bars ? withBars(CHROME) : CHROME,
     args: [
       '--host-resolver-rules=MAP * ~NOTFOUND',
-      '--force-device-scale-factor=2',
+      `--force-device-scale-factor=${pixels}`,
       '--window-size=1200,1000',
       '--disable-smooth-scrolling',
       ...(fingers ? AS_ELSEWHERE : []),
