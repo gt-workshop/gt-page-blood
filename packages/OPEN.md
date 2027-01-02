@@ -50,6 +50,8 @@ Only `doc.web` and `page.web` are about the website, all others about the app's 
 - **`access`:** somebody who listens finds 100 notes on each side of what is seen, and the others once the window scrolls. All of them would make typing ten times as slow: `HEARD` in [notes.blood](page/native/notes.blood).
 - **`page.web`:** if the connection breaks between two files of the code for Google Docs, what somebody asked of it never gets an answer. Next: `js.try_later` in the place of `js.later` in [google.blood](page/web/google.blood).
 - **`page.native`:** while somebody pulls at the window's edge on a Mac, answers from the network and timers wait: [resizing.blood](page/native/resizing.blood).
+- **`page.native`:** somebody who chooses “Select All” in the menu and types gets a normal page. In the original the first block keeps its look then, and only the key begins a new page. Next: select the text from its first place to its last for the menu, in [clipboard.blood](page/native/clipboard.blood).
+- **`app.native`:** on a Mac the lines of the Edit menu do nothing while an input method hasn't finished a word, because they come as keys with Command, and those wait. Next: let `dispatch_edit_action` of `ui` send something of its own for [Editor.tell](app/native/editor.blood), with a patch in [tools/ui](../tools/ui).
 - **`app.native`:** on Linux the question before the app ends isn't tied to our window, so a click puts it behind, and a screen reader gets no answer as long as it is open. Next: do without `gtk_dialog_run` in [app.c](app/native/linux/app.c), and tell the desktop whose question it is.
 
 ## What the next person runs into
