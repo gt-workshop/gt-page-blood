@@ -91,6 +91,26 @@ static void say(const char *what, Thing t, float scale) {
     printf("%s: %d%% drawn the plain way\n", what, (int)lroundf(100.0f * (float)f.plain / (float)(f.plain + f.whole)));
 }
 
+// The small shader for edges may only get what it knows.
+static void say_shader(const char *what, float radius, float soft, uint32_t kind, uint32_t flags) {
+    static const char *const names[] = { [GT_EDGES] = "round corners and lines", [GT_SHADOW] = "shadows too", [GT_ANYTHING] = "everything" };
+    QuadInst q = { .kind = kind, .flags = flags };
+    for (int i = 0; i < 4; i++) put_half(&q.radii, i, radius);
+    put_half(&q.shadow, 0, soft), put_half(&q.shadow, 3, 0.25f);
+    printf("%s needs a shader that knows %s\n", what, names[gt_shader_of(&q)]);
+}
+
+// The same for a letter in an atlas of 2048 texels. The first clip has round corners, and the second none.
+static void say_letter(const char *what, float x, float width, uint32_t clip_ix) {
+    enum { ATLAS = 2048 };
+    ClipRect clips[2] = { { .rect = { 0, 0, 100, 100 }, .radii = { 8, 8, 8, 8 } }, { .rect = { 0, 0, 100, 100 } } };
+    GtNow now = { .clips = clips, .clip_count = 2 };
+    GlyphInst l = { .pos = { x, 20 }, .clip_ix = clip_ix };
+    put_half(&l.size, 0, width), put_half(&l.size, 1, 16);
+    put_half(&l.uv_size, 0, 11.0f / ATLAS), put_half(&l.uv_size, 1, 16.0f / ATLAS);
+    printf("%s is %s\n", what, gt_is_still(&now, &l, ATLAS) ? "still" : "not still");
+}
+
 int main(void) {
     Found f = { 0 };
     const float scales[] = { 1, 1.25f, 1.5f, 2 };
@@ -106,4 +126,16 @@ int main(void) {
     say("a card with a line", (Thing){ .rect = { 20, 20, 280, 158 }, .radii = { 12, 12, 12, 12 }, .line = 1 }, 1);
     say("a button", (Thing){ .rect = { 20, 20, 80, 30 }, .radii = { 6, 6, 6, 6 } }, 1);
     say("a stripe", (Thing){ .rect = { 0, 20, 300, 2 } }, 1);
+    say_shader("a button", 6, 0, 0, 0);
+    say_shader("a menu", 8, 24, 0, 0);
+    say_shader("a shadow with straight corners", 0, 24, 0, 0);
+    say_shader("a glow", 6, 0, 4, 0);
+    say_shader("a corner as Apple draws it", 6, 0, 0, 1);
+    say_letter("a letter", 10, 11, 0xFFFF);
+    say_letter("one that a straight edge cuts", 10, 11, 1);
+    say_letter("one that a round corner cuts", 10, 11, 0);
+    say_letter("one that fades out", 10, 11, 0xFFFF | 64u << 16);
+    say_letter("an emoji", 10, 11, 0xFFFF | 3u << 30);
+    say_letter("one between two pixels", 10.5f, 11, 0xFFFF);
+    say_letter("one that is shown larger", 10, 12, 0xFFFF);
 }
